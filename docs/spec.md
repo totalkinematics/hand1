@@ -108,7 +108,7 @@
 - **Degrees of Freedom**: 18 independently actuated DOF (12 fingers + 3 thumb + 2 wrist + 1 forearm roll).
 - **Scale**: 1:1 human hand (190 mm wrist-to-fingertip, 85 mm palm breadth).
 - **Manufacturing**: 100% printable on 220x220x250 mm hobby FDM printer (0.4 mm nozzle, PETG chassis, 95A TPU pads).
-- **Parts Budget**: Budget $300–$400 USD. Actual BOM: **$226.00 USD** (~$74–$174 buffer for shipping/tax).
+- **Parts Budget**: Ceiling **$600 USD**, raised from $300–$400 on 2026-11-18 because supply prices rose (docs/decisions.md D9). The $226.00 USD in section 6 is the original estimate. The confirmed real-price total is in `bom/bom.csv`, totalled by `bom/total.py`.
 
 ### 4.2 Joint and Actuator Map
 - **J01–J03 (Index)**: MCP Ab/Adduct (MG90S, -15°..+15°), MCP Flex (MG90S, 0°..90°), PIP/DIP Flex (MG90S, 0°..100° PIP / 70° DIP).
@@ -189,7 +189,7 @@ THUMB_GEAR_MODULE, THUMB_PINION_TEETH, THUMB_DRIVEN_TEETH = 0.8, 16, 24 # 1:1.5 
 
 1. **CAD Parameterized Generation & Export**: `python cad/build_all.py` runs headless via CadQuery; exports watertight STLs without Boolean kernel errors to `stl/`.
 2. **Watertight Mesh Verification**: Automated script loads every generated `.stl`; asserts `mesh.is_watertight == True`, zero non-manifold edges, bounding box matches `cad/parameters.py`.
-3. **BOM Verification & Budget Enforcement**: Automated parser verifies `bom/items.csv` has valid URLs, non-empty quantities, and `sum(Total) <= 400.00 USD`.
+3. **BOM Verification & Budget Enforcement**: Automated parser verifies `bom/items.csv` has valid URLs, non-empty quantities, and `sum(Total) <= 600.00 USD` (raised from 400.00 on 2026-11-18, docs/decisions.md D9).
 4. **Firmware Compilation**: Headless GCC ARM toolchain compiles firmware (`cmake -B build firmware/ && cmake --build build`), generating `firmware.uf2` without errors.
 5. **Simulated Kinematics & Collision Checks**: PyBullet / URDF simulation sweeps all 18 joints through min/max range of motion; asserts zero internal self-collisions between phalanges and guide tubes.
 6. **Host App & Teleoperation Pipeline**: Test script runs `app/main.py --test-mode` against PyBullet simulation; asserts MediaPipe landmarks map to 18-DOF servo angles without NaN exceptions or comm drops.

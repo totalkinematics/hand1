@@ -6,7 +6,7 @@ Reads bom/bom.csv (Part, Qty, Category, Supplier, Link, Unit Price, Note). Line 
 are Qty x Unit Price and are computed here, never stored, so they cannot drift from
 the unit prices (docs/decisions.md D3). Prints the lines, a subtotal per category and
 the grand total. Exits 1 if the total is over the budget: spec section 7.3 sets
-sum(Total) <= 400.00 USD (decisions D7).
+sum(Total) <= 600.00 USD (decisions D7, D9; raised from 400.00 on 2026-11-18).
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 BOM_CSV = Path(__file__).with_name("bom.csv")
 COLUMNS = ("Part", "Qty", "Category", "Supplier", "Link", "Unit Price", "Note")
-BUDGET = Decimal("400.00")
+BUDGET = Decimal("600.00")  # decisions D9
 CENT = Decimal("0.01")
 
 
@@ -106,7 +106,7 @@ def by_category(lines: list[Line]) -> dict[str, Decimal]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--csv", type=Path, default=BOM_CSV, help="BOM file (default: bom/bom.csv)")
-    ap.add_argument("--budget", type=Decimal, default=BUDGET, help="budget ceiling in USD (default: 400.00)")
+    ap.add_argument("--budget", type=Decimal, default=BUDGET, help="budget ceiling in USD (default: 600.00)")
     args = ap.parse_args(argv)
     lines = load(args.csv)
     width = max(len(line.part) for line in lines)
