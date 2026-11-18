@@ -139,6 +139,34 @@ SERVO_TIER_PITCH = 34.0
 FOREARM_BASE_LENGTH = 60.0  # MG996R roll housing below the forearm envelope
 FOREARM_BASE_DIAMETER = 86.0
 RIBBON_SPRING_TURNS = 1.5  # flat ribbon clock spring through the roll joint
+# Forearm layout (decisions M14)
+FOREARM_END_Z = FOREARM_START_Z - FOREARM_LENGTH  # proximal end of the envelope, z = -201
+SERVO_COLUMN_X = 16.5  # MG90S body centres at x = +/- this on each spine face
+SERVO_SIDE_OFFSET = (0.25, 0.75)  # +Y and -Y slot centres, as a fraction of the tier from its distal end
+SERVO_SCREW_PILOT = 1.6  # M2 self-tapping screws from the servo bag
+HORN_GAP = 0.5  # horn-driven part (spool, roll hub) sits this far above the servo gear tower
+HORN_CLEAR = 0.2  # horn pocket clearance
+MG90S_HORN_HUB_D, MG90S_HORN_HUB_H = 7.0, 4.0  # stock single-arm horn (nominal, measure yours)
+MG90S_HORN_ARM_W, MG90S_HORN_ARM_T, MG90S_HORN_ARM_LEN = 5.5, 2.0, 4.5  # arm trimmed to 4.5 mm from the centre
+HORN_SCREW_CLEAR, HORN_SCREW_HEAD_D, HORN_SCREW_HEAD_H = 2.4, 4.4, 1.0
+SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat in each spool groove
+SHELL_EAR_Z = (-32.0, -90.0, -148.0, -195.0)  # clamshell ears: M3 bolt through shell, spine, shell
+SHELL_EAR_REACH, SHELL_EAR_T, SHELL_EAR_LEN, SHELL_EAR_BOLT_X = 8.0, 4.0, 10.0, 42.0
+M3_NUT_AF, M3_NUT_T = 5.5, 2.4
+M3_HEAD_D, M3_HEAD_H = 6.0, 3.0  # counterbores for M3 socket heads
+SHELL_BOSS_R, SHELL_BOSS_LEN = 4.0, 6.0  # end bosses for the wrist-base and roll-hub M3 inserts
+# Roll base (decisions M14): the MG996R turns the hub, which carries the forearm
+ROLL_HUB_T, ROLL_CLEAR = 8.0, 0.3  # hub thickness; radial running clearance in the base bore
+ROLL_BASE_WALL, ROLL_BASE_FLOOR = 2.4, 3.0
+MG996R_HORN_D, MG996R_HORN_T = 22.0, 2.5  # stock round horn (nominal, measure yours)
+MG996R_HORN_SCREW_PCD, MG996R_HORN_SCREW_PILOT = 14.0, 1.8
+MG996R_POST_W = 7.0  # posts under the MG996R mounting tabs
+RIBBON_SLOT_W, RIBBON_SLOT_T, RIBBON_SLOT_R = 12.0, 2.0, 34.0  # clock-spring ribbon passes the hub here
+PCB_T, BOARD_SLOT_W, BOARD_SLOT_DEPTH, BOARD_RAIL_H = 1.6, 1.8, 4.0, 5.0
+PCA_BOARD_Y, PCA_BOARD_XC = 13.0, -4.0  # the two PCA9685 stand on edge at y = +/-13
+PICO_BOARD_X = 29.0  # the Pico stands on edge at x = 29
+BASE_CABLE_HOLE_D, BASE_CABLE_HOLE_Z = 10.0, -245.0  # 6 V and USB enter through the -Y wall
+BASE_MOUNT_R, BASE_MOUNT_D, BASE_MOUNT_ANGLES = 36.0, 4.4, (60.0, 120.0, 240.0, 300.0)  # M4 to the bench
 
 # --- Servos (decisions M2; nominal, measure yours) ----------------------------------
 

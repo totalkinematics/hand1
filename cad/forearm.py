@@ -1,0 +1,313 @@
+"""hand1 forearm: clamshell shells, servo spine, tendon spools, roll hub and roll base.
+
+Layout (docs/decisions.md M3, M14). The forearm runs from FOREARM_START_Z down to
+FOREARM_END_Z. Dorsal and palmar half-tubes clamp the spine plate between them with
+bolted ears. Each MG90S drops through a spine cutout and hangs on its tabs. The +Y and
+-Y rows are staggered half a tier, so each body passes between the opposite face's
+spools. Each servo drives one two-groove spool. The MG996R stands in the roll base with
+its shaft on the forearm axis and turns the roll hub, which carries the shells (J18).
+The PCA9685 boards and the Pico stand in rails in the base, which does not turn.
+
+Every part is built in the hand frame at the home pose, except the spool, which is
+built in its own frame: axis on Z, z = 0 at the horn face. Every dimension comes from
+cad/parameters.py. The servo envelopes are nominal boxes used only by the clash check.
+"""
+
+from __future__ import annotations
+
+import math
+
+import cadquery as cq
+
+from cad import parameters as P
+from cad.palm import _box
+from cad.thumb import _zcyl
+from cad.wrist import _overlap, wrist_base
+
+R_OUT = P.FOREARM_DIAMETER / 2
+R_IN = R_OUT - P.FOREARM_WALL
+T2 = P.SPINE_THICKNESS / 2
+Z_TOP, Z_END = P.FOREARM_START_Z, P.FOREARM_END_Z
+BASE_R = P.FOREARM_BASE_DIAMETER / 2
+BASE_R_IN = BASE_R - P.ROLL_BASE_WALL
+BASE_Z0 = Z_END - P.FOREARM_BASE_LENGTH
+FLOOR_Z = BASE_Z0 + P.ROLL_BASE_FLOOR
+HUB_Z0 = Z_END - P.ROLL_HUB_T
+MG996R_TOP = HUB_Z0 - P.HORN_GAP
+MG996R_X = -(P.MG996R.length / 2 - P.MG996R.shaft_offset)  # body centre; shaft on the roll axis
+MG996R_TAB_Z = MG996R_TOP - P.MG996R.height + P.MG996R.tab_height
+
+
+# --- Shared placement (the kinematics and clash test reuse these) -----------------
+def end_boss_xy() -> list[tuple[float, float]]:
+    """Insert bosses at both shell ends, on the wrist-base bolt circle."""
+    r, n = P.WRIST_BASE_BOLT_R, P.WRIST_BASE_BOLT_N
+    angles = [math.radians(45.0 + k * 360.0 / n) for k in range(n)]
+    return [(r * math.cos(a), r * math.sin(a)) for a in angles]
+
+
+def slots() -> list[tuple[int, int, int, float]]:
+    """(tier, side, column, z) of every MG90S slot. Side +1 hangs on the +Y face,
+    column +1 is on the radial (+X) side, z is the body centre."""
+    margin = (P.FOREARM_LENGTH - P.SERVO_TIERS * P.SERVO_TIER_PITCH) / 2
+    out = []
+    for tier in range(P.SERVO_TIERS):
+        top = Z_TOP - margin - tier * P.SERVO_TIER_PITCH
+        for side, frac in zip((1, -1), P.SERVO_SIDE_OFFSET):
+            for col in (1, -1):
+                out.append((tier, side, col, top - frac * P.SERVO_TIER_PITCH))
+    return out
+
+
+def spool_axis(side: int, col: int, z: float) -> tuple[float, float, float]:
+    """Centre of a spool's horn face in the hand frame. The shaft sits at the body's
+    inner end, so the two spools on one face clear each other."""
+    s = P.MG90S
+    x = col * (P.SERVO_COLUMN_X - (s.length / 2 - s.shaft_offset))
+    y = side * (T2 - s.tab_height + s.height + P.HORN_GAP)
+    return (x, y, z)
+
+
+def place_spool(wp: cq.Workplane, side: int, col: int, z: float) -> cq.Workplane:
+    """Spool frame to hand frame: local +Z points away from the spine."""
+    return wp.rotate((0, 0, 0), (1, 0, 0), -90.0 * side).translate(spool_axis(side, col, z))
+
+
+def mg90s_envelope(side: int, col: int, z: float) -> cq.Workplane:
+    """Nominal MG90S body plus tabs, hanging on the spine face at y = side * T2."""
+    s = P.MG90S
+    xc = col * P.SERVO_COLUMN_X
+    yb, yt = sorted((side * (T2 - s.tab_height), side * (T2 - s.tab_height + s.height)))
+    ya, yc = sorted((side * T2, side * (T2 + s.tab_thickness)))
+    zb, zt = z - s.width / 2, z + s.width / 2
+    body = _box(xc - s.length / 2, xc + s.length / 2, yb, yt, zb, zt)
+    return body.union(_box(xc - s.tab_span / 2, xc + s.tab_span / 2, ya, yc, zb, zt))
+
+
+def mg996r_envelope() -> cq.Workplane:
+    s = P.MG996R
+    hw = s.width / 2
+    body = _box(MG996R_X - s.length / 2, MG996R_X + s.length / 2, -hw, hw, MG996R_TOP - s.height, MG996R_TOP)
+    tabs = _box(
+        MG996R_X - s.tab_span / 2, MG996R_X + s.tab_span / 2, -hw, hw, MG996R_TAB_Z, MG996R_TAB_Z + s.tab_thickness
+    )
+    return body.union(tabs)
+
+
+# --- Helpers -----------------------------------------------------------------------
+def _ears(y0: float, y1: float) -> cq.Workplane:
+    out = None
+    for ez in P.SHELL_EAR_Z:
+        for sx in (1, -1):
+            x0, x1 = sorted((sx * (R_OUT - 1.0), sx * (R_OUT + P.SHELL_EAR_REACH)))
+            ear = _box(x0, x1, y0, y1, ez - P.SHELL_EAR_LEN / 2, ez + P.SHELL_EAR_LEN / 2)
+            out = ear if out is None else out.union(ear)
+    return out
+
+
+def _ear_holes() -> cq.Workplane:
+    pts = [(sx * P.SHELL_EAR_BOLT_X, ez) for ez in P.SHELL_EAR_Z for sx in (1, -1)]
+    return cq.Workplane("XZ").pushPoints(pts).circle(P.M3_CLEAR / 2).extrude(T2 + P.SHELL_EAR_T + 1.0, both=True)
+
+
+# --- Forearm parts -----------------------------------------------------------------
+def forearm_shell(side: int) -> cq.Workplane:
+    """Half-tube on the +Y (dorsal, side +1) or -Y (palmar, side -1) face of the spine."""
+    tube = _zcyl(R_OUT, Z_END, Z_TOP).cut(_zcyl(R_IN, Z_END - 1.0, Z_TOP + 1.0))
+    y0, y1 = sorted((side * T2, side * (R_OUT + 1.0)))
+    part = tube.intersect(_box(-R_OUT - 1.0, R_OUT + 1.0, y0, y1, Z_END - 1.0, Z_TOP + 1.0))
+    bosses = [(x, y) for x, y in end_boss_xy() if y * side > 0]
+    for x, y in bosses:
+        part = part.union(_zcyl(P.SHELL_BOSS_R, Z_TOP - P.SHELL_BOSS_LEN, Z_TOP, x, y))
+        part = part.union(_zcyl(P.SHELL_BOSS_R, Z_END, Z_END + P.SHELL_BOSS_LEN, x, y))
+    part = part.union(_ears(*sorted((side * T2, side * (T2 + P.SHELL_EAR_T)))))
+    for x, y in bosses:
+        part = part.cut(_zcyl(P.M3_INSERT_D / 2, Z_TOP - P.M3_INSERT_DEPTH, Z_TOP + 1.0, x, y))
+        part = part.cut(_zcyl(P.M3_INSERT_D / 2, Z_END - 1.0, Z_END + P.M3_INSERT_DEPTH, x, y))
+    part = part.cut(_ear_holes())
+    if side < 0:  # nut traps on the palmar ears
+        y_face = -(T2 + P.SHELL_EAR_T)
+        d = P.M3_NUT_AF / math.cos(math.pi / 6)
+        for ez in P.SHELL_EAR_Z:
+            for sx in (1, -1):
+                trap = (
+                    cq.Workplane("XZ", origin=(sx * P.SHELL_EAR_BOLT_X, y_face + P.M3_NUT_T, ez))
+                    .polygon(6, d)
+                    .extrude(P.M3_NUT_T + 0.5)
+                )
+                part = part.cut(trap)
+    return part
+
+
+def forearm_spine() -> cq.Workplane:
+    s, c = P.MG90S, P.CLEARANCE
+    part = _box(-R_OUT, R_OUT, -T2, T2, Z_END, Z_TOP).union(_ears(-T2, T2))
+    pts = [(col * P.SERVO_COLUMN_X, z) for _, _, col, z in slots()]
+    cut = cq.Workplane("XZ").pushPoints(pts).rect(s.length + 2 * c, s.width + 2 * c).extrude(T2 + 1.0, both=True)
+    part = part.cut(cut)
+    holes = [(x + d * s.hole_spacing / 2, z) for x, z in pts for d in (1, -1)]
+    pilots = cq.Workplane("XZ").pushPoints(holes).circle(P.SERVO_SCREW_PILOT / 2).extrude(T2 + 1.0, both=True)
+    return part.cut(pilots).cut(_ear_holes())
+
+
+def servo_spool() -> cq.Workplane:
+    """Two-groove antagonistic spool keyed to the trimmed MG90S single-arm horn."""
+    r, h = P.SPOOL_FLANGE_D / 2, P.SPOOL_HEIGHT
+    part = _zcyl(r, 0.0, h)
+    r_groove = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2
+    gw = P.SERVO_SPOOL_GROOVE_W
+    for k, zc in enumerate((h / 3, 2 * h / 3)):
+        part = part.cut(_zcyl(r + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw)))
+        seat = (
+            cq.Workplane("YZ", origin=(r_groove - P.SPOOL_SEAT_DEPTH, 0, zc))
+            .circle(P.FERRULE_POCKET_D / 2)
+            .extrude(P.SPOOL_SEAT_DEPTH + 0.5)
+            .rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)
+        )
+        part = part.cut(seat)
+    hc = P.HORN_CLEAR
+    aw = P.MG90S_HORN_ARM_W / 2 + hc
+    pocket = _zcyl(P.MG90S_HORN_HUB_D / 2 + hc, -1.0, P.MG90S_HORN_HUB_H + hc).union(
+        _box(0.0, P.MG90S_HORN_ARM_LEN + hc, -aw, aw, -1.0, P.MG90S_HORN_ARM_T + hc)
+    )
+    part = part.cut(pocket).cut(_zcyl(P.HORN_SCREW_CLEAR / 2, -1.0, h + 1.0))
+    return part.cut(_zcyl(P.HORN_SCREW_HEAD_D / 2, h - P.HORN_SCREW_HEAD_H, h + 1.0))
+
+
+# --- Roll joint --------------------------------------------------------------------
+def roll_hub() -> cq.Workplane:
+    """Disc on the MG996R horn that runs in the base bore and carries the shells."""
+    part = _zcyl(BASE_R_IN - P.ROLL_CLEAR, HUB_Z0, Z_END)
+    hc = P.HORN_CLEAR
+    part = part.cut(_zcyl(P.MG996R_HORN_D / 2 + hc, HUB_Z0 - 1.0, HUB_Z0 + P.MG996R_HORN_T + hc))
+    part = part.cut(_zcyl(P.M3_CLEAR / 2, HUB_Z0 - 1.0, Z_END + 1.0))
+    part = part.cut(_zcyl(P.M3_HEAD_D / 2, Z_END - P.M3_HEAD_H, Z_END + 1.0))
+    for k in range(4):
+        a = math.radians(90.0 * k)
+        x, y = P.MG996R_HORN_SCREW_PCD / 2 * math.cos(a), P.MG996R_HORN_SCREW_PCD / 2 * math.sin(a)
+        part = part.cut(_zcyl(P.MG996R_HORN_SCREW_PILOT / 2, HUB_Z0 - 1.0, Z_END + 1.0, x, y))
+    for x, y in end_boss_xy():
+        part = part.cut(_zcyl(P.M3_CLEAR / 2, HUB_Z0 - 1.0, Z_END + 1.0, x, y))
+        part = part.cut(_zcyl(P.M3_HEAD_D / 2, HUB_Z0 - 1.0, HUB_Z0 + P.M3_HEAD_H, x, y))
+    rs, rw, rt = P.RIBBON_SLOT_R, P.RIBBON_SLOT_W / 2, P.RIBBON_SLOT_T / 2
+    return part.cut(_box(-rw, rw, rs - rt, rs + rt, HUB_Z0 - 1.0, Z_END + 1.0))
+
+
+def roll_base() -> cq.Workplane:
+    """Fixed cup: MG996R tab posts, board rails, cable hole and bench mounting holes."""
+    part = _zcyl(BASE_R, BASE_Z0, Z_END).cut(_zcyl(BASE_R_IN, FLOOR_Z, Z_END + 1.0))
+    clip = _zcyl(BASE_R_IN + 0.5, FLOOR_Z - 0.5, Z_END)
+    s = P.MG996R
+    tab_xs = [MG996R_X + d * s.hole_spacing / 2 for d in (1, -1)]
+    pw = P.MG996R_POST_W / 2
+    for hx in tab_xs:
+        part = part.union(_box(hx - pw, hx + pw, -s.width / 2, s.width / 2, FLOOR_Z - 0.5, MG996R_TAB_Z))
+    rail_top = FLOOR_Z + P.BOARD_RAIL_H
+    slot_z0 = rail_top - P.BOARD_SLOT_DEPTH
+    pca_l = P.PCA9685_SIZE[0] / 2
+    xc, yb, sw = P.PCA_BOARD_XC, P.PCA_BOARD_Y, P.BOARD_SLOT_W
+    rails, slots_ = [], []
+    for sy in (1, -1):
+        y0, y1 = sorted((sy * (yb - 2.0), sy * (yb + sw + 2.0)))
+        rails.append(_box(xc - pca_l - 1.5, xc + pca_l + 1.5, y0, y1, FLOOR_Z - 0.5, rail_top))
+        y0, y1 = sorted((sy * yb, sy * (yb + sw)))
+        slots_.append(_box(xc - pca_l - 0.2, xc + pca_l + 0.2, y0, y1, slot_z0, rail_top + 1.0))
+    px, pico_l = P.PICO_BOARD_X, P.PICO_SIZE[0] / 2
+    rails.append(_box(px - 2.0, px + sw + 2.0, -pico_l - 1.5, pico_l + 1.5, FLOOR_Z - 0.5, rail_top))
+    slots_.append(_box(px, px + sw, -pico_l - 0.2, pico_l + 0.2, slot_z0, rail_top + 1.0))
+    rail = rails[0]
+    for r in rails[1:]:
+        rail = rail.union(r)
+    part = part.union(rail.intersect(clip))
+    for sl in slots_:
+        part = part.cut(sl)
+    for hx in tab_xs:
+        part = part.cut(_zcyl(P.M3_INSERT_D / 2, MG996R_TAB_Z - P.M3_INSERT_DEPTH, MG996R_TAB_Z + 1.0, hx, 0.0))
+    for a in P.BASE_MOUNT_ANGLES:
+        x, y = P.BASE_MOUNT_R * math.cos(math.radians(a)), P.BASE_MOUNT_R * math.sin(math.radians(a))
+        part = part.cut(_zcyl(P.BASE_MOUNT_D / 2, BASE_Z0 - 1.0, FLOOR_Z + 1.0, x, y))
+    hole = (
+        cq.Workplane("XZ", origin=(0, -BASE_R_IN + 1.0, P.BASE_CABLE_HOLE_Z))
+        .circle(P.BASE_CABLE_HOLE_D / 2)
+        .extrude(P.ROLL_BASE_WALL + 3.0)
+    )
+    return part.cut(hole)
+
+
+def all_parts() -> dict[str, cq.Workplane]:
+    return {
+        "forearm_shell_dorsal": forearm_shell(1),
+        "forearm_shell_palmar": forearm_shell(-1),
+        "forearm_spine": forearm_spine(),
+        "servo_spool": servo_spool(),
+        "roll_hub": roll_hub(),
+        "roll_base": roll_base(),
+    }
+
+
+# --- Clash check -------------------------------------------------------------------
+def _bbox_hit(a: cq.Workplane, b: cq.Workplane, tol: float = 0.01) -> bool:
+    A, B = a.val().BoundingBox(), b.val().BoundingBox()
+    return (
+        A.xmin < B.xmax - tol
+        and B.xmin < A.xmax - tol
+        and A.ymin < B.ymax - tol
+        and B.ymin < A.ymax - tol
+        and A.zmin < B.zmax - tol
+        and B.zmin < A.zmax - tol
+    )
+
+
+def forearm_items(parts: dict[str, cq.Workplane] | None = None) -> dict[str, cq.Workplane]:
+    """Everything that turns with J18, with all 20 servo slots filled."""
+    parts = parts or all_parts()
+    items = {k: parts[k] for k in ("forearm_shell_dorsal", "forearm_shell_palmar", "forearm_spine", "roll_hub")}
+    items["wrist_base"] = wrist_base()
+    for tier, side, col, z in slots():
+        tag = f"t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"
+        items[f"mg90s_{tag}"] = mg90s_envelope(side, col, z)
+        items[f"spool_{tag}"] = place_spool(parts["servo_spool"], side, col, z)
+    return items
+
+
+def clash_check(parts: dict[str, cq.Workplane] | None = None) -> float:
+    """Worst pairwise overlap volume (mm^3): every forearm item against every other,
+    then each against the fixed base and MG996R at J18 = lo, 0 and hi."""
+    parts = parts or all_parts()
+    moving = forearm_items(parts)
+    fixed = {"roll_base": parts["roll_base"], "mg996r": mg996r_envelope()}
+    worst = 0.0
+
+    def test(na: str, a: cq.Workplane, nb: str, b: cq.Workplane, tag: str) -> None:
+        nonlocal worst
+        if not _bbox_hit(a, b):
+            return
+        v = _overlap(a, b)
+        if v > 1e-3:
+            print(f"  clash {tag}: {na} x {nb} = {v:.3f} mm^3")
+        worst = max(worst, v)
+
+    names = list(moving)
+    for i, na in enumerate(names):
+        for nb in names[i + 1 :]:
+            test(na, moving[na], nb, moving[nb], "static")
+    test("roll_base", fixed["roll_base"], "mg996r", fixed["mg996r"], "static")
+    j18 = P.JOINT_BY_NAME["forearm_roll"]
+    for roll in (j18.lo, 0.0, j18.hi):
+        for na, a in moving.items():
+            ra = a.rotate((0, 0, 0), (0, 0, 1), roll)
+            for nb, b in fixed.items():
+                test(na, ra, nb, b, f"roll={roll:+.0f}")
+    return worst
+
+
+if __name__ == "__main__":
+    parts = all_parts()
+    for name, wp in parts.items():
+        shape = wp.val()
+        bb = shape.BoundingBox()
+        print(
+            f"{name:22s} valid={shape.isValid()} solids={len(wp.solids().vals())} "
+            f"vol={shape.Volume():8.0f} bbox=({bb.xlen:.1f}, {bb.ylen:.1f}, {bb.zlen:.1f})"
+        )
+    print(f"slots={len(slots())} worst forearm overlap={clash_check(parts):.4f} mm^3")
