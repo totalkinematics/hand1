@@ -67,6 +67,10 @@ int split(char *s, char **tok, int max_tok) {
 }
 
 bool parse_float(const char *s, float *out) {
+  // Plain decimals only: strtof would also take hex (0x10), "nan" and "inf".
+  for (const char *p = s; *p; ++p) {
+    if (!(isdigit((unsigned char)*p) || *p == '+' || *p == '-' || *p == '.' || *p == 'e' || *p == 'E')) return false;
+  }
   char *end = nullptr;
   const float v = strtof(s, &end);
   if (end == s || *end != '\0' || !(v > -1.0e6f && v < 1.0e6f)) return false;
