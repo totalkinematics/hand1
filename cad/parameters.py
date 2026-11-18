@@ -45,6 +45,7 @@ M2_CLEAR, M3_CLEAR = 2.4, 3.4
 M2_INSERT_D, M2_INSERT_DEPTH = 3.2, 4.0  # brass heat-set insert holes
 M3_INSERT_D, M3_INSERT_DEPTH = 4.2, 5.0
 MIN_WALL = 1.6  # four perimeters at 0.4 mm
+STL_TOLERANCE, STL_ANGULAR_TOLERANCE = 0.02, 0.1  # export chord deviation (mm) and angle (rad)
 
 # --- Fingers -----------------------------------------------------------------------
 FINGER_NAMES = ("index", "middle", "ring", "pinky")

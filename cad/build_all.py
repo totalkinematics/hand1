@@ -1,0 +1,103 @@
+"""Export every hand1 printable part to stl/.
+
+Usage: uv run python cad/build_all.py [--out DIR]
+
+Each part is checked before export: it must be a valid single solid and fit the print
+bed (PRINT_BED) in some axis-aligned orientation. STLs go to <out>/<group>/<part>.stl
+in the spec's folders (index, middle, ring, pinky, thumb, palm, wrist, forearm), and
+<out>/manifest.csv lists every file with its print quantity and bounding box. Old STLs
+under <out> are removed first, so a renamed part leaves no stale file behind. Every
+dimension, including the mesh tolerances, comes from cad/parameters.py.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import cadquery as cq  # noqa: E402
+
+from cad import fingers, forearm, palm, thumb, wrist  # noqa: E402
+from cad import parameters as P  # noqa: E402
+
+GROUPS = (*P.FINGER_NAMES, "thumb", "palm", "wrist", "forearm")
+
+
+def part_table() -> list[tuple[str, str, cq.Workplane, int]]:
+    """(group, part name, workplane, print quantity) for every printable part."""
+    n_spools = sum(1 for j in P.JOINTS if j.servo == "MG90S")  # every MG90S drives one spool
+    rows: list[tuple[str, str, cq.Workplane, int]] = []
+    palm_parts = palm.all_parts()
+    for f in P.FINGER_NAMES:
+        rows += [(f, k, v, 1) for k, v in fingers.finger_parts(f).items()]
+        rows.append((f, f"knuckle_{f}", palm_parts.pop(f"knuckle_{f}"), 1))
+    rows += [("palm", k, v, 1) for k, v in palm_parts.items()]
+    rows += [("thumb", k, v, 1) for k, v in thumb.all_parts().items()]
+    rows += [("wrist", k, v, 1) for k, v in wrist.all_parts().items()]
+    rows += [("forearm", k, v, n_spools if k == "servo_spool" else 1) for k, v in forearm.all_parts().items()]
+    return rows
+
+
+def fits_bed(dims: tuple[float, float, float]) -> bool:
+    return all(d <= b for d, b in zip(sorted(dims), sorted(P.PRINT_BED)))
+
+
+def export_all(out: Path) -> list[dict[str, str]]:
+    out.mkdir(parents=True, exist_ok=True)
+    for old in out.rglob("*.stl"):
+        old.unlink()
+    manifest: list[dict[str, str]] = []
+    for group, name, wp, qty in part_table():
+        shape = wp.val()
+        n_solids = len(wp.solids().vals())
+        if not shape.isValid() or n_solids != 1:
+            raise RuntimeError(f"{name}: valid={shape.isValid()} solids={n_solids}")
+        bb = shape.BoundingBox()
+        dims = (bb.xlen, bb.ylen, bb.zlen)
+        if not fits_bed(dims):
+            raise RuntimeError(f"{name}: {dims} does not fit the {P.PRINT_BED} bed")
+        path = out / group / f"{name}.stl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cq.exporters.export(wp, str(path), tolerance=P.STL_TOLERANCE, angularTolerance=P.STL_ANGULAR_TOLERANCE)
+        manifest.append(
+            {
+                "group": group,
+                "part": name,
+                "file": path.relative_to(out).as_posix(),
+                "qty": str(qty),
+                "material": "PETG",
+                "bbox_x": f"{bb.xlen:.2f}",
+                "bbox_y": f"{bb.ylen:.2f}",
+                "bbox_z": f"{bb.zlen:.2f}",
+                "volume_mm3": f"{shape.Volume():.0f}",
+            }
+        )
+    with open(out / "manifest.csv", "w", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(manifest[0]))
+        writer.writeheader()
+        writer.writerows(manifest)
+    return manifest
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", type=Path, default=ROOT / "stl", help="output folder (default: stl/)")
+    args = ap.parse_args(argv)
+    t0 = time.time()
+    manifest = export_all(args.out)
+    for row in manifest:
+        print(f"{row['file']:40s} qty={row['qty']:>2s} bbox=({row['bbox_x']}, {row['bbox_y']}, {row['bbox_z']})")
+    n_prints = sum(int(r["qty"]) for r in manifest)
+    print(f"{len(manifest)} STL files, {n_prints} prints, {time.time() - t0:.1f} s -> {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
