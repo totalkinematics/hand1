@@ -15,7 +15,7 @@ pinky,pinky_proximal,pinky/pinky_proximal.stl,1,PETG,14.81,13.33,40.60,4201
 pinky,pinky_intermediate,pinky/pinky_intermediate.stl,1,PETG,13.48,12.13,25.38,1543
 pinky,pinky_distal,pinky/pinky_distal.stl,1,PETG,12.78,11.50,18.08,1697
 pinky,knuckle_pinky,pinky/knuckle_pinky.stl,1,PETG,15.00,13.50,24.80,2245
-palm,palm,palm/palm.stl,1,PETG,84.00,28.00,97.93,67491
+palm,palm,palm/palm.stl,1,PETG,84.00,28.00,97.93,67277
 palm,palm_cover,palm/palm_cover.stl,1,PETG,79.40,2.00,65.40,10349
 thumb,thumb_base,thumb/thumb_base.stl,1,PETG,29.55,32.55,43.70,12701
 thumb,thumb_pinion,thumb/thumb_pinion.stl,1,PETG,18.00,18.00,13.00,2099
