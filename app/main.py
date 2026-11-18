@@ -1,0 +1,341 @@
+"""hand1 control app: per-joint sliders, gesture presets, saved poses and hand tracking.
+
+Usage:
+  uv run python app/main.py                 simulated hand (default)
+  uv run python app/main.py --port PORT     real hand over USB serial
+  uv run python app/main.py --camera 0      add webcam hand tracking (optional extras, decisions D6)
+  uv run python app/main.py --test-mode     headless self-test against the simulated hand
+
+The app sends the whole pose with P whenever a slider moves and a heartbeat (H) every
+50 ms otherwise, well inside the firmware's 300 ms command timeout (decisions E3). If the
+app stops, the hand turns its outputs off by itself.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import numpy as np  # noqa: E402
+
+from app import teleop  # noqa: E402
+from app.client import HandClient, HandError, LinkError, ManualClock, SerialLink, SimLink, monotonic_ms  # noqa: E402
+from app.poses import PoseStore, load_presets  # noqa: E402
+from cad import kinematics as K  # noqa: E402
+from cad import parameters as P  # noqa: E402
+
+TITLE = P.FIRMWARE_NAME  # "hand1"
+HEARTBEAT_MS = 50
+QUERY_MS = 200
+SETTLE_MS = 400  # long enough for a 100 deg move at 360 deg/s
+
+
+# --- Headless test mode (acceptance check 7.6) ---------------------------------------
+def _settle(hc: HandClient, clock: ManualClock, ms: int) -> None:
+    for _ in range(ms // HEARTBEAT_MS):
+        clock.advance(HEARTBEAT_MS)
+        hc.heartbeat()
+
+
+def _random_rotation(rng: np.random.Generator) -> np.ndarray:
+    q, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+    if np.linalg.det(q) < 0:
+        q[:, 0] *= -1
+    return q
+
+
+def _pulses_ok(link: SimLink) -> bool:
+    pulses = link.sim.pulses
+    return len(pulses) == len(P.JOINTS) and all(
+        P.SERVO_PULSE_MIN_US <= u <= P.SERVO_PULSE_MAX_US for u in pulses.values()
+    )
+
+
+def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
+    """Drive the simulated hand through the presets and `frames` synthetic hand-tracking
+    frames, then let the command timeout fire. Returns a report; report['ok'] is True only
+    if every check passed."""
+    report: dict = {"checks": {}, "frames": frames, "seed": seed, "ok": False}
+    checks = report["checks"]
+    clock = ManualClock()
+    link = SimLink(clock=clock)
+    hc = HandClient(link)
+    try:
+        checks["version"] = hc.version().split()[0] == P.FIRMWARE_NAME
+        hc.check_limits()
+        checks["limits_match_parameters"] = True
+        st = hc.query()
+        checks["starts_with_outputs_off"] = not st.enabled and st.reason == "boot" and not link.sim.oe
+        hc.enable()
+
+        preset_err, pulses_ok = 0.0, True
+        for q in load_presets().values():
+            hc.set_pose(q)
+            _settle(hc, clock, SETTLE_MS)
+            st = hc.query()
+            preset_err = max(preset_err, max(abs(st.targets[n] - q[n]) for n in K.JOINT_NAMES))
+            pulses_ok &= _pulses_ok(link)
+        checks["presets_reached"] = preset_err <= 0.011
+        report["preset_max_error_deg"] = round(preset_err, 4)
+
+        rng = np.random.default_rng(seed)
+        worst, finite, within = 0.0, True, True
+        for _ in range(frames):
+            truth = {}
+            for j in P.JOINTS:
+                if j.name in teleop.ARM_JOINTS:
+                    continue
+                hi = min(j.hi, 70.0) if j.name.endswith("_mcp_flex") else j.hi  # abduction stays observable
+                truth[j.name] = float(rng.uniform(j.lo, hi))
+            lm = teleop.landmarks_from_pose(
+                truth, scale=float(rng.uniform(0.002, 0.01)), rotation=_random_rotation(rng), offset=rng.normal(size=3)
+            )
+            q = teleop.retarget(lm)
+            finite &= all(math.isfinite(v) for v in q.values())
+            within &= all(j.lo <= q[j.name] <= j.hi for j in P.JOINTS)
+            worst = max(worst, max(abs(q[n] - truth[n]) for n in truth))
+            hc.set_pose(q)
+            _settle(hc, clock, SETTLE_MS)
+            st = hc.query()
+            finite &= all(math.isfinite(v) for v in (*st.targets.values(), *st.estimates.values()))
+            pulses_ok &= _pulses_ok(link)
+        checks["teleop_angles_finite"] = finite
+        checks["teleop_angles_within_limits"] = within
+        checks["teleop_round_trip"] = worst < 0.05
+        checks["servo_pulses_in_range"] = pulses_ok
+        report["teleop_max_error_deg"] = round(worst, 6)
+
+        try:
+            teleop.retarget(np.full((21, 3), np.nan))
+            checks["bad_frame_rejected"] = False
+        except ValueError:
+            checks["bad_frame_rejected"] = True
+
+        clock.advance(P.COMMAND_TIMEOUT_MS + 2 * P.CONTROL_PERIOD_MS)
+        st = hc.query()
+        checks["timeout_turns_outputs_off"] = (
+            not st.enabled and st.reason == "timeout" and not link.sim.oe and not link.sim.pulses
+        )
+        checks["no_comm_drops"] = hc.drops == 0
+    except (HandError, LinkError, ValueError) as exc:
+        report["error"] = f"{type(exc).__name__}: {exc}"
+    report["drops"] = hc.drops
+    report["ok"] = "error" not in report and bool(checks) and all(checks.values())
+    return report
+
+
+# --- GUI ---------------------------------------------------------------------------
+class App:
+    def __init__(self, root, hc: HandClient, link, camera: int | None = None, store: PoseStore | None = None):
+        import tkinter as tk
+        from tkinter import simpledialog, ttk
+
+        from app import visualizer
+
+        self.root, self.tk, self.simpledialog, self.vis = root, tk, simpledialog, visualizer
+        self.hc, self.link = hc, link
+        self.store = store or PoseStore()
+        self.presets = load_presets()
+        self.pose = dict(K.HOME)
+        self.shown = dict(K.HOME)
+        self.dirty = True
+        self.closing = False
+        self.teleop_pose: dict[str, float] | None = None
+        self.last_query = 0
+        self.view = tk.StringVar(value="iso")
+        self.status = tk.StringVar(value="outputs off: press Enable")
+        self.vars: dict[str, tk.DoubleVar] = {}
+
+        left = ttk.Frame(root, padding=6)
+        left.grid(row=0, column=0, sticky="ns")
+        for i, j in enumerate(P.JOINTS):
+            ttk.Label(left, text=f"{j.code} {j.name}").grid(row=i, column=0, sticky="w")
+            var = tk.DoubleVar(value=j.home)
+            tk.Scale(
+                left,
+                from_=j.lo,
+                to=j.hi,
+                orient="horizontal",
+                resolution=0.5,
+                length=220,
+                variable=var,
+                command=lambda v, n=j.name: self.on_slider(n, float(v)),
+            ).grid(row=i, column=1)
+            self.vars[j.name] = var
+
+        mid = ttk.Frame(root, padding=6)
+        mid.grid(row=0, column=1, sticky="nsew")
+        self.canvas = tk.Canvas(mid, width=420, height=640, background="white", highlightthickness=0)
+        self.canvas.pack(fill="both", expand=True)
+        views = ttk.Frame(mid)
+        views.pack()
+        for v in visualizer.VIEWS:
+            ttk.Radiobutton(views, text=v, value=v, variable=self.view, command=self.redraw).pack(side="left")
+
+        right = ttk.Frame(root, padding=6)
+        right.grid(row=0, column=2, sticky="ns")
+        ttk.Button(right, text="Enable", command=self.enable).pack(fill="x")
+        ttk.Button(right, text="STOP", command=self.stop).pack(fill="x", pady=(0, 8))
+        ttk.Label(right, text="Gestures").pack(anchor="w")
+        for name in self.presets:
+            ttk.Button(right, text=name, command=lambda n=name: self.apply(self.presets[n])).pack(fill="x")
+        ttk.Label(right, text="Saved poses").pack(anchor="w", pady=(8, 0))
+        self.listbox = tk.Listbox(right, height=8)
+        self.listbox.pack(fill="x")
+        row = ttk.Frame(right)
+        row.pack(fill="x")
+        for text, cmd in (("Save", self.save_pose), ("Load", self.load_pose), ("Delete", self.delete_pose)):
+            ttk.Button(row, text=text, command=cmd).pack(side="left", expand=True, fill="x")
+        ttk.Label(right, textvariable=self.status, wraplength=200, justify="left").pack(anchor="w", pady=(8, 0))
+        root.columnconfigure(1, weight=1)
+        root.rowconfigure(0, weight=1)
+
+        self.refresh_list()
+        self.redraw()
+        if camera is not None:
+            threading.Thread(target=self.camera_loop, args=(camera,), daemon=True).start()
+        root.after(HEARTBEAT_MS, self.tick)
+
+    def call(self, fn, ok_msg: str | None = None):
+        try:
+            result = fn()
+        except (HandError, LinkError) as exc:
+            self.status.set(f"error: {exc}")
+            return None
+        if ok_msg:
+            self.status.set(ok_msg)
+        return result
+
+    def on_slider(self, name: str, value: float) -> None:
+        self.pose[name] = value
+        self.dirty = True
+
+    def apply(self, pose) -> None:
+        q = K.clamp(pose)
+        self.pose = dict(q)
+        for n, v in q.items():
+            self.vars[n].set(v)
+        self.dirty = True
+
+    def enable(self) -> None:
+        self.call(self.hc.enable, "outputs on")
+        self.dirty = True
+
+    def stop(self) -> None:
+        self.call(self.hc.stop, "stopped: outputs off")
+
+    def tick(self) -> None:
+        if self.closing:
+            return
+        if self.teleop_pose is not None:
+            self.apply(self.teleop_pose)
+            self.teleop_pose = None
+        self.link.poll()
+        if self.dirty:
+            self.dirty = False
+            self.call(lambda: self.hc.set_pose(self.pose))
+        else:
+            self.call(self.hc.heartbeat)
+        now = monotonic_ms()
+        if now - self.last_query >= QUERY_MS:
+            self.last_query = now
+            st = self.call(self.hc.query)
+            if st is not None:
+                self.shown = st.estimates
+                state = "on" if st.enabled else f"off ({st.reason})"
+                self.status.set(f"outputs {state}; comm drops {self.hc.drops}")
+                self.redraw()
+        self.root.after(HEARTBEAT_MS, self.tick)
+
+    def redraw(self) -> None:
+        self.vis.draw(self.canvas, self.shown, self.view.get())
+
+    def refresh_list(self) -> None:
+        self.listbox.delete(0, "end")
+        for name in self.store.names():
+            self.listbox.insert("end", name)
+
+    def selected(self) -> str | None:
+        sel = self.listbox.curselection()
+        return self.listbox.get(sel[0]) if sel else None
+
+    def save_pose(self) -> None:
+        name = self.simpledialog.askstring(TITLE, "Pose name:", parent=self.root)
+        if name:
+            self.store.save(name, self.pose)
+            self.refresh_list()
+
+    def load_pose(self) -> None:
+        name = self.selected()
+        if name:
+            self.apply(self.store.get(name))
+
+    def delete_pose(self) -> None:
+        name = self.selected()
+        if name:
+            self.store.delete(name)
+            self.refresh_list()
+
+    def camera_loop(self, camera: int) -> None:
+        try:
+            for lm in teleop.camera_landmarks(camera):
+                if self.closing:
+                    break
+                try:
+                    self.teleop_pose = teleop.retarget(lm, base=self.pose)
+                except ValueError:
+                    continue  # keep the last good pose
+        except RuntimeError as exc:
+            self.root.after(0, self.status.set, f"camera: {exc}")
+
+    def close(self) -> None:
+        self.closing = True
+        self.call(self.hc.stop)
+        self.link.close()
+        self.root.destroy()
+
+
+def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
+    import tkinter as tk
+
+    root = tk.Tk()
+    root.title(title)
+    app = App(root, hc, link, camera)
+    root.protocol("WM_DELETE_WINDOW", app.close)
+    root.mainloop()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog=TITLE, description="hand1 control app")
+    src = ap.add_mutually_exclusive_group()
+    src.add_argument("--sim", action="store_true", help="drive the simulated hand (default)")
+    src.add_argument("--port", help="serial port of the hand1 Pico, e.g. /dev/cu.usbmodem1101")
+    ap.add_argument("--camera", type=int, help="webcam index for hand tracking (needs opencv-python and mediapipe)")
+    ap.add_argument("--test-mode", action="store_true", help="headless self-test against the simulated hand")
+    ap.add_argument("--frames", type=int, default=25, help="hand-tracking frames in test mode")
+    ap.add_argument("--seed", type=int, default=0, help="random seed for test mode")
+    args = ap.parse_args(argv)
+    if args.test_mode:
+        report = run_test_mode(args.seed, args.frames)
+        print(json.dumps(report, indent=2))
+        return 0 if report["ok"] else 1
+    if args.port:
+        link, title = SerialLink(args.port), f"{TITLE} - {args.port}"
+    else:
+        link, title = SimLink(), f"{TITLE} - simulated hand"
+    hc = HandClient(link)
+    hc.check_limits()
+    return run_gui(hc, link, title, args.camera)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
