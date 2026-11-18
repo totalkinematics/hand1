@@ -1,0 +1,118 @@
+# hand1 wiring guide
+
+This guide covers the power, logic and servo wiring, the meter checks to do before the first power-up, and the serial command protocol. The pin map and the safety rules are fixed in `docs/decisions.md` (E1–E7). The firmware reads them from `firmware/config.h`, which is generated from `cad/parameters.py`.
+
+Read `docs/safety.md` before you connect mains power.
+
+## 1. Parts on the bench
+
+| Part | Where it sits | Notes |
+|---|---|---|
+| Mean Well LRS-100-5 | Bench, beside the roll base | Output trimmed to 5.5 V (decisions E6) |
+| Raspberry Pi Pico | Rails in the roll base, at x = 29 mm | Powered from USB |
+| PCA9685 board A, 0x40 | Rails in the roll base, at y = +13 mm | J01–J16 |
+| PCA9685 board B, 0x41 | Rails in the roll base, at y = -13 mm | J17, J18 and 14 spare channels |
+| Ribbon clock spring | Through the roll hub slot | 68 conductors, 1.25 turns (decisions E7) |
+
+## 2. Pin map
+
+### Pico to both PCA9685 boards
+
+Both boards sit on the same I2C bus. Connect the logic header of board A to the Pico, then chain board B from board A's second logic header.
+
+| Pico pin | Signal | PCA9685 pin | Notes |
+|---|---|---|---|
+| GP4 (pin 6) | I2C0 SDA | SDA | 400 kHz |
+| GP5 (pin 7) | I2C0 SCL | SCL | |
+| GP6 (pin 9) | OE, active low | OE (both boards) | 1 kΩ pull-up from OE to 3V3 (decisions E1) |
+| 3V3 OUT (pin 36) | Logic supply | VCC | Logic only, never servo power |
+| GND (pin 38) | Logic ground | GND | Joins the star ground through the boards |
+
+Board B needs a different address. Bridge its **A0** solder jumper with a small blob of solder, which makes it 0x41. Leave board A's jumpers open (0x40).
+
+Solder the 1 kΩ pull-up between the OE line and 3V3 once, near the Pico, not on each board.
+
+### Servo channels
+
+| Joint | Name | Board | Channel |
+|---|---|---|---|
+| J01–J03 | index abduction, MCP flex, PIP flex | A | 0–2 |
+| J04–J06 | middle | A | 3–5 |
+| J07–J09 | ring | A | 6–8 |
+| J10–J12 | pinky | A | 9–11 |
+| J13 | thumb opposition rotation (1:1.5 gear) | A | 12 |
+| J14 | thumb CMC abduction | A | 13 |
+| J15 | thumb MCP/IP flex | A | 14 |
+| J16 | wrist pitch | A | 15 |
+| J17 | wrist yaw | B | 0 |
+| J18 | forearm roll (MG996R) | B | 1 |
+
+Each servo plug fits the 3-pin header with the signal wire (orange or yellow) towards the board's PWM row, red in the middle and brown or black on the ground row. Label every servo lead with its joint code before it goes into the forearm.
+
+## 3. Power wiring
+
+| From | To | Wire | Notes |
+|---|---|---|---|
+| LRS-100-5 +V | XT60 socket on the PSU lead | 16 AWG red | |
+| LRS-100-5 -V | XT60 socket, and the star ground point | 16 AWG black | The -V terminal is the star point |
+| XT60 plug on the base lead | Board A terminal block V+ and GND | 16 AWG | |
+| Board A terminal block | Board B terminal block | 16 AWG | Short run, inside the base |
+| Board A V+ and GND rows | Ribbon clock spring | Paralleled ribbon conductors | Servo power for the 17 forearm servos |
+
+Remove 5 mm of insulation from each 16 AWG end, tin it, and clamp it in the terminal block. Every ground in the system meets at one point, the PSU -V terminal: the servo bus ground, both PCA9685 grounds and, through the logic header, the Pico ground (spec section 4.3). Do not add a second ground path from the forearm back to the base.
+
+### Ribbon clock spring (decisions E7)
+
+The two 34-conductor ribbons are stacked into one 68-conductor band. Cut off the IDC plugs and assign the conductors like this:
+
+| Conductors | Use |
+|---|---|
+| 1–17 | Servo signals J01–J17, in joint order |
+| 18–43 | 5.5 V servo supply, paralleled (26 conductors) |
+| 44–68 | Servo ground, paralleled (25 conductors) |
+
+At the 15.5 A peak stall (spec section 4.3), each supply conductor carries about 0.6 A, and only for under 500 ms. Wind the band 1.25 turns at 34 mm radius in the roll base, with about 30 mm of lead at each end. At the forearm end, a small strip of perfboard joins the band to the servo leads.
+
+## 4. Meter checks before the first power-up
+
+Do these with the meter on DC volts and resistance, and with no servos connected.
+
+| # | Setup | Measure | Expect | If not |
+|---|---|---|---|---|
+| 1 | Everything off | Resistance, PSU +V to -V through the base lead | Above 1 kΩ | Find the short before going on |
+| 2 | PSU on, nothing connected | PSU +V to -V | 5.50 V ± 0.05 V | Turn the V.ADJ trimmer on the PSU |
+| 3 | Pico on USB, **GP6 lead disconnected**, both boards on the logic header | OE line to GND | At least 2.6 V (about 2.75 V expected) | The boards' own pull-downs are winning. Check the 1 kΩ pull-up. Above 2.31 V the PCA9685 reads OE as high, so the outputs stay off |
+| 4 | GP6 reconnected, firmware running, before any `E` | OE line to GND | Above 2.6 V | Firmware not running, or GP6 on the wrong pin |
+| 5 | After `E` from the app | OE line to GND | Below 0.3 V | GP6 not driving the line |
+| 6 | After `X`, or 300 ms of silence | OE line to GND | Above 2.6 V | Do not connect servos until this passes |
+| 7 | PSU on, logic header connected | Pico 3V3 to PSU +V | No connection | The 5.5 V servo rail must never reach the 3.3 V logic |
+
+Check 3 is the one decision E1 depends on. With 10 kΩ, the OE line only reaches about 1.1 V, the PCA9685 reads that as low, and the servos would be live at boot.
+
+After all seven pass, connect one servo on J18 (board B channel 1) and run the app against the hand (`docs/calibration.md`) before connecting the rest.
+
+## 5. Serial protocol (decisions E2)
+
+USB CDC at 115200 baud. One command per line, ending in `\n` or `\r`. One reply line per command. A joint is `J01`–`J18`, `1`–`18` or its name from the table above (for example `index_mcp_flex`). Angles are plain decimal degrees in joint space.
+
+| Command | Meaning | Reply |
+|---|---|---|
+| `E` | Enable outputs (OE low). Needed after boot, `X` or a timeout | `OK E` |
+| `X` | Stop: OE high, every channel full off | `OK X` |
+| `H` | Heartbeat | `OK H` |
+| `S <joint> <deg>` | Set one joint goal | `OK S J02 45.00` (adds `clamped` if outside the limits) |
+| `P <18 values>` | Set every joint goal, in J01–J18 order. All or nothing | `OK P clamped=<n>` |
+| `Q` | Query | `Q <enabled> <stop reason> <ms since last command> <18 targets> \| <18 estimates>` |
+| `L` | List limits | `L J01 index_mcp_abd -15.00 15.00 0.00; ...` |
+| `C <joint> <trim>` | Set a calibration trim, ±20 servo degrees | `OK C J02 1.50` |
+| `C ?` / `C R` / `C S` | List trims / reset them / save them to flash | |
+| `V` | Firmware name and version | `V hand1 0.1.0` |
+
+Any error starts with `ERR`. The rules the firmware enforces:
+
+- **Limits (E4):** every goal is clamped to the joint's range from spec section 4.2.
+- **Timeout (E3):** with no accepted command for 300 ms while enabled, the outputs go off and stay off until the next `E`. Send `H` every 50–100 ms when nothing else is sent. The app does this for you.
+- **Slew (E5):** targets move towards goals at 360°/s at most.
+- **Watchdog (E3):** a hung firmware loop resets the Pico after 1 s, and the outputs come back off.
+
+Because of the timeout, a hand-typed terminal session only keeps the servos on for 300 ms after each command. Use the app, or `app/client.py` from Python, which sends the heartbeat.
