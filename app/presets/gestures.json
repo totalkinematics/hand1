@@ -1,0 +1,44 @@
+{
+  "open": {},
+  "spread": {
+    "index_mcp_abd": 15, "ring_mcp_abd": -15, "pinky_mcp_abd": -20,
+    "thumb_cmc_abd": 30
+  },
+  "fist": {
+    "index_mcp_flex": 85, "index_pip_flex": 95,
+    "middle_mcp_flex": 85, "middle_pip_flex": 95,
+    "ring_mcp_flex": 85, "ring_pip_flex": 95,
+    "pinky_mcp_flex": 85, "pinky_pip_flex": 95,
+    "thumb_cmc_rot": 70, "thumb_cmc_abd": 50, "thumb_mcp_flex": 70
+  },
+  "point": {
+    "middle_mcp_flex": 85, "middle_pip_flex": 95,
+    "ring_mcp_flex": 85, "ring_pip_flex": 95,
+    "pinky_mcp_flex": 85, "pinky_pip_flex": 95,
+    "thumb_cmc_rot": 60, "thumb_cmc_abd": 30, "thumb_mcp_flex": 60
+  },
+  "peace": {
+    "index_mcp_abd": 10, "middle_mcp_abd": -8,
+    "ring_mcp_flex": 85, "ring_pip_flex": 95,
+    "pinky_mcp_flex": 85, "pinky_pip_flex": 95,
+    "thumb_cmc_rot": 60, "thumb_cmc_abd": 30, "thumb_mcp_flex": 60
+  },
+  "thumbs_up": {
+    "index_mcp_flex": 85, "index_pip_flex": 95,
+    "middle_mcp_flex": 85, "middle_pip_flex": 95,
+    "ring_mcp_flex": 85, "ring_pip_flex": 95,
+    "pinky_mcp_flex": 85, "pinky_pip_flex": 95
+  },
+  "rock": {
+    "middle_mcp_flex": 85, "middle_pip_flex": 95,
+    "ring_mcp_flex": 85, "ring_pip_flex": 95,
+    "thumb_cmc_rot": 60, "thumb_cmc_abd": 30, "thumb_mcp_flex": 60
+  },
+  "pinch": {
+    "index_mcp_flex": 45, "index_pip_flex": 45,
+    "thumb_cmc_rot": 80, "thumb_cmc_abd": 40, "thumb_mcp_flex": 30
+  },
+  "wrist_wave": {
+    "wrist_pitch": -30, "wrist_yaw": 20, "forearm_roll": 45
+  }
+}
