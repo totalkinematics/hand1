@@ -152,8 +152,10 @@ def palm_cover() -> cq.Workplane:
     hw = P.PALM_RECESS_HALF_W - c
     z0, z1 = P.PALM_RECESS_Z[0] + c, P.PALM_RECESS_Z[1] - c
     plate = _box(-hw, hw, ht - P.PALM_COVER_T, ht, z0, z1)
+    y_mid = ht - P.PALM_COVER_T / 2  # _y_cyl is centred on y = 0; move each hole onto the plate
     for x, z in P.PALM_COVER_SCREWS:
-        plate = plate.cut(_y_cyl(P.M2_CLEAR / 2, 20.0, x=x, z=z))
+        hole = _y_cyl(P.M2_CLEAR / 2, P.PALM_COVER_T + 2.0, x=x, z=z).translate((0, y_mid, 0))
+        plate = plate.cut(hole)
     return plate
 
 
