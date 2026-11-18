@@ -71,7 +71,7 @@ MCP_Y = 0.0  # knuckles on the palm mid-plane
 FINGER_FAN_DEG = {"index": 11.0, "middle": 0.0, "ring": -11.0, "pinky": -27.0}
 
 # Knuckle block: carries the abduction pivot (about Y) and the MCP flex axle (about X).
-KNUCKLE_ABD_TO_FLEX = 7.0  # abduction axis sits this far proximal of the flex axis
+KNUCKLE_ABD_TO_FLEX = 13.0  # abduction axis this far proximal of the flex axis (decisions M11)
 PIP_DIP_RATIO = 0.7  # 4-bar coupling: DIP = 0.7 x PIP (decisions M5)
 
 # Finger joints (decisions M10). KNUCKLE_GAP is per side and holds the bearing flange.
@@ -83,6 +83,25 @@ TONGUE_R_PIN = PIN_BORE / 2 + 2.0  # tongue radius at the DIP (2 mm dowel)
 AXLE_CLEAR_BORE = BEARING_AXLE_D + 2 * CLEARANCE  # 3 mm axle clears the tongue web
 TENDON_PAIR_X = 1.6  # tendon channels sit at x = +/- this in each phalanx
 FERRULE_POCKET_D, FERRULE_POCKET_DEPTH = 2.0, 3.0  # crimp ferrule seat at a tendon anchor
+
+# Knuckle blocks and abduction pivots (decisions M11)
+ABD_PIN_PRESS = BEARING_AXLE_D  # 3 mm dowel stub pressed into the palm plates
+ABD_PIN_BORE = BEARING_AXLE_D + 0.15  # running fit for the stub in the knuckle block
+ABD_STUB_WALL = 1.2  # block material between the tendon window and a pin stub
+KNUCKLE_PASSAGE_HALF_W = 2.5  # tendon window through the block, half width in X
+ABD_SWEEP_MARGIN_DEG, ABD_SWEEP_STEPS = 2.0, 7  # palm slot covers the range plus margin
+SLOT_REACH = 30.0  # slot runs this far distal of the flex axis (out of the palm)
+PALM_PASSAGE_LEN = 25.0  # tendon passage from the palm cavity into each slot
+
+# --- Palm (decisions M11) ------------------------------------------------------------
+PALM_CORNER_R, PALM_EDGE_DROP = 5.0, 4.0  # outline corner radius; side edge below index/pinky MCP
+PALM_PROX_WALL = 8.0  # proximal wall carrying the wrist bolts and tunnel
+PALM_CAVITY_HALF_W, PALM_CAVITY_FLOOR, PALM_CAVITY_END_Z = 34.0, 3.0, 95.0
+PALM_COVER_T, PALM_RECESS_HALF_W, PALM_RECESS_Z = 2.0, 40.0, (30.0, 96.0)
+PALM_COVER_SCREWS = ((37.0, 40.0), (-37.0, 40.0), (37.0, 90.0), (-37.0, 90.0))  # (x, z), M2
+THENAR_X0, THENAR_Y1, THENAR_Z1 = 26.0, 2.0, 70.0  # thumb-base pocket: x > X0, y < Y1, z < Z1
+THUMB_MOUNT_X, THUMB_MOUNT_Z = 38.0, (38.0, 62.0)  # M3 inserts in the pocket roof
+WRIST_BOLTS = ((20.0, 7.0), (20.0, -7.0), (-20.0, 7.0), (-20.0, -7.0))  # (x, y), M3, proximal face
 
 # --- Thumb -------------------------------------------------------------------------
 THUMB_BASE = (30.0, -6.0, 30.0)  # CMC rotation axis origin (x, y, z) in the hand frame
