@@ -1,5 +1,5 @@
 [project]
-name = "tkhand"
+name = "hand1"
 version = "0.1.0"
 description = "Standalone 18-DOF tendon-driven dexterous robot hand: CAD, STLs, BOM, firmware and control app"
 readme = "README.md"

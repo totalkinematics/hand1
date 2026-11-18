@@ -1,4 +1,4 @@
-# Build Specification: Standalone Dexterous 18-DOF Robot Hand (tkhand)
+# Build Specification: Standalone Dexterous 18-DOF Robot Hand (hand1)
 
 ## 1. Information Provenance
 - **Mahdi Designs 18-Motor Hand**: Transcript from author captions (`en-GB`), description, chapters, and website ([mdesigns.space](https://mdesigns.space/projects/m1-humanoid-arm)).
@@ -78,7 +78,7 @@
 
 ## 3. Comparison and Synthesis
 
-| Subsystem | Design 1 (Mahdi) | Design 2 (Horizon) | Design 3 (F.L.E.X.) | Design 4 (Foundation) | Combined tkhand Choice |
+| Subsystem | Design 1 (Mahdi) | Design 2 (Horizon) | Design 3 (F.L.E.X.) | Design 4 (Foundation) | Combined hand1 Choice |
 |---|---|---|---|---|---|
 | **Fingers & DOF** | 12 DOF (3/finger) | 4 DOF (1/finger) | 5 DOF (1/finger) | UNKNOWN (est. 15-20) | **12 DOF** (3/finger: ab/adduct, flex MCP, coupled PIP/DIP) |
 | **Thumb DOF** | 3 DOF (gear rot, ab/adduct, flex) | 3 DOF (cross, pinch, flex) | 1 DOF (flexion) | Multi-axis (count UNKNOWN) | **3 DOF** (base gear rot, ab/adduct, flex) |

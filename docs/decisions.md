@@ -15,6 +15,7 @@ All geometry, code and drawings in this repository are original. None of the fou
 | D5 | Collision simulation | PyBullet + URDF | trimesh `CollisionManager` (FCL backend) on the exported meshes, posed by the same forward kinematics the app uses | PyBullet has no CPython 3.12 arm64 wheel, so it cannot be locked here. FCL gives exact mesh-mesh contact on the real STL geometry, which is stricter than URDF primitive shapes. |
 | D6 | Hand tracking | MediaPipe webcam landmarks | Landmark-to-joint retargeting (`app/teleop.py`) runs on any 21-point MediaPipe-format array. MediaPipe and the webcam are optional extras, not dependencies. The test uses synthetic landmark sets. | MediaPipe needs a camera and is not needed to prove the mapping. Keeping it optional means the checks run headless. |
 | D7 | Budget gate | "$300–$400", actual $226 | The test asserts BOM total <= $400.00, the spec's ceiling | Spec section 7.3 states `sum(Total) <= 400.00`. |
+| D8 | Project name | `tkhand` | `hand1` everywhere: README title, docs, pyproject project name, app window title, firmware identifier strings. The GitHub repo is `github.com/totalkinematics/hand1`. The local folder stays `/Users/tarushvkosgi/.t3/projects/tkhand`, so spec section 5 keeps that path. A test fails if `tkhand` appears anywhere except that folder path. | The owner renamed the project after the spec was written. |
 
 ## Mechanical
 
