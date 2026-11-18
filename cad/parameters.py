@@ -246,5 +246,19 @@ THUMB_IP_RATIO = 70.0 / 80.0  # thumb IP coupled to MCP: 80 deg MCP gives 70 deg
 SERVO_PULSE_MIN_US, SERVO_PULSE_MAX_US, SERVO_RANGE_DEG = 500, 2500, 180.0
 PWM_FREQUENCY_HZ = 50
 
+# --- Electronics and firmware (decisions E1-E5) ---------------------------------------
+FIRMWARE_NAME, FIRMWARE_VERSION = "hand1", "0.1.0"
+PCA9685_ADDRESSES = (0x40, 0x41)  # board index 0, 1 (E1)
+I2C_SDA_PIN, I2C_SCL_PIN, I2C_HZ = 4, 5, 400_000  # Pico I2C0 on GP4 / GP5 (E1)
+PCA_OE_PIN = 6  # PCA9685 OE, active low, 10 kOhm pull-up so outputs are off at boot (E1)
+SERIAL_BAUD = 115200  # USB CDC (E2)
+COMMAND_TIMEOUT_MS = 300  # no valid command or heartbeat for this long: every output off (E3)
+WATCHDOG_MS = 1000  # RP2040 hardware watchdog (E3)
+SLEW_DEG_PER_S = 360.0  # per-joint rate limit in joint space (E5)
+SERVO_SPEED_DEG_PER_S = 600.0  # MG90S no-load speed, used by the open-loop estimate
+CONTROL_PERIOD_MS = 10  # slew and PWM update period
+CAL_TRIM_LIMIT_DEG = 20.0  # largest calibration trim per servo
+LINE_MAX_LEN, REPLY_MAX_LEN = 256, 1536  # serial command and reply buffers (bytes)
+
 assert len(JOINTS) == 18
 assert len({(j.board, j.channel) for j in JOINTS}) == 18
