@@ -1,0 +1,195 @@
+# Build Specification: Standalone Dexterous 18-DOF Robot Hand (tkhand)
+
+## 1. Information Provenance
+- **Mahdi Designs 18-Motor Hand**: Transcript from author captions (`en-GB`), description, chapters, and website ([mdesigns.space](https://mdesigns.space/projects/m1-humanoid-arm)).
+- **Made by Horizon Bionic Hand**: Transcript from auto-captions (`en-orig`), description, and YouTube technical notes.
+- **MateoTechLab F.L.E.X. Hand**: Audio transcript via Whisper (`ggml-tiny.bin`), linked 60s summary ([youtu.be/lxHHnGytmB8](https://youtu.be/lxHHnGytmB8)), description, and ProjectBoard.
+- **Foundation Robotics Hand**: Audio transcript via Whisper (`ggml-tiny.bin`), description, and summary at `/Users/tarushvkosgi/.t3/scratch/2026-11-18-tk1-edges/reports/hand-comparison.md`.
+
+---
+
+## 2. Review of Prior Public Designs
+
+### 2.1 Mahdi Designs 18-Motor Hand
+- **Source**: [Video](https://www.youtube.com/watch?v=Sk0x-xMNQks) by Mahdi Designs.
+- **Fingers & DOF**: 5 fingers; 18 actuated DOF: 12 finger DOF (3/finger: MCP ab/adduct [03:32], MCP flex [03:37], coupled PIP/DIP [03:37]); 3 thumb DOF (rot, ab/adduct, flex [08:02-08:46]); 2 wrist DOF (pitch, yaw [07:51]); 1 forearm roll [09:12].
+- **Actuators**: 17 micro servos in forearm/palm (~1 A each [09:47, 11:47], model UNKNOWN, voltage UNKNOWN, torque UNKNOWN); 1 standard servo at forearm base for roll [09:30].
+- **Transmission & Return**: Tendon-driven; steel wire rope with crimp sleeves [04:29-04:43]; neutral-axis routing via split pivot pins [07:19-07:41]; PTFE guide tubes [04:49]; thumb base driven by spur gears [08:40]; return mechanism UNKNOWN.
+- **Thumb & Opposition**: 3 DOF; base rotation via spur gears [08:40]; neutral-axis tendon channels [08:02, 08:58].
+- **Sensors**: UNKNOWN (internal servo pots only; no external joint/tactile sensors).
+- **Controller & Drivers**: Arduino Pro Micro [12:26] controlling dedicated PWM driver board [12:14].
+- **Power**: Flat ribbon cable clock spring (~10 A continuous) [10:49-11:05]; supply voltage UNKNOWN.
+- **Print Material**: 3D printed polymer (FDM, polymer UNKNOWN; SLA resin/CNC metal suggested [05:23]).
+- **Bearings, Springs, Line**: Steel wire rope [04:29]; crimp sleeves [04:35]; PTFE tubes [04:49]; split pins [07:36]; bearings UNKNOWN; springs UNKNOWN.
+- **Control Method**: Python GUI with per-motor sliders, pose sequencer, webcam AI tracking [12:46-13:13].
+- **Cost / Size / Mass / Grip Force**: ~$300 USD BOM [00:21, 13:36]; human scale [01:14]; mass UNKNOWN; grip force UNKNOWN.
+- **Weaknesses Admitted**: Uncut wiring crammed in forearm [12:26]; webcam tracking needs calibration [13:08]; forearm roll limited to ±90° [10:15]; tight space prevented 4 motors/finger [03:26]; Dyneema knots slipped [04:13].
+- **Licensing & Files**: NOT published (proprietary waitlist; provisional patent filed on ribbon joint [00:37, 11:24]). Inspiration only; builder makes original geometry.
+
+### 2.2 Made by Horizon Bionic Hand
+- **Source**: [Video](https://www.youtube.com/watch?v=aHFo-7ZK1Bk) by Made by Horizon.
+- **Fingers & DOF**: 5 fingers; 7 actuated DOF: 4 fingers with 1 DOF each (coupled 3-phalanx flex) [07:08]; thumb with 3 DOF (cross, pinch, flex) [07:15].
+- **Actuators**: 7 standard/mini servos in forearm cage [09:43, 12:17]; model UNKNOWN; voltage 6.0 V [19:10]; torque UNKNOWN.
+- **Transmission & Return**: Antagonistic spool drive; 2-part spools with flexor/extensor lines [11:08-11:25]; 3D-printed screw clamps [22:43]; rubber bands replicate collateral ligaments and volar plates [04:00, 06:01].
+- **Thumb & Opposition**: 3 DOF (dedicated servos for cross, pinch, flex) [07:15].
+- **Sensors**: UNKNOWN (none on hand or joints).
+- **Controller & Drivers**: Raspberry Pi RP2040 [18:55]; direct GPIO PWM [19:27]; soldered perfboard [23:23].
+- **Power**: External bench PSU at 6.0 V [19:15]; RP2040 on USB 5 V; common ground tied to stop jitter [22:14-22:24]; current UNKNOWN.
+- **Print Material**: PLA on hobby FDM printer; CAD in Fusion 360 [Description, 02:24].
+- **Bearings, Springs, Line**: Waxed fishing line [17:35]; rubber ligaments [04:00]; tension springs [17:02]; clamp screws [22:43]; bearings UNKNOWN.
+- **Control Method**: Python script with MediaPipe tracking via webcam over serial to RP2040 C++ [20:27-20:58].
+- **Cost / Size / Mass / Grip Force**: Cost UNKNOWN; human scale [02:34]; mass UNKNOWN; grip force UNKNOWN (demos: towel [27:58], orange [28:15], cup [28:47], mouse [29:05], can [29:27], pen [29:50]).
+- **Weaknesses Admitted**: Waxed line knots slipped [17:33]; floating ground caused servo runaway [20:00, 22:12]; 1 line/finger curled DIP first instead of MCP knuckle, failing on large/slippery objects [28:30-28:55]; admits 4 more servos needed for knuckles [29:41]; bare PLA lacks grip friction [28:53]; 2D webcam lacks depth for thumb tracking [24:26]; forearm cage "big and chunky" [09:56].
+- **Licensing & Files**: NOT published (no repo linked). Inspiration only; builder makes original geometry.
+
+### 2.3 MateoTechLab F.L.E.X. Hand
+- **Source**: [Video](https://www.youtube.com/watch?v=NimROnJeQDY) by MateoTechLab.
+- **Fingers & DOF**: 5 fingers; 5 actuated DOF (1 servo/finger) [Transcript 02:40, 60s summary 00:34].
+- **Actuators**: 5 hobby servos in forearm/wrist casing [Transcript 02:40]; model UNKNOWN; voltage UNKNOWN; torque UNKNOWN.
+- **Transmission & Return**: Dual-string antagonistic tendons (1 flexor, 1 extensor) [Transcript 03:30]; compliant TPU living hinges [Transcript 03:20].
+- **Thumb & Opposition**: 1 DOF flex/ext; lateral opposition UNKNOWN / fixed angle.
+- **Sensors**: UNKNOWN (none on hand; 5 dorsal flexible LEDs for visual feedback) [Transcript 04:30].
+- **Controller & Drivers**: Arduino Uno driving 5 PWM channels [Transcript 03:45].
+- **Power**: UNKNOWN (standard Arduino / USB / battery).
+- **Print Material**: Dual-material; rigid polymer (PLA/PETG in Cura) + flexible TPU for compliant hinges [Transcript 03:15-03:20]. Modeled in Blender [Transcript 03:05].
+- **Bearings, Springs, Line**: Strings (type UNKNOWN); TPU living hinges instead of pins/bearings [Transcript 03:20]; magnets in Pico mount [Description].
+- **Control Method**: Python OpenCV/MediaPipe fingertip-to-joint distance mapped to 0°–180° [Transcript 02:10-02:35]; Wi-Fi camera on Pico avatar for remote teleoperation [Transcript 04:00, 60s summary 00:10].
+- **Cost / Size / Mass / Grip Force**: Cost UNKNOWN; human scale [Transcript 01:20]; mass UNKNOWN; grip force UNKNOWN.
+- **Weaknesses Admitted**: 1 servo/finger is heavily underactuated (no ab/adduction or individual joint control) [Transcript 02:40]; prior version binary on/off [Transcript 02:00]; no tactile feedback; requires camera line of sight.
+- **Licensing & Files**: NOT published (custom Blender model; no repo released). Inspiration only; builder makes original geometry.
+
+### 2.4 Foundation Robotics Humanoid Hand
+- **Source**: [Video](https://www.youtube.com/watch?v=Nhr7ZnFZYkA) and [Hand Report](/Users/tarushvkosgi/.t3/scratch/2026-11-18-tk1-edges/reports/hand-comparison.md).
+- **Fingers & DOF**: 5 fingers; total DOF NOT PUBLISHED (external reports cite 24 motors; demo hand DOF UNKNOWN) [Report, Transcript 00:00-05:30].
+- **Actuators**: Forearm electric motors [Report, Transcript 00:20]; model, voltage, and torque NOT PUBLISHED (Phantom is 48V/72V; hand bus unpublished) [Report].
+- **Transmission & Return**: Antagonistic tendon pairs (flexion/extension tendons hold position) [Transcript 03:25]; lateral motion supported [Report].
+- **Thumb & Opposition**: Multi-axis articulated thumb; caught-ball demo [Transcript 04:35]; DOF count NOT PUBLISHED.
+- **Sensors**: TMR joint angle sensors (<1° precision) tested with magnets across phalanges [Transcript 01:25-01:45]; demonstrated catching hand runs OPEN LOOP using motor encoders and state estimation without finger sensors [Transcript 01:50, 04:00-04:25]. Tactile sensing NOT PUBLISHED.
+- **Controller & Drivers**: Proprietary embedded controllers; kinematics via tendon routing Jacobian matrix [Transcript 02:10-02:45].
+- **Power**: Voltage and bus NOT PUBLISHED.
+- **Print Material**: Metal / precision CNC machined and composites; alloys NOT PUBLISHED [Report].
+- **Bearings, Springs, Line**: High-strength tendons and bearing pivots; part numbers NOT PUBLISHED.
+- **Control Method**: Motion capture teleoperation; mathematical state estimator via forward kinematics and tendon routing Jacobian; open-loop control [Transcript 02:10, 04:05].
+- **Cost / Size / Mass / Grip Force**: Cost NOT PUBLISHED (proprietary Phantom prototype); human scale; mass NOT PUBLISHED; grip force NOT PUBLISHED (baseball catch is dynamic capture demo, not rated force) [Report].
+- **Weaknesses Admitted**: State estimator runs open-loop and "isn't perfect" with visual tracking lag/discrepancies [Transcript 03:40-03:55]; catching requires precise external timing [Transcript 05:05]; finger sensor integration incomplete/damage-sensitive [Transcript 01:45].
+- **Licensing & Files**: Proprietary; NO files, CAD, code, or datasheets published [Report]. Inspiration only; builder makes original geometry.
+
+---
+
+## 3. Comparison and Synthesis
+
+| Subsystem | Design 1 (Mahdi) | Design 2 (Horizon) | Design 3 (F.L.E.X.) | Design 4 (Foundation) | Combined tkhand Choice |
+|---|---|---|---|---|---|
+| **Fingers & DOF** | 12 DOF (3/finger) | 4 DOF (1/finger) | 5 DOF (1/finger) | UNKNOWN (est. 15-20) | **12 DOF** (3/finger: ab/adduct, flex MCP, coupled PIP/DIP) |
+| **Thumb DOF** | 3 DOF (gear rot, ab/adduct, flex) | 3 DOF (cross, pinch, flex) | 1 DOF (flexion) | Multi-axis (count UNKNOWN) | **3 DOF** (base gear rot, ab/adduct, flex) |
+| **Wrist & Arm** | 3 DOF (pitch, yaw, roll) | 0 DOF (fixed base) | 0 DOF (fixed base) | Forearm tendon drive | **3 DOF** (wrist pitch, yaw, forearm roll) |
+| **Transmission** | Neutral-axis + crimped steel | Antagonistic spools + wax line | Dual-string + TPU hinges | Antagonistic tendons + Jacobian | **Neutral-axis antagonistic steel tendons + PTFE tubes** |
+| **Actuators** | 17 micro + 1 standard servo | 7 standard/mini servos | 5 hobby servos | Forearm motors (spec UNKNOWN) | **17x MG90S micro + 1x MG996R standard servo** |
+| **Sensing** | Open-loop servo pots | Open-loop servo pots | Open-loop servo pots | TMR magnets (tested) / open-loop | **Open-loop Jacobian estimator + TMR/Hall sensor pockets** |
+| **Controller** | Arduino Pro Micro + PWM board | Raspberry Pi RP2040 | Arduino Uno | Proprietary DSP/FPGA | **RP2040 Pico + 2x PCA9685 I2C PWM drivers** |
+| **Power System** | Split-finger ribbon clock spring | 6 V bench PSU + common ground | Standard USB/battery | 48/72 V bus (hand UNKNOWN) | **Enclosed 6 V 16.6 A PSU + ribbon clock spring + star ground** |
+| **Cost** | ~$300 USD | UNKNOWN | UNKNOWN | UNKNOWN (industrial) | **$226.00 USD total BOM** |
+| **Licensing** | Proprietary / Patent pending | Proprietary / Unreleased | Proprietary / Unreleased | Proprietary | **100% Original Geometry (All prior designs inspiration only)** |
+
+### Subsystem Choices, Reasons, and Costs
+1. **Finger Kinematics (12 DOF)**: MCP ab/adduction, MCP flexion, coupled PIP/DIP flexion (4x3). Eliminates Horizon's DIP-first curling failure while fitting in forearm without crowding. Cost: $0 (in servo/chassis cost).
+2. **Thumb Mechanism (3 DOF)**: CMC opposition rotation via printed spur gear pair (1:1.5), plus tendon-driven CMC ab/adduction and MCP/IP coupled flexion. Eliminates thenar eminence tendon crowding and provides rigid holding torque. Cost: $0 (integrated PETG gear).
+3. **Transmission**: Dual-tendon antagonistic spool drive with 0.5 mm 7x7 stainless steel wire rope in 2 mm OD / 1 mm ID PTFE guide tubes, crimped ferrules, passing through neutral axis via split-pin pivots. Eliminates knot slippage and friction; prevents wrist motion cross-coupling. Cost: $26.00.
+4. **Actuators (18 Total)**: 17x TowerPro MG90S metal-gear micro servos + 1x MG996R metal-gear standard servo (forearm roll). Stocked globally, metal gears resist stripping, compact 13.4 g footprint, 11 kg·cm roll torque. Cost: $68.00.
+5. **Sensing & Estimation**: Open-loop forward kinematics and tendon Jacobian state estimator (Foundation Robotics) in firmware; 4x2 mm knuckle pockets for modular AS5600 / TMR magnetic encoders; co-printed 95A TPU high-friction fingertip pads. Robust baseline with zero-cost upgrade path. Cost: $0 electrical ($15.00 allocated for 0.5 kg TPU spool).
+6. **Electronics & Drivers**: Raspberry Pi Pico (RP2040, 133 MHz dual-core, 2 MB Flash) over I2C to 2x PCA9685 16-channel 12-bit PWM drivers. High compute for kinematics, 32 hardware PWM channels, isolated servo power. Cost: $11.00.
+7. **Power Supply & Cabling**: Mean Well LRS-100-6 (6.0 V, 16.6 A, 100 W) with split-finger ribbon cable clock spring and strict star-ground topology. Handles 15 A peak stall transients without voltage drops; eliminates ground bounce and jitter. Cost: $30.00.
+
+---
+
+## 4. Combined Design Specifications
+
+### 4.1 System Targets
+- **Degrees of Freedom**: 18 independently actuated DOF (12 fingers + 3 thumb + 2 wrist + 1 forearm roll).
+- **Scale**: 1:1 human hand (190 mm wrist-to-fingertip, 85 mm palm breadth).
+- **Manufacturing**: 100% printable on 220x220x250 mm hobby FDM printer (0.4 mm nozzle, PETG chassis, 95A TPU pads).
+- **Parts Budget**: Budget $300–$400 USD. Actual BOM: **$226.00 USD** (~$74–$174 buffer for shipping/tax).
+
+### 4.2 Joint and Actuator Map
+- **J01–J03 (Index)**: MCP Ab/Adduct (MG90S, -15°..+15°), MCP Flex (MG90S, 0°..90°), PIP/DIP Flex (MG90S, 0°..100° PIP / 70° DIP).
+- **J04–J06 (Middle)**: MCP Ab/Adduct (MG90S, -10°..+10°), MCP Flex (MG90S, 0°..90°), PIP/DIP Flex (MG90S, 0°..100° PIP / 70° DIP).
+- **J07–J09 (Ring)**: MCP Ab/Adduct (MG90S, -15°..+15°), MCP Flex (MG90S, 0°..90°), PIP/DIP Flex (MG90S, 0°..100° PIP / 70° DIP).
+- **J10–J12 (Pinky)**: MCP Ab/Adduct (MG90S, -20°..+20°), MCP Flex (MG90S, 0°..90°), PIP/DIP Flex (MG90S, 0°..100° PIP / 70° DIP).
+- **J13–J15 (Thumb)**: CMC Opposition Rot (MG90S, 1:1.5 gear, 0°..90°), CMC Ab/Adduct (MG90S, 0°..60°), MCP/IP Flex (MG90S, 0°..80° MCP / 70° IP).
+- **J16–J17 (Wrist)**: Pitch Flex/Ext (MG90S, -45°..+45°), Yaw Deviation (MG90S, -25°..+25°).
+- **J18 (Forearm)**: Roll Pronation/Supination (MG996R, direct drive + ribbon clock spring, -90°..+90°).
+
+### 4.3 Power Budget
+- **Rails**: Logic: 5.0 V DC (USB/buck, 0.2 A max); Servo Bus: 6.0 V DC regulated (Mean Well LRS-100-6).
+- **Current**: Quiescent: 0.35 A (2.1 W); Nominal (6–8 active servos): 3.5–5.0 A (21–30 W); Max continuous grasp (5-finger grip): 8.5–10.0 A (51–60 W); Peak dynamic stall: 15.5 A (<500 ms, 93 W).
+- **PSU Rating**: Mean Well LRS-100-6 delivers 6.0 V @ 16.6 A (99.6 W continuous, >105% trip protection).
+- **Grounding**: 16 AWG silicone DC bus; star ground connecting PSU DC COM, PCA9685 ground planes, and RP2040 GND.
+
+### 4.4 Key Dimensions & Named CAD Parameters
+Centralized parameter file (`cad/parameters.py`):
+```python
+PALM_LENGTH, PALM_WIDTH, PALM_THICKNESS = 98.0, 84.0, 28.0  # Palm dimensions (mm)
+WRIST_GIMBAL_OD, WRIST_TUNNEL_DIAMETER = 48.0, 16.0         # Wrist gimbal & aperture (mm)
+FOREARM_LENGTH, FOREARM_DIAMETER = 175.0, 76.0              # Forearm envelope (mm)
+
+INDEX_LENGTHS = [42.0, 24.0, 18.0]   # Phalanx lengths: Proximal, Intermediate, Distal
+MIDDLE_LENGTHS = [46.0, 28.0, 20.0]
+RING_LENGTHS = [41.0, 24.0, 18.0]
+PINKY_LENGTHS = [32.0, 18.0, 15.0]
+THUMB_LENGTHS = [36.0, 30.0, 22.0]  # Metacarpal, Proximal, Distal
+
+TENDON_WIRE_DIAMETER = 0.5           # 7x7 stainless steel wire rope (mm)
+PTFE_TUBE_OD, PTFE_TUBE_ID = 2.0, 1.0 # PTFE liner OD / ID (mm)
+NEUTRAL_AXIS_GAP, PIVOT_PIN_DIAMETER = 4.2, 2.0 # Split-pin gap and pin dia (mm)
+PIVOT_BEARING_OD, PIVOT_BEARING_ID, PIVOT_BEARING_W = 6.0, 3.0, 2.5 # MF63ZZ (mm)
+SERVO_SPOOL_PCD, SERVO_SPOOL_GROOVE_W = 14.0, 1.2 # Spool PCD and groove (mm)
+THUMB_GEAR_MODULE, THUMB_PINION_TEETH, THUMB_DRIVEN_TEETH = 0.8, 16, 24 # 1:1.5 gear
+```
+
+---
+
+## 5. Repository Layout for the Builder Agent
+```
+/Users/tarushvkosgi/.t3/projects/tkhand/
+├── README.md
+├── docs/ (spec.md, assembly.md, wiring.md, calibration.md, safety.md)
+├── cad/ (parameters.py, fingers.py, palm.py, thumb.py, wrist.py, forearm.py, build_all.py)
+├── stl/ (index/, middle/, ring/, pinky/, thumb/, palm/, wrist/, forearm/)
+├── bom/ (items.csv: Part, Qty, Category, Supplier, Link, Unit Price, Total)
+├── firmware/ (CMakeLists.txt, config.h, src/main.cpp, src/pca9685.cpp, src/kinematics.cpp, src/calibration.hpp)
+└── app/ (pyproject.toml, main.py, teleop.py, visualizer.py, presets/)
+```
+
+---
+
+## 6. Bill of Materials (BOM) Estimate
+
+| Part Description | Qty | Supplier / Stock Ref | Unit (USD) | Total (USD) |
+|---|---|---|---|---|
+| TowerPro MG90S Metal Gear Micro Servo | 17 | AliExpress / Amazon | $3.50 | $59.50 |
+| TowerPro MG996R Metal Gear Standard Servo | 1 | AliExpress / Amazon | $8.50 | $8.50 |
+| Raspberry Pi Pico (RP2040 Microcontroller) | 1 | Official Stockist | $4.00 | $4.00 |
+| PCA9685 16-Channel 12-Bit PWM Driver Board | 2 | Generic / Amazon | $3.50 | $7.00 |
+| Mean Well LRS-100-6 Switching PSU (6V 16.6A, 100W) | 1 | Mouser / DigiKey | $22.00 | $22.00 |
+| 7x7 Stainless Steel Wire Rope (0.5 mm, 100 m spool) | 1 | AliExpress / McMaster | $12.00 | $12.00 |
+| PTFE Guide Tubing (2 mm OD x 1 mm ID, 5 m) | 1 | Amazon / 3D Spares | $8.00 | $8.00 |
+| Copper / Aluminum Crimp Ferrules (100 pk) | 1 | Hardware / Amazon | $6.00 | $6.00 |
+| MF63ZZ Flanged Ball Bearings (3x6x2.5 mm, 50 pk) | 1 | Amazon / AliExpress | $16.00 | $16.00 |
+| Hardened Steel Dowel Pins (2x10 mm & 3x14 mm, 50 pk) | 1 | McMaster / Amazon | $10.00 | $10.00 |
+| M2 & M3 Screws & Brass Heat-Set Inserts Kit | 1 | Amazon / AliExpress | $16.00 | $16.00 |
+| Stainless Steel Spring Assortment | 1 | Hardware / Amazon | $8.00 | $8.00 |
+| PETG Filament (1.75 mm, 1 kg spool) | 1 | Polymaker / Overture | $18.00 | $18.00 |
+| 95A TPU Filament (1.75 mm, 0.5 kg spool) | 1 | Polymaker / Overture | $15.00 | $15.00 |
+| 16 AWG Silicone Wire, XT60, Ribbon Cable | 1 | Electronics Dist. | $16.00 | $16.00 |
+| **Total Hardware Budget** | | | | **$226.00 USD** |
+
+---
+
+## 7. Automated Acceptance Checks (No Hardware Required)
+
+1. **CAD Parameterized Generation & Export**: `python cad/build_all.py` runs headless via CadQuery; exports watertight STLs without Boolean kernel errors to `stl/`.
+2. **Watertight Mesh Verification**: Automated script loads every generated `.stl`; asserts `mesh.is_watertight == True`, zero non-manifold edges, bounding box matches `cad/parameters.py`.
+3. **BOM Verification & Budget Enforcement**: Automated parser verifies `bom/items.csv` has valid URLs, non-empty quantities, and `sum(Total) <= 400.00 USD`.
+4. **Firmware Compilation**: Headless GCC ARM toolchain compiles firmware (`cmake -B build firmware/ && cmake --build build`), generating `firmware.uf2` without errors.
+5. **Simulated Kinematics & Collision Checks**: PyBullet / URDF simulation sweeps all 18 joints through min/max range of motion; asserts zero internal self-collisions between phalanges and guide tubes.
+6. **Host App & Teleoperation Pipeline**: Test script runs `app/main.py --test-mode` against PyBullet simulation; asserts MediaPipe landmarks map to 18-DOF servo angles without NaN exceptions or comm drops.
