@@ -121,6 +121,15 @@ THUMB_SPLAY_MIN_DEG = 15.0  # metacarpal splay from +Z at J14 = 0; J14 = 60 give
 # --- Wrist and forearm -------------------------------------------------------------
 WRIST_RING_WIDTH = 10.0  # axial width of the gimbal ring
 WRIST_RING_WALL = 4.0
+# Gimbal (decisions M13): forearm base -> pitch J16 (about X) -> ring -> yaw J17 (about Y) -> hand mount
+WRIST_CHEEK_T, WRIST_CHEEK_R = 4.0, 6.0  # pivot cheek thickness and boss radius
+WRIST_BOSS_INNER_R = 17.0  # ring pivot bosses run inwards to this radius (3x14 mm dowels)
+WRIST_SPOT_FACE = 0.4  # flat seat for the bearing flange on the ring's outer face
+WRIST_MOUNT_T, WRIST_MOUNT_HALF_X = 4.0, 24.0  # hand-mount plate under the palm's proximal face
+WRIST_BASE_T, WRIST_BASE_BORE = 4.0, 40.0  # forearm-base flange at FOREARM_START_Z, central bore
+WRIST_BASE_BOLT_R, WRIST_BASE_BOLT_N = 33.0, 4  # M3 bolts into the forearm at 45 deg + k * 90 deg
+WRIST_TENDON_R, WRIST_PITCH_ANCHOR_X = 22.0, 7.0  # pitch tendons anchor on the ring at (7, +/-20.9)
+WRIST_YAW_ANCHOR_X = 12.0  # yaw tendons anchor on the hand mount at (+/-12, 0), on the pitch axis line
 FOREARM_WALL = 2.4
 FOREARM_SPLIT = 2  # shell printed as two half-shells (dorsal, palmar)
 FOREARM_START_Z = -WRIST_TO_PALM  # distal end of the forearm envelope
