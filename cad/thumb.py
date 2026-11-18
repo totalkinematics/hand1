@@ -1,0 +1,218 @@
+"""hand1 thumb: opposition gear stage, CMC yoke, metacarpal and phalanges.
+
+Layout (docs/decisions.md M12). A turret axis parallel to +Z sits under the thenar
+pocket at THUMB_AXIS_XY. The thumb base fills the palm's thenar pocket and carries a
+gear plate with two MF63ZZ per axle. The 16-tooth pinion carries a two-groove tendon
+drum at SERVO_SPOOL_PCD, so its forearm servo turns it 1:1 and the 24-tooth rotor turns
+at 1:1.5 (J13). The rotor's yoke arm leans THUMB_YOKE_DEG towards +X and carries the CMC
+cheeks. The metacarpal, proximal and distal are the finger phalanx design
+(cad/fingers.py) at thumb size, so CMC (J14), MCP (J15) and the coupled IP flex in one
+plane on the turret.
+
+Frames: the base is built in the hand frame. The pinion and rotor are built in a gear
+frame: axis on Z through the origin, z = 0 at the face nearest the plate. The yoke and
+the phalanges use the phalanx frame of cad/fingers.py. Every dimension comes from
+cad/parameters.py.
+"""
+
+from __future__ import annotations
+
+import math
+
+import cadquery as cq
+
+from cad import parameters as P
+from cad.fingers import BEARING_JOINT, _cheeks, phalanx, section
+from cad.palm import _box, _y_cyl
+
+DRUM_LAYER = P.THUMB_DRUM_H + P.THUMB_STACK_GAP  # gear layer starts here (gear frame)
+GEAR_TOP = DRUM_LAYER + P.THUMB_GEAR_FACE_W
+HUB_TOP = GEAR_TOP + P.THUMB_HUB_LEN
+PINION_PHASE_DEG = 180.0 / P.THUMB_PINION_TEETH  # half a pitch, so a gap faces the rotor
+
+
+# --- Shared placement (the kinematics and clash test reuse these) -----------------
+def rotor_origin() -> tuple[float, float, float]:
+    """Gear-frame origin of the rotor in the hand frame."""
+    ax, ay = P.THUMB_AXIS_XY
+    return (ax, ay, P.THUMB_PLATE_Z + P.THUMB_PLATE_T + P.THUMB_STACK_GAP)
+
+
+def pinion_origin() -> tuple[float, float, float]:
+    x, y, z = rotor_origin()
+    return (x - P.THUMB_GEAR_CENTRES, y, z)
+
+
+def yoke_dims() -> tuple[float, float, float, float]:
+    """Yoke width, thickness, body end and CMC axis position along the yoke arm."""
+    w, t = section("thumb", 0.0)
+    r_sweep = math.hypot(BEARING_JOINT.tongue_r + P.CLEARANCE, t / 2)
+    z_end = P.THUMB_YOKE_ARM
+    return w, t, z_end, z_end + r_sweep + P.CLEARANCE
+
+
+def place_yoke(wp: cq.Workplane) -> cq.Workplane:
+    """Yoke frame to gear frame: the CMC axis (yoke X) lies along -Y, the yoke's flex
+    direction (-Y) turns the metacarpal back towards +Z, and the arm leans
+    THUMB_YOKE_DEG towards +X from the hub top."""
+    return (
+        wp.rotate((0, 0, 0), (0, 0, 1), -90)
+        .rotate((0, 0, 0), (0, 1, 0), P.THUMB_YOKE_DEG)
+        .translate((0, 0, HUB_TOP))
+    )
+
+
+# --- Gears -------------------------------------------------------------------------
+def gear_profile(teeth: int, module: float = P.THUMB_GEAR_MODULE, flank_pts: int = 8) -> list[tuple[float, float]]:
+    """Closed involute spur-gear outline, tooth 0 centred on +X, counter-clockwise."""
+    pa = math.radians(P.THUMB_GEAR_PRESSURE_DEG)
+    rp = module * teeth / 2
+    rb, ra, rf = rp * math.cos(pa), rp + module, rp - 1.25 * module
+
+    def inv(a: float) -> float:
+        return math.tan(a) - a
+
+    half = math.pi / (2 * teeth) + inv(pa) - P.THUMB_GEAR_BACKLASH / (4 * rp)
+
+    def beta(r: float) -> float:  # tooth half-angle at radius r
+        return half - inv(math.acos(min(rb / r, 1.0)))
+
+    def pol(r: float, a: float) -> tuple[float, float]:
+        return (r * math.cos(a), r * math.sin(a))
+
+    r0 = max(rb, rf)
+    radii = [r0 + (ra - r0) * k / (flank_pts - 1) for k in range(flank_pts)]
+    pitch = 2 * math.pi / teeth
+    pts: list[tuple[float, float]] = []
+    for k in range(teeth):
+        c = k * pitch
+        if rf < r0:
+            pts.append(pol(rf, c - beta(r0)))
+        pts += [pol(r, c - beta(r)) for r in radii]
+        pts += [pol(r, c + beta(r)) for r in reversed(radii)]
+        if rf < r0:
+            pts.append(pol(rf, c + beta(r0)))
+        pts.append(pol(rf, c + pitch / 2))
+    return pts
+
+
+def root_radius(teeth: int, module: float = P.THUMB_GEAR_MODULE) -> float:
+    return module * teeth / 2 - 1.25 * module
+
+
+def tip_radius(teeth: int, module: float = P.THUMB_GEAR_MODULE) -> float:
+    return module * teeth / 2 + module
+
+
+def mesh_interference(steps: int = 24) -> float:
+    """Largest overlap area (mm^2) of the two gear outlines at THUMB_GEAR_CENTRES while
+    the pinion turns one tooth pitch and the rotor follows at 1:1.5. Zero means the
+    teeth mesh without interference."""
+
+    def face(teeth: int) -> cq.Face:
+        pts = [cq.Vector(x, y, 0) for x, y in gear_profile(teeth)]
+        return cq.Face.makeFromWires(cq.Wire.makePolygon(pts, close=True))
+
+    pin0, rot0 = face(P.THUMB_PINION_TEETH), face(P.THUMB_DRIVEN_TEETH)
+    z_axis = cq.Vector(0, 0, 1)
+    worst = 0.0
+    for k in range(steps):
+        a = (360.0 / P.THUMB_PINION_TEETH) * k / steps
+        pin = pin0.rotate(cq.Vector(), z_axis, PINION_PHASE_DEG + a)
+        rot = rot0.rotate(cq.Vector(), z_axis, -a / P.THUMB_GEAR_RATIO).translate(
+            cq.Vector(P.THUMB_GEAR_CENTRES, 0, 0)
+        )
+        worst = max(worst, pin.intersect(rot).Area())
+    return worst
+
+
+def _zcyl(r: float, z0: float, z1: float, x: float = 0.0, y: float = 0.0) -> cq.Workplane:
+    return cq.Workplane("XY", origin=(x, y, z0)).circle(r).extrude(z1 - z0)
+
+
+def _gear(teeth: int, z0: float) -> cq.Workplane:
+    return cq.Workplane("XY", origin=(0, 0, z0)).polyline(gear_profile(teeth)).close().extrude(P.THUMB_GEAR_FACE_W)
+
+
+def thumb_pinion() -> cq.Workplane:
+    """16-tooth pinion over a two-groove antagonistic tendon drum."""
+    part = _gear(P.THUMB_PINION_TEETH, DRUM_LAYER)
+    part = part.union(_zcyl(root_radius(P.THUMB_PINION_TEETH) - 0.2, P.THUMB_DRUM_H - 0.5, DRUM_LAYER + 0.5))
+    r_drum = P.SPOOL_FLANGE_D / 2
+    part = part.union(_zcyl(r_drum, 0.0, P.THUMB_DRUM_H))
+    r_groove = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2
+    gw = P.SERVO_SPOOL_GROOVE_W
+    for k, zc in enumerate((P.THUMB_DRUM_H / 3, 2 * P.THUMB_DRUM_H / 3)):
+        ring = _zcyl(r_drum + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw))
+        part = part.cut(ring)
+        seat = (
+            cq.Workplane("YZ", origin=(r_groove - P.FERRULE_POCKET_DEPTH, 0, zc))
+            .circle(P.FERRULE_POCKET_D / 2)
+            .extrude(P.FERRULE_POCKET_DEPTH + 0.5)
+            .rotate((0, 0, 0), (0, 0, 1), 180.0 * k)
+        )
+        part = part.cut(seat)
+    return part.cut(_zcyl(P.BEARING_AXLE_D / 2, -1.0, GEAR_TOP + 1.0))
+
+
+def thumb_rotor() -> cq.Workplane:
+    """24-tooth rotor: spacer down to the plate bearing, gear, hub and CMC yoke."""
+    part = _gear(P.THUMB_DRIVEN_TEETH, DRUM_LAYER)
+    part = part.union(_zcyl(P.THUMB_HUB_R, 0.0, DRUM_LAYER + 0.5))
+    part = part.union(_zcyl(P.THUMB_HUB_R, GEAR_TOP - 0.5, HUB_TOP))
+    w, t, z_end, z_axis = yoke_dims()
+    yoke = _box(-w / 2, w / 2, -t / 2, t / 2, -2.0, z_end).union(_cheeks(BEARING_JOINT, w, z_axis, z_end, t / 2))
+    part = part.union(place_yoke(yoke))
+    part = part.cut(_zcyl(P.BEARING_AXLE_D / 2, -1.0, HUB_TOP - 3.0))
+    for x in (-P.TENDON_PAIR_X, P.TENDON_PAIR_X):
+        for s in (1, -1):
+            y = s * (t / 2 - P.MIN_WALL - P.TENDON_BORE / 2)
+            bore = cq.Workplane("XY", origin=(x, y, -6.0)).circle(P.TENDON_BORE / 2).extrude(z_end + 6.5)
+            part = part.cut(place_yoke(bore))
+    return part
+
+
+# --- Base --------------------------------------------------------------------------
+def thumb_base() -> cq.Workplane:
+    """Thenar-pocket block, a pillar down past the palmar face and the gear plate."""
+    c, ht, hw = P.CLEARANCE, P.PALM_THICKNESS / 2, P.PALM_WIDTH / 2
+    ax, ay = P.THUMB_AXIS_XY
+    px = ax - P.THUMB_GEAR_CENTRES
+    z0, z1 = P.THUMB_PLATE_Z, P.THUMB_PLATE_Z + P.THUMB_PLATE_T
+    r = P.BEARING_POCKET_D / 2 + P.THUMB_PLATE_WALL
+    block = _box(P.THENAR_X0 + c, hw, -ht, P.THENAR_Y1, P.WRIST_TO_PALM, P.THENAR_Z1 - c)
+    pillar = _box(P.THENAR_X0 + c, hw, ay, -ht + 0.5, z0, z1)
+    plate = _zcyl(r, z0, z1, ax, ay).union(_zcyl(r, z0, z1, px, ay)).union(_box(px, ax, ay - r, ay + r, z0, z1))
+    part = block.union(pillar).union(plate)
+    for z in P.THUMB_MOUNT_Z:
+        part = part.cut(_y_cyl(P.M3_CLEAR / 2, 3 * P.PALM_THICKNESS, x=P.THUMB_MOUNT_X, z=z))
+    depth = P.PIVOT_BEARING_W - P.BEARING_FLANGE_W
+    for x in (ax, px):
+        part = part.cut(_zcyl(P.AXLE_CLEAR_BORE / 2, z0 - 1.0, z1 + 1.0, x, ay))
+        part = part.cut(_zcyl(P.BEARING_POCKET_D / 2, z0 - 0.01, z0 + depth, x, ay))
+        part = part.cut(_zcyl(P.BEARING_POCKET_D / 2, z1 - depth, z1 + 0.01, x, ay))
+    return part
+
+
+def all_parts() -> dict[str, cq.Workplane]:
+    parts = {"thumb_base": thumb_base(), "thumb_pinion": thumb_pinion(), "thumb_rotor": thumb_rotor()}
+    for i, n in enumerate(("metacarpal", "proximal", "distal")):
+        parts[f"thumb_{n}"] = phalanx("thumb", i)
+    return parts
+
+
+if __name__ == "__main__":
+    for name, wp in all_parts().items():
+        shape = wp.val()
+        bb = shape.BoundingBox()
+        print(
+            f"{name:18s} valid={shape.isValid()} solids={len(wp.solids().vals())} "
+            f"vol={shape.Volume():8.0f} bbox=({bb.xlen:.1f}, {bb.ylen:.1f}, {bb.zlen:.1f})"
+        )
+    zp, zr = P.THUMB_PINION_TEETH, P.THUMB_DRIVEN_TEETH
+    print(
+        f"gear centres={P.THUMB_GEAR_CENTRES:.2f} "
+        f"tip overlap={tip_radius(zp) + tip_radius(zr) - P.THUMB_GEAR_CENTRES:.2f} "
+        f"tip clearance={P.THUMB_GEAR_CENTRES - tip_radius(zr) - root_radius(zp):.2f} "
+        f"max interference={mesh_interference():.4f} mm^2"
+    )

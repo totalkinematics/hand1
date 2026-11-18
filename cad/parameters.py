@@ -103,13 +103,20 @@ THENAR_X0, THENAR_Y1, THENAR_Z1 = 26.0, 2.0, 70.0  # thumb-base pocket: x > X0, 
 THUMB_MOUNT_X, THUMB_MOUNT_Z = 38.0, (38.0, 62.0)  # M3 inserts in the pocket roof
 WRIST_BOLTS = ((20.0, 7.0), (20.0, -7.0), (-20.0, 7.0), (-20.0, -7.0))  # (x, y), M3, proximal face
 
-# --- Thumb -------------------------------------------------------------------------
-THUMB_BASE = (30.0, -6.0, 30.0)  # CMC rotation axis origin (x, y, z) in the hand frame
-THUMB_ROT_AXIS_TILT_DEG = 35.0  # opposition axis tilted from +Z towards -Y
-THUMB_REST_ANGLE_DEG = 40.0  # metacarpal splay from the palm at rotation zero
+# --- Thumb (decisions M12) -----------------------------------------------------------
+THUMB_AXIS_XY = (34.0, -25.0)  # opposition (turret) axis, parallel to +Z, under the thenar pocket
+THUMB_PLATE_Z, THUMB_PLATE_T = 28.0, 6.0  # gear plate bottom z and thickness (two MF63ZZ per axle)
+THUMB_PLATE_WALL = 2.5  # plate material around each bearing pocket
+THUMB_STACK_GAP = 1.0  # axial gap between plate, drum layer and gear layer
+THUMB_DRUM_H = 7.0  # tendon drum on the pinion: two grooves at SERVO_SPOOL_PCD
 THUMB_GEAR_FACE_W = 5.0
+THUMB_GEAR_PRESSURE_DEG, THUMB_GEAR_BACKLASH = 20.0, 0.15  # backlash in mm at the pitch circle
 THUMB_GEAR_RATIO = THUMB_DRIVEN_TEETH / THUMB_PINION_TEETH  # 1.5
 THUMB_GEAR_CENTRES = THUMB_GEAR_MODULE * (THUMB_PINION_TEETH + THUMB_DRIVEN_TEETH) / 2
+THUMB_HUB_R, THUMB_HUB_LEN = 6.0, 10.0  # rotor hub radius; hub length above the gear
+THUMB_YOKE_DEG = 80.0  # CMC yoke arm tilt from +Z towards +X at J13 = 0
+THUMB_YOKE_ARM = 6.0  # yoke body length before the CMC cheeks
+THUMB_SPLAY_MIN_DEG = 15.0  # metacarpal splay from +Z at J14 = 0; J14 = 60 gives 75
 
 # --- Wrist and forearm -------------------------------------------------------------
 WRIST_RING_WIDTH = 10.0  # axial width of the gimbal ring
