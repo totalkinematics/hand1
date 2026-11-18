@@ -1,0 +1,152 @@
+// Host-side unit tests for the hardware-free firmware core (decisions E2-E5).
+// Built and run by tests/test_firmware.py with the Mac's C++ compiler.
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "src/calibration.hpp"
+#include "src/controller.h"
+#include "src/kinematics.h"
+
+static int failures = 0, checks = 0;
+#define CHECK(cond)                                              \
+  do {                                                           \
+    ++checks;                                                    \
+    if (!(cond)) {                                               \
+      ++failures;                                                \
+      std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+    }                                                            \
+  } while (0)
+
+struct Fake : hand1::Output {
+  int pulses = 0, offs = 0, saves = 0;
+  bool oe = false;
+  uint16_t last_us[NUM_BOARDS][16] = {};
+  void set_pulse(uint8_t b, uint8_t ch, uint16_t us) override {
+    ++pulses;
+    last_us[b][ch] = us;
+  }
+  void all_off() override {
+    ++offs;
+    oe = false;
+  }
+  void enable_outputs() override { oe = true; }
+  bool save_calibration(const hand1::Calibration &) override {
+    ++saves;
+    return true;
+  }
+};
+
+static bool near(float a, float b, float tol = 0.01f) { return std::fabs(a - b) <= tol; }
+
+static void test_mapping() {
+  using namespace hand1;
+  CHECK(clamp_joint(0, 40.0f) == 15.0f);   // J01 index abduction +/-15
+  CHECK(clamp_joint(0, -40.0f) == -15.0f);
+  CHECK(clamp_joint(17, NAN) == 0.0f);     // NaN goes home
+  CHECK(near(servo_deg(17, -90.0f, 0.0f), 0.0f));
+  CHECK(near(servo_deg(17, 90.0f, 0.0f), 180.0f));
+  CHECK(pulse_us(servo_deg(17, -90.0f, 0.0f)) == SERVO_PULSE_MIN_US);
+  CHECK(pulse_us(servo_deg(17, 90.0f, 0.0f)) == SERVO_PULSE_MAX_US);
+  CHECK(pulse_us(90.0f) == 1500);
+  CHECK(near(servo_deg(12, 0.0f, 0.0f), 22.5f));    // J13 thumb rotation, 1.5 ratio
+  CHECK(near(servo_deg(12, 90.0f, 0.0f), 157.5f));
+  CHECK(near(servo_deg(17, 0.0f, 5.0f), 95.0f));    // calibration trim adds servo degrees
+  CHECK(near(coupled_deg(2, 100.0f), 70.0f));       // index PIP 100 -> DIP 70
+  CHECK(near(coupled_deg(14, 80.0f), 70.0f));       // thumb MCP 80 -> IP 70
+  CHECK(coupled_deg(1, 90.0f) == 0.0f);             // MCP flex drives nothing
+}
+
+static void test_protocol_and_safety() {
+  Fake f;
+  hand1::Controller c(f);
+  char r[REPLY_MAX_LEN];
+  c.begin(nullptr, 0);
+  CHECK(!c.enabled() && f.offs == 1 && !f.oe);                     // outputs off at boot
+  c.tick(10);
+  CHECK(f.pulses == 0);                                            // disabled: no PWM writes
+  CHECK(c.handle("V", 10, r, sizeof r) && std::strcmp(r, "V hand1 " HAND1_VERSION) == 0);
+  CHECK(c.handle("E", 10, r, sizeof r) && c.enabled() && f.oe);
+  CHECK(f.pulses == NUM_JOINTS);                                   // E writes every channel
+
+  // Limits (E4): out-of-range goals are clamped and reported.
+  CHECK(c.handle("S J01 40", 10, r, sizeof r) && std::strstr(r, "clamped"));
+  CHECK(c.goal(0) == 15.0f);
+  CHECK(c.handle("S pinky_mcp_abd -99", 10, r, sizeof r) && c.goal(9) == -20.0f);
+  CHECK(!c.handle("S J19 1", 10, r, sizeof r));
+  CHECK(!c.handle("S J02 abc", 10, r, sizeof r));
+
+  // P is all-or-nothing.
+  std::string bad = "P";
+  for (int j = 0; j < NUM_JOINTS - 1; ++j) bad += " 10";
+  bad += " x";
+  CHECK(!c.handle(bad.c_str(), 10, r, sizeof r) && c.goal(1) == 0.0f);
+  CHECK(!c.handle("P 1 2 3", 10, r, sizeof r));
+  std::string good = "P";
+  for (int j = 0; j < NUM_JOINTS; ++j) good += j == 1 ? " 90" : " 0";
+  CHECK(c.handle(good.c_str(), 10, r, sizeof r) && c.goal(1) == 90.0f && c.goal(0) == 0.0f);
+
+  // Slew (E5): 360 deg/s, so 100 ms moves the target 36 degrees.
+  uint32_t t = 10;
+  for (int i = 0; i < 10; ++i) c.tick(t += 10);
+  CHECK(near(c.target(1), 36.0f, 0.05f));
+  CHECK(c.estimate(1) <= c.target(1) + 1e-4f);
+
+  // Timeout (E3): a heartbeat refreshes the timer; an invalid command does not.
+  CHECK(c.handle("H", t, r, sizeof r));
+  const uint32_t hb = t;
+  CHECK(!c.handle("bogus", hb + 200, r, sizeof r));
+  while (t < hb + COMMAND_TIMEOUT_MS) c.tick(t += 10);
+  CHECK(c.enabled());
+  c.tick(t += 10);
+  CHECK(!c.enabled() && std::strcmp(c.stop_reason(), "timeout") == 0 && !f.oe);
+  const float held = c.target(1);
+  const int pulses = f.pulses;
+  for (int i = 0; i < 20; ++i) c.tick(t += 10);
+  CHECK(f.pulses == pulses && c.target(1) == held);                // stays off until E
+  CHECK(c.goal(1) == held);                                        // no jump when re-enabled
+  CHECK(c.handle("Q", t, r, sizeof r) && std::strncmp(r, "Q 0 timeout", 11) == 0);
+
+  // X stops at once.
+  CHECK(c.handle("E", t, r, sizeof r) && c.enabled());
+  CHECK(c.handle("X", t, r, sizeof r) && !c.enabled() && std::strcmp(c.stop_reason(), "host") == 0);
+
+  // Calibration trims are bounded and saved through the output.
+  CHECK(c.handle("C J02 1.5", t, r, sizeof r) && near(c.trim(1), 1.5f));
+  CHECK(!c.handle("C J02 25", t, r, sizeof r) && near(c.trim(1), 1.5f));
+  CHECK(c.handle("C S", t, r, sizeof r) && f.saves == 1);
+  CHECK(c.handle("C R", t, r, sizeof r) && c.trim(1) == 0.0f);
+
+  // Overlong lines are rejected.
+  std::string longline(LINE_MAX_LEN + 10, 'H');
+  CHECK(!c.handle(longline.c_str(), t, r, sizeof r));
+  CHECK(c.handle("L", t, r, sizeof r) && std::strstr(r, "J18 forearm_roll -90.00 90.00 0.00"));
+}
+
+static void test_stored_calibration() {
+  hand1::Calibration good;
+  hand1::cal_reset(good);
+  CHECK(hand1::cal_set(good, 3, 2.0f));
+  CHECK(hand1::cal_valid(good));
+  hand1::Calibration bad = good;
+  bad.trim[3] = 50.0f;  // out of range, checksum also stale
+  CHECK(!hand1::cal_valid(bad));
+  CHECK(!hand1::cal_set(good, NUM_JOINTS, 1.0f));
+  CHECK(!hand1::cal_set(good, 0, NAN));
+
+  Fake f;
+  hand1::Controller c(f);
+  c.begin(&bad, 0);
+  CHECK(c.trim(3) == 0.0f);  // a corrupt record is ignored
+  c.begin(&good, 0);
+  CHECK(c.trim(3) == 2.0f);
+}
+
+int main() {
+  test_mapping();
+  test_protocol_and_safety();
+  test_stored_calibration();
+  std::printf("%d checks, %d failures\n", checks, failures);
+  return failures ? 1 : 0;
+}
