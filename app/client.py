@@ -1,0 +1,191 @@
+"""Links and a client for hand1.
+
+The same HandClient calls drive the real hand over USB serial (SerialLink) or the
+simulated hand in-process (SimLink), using the line protocol of docs/decisions.md E2.
+SimLink takes a clock: time.monotonic for the GUI, a ManualClock for the test mode and
+the tests.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+
+from app.sim import SimulatedHand
+from cad import kinematics as K
+from cad import parameters as P
+
+NAMES = K.JOINT_NAMES
+
+
+class LinkError(RuntimeError):
+    """The link did not answer (a comm drop)."""
+
+
+class HandError(RuntimeError):
+    """The hand answered with an error, or with something the client cannot parse."""
+
+
+class ManualClock:
+    def __init__(self, start_ms: int = 0) -> None:
+        self.now_ms = start_ms
+
+    def __call__(self) -> int:
+        return self.now_ms
+
+    def advance(self, ms: int) -> None:
+        self.now_ms += int(ms)
+
+
+def monotonic_ms() -> int:
+    return int(time.monotonic() * 1000)
+
+
+class SimLink:
+    """In-process link to a SimulatedHand. The hand ticks every CONTROL_PERIOD_MS of clock time."""
+
+    def __init__(self, sim: SimulatedHand | None = None, clock: Callable[[], int] = monotonic_ms) -> None:
+        self.sim = sim or SimulatedHand()
+        self.clock = clock
+        self._last = clock()
+        self.sim.begin(self._last)
+
+    def poll(self) -> None:
+        now = self.clock()
+        while self._last + P.CONTROL_PERIOD_MS <= now:
+            self._last += P.CONTROL_PERIOD_MS
+            self.sim.tick(self._last)
+
+    def request(self, line: str) -> str:
+        self.poll()
+        return self.sim.handle(line, self.clock())[1]
+
+    def close(self) -> None:
+        pass
+
+
+class SerialLink:
+    """USB CDC serial link to the Pico (115200 baud, one reply line per command)."""
+
+    def __init__(self, port: str, baud: int = P.SERIAL_BAUD, timeout_s: float = 0.5) -> None:
+        import serial  # pyserial, imported here so the simulator needs no serial port
+
+        self.ser = serial.Serial(port, baud, timeout=timeout_s)
+        time.sleep(0.1)
+        self.ser.reset_input_buffer()
+
+    def poll(self) -> None:
+        pass
+
+    def request(self, line: str) -> str:
+        self.ser.write((line + "\n").encode("ascii"))
+        reply = self.ser.readline().decode("ascii", "replace").strip()
+        if not reply:
+            raise LinkError(f"no reply to {line!r}")
+        return reply
+
+    def close(self) -> None:
+        self.ser.close()
+
+
+@dataclass(frozen=True)
+class Status:
+    enabled: bool
+    reason: str  # boot, none, host or timeout
+    since_ms: int  # since the last accepted command
+    targets: dict[str, float]  # slew-limited targets
+    estimates: dict[str, float]  # open-loop position estimate
+
+
+def _floats(tokens: list[str], what: str) -> list[float]:
+    try:
+        vals = [float(t) for t in tokens]
+    except ValueError as exc:
+        raise HandError(f"bad {what}: {tokens}") from exc
+    if len(vals) != len(NAMES) or not all(math.isfinite(v) for v in vals):
+        raise HandError(f"bad {what}: {tokens}")
+    return vals
+
+
+class HandClient:
+    def __init__(self, link) -> None:
+        self.link = link
+        self.drops = 0  # requests that got no reply
+
+    def request(self, line: str) -> str:
+        try:
+            return self.link.request(line)
+        except LinkError:
+            self.drops += 1
+            raise
+
+    def _ok(self, line: str, prefix: str = "OK") -> str:
+        reply = self.request(line)
+        if not reply.startswith(prefix):
+            raise HandError(f"{line!r} -> {reply!r}")
+        return reply
+
+    def version(self) -> str:
+        return self._ok("V", "V ")[2:]
+
+    def limits(self) -> dict[str, tuple[float, float, float]]:
+        reply = self._ok("L", "L")
+        out = {}
+        for row in reply[1:].split(";"):
+            parts = row.split()
+            if len(parts) != 5:
+                raise HandError(f"bad limit row {row!r}")
+            out[parts[1]] = (float(parts[2]), float(parts[3]), float(parts[4]))
+        return out
+
+    def check_limits(self) -> None:
+        """Decisions E4: the hand's limits must match cad/parameters.py."""
+        lim = self.limits()
+        for j in P.JOINTS:
+            got = lim.get(j.name)
+            if got is None or any(abs(a - b) > 0.005 for a, b in zip(got, (j.lo, j.hi, j.home))):
+                raise HandError(f"{j.name}: hand reports {got}, parameters say {(j.lo, j.hi, j.home)}")
+
+    def enable(self) -> None:
+        self._ok("E")
+
+    def stop(self) -> None:
+        self._ok("X")
+
+    def heartbeat(self) -> None:
+        self._ok("H")
+
+    def set_joint(self, name: str, deg: float) -> str:
+        return self._ok(f"S {name} {deg:.2f}")
+
+    def set_pose(self, pose: Mapping[str, float]) -> int:
+        """Send every joint at once (missing joints go home). Returns how many the hand clamped."""
+        q = K.clamp(pose)
+        reply = self._ok("P " + " ".join(f"{q[n]:.2f}" for n in NAMES))
+        return int(reply.rsplit("=", 1)[1])
+
+    def query(self) -> Status:
+        reply = self._ok("Q", "Q ")
+        head, _, est = reply.partition(" |")
+        parts = head.split()
+        if len(parts) != 4 + len(NAMES):
+            raise HandError(f"bad query reply {reply!r}")
+        targets = _floats(parts[4:], "targets")
+        estimates = _floats(est.split(), "estimates")
+        return Status(
+            parts[1] == "1", parts[2], int(parts[3]), dict(zip(NAMES, targets)), dict(zip(NAMES, estimates))
+        )
+
+    def trims(self) -> dict[str, float]:
+        return dict(zip(NAMES, _floats(self._ok("C ?", "C ").split()[1:], "trims")))
+
+    def set_trim(self, name: str, deg: float) -> None:
+        self._ok(f"C {name} {deg:.2f}")
+
+    def save_trims(self) -> None:
+        self._ok("C S")
+
+    def reset_trims(self) -> None:
+        self._ok("C R")

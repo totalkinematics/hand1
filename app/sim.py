@@ -1,0 +1,213 @@
+"""Simulated hand1: the firmware's command protocol and safety rules in Python.
+
+It mirrors firmware/src/controller.cpp and firmware/src/kinematics.cpp (docs/decisions.md
+E2-E5). It has the same commands and replies, joint clamping, the 360 deg/s slew limit,
+the 300 ms command timeout that turns every output off, and calibration trims.
+tests/test_app.py replays one command script through this class and through the compiled
+firmware core and compares the replies, so the simulation cannot drift from the firmware.
+Times are integer milliseconds supplied by the caller, so runs are deterministic.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+
+from cad import parameters as P
+
+JOINTS = P.JOINTS
+N = len(JOINTS)
+_FLOAT = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+_INT = re.compile(r"[+-]?\d+")
+_SEP = re.compile(r"[ \t\r\n,]+")
+
+
+# --- kinematics.cpp ------------------------------------------------------------------
+def clamp_joint(j: int, deg: float) -> float:
+    c = JOINTS[j]
+    if math.isnan(deg):
+        return c.home
+    return min(max(deg, c.lo), c.hi)
+
+
+def servo_deg(j: int, joint_deg: float, trim: float) -> float:
+    c = JOINTS[j]
+    s = 0.5 * P.SERVO_RANGE_DEG + c.ratio * (clamp_joint(j, joint_deg) - 0.5 * (c.lo + c.hi)) + trim
+    if not s > 0.0:
+        return 0.0
+    return min(s, P.SERVO_RANGE_DEG)
+
+
+def pulse_us(s: float) -> int:
+    s = 0.0 if not s > 0.0 else min(s, P.SERVO_RANGE_DEG)
+    span = P.SERVO_PULSE_MAX_US - P.SERVO_PULSE_MIN_US
+    return int(P.SERVO_PULSE_MIN_US + span * s / P.SERVO_RANGE_DEG + 0.5)
+
+
+def approach(a: float, b: float, step: float) -> float:
+    d = b - a
+    if d > step:
+        return a + step
+    if d < -step:
+        return a - step
+    return b
+
+
+# --- controller.cpp helpers ----------------------------------------------------------
+def fixed2(v: float) -> str:
+    c = int(v * 100.0 + (0.5 if v >= 0.0 else -0.5))
+    return f"{'-' if c < 0 else ''}{abs(c) // 100}.{abs(c) % 100:02d}"
+
+
+def parse_float(s: str) -> float | None:
+    if not _FLOAT.fullmatch(s):
+        return None
+    v = float(s)
+    return v if -1.0e6 < v < 1.0e6 else None
+
+
+def parse_joint(s: str) -> int:
+    """J01..J18, 1..18 or the joint name. Returns the index, or -1."""
+    p = s[1:] if s[:1] in ("J", "j") else s
+    if p and _INT.fullmatch(p):
+        n = int(p)
+        return n - 1 if 1 <= n <= N else -1
+    for j, c in enumerate(JOINTS):
+        if s == c.name:
+            return j
+    return -1
+
+
+def trims_ok(trims) -> bool:
+    return len(trims) == N and all(-P.CAL_TRIM_LIMIT_DEG <= t <= P.CAL_TRIM_LIMIT_DEG for t in trims)
+
+
+class SimulatedHand:
+    """In-process stand-in for the Pico, both PCA9685 boards and the 18 servos."""
+
+    def __init__(self) -> None:
+        self.trims = [0.0] * N
+        self.saved_trims: list[float] | None = None
+        self.goal = [c.home for c in JOINTS]
+        self.target = list(self.goal)
+        self.estimate = list(self.goal)
+        self.enabled = False
+        self.reason = "boot"
+        self.oe = False  # PCA9685 output enable, True when outputs are live
+        self.pulses: dict[tuple[int, int], int] = {}  # (board, channel) -> pulse in us
+        self.last_cmd = 0
+        self.last_tick = 0
+
+    def begin(self, now_ms: int, trims=None) -> None:
+        self.trims = list(trims) if trims is not None and trims_ok(trims) else [0.0] * N
+        self.goal = [c.home for c in JOINTS]
+        self.target = list(self.goal)
+        self.estimate = list(self.goal)
+        self.last_cmd = self.last_tick = now_ms
+        self.enabled = True
+        self._stop("boot")
+
+    def _stop(self, reason: str) -> None:
+        self.enabled = False
+        self.reason = reason
+        self.goal = list(self.target)  # no hidden jump on the next E
+        self.oe = False
+        self.pulses.clear()
+
+    def _write_all(self) -> None:
+        for j, c in enumerate(JOINTS):
+            self.pulses[(c.board, c.channel)] = pulse_us(servo_deg(j, self.target[j], self.trims[j]))
+
+    def tick(self, now_ms: int) -> None:
+        dt_ms = min(now_ms - self.last_tick, 100)
+        self.last_tick = now_ms
+        if not self.enabled:
+            return
+        if now_ms - self.last_cmd > P.COMMAND_TIMEOUT_MS:
+            self._stop("timeout")
+            return
+        dt = dt_ms / 1000.0
+        for j, c in enumerate(JOINTS):
+            self.target[j] = approach(self.target[j], self.goal[j], P.SLEW_DEG_PER_S * dt)
+            self.estimate[j] = approach(self.estimate[j], self.target[j], P.SERVO_SPEED_DEG_PER_S * dt / c.ratio)
+        self._write_all()
+
+    def handle(self, line: str, now_ms: int) -> tuple[bool, str]:
+        """Handle one command line. Returns (accepted, reply without newline)."""
+        if len(line.encode()) > P.LINE_MAX_LEN:
+            return False, "ERR line too long"
+        tok = [t for t in _SEP.split(line) if t]
+        if len(tok) > N + 2:
+            return False, "ERR too many fields"
+        if not tok:
+            return False, "ERR empty command"
+        if len(tok[0]) != 1:
+            return False, "ERR unknown command"
+        ok, reply = self._dispatch(tok[0].upper(), tok, now_ms - self.last_cmd, now_ms)
+        if ok:
+            self.last_cmd = now_ms
+        return ok, reply
+
+    def _dispatch(self, cmd: str, tok: list[str], since: int, now_ms: int) -> tuple[bool, str]:
+        nt = len(tok)
+        if cmd == "H" and nt == 1:
+            return True, "OK H"
+        if cmd == "V" and nt == 1:
+            return True, f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION}"
+        if cmd == "E" and nt == 1:
+            self.enabled, self.reason, self.last_cmd, self.oe = True, "none", now_ms, True
+            self._write_all()
+            return True, "OK E"
+        if cmd == "X" and nt == 1:
+            self._stop("host")
+            return True, "OK X"
+        if cmd == "S" and nt == 3:
+            j, v = parse_joint(tok[1]), parse_float(tok[2])
+            if j < 0:
+                return False, "ERR unknown joint"
+            if v is None:
+                return False, "ERR bad angle"
+            c = clamp_joint(j, v)
+            self.goal[j] = c
+            return True, f"OK S {JOINTS[j].code} {fixed2(c)}{' clamped' if c != v else ''}"
+        if cmd == "P" and nt == N + 1:
+            vals = [parse_float(t) for t in tok[1:]]
+            for j, v in enumerate(vals):
+                if v is None:
+                    return False, f"ERR bad angle for {JOINTS[j].code}"
+            clamped = 0
+            for j, v in enumerate(vals):
+                c = clamp_joint(j, v)
+                clamped += c != v
+                self.goal[j] = c
+            return True, f"OK P clamped={clamped}"
+        if cmd == "Q" and nt == 1:
+            t = "".join(" " + fixed2(v) for v in self.target)
+            e = "".join(" " + fixed2(v) for v in self.estimate)
+            return True, f"Q {int(self.enabled)} {self.reason} {since}{t} |{e}"
+        if cmd == "L" and nt == 1:
+            rows = [f" {c.code} {c.name} {fixed2(c.lo)} {fixed2(c.hi)} {fixed2(c.home)}" for c in JOINTS]
+            return True, "L" + ";".join(rows)
+        if cmd == "C" and nt == 2 and tok[1] == "?":
+            return True, "C" + "".join(" " + fixed2(t) for t in self.trims)
+        if cmd == "C" and nt == 2 and tok[1].upper() == "R":
+            self.trims = [0.0] * N
+            if self.enabled:
+                self._write_all()
+            return True, "OK C R"
+        if cmd == "C" and nt == 2 and tok[1].upper() == "S":
+            self.saved_trims = list(self.trims)
+            return True, "OK C S"
+        if cmd == "C" and nt == 3:
+            j, v = parse_joint(tok[1]), parse_float(tok[2])
+            if j < 0:
+                return False, "ERR unknown joint"
+            if v is None:
+                return False, "ERR bad trim"
+            if not -P.CAL_TRIM_LIMIT_DEG <= v <= P.CAL_TRIM_LIMIT_DEG:
+                return False, f"ERR trim outside +/-{fixed2(P.CAL_TRIM_LIMIT_DEG)}"
+            self.trims[j] = v
+            if self.enabled:
+                self._write_all()
+            return True, f"OK C {JOINTS[j].code} {fixed2(v)}"
+        return False, "ERR unknown command or wrong arguments"
