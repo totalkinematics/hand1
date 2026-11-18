@@ -29,6 +29,7 @@ All geometry, code and drawings in this repository are original. None of the fou
 | M6 | Neutral finger splay | not stated | MCP abduction zero is a resting fan (index +11°, middle 0°, ring -11°, pinky -27°), and knuckles are staggered along Z | With fingers parallel at zero, adducting one finger by the spec range drives it into its neighbour. The fan keeps every finger clear of its neighbours at neutral across its full range. The values are tuned by the clash test. |
 | M7 | Bearings | MF63ZZ listed, use UNKNOWN | MF63ZZ flanged bearings at the MCP flex, PIP and wrist gimbal pivots. Plain 2 mm pins in printed bores at the DIP and in the coupler links. | Bearings where load and cycle count are highest. Pins where space is tight. |
 | M8 | Print orientation and fits | not stated | Pins 2.0 mm in 2.15 mm bores, bearing pockets +0.1 mm press fit, 0.3 mm sliding clearance, 1.0 mm axial gap between knuckles, M2/M3 brass heat-set inserts | Typical 0.4 mm nozzle PETG tolerances. All fit values live in `cad/parameters.py`. |
+| M9 | Hand length | 190 mm wrist-to-fingertip, 98 mm palm, 94 mm middle finger | Measured from the palm's proximal face (the wrist crease), not the gimbal centre. The MCP axis sits 2 mm inside the palm's distal edge, so palm face to middle tip is 98 - 2 + 94 = 190 mm. The gimbal centre is 26 mm proximal of the crease, inside the wrist. A test checks the 190 mm. | The spec's palm and phalanx lengths only add up to 190 mm with the knuckle at the palm edge, which is where a human MCP head sits. |
 
 ## Electrical and firmware
 
