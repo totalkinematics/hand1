@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+firmware/build/
+.DS_Store
+app/poses/user_poses.json
