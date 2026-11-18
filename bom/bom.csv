@@ -1,0 +1,21 @@
+Part,Qty,Category,Supplier,Link,Unit Price,Note
+TowerPro MG90S metal-gear micro servo,17,Actuators,Waveshare,https://www.waveshare.com/mg90s-servo.htm,2.59,J01-J17. In stock 2026-11-18.
+MG996R metal-gear standard servo,1,Actuators,Waveshare,https://www.waveshare.com/mg996r-servo.htm,4.99,J18 forearm roll. In stock 2026-11-18.
+Raspberry Pi Pico (RP2040),1,Electronics,Adafruit,https://www.adafruit.com/product/4864,4.00,Without headers. In stock 2026-11-18.
+PCA9685 16-channel 12-bit PWM driver,2,Electronics,Adafruit,https://www.adafruit.com/product/815,14.95,Addresses 0x40 and 0x41 (decisions E1). In stock 2026-11-18.
+Mean Well LRS-100-5 enclosed PSU trimmed to 5.5 V,1,Power,Mean Well (datasheet),https://www.meanwell.com/Upload/PDF/LRS-100/LRS-100-SPEC.PDF,22.00,Replaces the nonexistent LRS-100-6 (decisions E6). Price is the spec estimate; distributor price and stock NOT verified because the distributor sites block scripts.
+Ribbon cable 34-conductor 30 cm,2,Power,Adafruit,https://www.adafruit.com/product/5453,2.95,Roll clock spring (decisions E7); cut off the IDC ends. Stock state not readable by script.
+16 AWG silicone wire red and black 1 m each,1,Power,Pyrodrone,https://www.pyrodrone.com/products/1ft-silicone-wire-choose-color-and-gauge,3.99,Servo bus and star ground. Listed from $3.99; the 16 AWG variant price was not readable (HTTP 429).
+XT60 connector,2,Power,RaceDayQuads,https://www.racedayquads.com/products/xt60-connector-1pc-choose-your-version,0.99,One male and one female. Available 2026-11-18.
+Beadalon 49-strand (7x7) stainless wire 0.46 mm 30 ft,2,Transmission,Beadaholique,https://www.beadaholique.com/products/beadalon-wire-standard-bright-49-strand-018-inch-30ft,23.24,7x7 construction .018 in (spec 0.5 mm). 2 x 9.1 m for 34 tendons. Available 2026-11-18.
+PTFE tube 1 mm ID x 2 mm OD 10 ft,2,Transmission,VXB,https://www.vxb.com/products/ptfe-teflon-tubing-1mm-id-x-2mm-od-10ft-length-for,39.99,2 x 3.05 m covers the spec's 5 m. Available 2026-11-18.
+Crimp tubes 1.5 x 1.5 mm (100),1,Transmission,Beadaholique,https://www.beadaholique.com/products/beadsmith-crimp-tubes-1-5x1-5mm-gold-plated,1.81,Seat in the 2.0 mm ferrule pockets; 68 needed. Available 2026-11-18.
+MF63ZZ flanged bearing 3x6x2.5 mm (20-pack),2,Mechanical,VXB,https://www.vxb.com/products/20-pack-mf63zz-flanged-ball-bearings-3mm-x-6mm-x-2,49.93,28 needed: finger and thumb MCP and PIP 20; thumb gear plate 4; wrist 4. Available 2026-11-18.
+Stainless dowel pin 3 x 18 mm (100),1,Mechanical,VXB,https://www.vxb.com/products/100-pieces-3mm-x-18mm-stainless-steel-dowel-pins-f,39.99,Joint axles; abduction stubs; gear axles. Cut the wrist pivots to 14 mm. Available 2026-11-18.
+Stainless dowel pin 2 x 22 mm (100),1,Mechanical,VXB,https://www.vxb.com/products/100-pcs-stainless-steel-shelf-dowel-pins-2mm-by-22,29.99,DIP pins and coupler links; cut to joint width. Available 2026-11-18.
+Spring assortment extension and compression (200),1,Mechanical,VXB,https://www.vxb.com/products/200-piece-spring-assortment-kit-with-zinc-plated-e,39.99,One light extension spring per finger for backlash take-up (decisions M4). Available 2026-11-18.
+M2 M2.5 M3 screw nut and washer kit (900),1,Fasteners,VXB,https://www.vxb.com/products/all-in-one-900-piece-round-head-screws-kit-m2-m25,39.99,Includes the M3 nuts for the forearm ears. Available 2026-11-18.
+Heat-set insert M3 x 3 short (100),1,Fasteners,CNC Kitchen,https://cnckitchen.store/products/heat-set-insert-m3-x-3-short-version-100-pieces,8.90,Fits the 5 mm deep M3 insert holes. Available 2026-11-18.
+Heat-set insert M2 x 3 (100),1,Fasteners,CNC Kitchen,https://cnckitchen.store/products/heat-set-insert-m2-x-3-100-pieces,9.90,Palm cover. Available 2026-11-18.
+PETG filament 1.75 mm 1 kg,1,Filament,Polymaker,https://us.polymaker.com/products/petg,18.99,All 49 printed parts. Available 2026-11-18.
+TPU 95A filament 1.75 mm,1,Filament,Overture,https://overture3d.com/products/overture-tpu,22.99,Fingertip pads (spec section 3 item 5). Available 2026-11-18.

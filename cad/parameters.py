@@ -144,7 +144,7 @@ SERVO_TIERS, SERVO_LAYERS_PER_SIDE = 5, 2  # 5 x 2 x 2 = 20 slots (decisions M3)
 SERVO_TIER_PITCH = 34.0
 FOREARM_BASE_LENGTH = 60.0  # MG996R roll housing below the forearm envelope
 FOREARM_BASE_DIAMETER = 86.0
-RIBBON_SPRING_TURNS = 1.5  # flat ribbon clock spring through the roll joint
+RIBBON_SPRING_TURNS = 1.25  # flat ribbon clock spring through the roll joint (decisions E7)
 # Forearm layout (decisions M14)
 FOREARM_END_Z = FOREARM_START_Z - FOREARM_LENGTH  # proximal end of the envelope, z = -201
 SERVO_COLUMN_X = 16.5  # MG90S body centres at x = +/- this on each spine face
