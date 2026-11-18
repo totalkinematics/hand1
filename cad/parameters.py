@@ -74,6 +74,16 @@ FINGER_FAN_DEG = {"index": 11.0, "middle": 0.0, "ring": -11.0, "pinky": -27.0}
 KNUCKLE_ABD_TO_FLEX = 7.0  # abduction axis sits this far proximal of the flex axis
 PIP_DIP_RATIO = 0.7  # 4-bar coupling: DIP = 0.7 x PIP (decisions M5)
 
+# Finger joints (decisions M10). KNUCKLE_GAP is per side and holds the bearing flange.
+CHEEK_WALL = 2.5  # fork cheek thickness along X
+FINGER_CORNER_R = 3.0  # corner radius of the phalanx cross-section
+FINGERTIP_FILLET = 2.5
+TONGUE_R_BEARING = BEARING_POCKET_D / 2 + 1.25  # tongue radius at MCP and PIP (MF63ZZ)
+TONGUE_R_PIN = PIN_BORE / 2 + 2.0  # tongue radius at the DIP (2 mm dowel)
+AXLE_CLEAR_BORE = BEARING_AXLE_D + 2 * CLEARANCE  # 3 mm axle clears the tongue web
+TENDON_PAIR_X = 1.6  # tendon channels sit at x = +/- this in each phalanx
+FERRULE_POCKET_D, FERRULE_POCKET_DEPTH = 2.0, 3.0  # crimp ferrule seat at a tendon anchor
+
 # --- Thumb -------------------------------------------------------------------------
 THUMB_BASE = (30.0, -6.0, 30.0)  # CMC rotation axis origin (x, y, z) in the hand frame
 THUMB_ROT_AXIS_TILT_DEG = 35.0  # opposition axis tilted from +Z towards -Y
