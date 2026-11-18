@@ -1,0 +1,167 @@
+"""Acceptance checks 7.1 and 7.2 (docs/spec.md): CAD export and watertight meshes.
+
+No hardware needed. The export test runs cad/build_all.py headless into a temporary
+folder and compares the result with the committed stl/, so a CAD change without a
+re-export fails here.
+"""
+
+from __future__ import annotations
+
+import collections
+import csv
+import os
+import subprocess
+import sys
+import traceback
+from pathlib import Path
+
+import cadquery as cq
+import numpy as np
+import pytest
+import trimesh
+
+from cad import build_all
+from cad import parameters as P
+from cad.fingers import FINGER_JOINTS
+from cad.palm import mcp_point
+
+ROOT = Path(__file__).resolve().parents[1]
+STL_DIR = ROOT / "stl"
+STL_FILES = sorted(STL_DIR.rglob("*.stl"))
+BBOX_KEYS = ("bbox_x", "bbox_y", "bbox_z")
+
+
+def read_manifest(path: Path) -> list[dict[str, str]]:
+    with open(path, newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+def extents(rel: str) -> np.ndarray:
+    return trimesh.load(STL_DIR / rel, force="mesh").extents
+
+
+@pytest.fixture(scope="module")
+def fresh_export(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, list[dict[str, str]]]:
+    out = tmp_path_factory.mktemp("stl")
+    subprocess.run(
+        [sys.executable, str(ROOT / "cad" / "build_all.py"), "--out", str(out)],
+        cwd=ROOT,
+        check=True,
+        timeout=900,
+        capture_output=True,
+    )
+    return out, read_manifest(out / "manifest.csv")
+
+
+# --- 7.1 CAD generation and export -------------------------------------------------
+def test_build_all_exports_every_part(fresh_export):
+    out, manifest = fresh_export
+    assert manifest, "build_all wrote an empty manifest"
+    assert {r["group"] for r in manifest} == set(build_all.GROUPS)
+    for row in manifest:
+        assert (out / row["file"]).stat().st_size > 84, f"{row['file']} is empty"
+    assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*.stl")) == sorted(r["file"] for r in manifest)
+
+
+def test_committed_stls_match_cad(fresh_export):
+    _, fresh = fresh_export
+    committed = read_manifest(STL_DIR / "manifest.csv")
+    assert [r["file"] for r in fresh] == [r["file"] for r in committed], "stl/ is stale: rerun cad/build_all.py"
+    assert sorted(r["file"] for r in committed) == sorted(p.relative_to(STL_DIR).as_posix() for p in STL_FILES)
+    for a, b in zip(fresh, committed):
+        assert a["qty"] == b["qty"], a["file"]
+        for k in BBOX_KEYS:
+            assert float(a[k]) == pytest.approx(float(b[k]), abs=0.01), f"{a['file']} {k}: rerun cad/build_all.py"
+        assert float(a["volume_mm3"]) == pytest.approx(float(b["volume_mm3"]), abs=1.0), a["file"]
+
+
+def test_every_cut_removes_material(monkeypatch):
+    """A cutter placed off its part removes nothing and leaves a hole out silently."""
+    original = cq.Workplane.cut
+    noop: collections.Counter[str] = collections.Counter()
+    marker = f"{os.sep}cad{os.sep}"
+
+    def vol(wp: cq.Workplane) -> float:
+        return sum(s.Volume() for s in wp.solids().vals())
+
+    def checked(self, other, *args, **kwargs):
+        out = original(self, other, *args, **kwargs)
+        if abs(vol(self) - vol(out)) < 1e-6:
+            frames = [f for f in traceback.extract_stack()[:-1] if marker in f.filename]
+            where = f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "?"
+            noop[where] += 1
+        return out
+
+    monkeypatch.setattr(cq.Workplane, "cut", checked)
+    from cad import fingers, forearm, palm, thumb, wrist
+
+    for mod in (fingers, palm, thumb, wrist, forearm):
+        mod.all_parts()
+    assert not noop, f"cuts that remove no material (file:line -> count): {dict(noop)}"
+
+
+# --- 7.2 Watertight meshes, bounding boxes ------------------------------------------
+def test_stl_folder_is_populated():
+    assert len(STL_FILES) >= 30
+
+
+@pytest.mark.parametrize("path", STL_FILES, ids=lambda p: p.stem)
+def test_stl_is_watertight_and_manifold(path: Path):
+    mesh = trimesh.load(path, force="mesh")
+    edges = mesh.edges_sorted
+    shared_twice = trimesh.grouping.group_rows(edges, require_count=2)
+    assert mesh.is_watertight
+    assert mesh.is_winding_consistent
+    assert len(shared_twice) * 2 == len(edges), "non-manifold edges"
+    assert mesh.volume > 0
+
+
+def test_stl_bbox_matches_manifest_and_fits_bed():
+    for row in read_manifest(STL_DIR / "manifest.csv"):
+        ext = extents(row["file"])
+        expect = [float(row[k]) for k in BBOX_KEYS]
+        assert np.allclose(ext, expect, atol=0.1), f"{row['file']}: mesh {ext} vs CAD {expect}"
+        assert build_all.fits_bed(tuple(ext)), f"{row['file']} does not fit {P.PRINT_BED}"
+
+
+def test_key_dimensions_match_parameters():
+    palm = extents("palm/palm.stl")
+    assert palm[0] == pytest.approx(P.PALM_WIDTH, abs=0.1)
+    assert palm[1] == pytest.approx(P.PALM_THICKNESS, abs=0.1)
+    assert palm[2] == pytest.approx(P.PALM_LENGTH, abs=0.5)
+    ring = extents("wrist/wrist_ring.stl")
+    assert ring[0] == pytest.approx(P.WRIST_GIMBAL_OD, abs=0.1)
+    assert ring[1] == pytest.approx(P.WRIST_GIMBAL_OD, abs=0.1)
+    for side in ("dorsal", "palmar"):
+        shell = extents(f"forearm/forearm_shell_{side}.stl")
+        assert shell[2] == pytest.approx(P.FOREARM_LENGTH, abs=0.1)
+        assert shell[1] == pytest.approx(P.FOREARM_DIAMETER / 2 - P.SPINE_THICKNESS / 2, abs=0.1)
+    base = extents("forearm/roll_base.stl")
+    assert base[0] == pytest.approx(P.FOREARM_BASE_DIAMETER, abs=0.1)
+    assert base[2] == pytest.approx(P.FOREARM_BASE_LENGTH, abs=0.1)
+
+
+@pytest.mark.parametrize("finger", [*P.FINGER_NAMES, "thumb"])
+def test_phalanx_lengths_match_parameters(finger: str):
+    """Joint-to-joint length = mesh length minus the tongue behind the proximal axis
+    and the cheek boss past the distal axis."""
+    names = ("metacarpal", "proximal", "distal") if finger == "thumb" else ("proximal", "intermediate", "distal")
+    for i, name in enumerate(names):
+        z = extents(f"{finger}/{finger}_{name}.stl")[2]
+        behind = FINGER_JOINTS[i].tongue_r
+        past = FINGER_JOINTS[i + 1].tongue_r if i + 1 < len(names) else 0.0
+        assert z - behind - past == pytest.approx(P.FINGER_LENGTHS[finger][i], abs=0.1), f"{finger}_{name}"
+
+
+def test_hand_length_is_190_mm():
+    """Spec 4.1, decisions M9: palm proximal face to middle fingertip."""
+    tip = mcp_point("middle")[2] + sum(P.MIDDLE_LENGTHS)
+    assert tip - P.WRIST_TO_PALM == pytest.approx(190.0, abs=0.01)
+
+
+def test_thumb_gears_mesh_without_interference():
+    from cad import thumb
+
+    assert P.THUMB_GEAR_RATIO == pytest.approx(1.5)
+    assert P.THUMB_GEAR_CENTRES == pytest.approx(16.0)
+    assert thumb.mesh_interference() == pytest.approx(0.0, abs=1e-6)
