@@ -65,11 +65,16 @@ FINGER_PAD_THICKNESS = 1.6  # TPU fingertip pad
 # the most distal; the others step back like a human hand (decisions M6).
 WRIST_TO_PALM = 26.0  # gimbal centre to the palm's proximal face
 MCP_INSET = 2.0  # MCP axis this far inside the palm's distal edge; knuckle heads stand proud (decisions M9)
-MCP_X = {"index": 31.5, "middle": 10.5, "ring": -10.5, "pinky": -31.0}
-MCP_Z_STEP = {"index": -3.0, "middle": 0.0, "ring": -4.0, "pinky": -12.0}
+# The knuckle block turns about Y on a fixed abduction pivot. The resting fan turns the
+# finger about that pivot, so changing the fan never moves one knuckle base towards its
+# neighbour (decisions M6). (x, z step) in the hand frame. The z step is relative to the
+# middle finger's pivot. The middle finger has no fan, so its MCP stays on the 190 mm line (M9).
+ABD_PIVOT_X = {"index": 29.0, "middle": 10.5, "ring": -8.0, "pinky": -25.1}
+ABD_PIVOT_Z_STEP = {"index": -2.8, "middle": 0.0, "ring": -3.8, "pinky": -10.6}
 MCP_Y = 0.0  # knuckles on the palm mid-plane
 # Resting fan: abduction zero rotates each finger about +Y by this much (decisions M6).
-FINGER_FAN_DEG = {"index": 11.0, "middle": 0.0, "ring": -11.0, "pinky": -27.0}
+# Tuned by the clash sweep: >= 0.5 mm between neighbours over every abduction range.
+FINGER_FAN_DEG = {"index": 13.0, "middle": 0.0, "ring": -13.0, "pinky": -30.0}
 
 # Knuckle block: carries the abduction pivot (about Y) and the MCP flex axle (about X).
 KNUCKLE_ABD_TO_FLEX = 13.0  # abduction axis this far proximal of the flex axis (decisions M11)

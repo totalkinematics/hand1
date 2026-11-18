@@ -19,9 +19,11 @@ from cad.fingers import BEARING_JOINT, _cheeks, section
 
 # --- Shared placement (the kinematics and clash test reuse these) -----------------
 def mcp_point(finger: str) -> tuple[float, float, float]:
-    """MCP flex axis centre in the hand frame, at zero abduction."""
-    z = P.WRIST_TO_PALM + P.PALM_LENGTH - P.MCP_INSET + P.MCP_Z_STEP[finger]
-    return (P.MCP_X[finger], P.MCP_Y, z)
+    """MCP flex axis centre in the hand frame, at zero abduction: KNUCKLE_ABD_TO_FLEX
+    out from the fixed abduction pivot along the resting fan."""
+    x, y, z = abd_point(finger)
+    dx, _, dz = fan_dir(finger)
+    return (x + P.KNUCKLE_ABD_TO_FLEX * dx, y, z + P.KNUCKLE_ABD_TO_FLEX * dz)
 
 
 def fan_dir(finger: str) -> tuple[float, float, float]:
@@ -30,10 +32,9 @@ def fan_dir(finger: str) -> tuple[float, float, float]:
 
 
 def abd_point(finger: str) -> tuple[float, float, float]:
-    """Abduction pivot centre in the hand frame."""
-    x, y, z = mcp_point(finger)
-    dx, _, dz = fan_dir(finger)
-    return (x - P.KNUCKLE_ABD_TO_FLEX * dx, y, z - P.KNUCKLE_ABD_TO_FLEX * dz)
+    """Abduction pivot centre in the hand frame. Fixed: the fan does not move it."""
+    z_mid = P.WRIST_TO_PALM + P.PALM_LENGTH - P.MCP_INSET - P.KNUCKLE_ABD_TO_FLEX
+    return (P.ABD_PIVOT_X[finger], P.MCP_Y, z_mid + P.ABD_PIVOT_Z_STEP[finger])
 
 
 def knuckle_dims(finger: str) -> tuple[float, float, float]:
