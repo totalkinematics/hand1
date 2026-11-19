@@ -97,8 +97,16 @@ def test_power_supply_is_a_real_model():
 
 
 def test_spec_and_decisions_agree_with_the_bom():
+    """The spec, README and decisions D9 all quote the total bom/total.py computes and
+    the ceiling it enforces."""
+    total = f"${T.total(LINES)} USD"
     spec = (ROOT / "docs" / "spec.md").read_text()
-    assert "sum(Total) <= 600.00 USD" in spec
+    assert f"sum(Total) <= {T.BUDGET} USD" in spec, "spec 7.3 ceiling"
+    assert f"**{total} total BOM**" in spec, "spec section 3 cost row"
+    assert f"Confirmed total: {total}." in spec, "spec 7.3 confirmed total"
+    assert f"real-price total is **{total}**" in spec, "spec 4.1 parts budget"
+    assert f"**{total}**" in (ROOT / "README.md").read_text(), "README BOM section"
     decisions = (ROOT / "docs" / "decisions.md").read_text()
     d9 = next(line for line in decisions.splitlines() if line.startswith("| D9 |"))
-    assert f"${T.total(LINES)} USD" in d9, "update decisions D9 with the BOM total"
+    assert total in d9, "update decisions D9 with the BOM total"
+    assert f"${T.BUDGET}" in d9
