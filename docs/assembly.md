@@ -1,0 +1,128 @@
+# hand1 assembly guide
+
+This guide takes the printed parts in `stl/` and the parts in `bom/bom.csv` to an assembled hand, arm and roll base. The wiring is in `docs/wiring.md`, servo zeroing and tendon tension in `docs/calibration.md`, and the safety rules in `docs/safety.md`. Every dimension comes from `cad/parameters.py`, and the design choices are recorded in `docs/decisions.md`.
+
+## 1. Before you print
+
+Servo bodies vary by about ±0.3 mm between batches. Measure two of your MG90S and the MG996R, compare them with `MG90S` and `MG996R` in `cad/parameters.py` (decisions M2), edit them if they differ, and regenerate:
+
+```sh
+uv run python cad/build_all.py
+uv run pytest tests/test_cad.py tests/test_clash.py
+```
+
+Print one finger joint first (an intermediate and a distal phalanx) and check the fits listed in section 3. If a dowel will not seat or a bearing falls out, change `PIN_BORE` or `BEARING_POCKET_D` and regenerate before printing the rest.
+
+## 2. Printing
+
+`stl/manifest.csv` lists every file with its quantity: 33 files, 49 prints, including 17 servo spools.
+
+| Setting | Value |
+|---|---|
+| Material | PETG, 1.75 mm |
+| Nozzle, layer height | 0.4 mm, 0.2 mm (0.12 mm for the thumb gears) |
+| Walls | 4 perimeters (1.6 mm, `MIN_WALL`) |
+| Infill | 40 % gyroid; 100 % for the thumb pinion and rotor |
+| Supports | Only where noted below |
+
+| Part group | Orientation on the bed |
+|---|---|
+| Phalanges and knuckle blocks | On their side, joint bores vertical, so the bores print round |
+| Palm | Palmar face down; support only under the thenar pocket |
+| Palm cover, spine | Flat |
+| Forearm shells | Split face down, no supports |
+| Thumb pinion and rotor | Gear face down; the rotor's yoke arm needs support |
+| Wrist ring, base, hand mount | Flat face down |
+| Roll base, roll hub | Floor down |
+| Servo spools | Horn pocket down |
+
+All parts fit a 220 × 220 × 250 mm bed (checked by `cad/build_all.py`).
+
+## 3. Fits and hardware
+
+| Feature | Size | Fit | Hardware |
+|---|---|---|---|
+| Bearing pockets in joint tongues and the thumb gear plate | 6.1 mm | Press fit | MF63ZZ, flange outward |
+| Cheek bores at MCP, PIP, CMC and thumb MCP | 3.0 mm | Press fit | 3 mm dowel, cut to the joint width |
+| Wrist cheek bores | 3.0 mm | Press fit | 3 mm dowel cut to 14 mm |
+| DIP cheek bores | 2.0 mm | Press fit | 2 mm dowel, cut to width |
+| DIP tongue bores | 2.15 mm | Running fit | |
+| Abduction stubs in the palm plates | 3.0 mm | Press fit | 3 mm dowel, cut to 8 mm |
+| M3 heat-set holes | 4.2 × 5 mm | Heat-set | M3 × 3 short insert |
+| M2 heat-set holes | 3.2 × 4 mm | Heat-set | M2 × 3 insert |
+| Ferrule seats | 2.0 × 3 mm | Seat | 1.5 × 1.5 mm crimp tube |
+
+Cut dowels with a rotary tool and a cut-off disc, then file the ends square. Seat the bearings and dowels with a small arbor press or a vice with soft jaws. Do not hammer them, because PETG cracks along the layer lines.
+
+Press each heat-set insert into place with a soldering iron at about 230 °C and a matching insert tip. Keep the insert square to the face, and stop when its top is flush.
+
+## 4. Fingers (index, middle, ring, pinky)
+
+Work one finger at a time and keep its parts together. The files are `stl/<finger>/`.
+
+1. Press two MF63ZZ into the proximal phalanx tongue (MCP) and two into the intermediate tongue (PIP), one from each side, flanges out.
+2. Fit the distal phalanx tongue between the intermediate cheeks and press a 2 mm dowel through the cheeks (DIP). Check that the DIP swings 0–70° freely.
+3. Fit the intermediate tongue between the proximal cheeks and press a 3 mm dowel through the cheeks and bearings (PIP). Check 0–100°.
+4. Fit the proximal tongue between the knuckle block cheeks and press a 3 mm dowel through (MCP). Check 0–90°.
+5. Thread a temporary length of tendon wire through each 1.2 mm channel to clear any stringing.
+
+Each joint should turn under its own weight with no side play. If one binds, ream its bore with a 3 mm or 2 mm drill turned by hand.
+
+## 5. Palm
+
+1. Fit the four M2 inserts in the cover recess and the four M3 inserts in the proximal face (the wrist bolts), plus the two M3 inserts in the thenar pocket roof.
+2. Press the eight 3 mm abduction stubs into the dorsal and palmar plates of each finger slot. Each stub stops 3.3 mm short of the slot centre, leaving the 4.2 mm tendon window (decisions M11).
+3. Slide each finger's knuckle block into its slot so its pin bores line up with the stubs, and check that it swings through its abduction range: index and ring ±15°, middle ±10°, pinky ±20°.
+4. Leave the cover off until the tendons are tensioned.
+
+## 6. Thumb
+
+1. Press two MF63ZZ into each of the two gear plate pockets on the thumb base (top and bottom faces).
+2. Fit the pinion and the rotor on their 3 mm axles through the plate bearings, and check that the 16- and 24-tooth gears turn smoothly with a little backlash.
+3. Assemble the metacarpal, proximal and distal phalanges as in section 4, with the metacarpal tongue in the rotor's yoke cheeks (CMC).
+4. Bolt the thumb base into the palm's thenar pocket with two M3 screws.
+
+## 7. Wrist gimbal
+
+1. Press one MF63ZZ into each of the four ring bosses, flange on the spot face.
+2. Fit the ring between the wrist base's pitch cheeks (at ±X) and press a 14 mm dowel through each cheek into the ring bearings (J16).
+3. Fit the hand mount's yaw cheeks (at ±Y) over the ring and press in the other two dowels (J17).
+4. Bolt the hand mount to the palm's proximal face with four M3 screws.
+
+## 8. Forearm
+
+1. Label each MG90S with its joint code (J01–J17) before mounting it.
+2. Set every servo to its centre (1500 µs) with the app, as in `docs/calibration.md` section 2, before fitting a spool.
+3. Drop each servo through its spine cutout from its face and fix it by its tabs with two M2 self-tapping screws from the servo bag. The slot order from the wrist end is in `cad/forearm.py` (`slots()`); J01 takes the first slot. Three slots stay empty as spares.
+4. Trim each single-arm horn to 4.5 mm from its centre, fit it in a spool's horn pocket, and fix the spool to the servo with the horn screw.
+5. Fit the M3 inserts in both ends of each shell. Close the two shells over the spine, fit the eight M3 bolts through the ears, and tighten them into the nuts in the palmar shell's nut traps.
+6. Bolt the wrist base to the distal end of the shells with four M3 screws.
+
+## 9. Tendons
+
+There are 34 tendons: six per finger (abduction, MCP flex and PIP flex, each a pair), six for the thumb (J13 drum, J14 and J15) and four for the wrist (J16 and J17). Each pair comes from one spool, with the two halves wound in opposite directions (decisions M4).
+
+1. Cut each tendon from the 7 × 7 wire with 150 mm to spare.
+2. Fit a 1.5 mm crimp tube on one end, squeeze it flat with crimping pliers about 3 mm from the end, and seat it in the joint's ferrule seat.
+3. Route the wire back through its channel. Where it crosses the wrist or the thumb turret, run it inside a PTFE liner. Cut each liner so it spans the joint with about 10 mm to spare on each side, and fix both ends in their bores with a drop of CA glue.
+4. Wind it two turns round its spool groove and seat its second crimp tube in the spool's seat. Leave the second crimp loose until calibration.
+5. Fit one light extension spring from the assortment in series with each finger's MCP extensor tendon, at the forearm end. Pick a spring that stretches about 5 mm under a firm pull by hand. It takes up backlash; it does not hold the finger.
+
+Tension and the final crimps are done with the servos powered, in `docs/calibration.md` section 4.
+
+## 10. Roll base and electronics
+
+1. Fit the two M3 inserts on the MG996R tab posts. Stand the MG996R between the posts with its shaft on the roll axis and fix it with two M3 screws.
+2. Fix the round horn to the roll hub with four screws from the servo bag, then fit the hub on the servo spline.
+3. Bolt the forearm's proximal end to the hub with four M3 screws through the hub's counterbores.
+4. Slide the two PCA9685 boards and the Pico into their rails.
+5. Wind the ribbon clock spring and wire everything as in `docs/wiring.md`. Do the meter checks there before the first power-up.
+6. Bolt the base to the bench with four M4 screws through its floor.
+
+## 11. Known gaps in the CAD
+
+These are in the spec but not yet in `stl/`:
+
+- **PIP to DIP coupler link (decisions M5).** The firmware and the kinematics assume DIP = 0.7 × PIP, but the printed 4-bar link inside the intermediate phalanx is not modelled yet. Until it is, the DIP turns freely.
+- **TPU fingertip pads (spec section 3, item 5).** Not modelled yet. Until then, glue a 1.6 mm piece of TPU or rubber to the palmar face of each distal phalanx.
+- **Magnetic encoder pockets (spec section 3, item 5).** `MAGNET_POCKET_D` and `MAGNET_POCKET_DEPTH` are in `cad/parameters.py`, but no part has the pockets yet.
