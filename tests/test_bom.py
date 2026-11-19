@@ -1,8 +1,8 @@
-"""Acceptance check 7.3 (docs/spec.md): BOM links, quantities and budget.
+"""Acceptance check 7.3 (docs/spec.md): BOM links, quantities, fits and budget.
 
-No network access: the links were checked by hand on 2026-11-18 and the Note column
-records what could not be verified. These tests check the file itself, the totals
-script, and that the BOM covers what the CAD and joint map need.
+No network access: the prices were read on 2026-11-18 (decisions D10) and the Note
+column marks every estimate. These tests check the file itself, the totals script, that
+the BOM covers what the CAD and joint map need, and that the bought parts fit the CAD.
 """
 
 from __future__ import annotations
@@ -22,10 +22,29 @@ from cad.fingers import FINGER_JOINTS
 ROOT = Path(__file__).resolve().parents[1]
 LINES = T.load()
 CEILING = Decimal("600.00")  # spec 7.3 as amended by decisions D9
+PCS = re.compile(r"\((\d+) pcs\)")
 
 
 def find(pattern: str) -> list[T.Line]:
     return [line for line in LINES if re.search(pattern, line.part, re.I)]
+
+
+def one(pattern: str) -> T.Line:
+    lines = find(pattern)
+    assert len(lines) == 1, f"expected one BOM line matching {pattern!r}, got {len(lines)}"
+    return lines[0]
+
+
+def pieces(line: T.Line) -> int:
+    """Items bought on a line: quantity times the '(N pcs)' pack size in the part name."""
+    m = PCS.search(line.part)
+    return line.qty * (int(m.group(1)) if m else 1)
+
+
+def number(pattern: str, text: str) -> float:
+    m = re.search(pattern, text)
+    assert m, f"{pattern!r} not found in {text!r}"
+    return float(m.group(1))
 
 
 def run_total(*args: str) -> subprocess.CompletedProcess[str]:
@@ -40,6 +59,11 @@ def test_every_line_has_link_quantity_and_price():
         assert line.link.startswith("https://"), line.part
         assert line.qty > 0 and line.unit_price > 0, line.part
         assert line.supplier and line.category, line.part
+
+
+def test_every_price_is_dated_or_marked_as_an_estimate():
+    for line in LINES:
+        assert "2026-11-18" in line.note or "estimate" in line.note.lower(), line.part
 
 
 def test_total_is_within_the_ceiling():
@@ -75,10 +99,12 @@ def test_loader_rejects_bad_rows(tmp_path: Path, row: str, message: str):
         T.load(path)
 
 
-def test_servo_counts_match_the_joint_map():
-    for model in ("MG90S", "MG996R"):
+def test_servo_counts_cover_the_joint_map():
+    """Every servo the joint map needs, plus three MG90S spares for duds found by the
+    arrival test (decisions D10)."""
+    for model, spares in (("MG90S", 3), ("MG996R", 0)):
         need = sum(1 for j in P.JOINTS if j.servo == model)
-        assert sum(line.qty for line in find(model)) == need, model
+        assert sum(pieces(line) for line in find(model)) >= need + spares, model
 
 
 def test_bearing_packs_cover_the_cad():
@@ -86,14 +112,42 @@ def test_bearing_packs_cover_the_cad():
     axle, one per wrist pivot (decisions M7, M12, M13)."""
     per_chain = 2 * sum(1 for j in FINGER_JOINTS if j.pocket_d)
     need = 5 * per_chain + 4 + 4
-    have = sum(line.qty * 20 for line in find("MF63ZZ"))
     assert need == 28
-    assert have >= need
+    assert sum(pieces(line) for line in find("MF63ZZ")) >= need
 
 
 def test_power_supply_is_a_real_model():
     assert not find(r"LRS-100-6"), "Mean Well makes no LRS-100-6 (decisions E6)"
     assert find(r"LRS-100-5")
+
+
+def test_tendon_wire_is_bare_7x7_at_the_spec_diameter():
+    line = one(r"wire rope")
+    assert "7x7" in line.part
+    assert number(r"rope ([\d.]+) mm", line.part) == pytest.approx(P.TENDON_WIRE_DIAMETER)
+    assert "coated" not in line.part.lower() and "nylon" not in line.part.lower()
+
+
+def test_crimp_tube_fits_the_wire_and_the_ferrule_seat():
+    line = one(r"crimp")
+    assert number(r"([\d.]+) mm hole", line.part) > P.TENDON_WIRE_DIAMETER
+    assert number(r"([\d.]+) mm OD", line.part) < P.FERRULE_POCKET_D
+
+
+@pytest.mark.parametrize(
+    "size, hole_d, hole_depth",
+    [("M3", P.M3_INSERT_D, P.M3_INSERT_DEPTH), ("M2", P.M2_INSERT_D, P.M2_INSERT_DEPTH)],
+)
+def test_heat_set_inserts_match_the_cad_holes(size: str, hole_d: float, hole_depth: float):
+    """A heat-set insert needs a little interference: 0.1 to 0.6 mm over the hole."""
+    line = one(rf"heat-set insert {size} ")
+    od = number(r"([\d.]+) mm OD", line.part)
+    assert 0.1 < od - hole_d <= 0.6, f"{size} insert OD {od} mm for a {hole_d} mm hole"
+    assert number(r"x ([\d.]+) mm", line.part) <= hole_depth
+
+
+def test_pico_is_the_bare_board_for_the_rail_slot():
+    assert "no headers" in one(r"Raspberry Pi Pico").part.lower()
 
 
 def test_spec_and_decisions_agree_with_the_bom():

@@ -63,7 +63,7 @@ Remove 5 mm of insulation from each 16 AWG end, tin it, and clamp it in the term
 
 ### Ribbon clock spring (decisions E7)
 
-The two 34-conductor ribbons are stacked into one 68-conductor band. Cut off the IDC plugs and assign the conductors like this:
+Cut the 1 m, 40-conductor ribbon into two 50 cm lengths. Peel 6 conductors off one edge of each, which leaves two 34-conductor bands, and stack them into one 68-conductor band. Assign the conductors like this:
 
 | Conductors | Use |
 |---|---|
@@ -71,7 +71,7 @@ The two 34-conductor ribbons are stacked into one 68-conductor band. Cut off the
 | 18–43 | 5.5 V servo supply, paralleled (26 conductors) |
 | 44–68 | Servo ground, paralleled (25 conductors) |
 
-At the 15.5 A peak stall (spec section 4.3), each supply conductor carries about 0.6 A, and only for under 500 ms. Wind the band 1.25 turns at 34 mm radius in the roll base, with about 30 mm of lead at each end. At the forearm end, a small strip of perfboard joins the band to the servo leads.
+At the 15.5 A peak stall (spec section 4.3), each supply conductor carries about 0.6 A, and only for under 500 ms. Wind the band 1.25 turns at 34 mm radius in the roll base, with about 115 mm of lead at each end. At the forearm end, a small strip of perfboard joins the band to the servo leads.
 
 ## 4. Meter checks before the first power-up
 

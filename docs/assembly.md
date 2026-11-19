@@ -13,6 +13,27 @@ uv run pytest tests/test_cad.py tests/test_clash.py
 
 Print one finger joint first (an intermediate and a distal phalanx) and check the fits listed in section 3. If a dowel will not seat or a bearing falls out, change `PIN_BORE` or `BEARING_POCKET_D` and regenerate before printing the rest.
 
+### Check the parts on arrival
+
+The MG90S order has three spares, and returns are easy, so test every servo before it goes into the forearm and send back any that fail (decisions D10).
+
+1. Wire the supply, the Pico and PCA9685 board B as in `docs/wiring.md` and do its meter checks.
+2. Connect one servo at a time to board B channel 1, the J18 output. J18's range of -90° to +90° drives the servo through its full travel.
+3. With the `hc` and `hold` helper from `docs/calibration.md` section 1, sweep it:
+
+```python
+hc.enable()
+for a in (-90, 0, 90, 0):
+    hc.set_joint("forearm_roll", a)
+    hold(1.5)
+hc.stop()
+```
+
+4. A good servo moves smoothly to each position and stops there, holds still without buzzing or jitter, travels close to 180°, and weighs 13–14 g. A unit that keeps turning is a continuous-rotation servo. A unit near 9 g is a plastic-gear SG90 sold as an MG90S. Mark each servo that passes. Test the MG996R the same way.
+5. **Tendon wire:** under a magnifier, 7x7 rope shows 7 strands, each twisted from 7 wires. If it is 1x7 (seven single wires), return it and use a fallback from the BOM note.
+6. **Pico:** it must be the bare board, with no header pins, to fit the 1.8 mm rail slot.
+7. **Heat-set inserts:** measure the outside diameter: about 4.6 mm for M3 and 3.6 mm for M2.
+
 ## 2. Printing
 
 `stl/manifest.csv` lists every file with its quantity: 33 files, 49 prints, including 17 servo spools.
@@ -48,9 +69,9 @@ All parts fit a 220 × 220 × 250 mm bed (checked by `cad/build_all.py`).
 | DIP cheek bores | 2.0 mm | Press fit | 2 mm dowel, cut to width |
 | DIP tongue bores | 2.15 mm | Running fit | |
 | Abduction stubs in the palm plates | 3.0 mm | Press fit | 3 mm dowel, cut to 8 mm |
-| M3 heat-set holes | 4.2 × 5 mm | Heat-set | M3 × 3 short insert |
-| M2 heat-set holes | 3.2 × 4 mm | Heat-set | M2 × 3 insert |
-| Ferrule seats | 2.0 × 3 mm | Seat | 1.5 × 1.5 mm crimp tube |
+| M3 heat-set holes | 4.2 × 5 mm | Heat-set | M3 insert, 4.6 mm OD × 4 mm |
+| M2 heat-set holes | 3.2 × 4 mm | Heat-set | M2 insert, 3.6 mm OD × 3 mm |
+| Ferrule seats | 2.0 × 3 mm | Seat | Beadalon #1 crimp tube (0.8 mm hole, 1.3 mm OD) |
 
 Cut dowels with a rotary tool and a cut-off disc, then file the ends square. Seat the bearings and dowels with a small arbor press or a vice with soft jaws. Do not hammer them, because PETG cracks along the layer lines.
 
@@ -103,7 +124,7 @@ Each joint should turn under its own weight with no side play. If one binds, rea
 There are 34 tendons: six per finger (abduction, MCP flex and PIP flex, each a pair), six for the thumb (J13 drum, J14 and J15) and four for the wrist (J16 and J17). Each pair comes from one spool, with the two halves wound in opposite directions (decisions M4).
 
 1. Cut each tendon from the 7 × 7 wire with 150 mm to spare.
-2. Fit a 1.5 mm crimp tube on one end, squeeze it flat with crimping pliers about 3 mm from the end, and seat it in the joint's ferrule seat.
+2. Thread a Beadalon #1 crimp tube (0.8 mm hole) onto one end, squeeze it flat with crimping pliers about 3 mm from the end, and seat it in the joint's ferrule seat.
 3. Route the wire back through its channel. Where it crosses the wrist or the thumb turret, run it inside a PTFE liner. Cut each liner so it spans the joint with about 10 mm to spare on each side, and fix both ends in their bores with a drop of CA glue.
 4. Wind it two turns round its spool groove and seat its second crimp tube in the spool's seat. Leave the second crimp loose until calibration.
 5. Fit one light extension spring from the assortment in series with each finger's MCP extensor tendon, at the forearm end. Pick a spring that stretches about 5 mm under a firm pull by hand. It takes up backlash; it does not hold the finger.

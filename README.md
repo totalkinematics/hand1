@@ -27,7 +27,7 @@ The design is specified in `docs/spec.md`. Every choice the spec left open, and 
 
 ## Bill of materials
 
-The BOM totals **$555.66 USD** at supplier prices checked on 2026-11-18, under the $600 ceiling the owner approved that day (decisions D9). Run:
+The BOM totals **$302.24 USD** at prices checked on 2026-11-18, mostly Amazon Prime under the owner's sourcing rule (decisions D10), within the $600 ceiling (decisions D9). $51.98 of that is estimates, marked in the BOM's Note column. Run:
 
 ```sh
 uv run python bom/total.py
@@ -116,8 +116,8 @@ The spec called for PyBullet for the simulation and the clash test. PyBullet has
 ## Known gaps and unverified items
 
 - **No hand has been built yet.** Every check runs on CAD, simulation and firmware logic compiled for the host. The meter checks in `docs/wiring.md` and the steps in `docs/calibration.md` are untested on hardware.
-- **Power supply.** The spec's Mean Well LRS-100-6 does not exist. hand1 uses an LRS-100-5 trimmed to 5.5 V (decisions E6). Its price ($22.00, the spec's estimate) and stock could not be checked, because distributor sites block automated requests.
-- **Other BOM items.** The 16 AWG wire variant price and the ribbon cable's stock state could not be read by script. The Note column in `bom/bom.csv` says so.
+- **Power supply.** The spec's Mean Well LRS-100-6 does not exist. hand1 uses an LRS-100-5 trimmed to 5.5 V (decisions E6): $20.99 on Amazon (live 2026-11-18, 4 left). The seller's Mean Well authorisation is not verified, and the BOM note lists alternates.
+- **Estimated BOM prices.** The TPU spool, silicone wire, XT60 pairs, ribbon cable and Adafruit shipping ($51.98 together) are estimates, not live prices. Several Amazon picks are low on stock, and the Note column lists alternates. Check the servos and the tendon wire's strand count on arrival (`docs/assembly.md` section 1).
 - **Wrist is undersized.** `tools/loads.py` gives wrist safety factors of 0.85 / 0.42 (pitch, stall / continuous) and 0.49 / 0.24 (yaw) with 200 g at the fingertips, and wrist pitch cannot reach ±45°. A fix (MG996R on J16 and J17) is proposed in decisions L2 and not applied.
 - **Joint scale.** The firmware assumes one joint degree per servo degree (1.5 for the thumb rotation). The load model's moment arms show this is off: finger MCP joints would move about 1.5x the command, the wrist about 0.34x (pitch) and 0.58x (yaw). A fix is proposed in decisions L3 and not applied.
 - **Loads are computed, not measured.** Fingertip forces (about 1.5–1.8 N at stall) and the 185 g payload are from the model in spec section 4.5. The tendon wire's breaking strength could not be read from the supplier page.
