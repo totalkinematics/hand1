@@ -260,5 +260,16 @@ CONTROL_PERIOD_MS = 10  # slew and PWM update period
 CAL_TRIM_LIMIT_DEG = 20.0  # largest calibration trim per servo
 LINE_MAX_LEN, REPLY_MAX_LEN = 256, 1536  # serial command and reply buffers (bytes)
 
+# --- Load model inputs (tools/loads.py, decisions L1) ---------------------------------
+SERVO_BUS_V = 5.5  # LRS-100-5 trimmed to 5.5 V (decisions E6)
+# Stall torque (volts, kg*cm), TowerPro datasheets, towerpro.com.tw, read 2026-11-18.
+MG90S_STALL_KGCM = ((4.8, 1.8), (6.6, 2.2))
+MG996R_STALL_KGCM = ((4.8, 9.4), (6.0, 11.0))  # stall current 1.4 A
+MG90S_STALL_A = 1.0  # about 1 A per micro servo (spec section 2.1)
+SPEC_CONTINUOUS_BUS_A = 8.5  # continuous five-finger grasp, low end of spec section 4.3 (8.5-10 A)
+PETG_DENSITY, STEEL_DENSITY, BRASS_DENSITY = 1.27, 7.85, 8.5  # g/cm^3; printed parts counted as solid
+WRIST_PAYLOAD_G = 200.0  # object held at the fingertips for the wrist check
+GRIP_FRICTION = 0.5  # PETG or TPU on a dry object, assumed, not measured
+
 assert len(JOINTS) == 18
 assert len({(j.board, j.channel) for j in JOINTS}) == 18

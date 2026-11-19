@@ -107,6 +107,7 @@ uv run pytest
 | No parts clash across each joint's range | `tests/test_clash.py` | Runs |
 | App runs against the simulated hand | `tests/test_app.py` | Runs (the GUI test needs a display for Tk) |
 | Guides, pin map and project name | `tests/test_docs.py` | Runs |
+| Load model: fingertip forces, payload, wrist safety factor >= 1.0 | `tests/test_loads.py` | **Fails** on the four wrist safety-factor tests, on purpose: the wrist is undersized (decisions L2) |
 
 On a machine without arduino-cli, the RP2040 core, a C++ compiler or a display, the affected test is **skipped with its reason**, never passed. Install the missing tool and rerun.
 
@@ -117,6 +118,8 @@ The spec called for PyBullet for the simulation and the clash test. PyBullet has
 - **No hand has been built yet.** Every check runs on CAD, simulation and firmware logic compiled for the host. The meter checks in `docs/wiring.md` and the steps in `docs/calibration.md` are untested on hardware.
 - **Power supply.** The spec's Mean Well LRS-100-6 does not exist. hand1 uses an LRS-100-5 trimmed to 5.5 V (decisions E6). Its price ($22.00, the spec's estimate) and stock could not be checked, because distributor sites block automated requests.
 - **Other BOM items.** The 16 AWG wire variant price and the ribbon cable's stock state could not be read by script. The Note column in `bom/bom.csv` says so.
-- **Joint scale.** The firmware assumes one joint degree per servo degree (1.5 for the thumb rotation). This depends on the tendon lever arms and has not been measured (`docs/calibration.md` section 5).
+- **Wrist is undersized.** `tools/loads.py` gives wrist safety factors of 0.85 / 0.42 (pitch, stall / continuous) and 0.49 / 0.24 (yaw) with 200 g at the fingertips, and wrist pitch cannot reach ±45°. A fix (MG996R on J16 and J17) is proposed in decisions L2 and not applied.
+- **Joint scale.** The firmware assumes one joint degree per servo degree (1.5 for the thumb rotation). The load model's moment arms show this is off: finger MCP joints would move about 1.5x the command, the wrist about 0.34x (pitch) and 0.58x (yaw). A fix is proposed in decisions L3 and not applied.
+- **Loads are computed, not measured.** Fingertip forces (about 1.5–1.8 N at stall) and the 185 g payload are from the model in spec section 4.5. The tendon wire's breaking strength could not be read from the supplier page.
 - **Not yet in the CAD:** the PIP-to-DIP coupler link (decisions M5), the TPU fingertip pads, and the magnetic encoder pockets (spec section 3, item 5). See `docs/assembly.md` section 11.
 - **Webcam tracking** is tested on synthetic landmarks only. MediaPipe and a camera are not part of the test suite.
