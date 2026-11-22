@@ -36,16 +36,51 @@ def test_config_h_joint_table_matches_parameters():
     """Decisions E4: the firmware's limits are the same as the CAD's and the app's."""
     text = (FW / "config.h").read_text()
     rows = re.findall(
-        r'\{"(J\d\d)", "(\w+)", (-?[\d.]+)f, (-?[\d.]+)f, (-?[\d.]+)f, ([\d.]+)f, (\d), (\d+), (\d)\}', text
+        r'\{"(J\d\d)", "(\w+)", (-?[\d.]+)f, (-?[\d.]+)f, (-?[\d.]+)f, ([\d.]+)f, ([\d.]+)f, (\d), (\d+), (\d)\}', text
     )
     assert len(rows) == len(P.JOINTS) == 18
     for row, j in zip(rows, P.JOINTS):
-        code, name, lo, hi, home, ratio, board, ch, _ = row
+        code, name, lo, hi, home, ratio, speed, board, ch, _ = row
         assert (code, name) == (j.code, j.name)
         assert (float(lo), float(hi), float(home), float(ratio)) == (j.lo, j.hi, j.home, j.ratio)
+        assert float(speed) == P.SERVO_SPEED_DEG_PER_S[j.servo], f"{j.code}: the {j.servo} speed (decisions E8)"
         assert (int(board), int(ch)) == (j.board, j.channel)
     assert f"#define COMMAND_TIMEOUT_MS {P.COMMAND_TIMEOUT_MS}" in text
     assert '#define HAND1_NAME "hand1"' in text
+    assert "SERVO_SPEED_DEG_PER_S" not in text, "one speed for every servo is the MG90S figure (decisions E8)"
+
+
+def test_servo_speed_is_each_models_page_figure_at_the_bus_voltage():
+    """Decisions E8: TowerPro gives seconds per 60 degrees at 4.8 V and 6.0 V. The speed in
+    degrees per second is interpolated to the servo bus, per model."""
+    assert set(P.SERVO_SPEED_DEG_PER_S) == {j.servo for j in P.JOINTS} == set(P.SERVO_S_PER_60DEG)
+    for model, ((v0, t0), (v1, t1)) in P.SERVO_S_PER_60DEG.items():
+        assert v0 <= P.SERVO_BUS_V <= v1, model
+        w = 60.0 / t0 + (P.SERVO_BUS_V - v0) / (v1 - v0) * (60.0 / t1 - 60.0 / t0)
+        assert P.SERVO_SPEED_DEG_PER_S[model] == pytest.approx(w, abs=0.05), model
+        assert 60.0 / t0 <= P.SERVO_SPEED_DEG_PER_S[model] <= 60.0 / t1, model
+    assert P.SERVO_S_PER_60DEG["MG90S"] == ((4.8, 0.10), (6.0, 0.08))  # the page figures themselves
+    assert P.SERVO_S_PER_60DEG["MG996R"] == ((4.8, 0.19), (6.0, 0.15))
+    assert P.SERVO_SPEED_DEG_PER_S == {"MG90S": 687.5, "MG996R": 364.9}
+
+
+def test_simulated_estimate_uses_each_servos_speed():
+    """app/sim.py mirrors the firmware: a wrist joint's estimate moves at the MG996R's speed
+    over its ratio, which is slower than the slew limit, so it lags the target."""
+    from app.sim import SimulatedHand
+
+    hand = SimulatedHand()
+    hand.begin(0)
+    assert hand.handle("E", 0)[0] and hand.handle("S J17 25", 0)[0] and hand.handle("S J02 90", 0)[0]
+    for t in range(10, 101, 10):
+        hand.handle("H", t)
+        hand.tick(t)
+    yaw, mcp = P.JOINT_BY_NAME["wrist_yaw"], P.JOINT_BY_NAME["index_mcp_flex"]
+    assert hand.target[16] == 25.0 and hand.target[1] == pytest.approx(36.0)
+    assert hand.estimate[16] == pytest.approx(P.SERVO_SPEED_DEG_PER_S["MG996R"] / yaw.ratio * 0.1, abs=0.01)
+    assert hand.estimate[16] == pytest.approx(11.41, abs=0.01)
+    assert P.SERVO_SPEED_DEG_PER_S["MG90S"] / mcp.ratio > P.SLEW_DEG_PER_S  # a finger servo keeps up
+    assert hand.estimate[1] == pytest.approx(hand.target[1])
 
 
 def test_firmware_core_host_unit_tests(tmp_path: Path):

@@ -292,7 +292,6 @@ SERIAL_BAUD = 115200  # USB CDC (E2)
 COMMAND_TIMEOUT_MS = 300  # no valid command or heartbeat for this long: every output off (E3)
 WATCHDOG_MS = 1000  # RP2040 hardware watchdog (E3)
 SLEW_DEG_PER_S = 360.0  # per-joint rate limit in joint space (E5)
-SERVO_SPEED_DEG_PER_S = 600.0  # MG90S no-load speed, used by the open-loop estimate
 CONTROL_PERIOD_MS = 10  # slew and PWM update period
 CAL_TRIM_LIMIT_DEG = 20.0  # largest calibration trim per servo
 LINE_MAX_LEN, REPLY_MAX_LEN = 256, 1536  # serial command and reply buffers (bytes)
@@ -302,6 +301,21 @@ SERVO_BUS_V = 5.5  # LRS-100-5 trimmed to 5.5 V (decisions E6)
 # Stall torque (volts, kg*cm), TowerPro datasheets, towerpro.com.tw, read 2026-11-18.
 MG90S_STALL_KGCM = ((4.8, 1.8), (6.6, 2.2))
 MG996R_STALL_KGCM = ((4.8, 9.4), (6.0, 11.0))
+# No-load speed (volts, seconds per 60 degrees), TowerPro product pages, read 2026-11-21:
+# towerpro.com.tw/product/mg90s-3/ and towerpro.com.tw/product/mg996r/.
+SERVO_S_PER_60DEG = {"MG90S": ((4.8, 0.10), (6.0, 0.08)), "MG996R": ((4.8, 0.19), (6.0, 0.15))}
+
+
+def _speed_at_bus(table) -> float:
+    """No-load speed at the servo bus, degrees per second: a DC motor's speed is linear in
+    its voltage, so the speed, not the time, is interpolated between the two page figures."""
+    (v0, t0), (v1, t1) = table
+    w0, w1 = 60.0 / t0, 60.0 / t1
+    return round(w0 + (SERVO_BUS_V - v0) / (v1 - v0) * (w1 - w0), 1)
+
+
+# Used by the open-loop position estimate, per servo model (decisions E8): 687.5 and 364.9 at 5.5 V.
+SERVO_SPEED_DEG_PER_S = {model: _speed_at_bus(table) for model, table in SERVO_S_PER_60DEG.items()}
 MG90S_STALL_A = 1.0  # about 1 A per micro servo (spec section 2.1)
 MG996R_STALL_A = 1.4  # TowerPro MG996R page, "Stall current draw 1400mA", voltage not stated, read 2026-11-21
 SPEC_PEAK_STALL_A = 15.5  # peak dynamic stall with 17 MG90S and one MG996R (spec section 4.3)

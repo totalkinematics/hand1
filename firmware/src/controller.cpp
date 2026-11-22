@@ -139,7 +139,7 @@ void Controller::tick(uint32_t now_ms) {
   const float dt = (float)dt_ms / 1000.0f;
   for (int j = 0; j < NUM_JOINTS; ++j) {
     target_[j] = approach(target_[j], goal_[j], SLEW_DEG_PER_S * dt);
-    est_[j] = approach(est_[j], target_[j], SERVO_SPEED_DEG_PER_S * dt / JOINTS[j].ratio);
+    est_[j] = approach(est_[j], target_[j], JOINTS[j].speed * dt / JOINTS[j].ratio);
   }
   write_all();
 }

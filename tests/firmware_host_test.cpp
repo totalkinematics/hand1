@@ -92,6 +92,17 @@ static void test_protocol_and_safety() {
   for (int i = 0; i < 10; ++i) c.tick(t += 10);
   CHECK(near(c.target(1), 36.0f, 0.05f));
   CHECK(c.estimate(1) <= c.target(1) + 1e-4f);
+  CHECK(near(c.estimate(1), c.target(1), 0.05f));                  // an MG90S outruns the slew limit
+
+  // Estimate (E8): each joint moves at its own servo's no-load speed over its ratio.
+  // Wrist yaw is an MG996R at 364.9 deg/s through 3.197, so 100 ms moves it 11.41 degrees.
+  CHECK(JOINTS[16].speed < JOINTS[1].speed && JOINTS[17].speed == JOINTS[16].speed);
+  CHECK(c.handle("S J17 25", t, r, sizeof r));
+  const float yaw0 = c.estimate(16);
+  for (int i = 0; i < 10; ++i) c.tick(t += 10);
+  CHECK(near(c.target(16), 25.0f, 0.05f));
+  CHECK(near(c.estimate(16) - yaw0, JOINTS[16].speed / JOINTS[16].ratio * 0.1f, 0.05f));
+  CHECK(near(c.estimate(16) - yaw0, 11.41f, 0.05f));
 
   // Timeout (E3): a heartbeat refreshes the timer; an invalid command does not.
   CHECK(c.handle("H", t, r, sizeof r));

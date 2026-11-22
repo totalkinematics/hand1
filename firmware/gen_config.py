@@ -2,7 +2,7 @@
 
 Usage: uv run python firmware/gen_config.py [--check]
 
-The joint map, joint limits, servo ratios, PWM timing and the firmware rules
+The joint map, joint limits, servo ratios and speeds, PWM timing and the firmware rules
 (docs/decisions.md E1-E5) live in cad/parameters.py, which the CAD, the app and the tests
 also read. The firmware gets them from config.h, which this script writes, so the
 firmware's limits cannot drift from everything else (decisions E4). With --check it
@@ -71,7 +71,6 @@ def render() -> str:
         f"#define COMMAND_TIMEOUT_MS {P.COMMAND_TIMEOUT_MS}",
         f"#define WATCHDOG_MS {P.WATCHDOG_MS}",
         f"#define SLEW_DEG_PER_S {_f(P.SLEW_DEG_PER_S)}",
-        f"#define SERVO_SPEED_DEG_PER_S {_f(P.SERVO_SPEED_DEG_PER_S)}",
         f"#define CONTROL_PERIOD_MS {P.CONTROL_PERIOD_MS}",
         f"#define CAL_TRIM_LIMIT_DEG {_f(P.CAL_TRIM_LIMIT_DEG)}",
         f"#define LINE_MAX_LEN {P.LINE_MAX_LEN}",
@@ -88,6 +87,7 @@ def render() -> str:
         "  const char *name;",
         "  float lo, hi, home;  // joint-space limits and home, degrees (spec section 4.2)",
         "  float ratio;  // servo degrees per joint degree",
+        "  float speed;  // the servo model's no-load speed at the bus voltage, servo degrees per second (decisions E8)",
         "  uint8_t board, channel;  // PCA9685 index and output (decisions E1)",
         "  uint8_t coupled;  // 1: PIP drives DIP, 2: thumb MCP drives IP, 0: none",
         "};",
@@ -98,7 +98,7 @@ def render() -> str:
         coupled = 1 if j.name.endswith("_pip_flex") else 2 if j.name == "thumb_mcp_flex" else 0
         out.append(
             f'    {{"{j.code}", "{j.name}", {_f(j.lo)}, {_f(j.hi)}, {_f(j.home)}, {_f(j.ratio)}, '
-            f"{j.board}, {j.channel}, {coupled}}},"
+            f"{_f(P.SERVO_SPEED_DEG_PER_S[j.servo])}, {j.board}, {j.channel}, {coupled}}},"
         )
     out += ["};", ""]
     return "\n".join(out)

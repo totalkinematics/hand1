@@ -129,7 +129,7 @@ class SimulatedHand:
         dt = dt_ms / 1000.0
         for j, c in enumerate(JOINTS):
             self.target[j] = approach(self.target[j], self.goal[j], P.SLEW_DEG_PER_S * dt)
-            self.estimate[j] = approach(self.estimate[j], self.target[j], P.SERVO_SPEED_DEG_PER_S * dt / c.ratio)
+            self.estimate[j] = approach(self.estimate[j], self.target[j], P.SERVO_SPEED_DEG_PER_S[c.servo] * dt / c.ratio)
         self._write_all()
 
     def handle(self, line: str, now_ms: int) -> tuple[bool, str]:
