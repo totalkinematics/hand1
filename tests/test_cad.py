@@ -206,3 +206,26 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
         want = hashlib.sha256(_on_main(name)).hexdigest()
         assert hashlib.sha256((ROOT / "stl" / name).read_bytes()).hexdigest() == want, f"stl/{name} differs from main"
         assert hashlib.sha256((out / name).read_bytes()).hexdigest() == want, f"cad/build_all.py no longer writes main's {name}"
+
+
+# --- No geometry changed with the joint signs (decisions E9) ---------------------------
+REDRAWN: tuple[str, ...] = ()  # files under stl/ a later change means to redraw: name each here, with the decision that redraws it
+
+
+def test_every_stl_and_the_manifest_are_byte_identical_to_main(fresh_export):
+    """Giving each joint a direction sign changes the firmware, the app and the docs, and no geometry: every
+    file under stl/, the manifest included, has main's bytes, none is added and none removed. Both the committed
+    files and what cad/build_all.py writes now are held to main, by SHA-256."""
+    import hashlib
+
+    listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main", "stl"], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60).stdout.split("\n")
+    on_main = sorted(n.removeprefix("stl/") for n in listed if n and n.removeprefix("stl/") not in REDRAWN)
+    here = sorted(p.relative_to(STL_DIR).as_posix() for p in STL_DIR.rglob("*") if p.is_file() and p.relative_to(STL_DIR).as_posix() not in REDRAWN)
+    out, _ = fresh_export
+    fresh = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file() and p.relative_to(out).as_posix() not in REDRAWN)
+    assert on_main == here == fresh, "a file under stl/ was added, removed or renamed"
+    assert "manifest.csv" in on_main and sum(n.endswith(".stl") for n in on_main) == len(STL_FILES) - sum(n.endswith(".stl") for n in REDRAWN) >= 53
+    for name in on_main:
+        want = hashlib.sha256(_on_main(name)).hexdigest()
+        assert hashlib.sha256((STL_DIR / name).read_bytes()).hexdigest() == want, f"stl/{name} differs from main"
+        assert hashlib.sha256((out / name).read_bytes()).hexdigest() == want, f"cad/build_all.py no longer writes main's {name}"
