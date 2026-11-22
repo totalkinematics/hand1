@@ -250,6 +250,23 @@ SHEAVE_FRICTION = (0.03, 0.05)
 # maximum fleet angle is 5° for a grooved drum is and 3° for an ungrooved drum." Ingersoll Rand's page, said to
 # give 1.5 and 2 degrees, refused the read (HTTP 429), so those two are not used.
 FLEET_ANGLE_MAX_DEG = {"grooved": 5.0, "ungrooved": 3.0}
+# A rope-free wrist drive: what a crank-and-pushrod linkage must meet, for tools/wrist_gate.py (decisions M22).
+# Smallest transmission angle: METU OpenCourseWare, "7.1. Four-Bar Mechanism", section "Transmission Angle"
+# (ocw.metu.edu.tr/pluginfile.php/6466/mod_resource/content/6/ch7/7-1.htm), read 2026-11-22: "if the maximum
+# deviation of the transmission angle from 90° exceeds 40° or 50° (depending on the type of application), the
+# mechanism will lock", and "whenever in doubt, try to keep this deviation to less that 40° or 50°". The page's
+# text was read through quotes with its degree signs dropped ("900", "400", "500"). The laxer of its two figures,
+# a deviation of 50°, leaves 40°. The floor is what the owner's brief allows where no source says otherwise.
+TRANSMISSION_ANGLE_MIN_DEG, TRANSMISSION_ANGLE_FLOOR_DEG = 40.0, 30.0
+# The rod end such a linkage would use, not bought: igus igubal KBRM-03, M3 female thread, 3 mm bore. igus's
+# catalogue pages 636 and 637 (German), in the copy at static.rapidonline.com/pdf/12-1426_v1.pdf (dated
+# 2012-11-12), read 2026-11-22: "max. Kippwinkel" 30° (the page does not say whether that is to each side or in
+# all), "max. stat. Zugbelastung" 800 N short-term and 400 N long-term, head 13 mm across (d2), ball 6 mm wide (B).
+ROD_END_PART = "igus KBRM-03"
+ROD_END_TILT_DEG, ROD_END_TENSILE_N = 30.0, (800.0, 400.0)
+ROD_END_HEAD_D, ROD_END_BALL_W = 13.0, 6.0
+PUSHROD_D = 3.0  # the rod between two rod ends: M3 studding, counted at its full diameter, which flatters it
+STEEL_E_MPA = 200.0e3  # estimate: Young's modulus of steel, for the rod's Euler load; no page was read for it
 FOREARM_WALL = 2.4
 FOREARM_SPLIT = 2  # shell printed as two half-shells (dorsal, palmar)
 FOREARM_START_Z = -WRIST_TO_PALM  # distal end of the forearm envelope

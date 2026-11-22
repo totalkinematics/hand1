@@ -12,6 +12,7 @@ import math
 import re
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from cad import forearm as F
@@ -173,3 +174,80 @@ def test_decisions_m22_is_open_and_the_wrist_stays_unrouted():
     readme = (ROOT / "README.md").read_text()
     assert "decisions M22" in readme and "calibration skips J16 and J17" in readme
     assert "grid, not a proof" in ROW and len(re.findall(r"an estimate", ROW)) >= 2  # what the row must not overstate
+
+
+# --- Option (A): pushrods on the two horns ------------------------------------------
+def test_pushrod_solver_keeps_each_rod_and_its_ratios_are_the_slope_of_the_servo_angle():
+    """The linkage solver on its own: a rod never changes length, a servo's ratio is how fast its angle changes
+    with the joint, and a square layout gives the ratios a lever gives."""
+    n = 91
+    for x in G.PUSHROD_BEST.values():
+        k = G.pushrod_poses(x, n)
+        assert k["short"] == 0.0
+        rods = np.linalg.norm(k["hand_ball"] - k["crank_ball"], axis=2)
+        assert np.ptp(rods, axis=0).max() < 1e-9, "a rod changes length over the range"
+        angle, row = k["angle"].reshape(n, n, 2), k["row"].reshape(n, n, 2, 2)
+        j16, j17 = P.JOINT_BY_NAME["wrist_pitch"], P.JOINT_BY_NAME["wrist_yaw"]
+        by_pitch = np.gradient(angle, (j16.hi - j16.lo) / (n - 1), axis=0)
+        by_yaw = np.gradient(angle, (j17.hi - j17.lo) / (n - 1), axis=1)
+        assert np.abs(by_pitch[1:-1, 1:-1] - row[1:-1, 1:-1, :, 0]).max() < 1e-2  # a central difference over a degree
+        assert np.abs(by_yaw[1:-1, 1:-1] - row[1:-1, 1:-1, :, 1]).max() < 1e-2
+    # A square layout: each crank square to its rod at home, each rod along the forearm, each hand ball level with the gimbal.
+    r, shaft = 20.0, F.wrist_spool_axis(1, 0.0)[0]
+    square = (r, r, r - shaft, G.CRANK_PLANE_Y, 0.0, r - shaft, G.CRANK_PLANE_Y, 0.0, 0.0, 0.0)
+    k = G.pushrod_poses(square, 3)
+    home = 4  # the middle of 3 x 3 poses
+    assert np.allclose(k["angle"][home], 0.0, atol=1e-9) and np.allclose(k["mu_crank"][home], 90.0) and np.allclose(k["mu_hand"][home], 90.0)
+    assert np.allclose(np.abs(k["row"][home, :, 0]), G.CRANK_PLANE_Y / r) and np.allclose(np.abs(k["row"][home, :, 1]), (r - shaft) / r)
+    assert k["row"][home, 0, 1] * k["row"][home, 1, 1] < 0 < k["row"][home, 0, 0] * k["row"][home, 1, 0], "the rods share pitch and oppose in yaw"
+
+
+def test_option_a_pushrods_fail_the_safety_floor_at_the_sourced_transmission_limit():
+    """Option (A), gated: at the transmission angle the source asks, no pushrod candidate reaches a continuous
+    safety factor of 1.0, on one axis or in the worst load direction. M22 is held to the figures."""
+    src = (ROOT / "cad" / "parameters.py").read_text()
+    for cited in ("ocw.metu.edu.tr/pluginfile.php/6466/mod_resource/content/6/ch7/7-1.htm", "exceeds 40° or 50°", "static.rapidonline.com/pdf/12-1426_v1.pdf", '"max. Kippwinkel" 30°', "does not say whether"):
+        assert cited in src, cited
+    lim, floor = P.TRANSMISSION_ANGLE_MIN_DEG, P.TRANSMISSION_ANGLE_FLOOR_DEG
+    assert (lim, floor, P.ROD_END_TILT_DEG, P.ROD_END_TENSILE_N, P.PUSHROD_D) == (40.0, 30.0, 30.0, (800.0, 400.0), 3.0)
+    assert G.SERVO_SWING == P.SERVO_RANGE_DEG / 2 - P.WRIST_SERVO_END_MARGIN_DEG == 80.0
+    need, cont = G.wrist_need(), G.STALL_NM * L.continuous_fraction()
+    assert need == pytest.approx((L.wrist_load("wrist_pitch").need_nm, L.wrist_load("wrist_yaw").need_nm)) and need == pytest.approx((0.671, 0.672), abs=0.0005)
+    assert cont == pytest.approx(0.507, abs=0.0005) and f"{need[0]:.3f} N·m of pitch and {need[1]:.3f} of yaw" in ROW and f"{cont:.3f} N·m continuous" in ROW
+    assert f"a ratio of {need[0] / cont:.2f}" in ROW
+    # one servo alone on an axis
+    lone = G.lone_crank_bound(lim)
+    assert lone == pytest.approx((90 - lim) / 45 * cont / need[0]) and lone < 1.0 and f"at most {lone:.2f} continuous" in ROW
+    assert G.lone_crank_bound(floor) == pytest.approx(1.007, abs=0.001)  # a mean, so even 30 degrees leaves a real crank under the floor
+    # two servos sharing: the typed candidates, each inside every rule the search weighs
+    best = {key: G.pushrod_best(*key) for key in G.PUSHROD_BEST}
+    for (limit, _), f in best.items():
+        assert min(f.mu_crank, f.mu_hand) >= limit and f.travel <= G.SERVO_SWING and f.reach <= 0.0
+    a40, d40, a30, d30 = best[lim, "axis"], best[lim, "direction"], best[floor, "axis"], best[floor, "direction"]
+    assert max(a40.sf_pitch, a40.sf_yaw, d40.sf_direction) < 1.0, "a pushrod candidate now reaches the floor at the sourced limit: see decisions M22"
+    assert (min(a40.sf_pitch, a40.sf_yaw), d40.sf_direction, d40.sf_stall) == pytest.approx((0.806, 0.742, 1.483), abs=0.002)
+    assert f"{min(a40.sf_pitch, a40.sf_yaw):.2f} continuous on each axis taken alone" in ROW and f"{d40.sf_direction:.2f} with gravity in the worst direction" in ROW and f"{d40.sf_stall:.2f} at stall" in ROW
+    # at the brief's fallback one axis at a time would pass and the worst direction would not: the rule that decides
+    assert min(a30.sf_pitch, a30.sf_yaw) >= 1.0 > a30.sf_direction and a30.sf_direction == pytest.approx(0.804, abs=0.002) and d30.sf_direction == pytest.approx(0.891, abs=0.002)
+    assert f"{min(a30.sf_pitch, a30.sf_yaw):.2f} on each axis alone and {d30.sf_direction:.2f} in the worst direction" in ROW
+    # the 40 degree candidate's other figures, and the gate's own table
+    assert (d40.mu_crank, d40.mu_hand, d40.travel, d40.tilt_hand, d40.rod_n, d40.length) == pytest.approx((40.0, 42.1, 51.3, 30.6, 76.1, 225.4), abs=0.06)
+    for quoted in (f"{d40.mu_crank:.1f}° at a crank and {d40.mu_hand:.1f}° at the hand", f"servo travel {d40.travel:.1f}°", f"rod end tilt {d40.tilt_hand:.1f}°", f"{d40.rod_n:.0f} N in a rod", f"{G.rod_euler_n(d40.length):.0f} N to buckle", f"{d40.length:.0f} mm long"):
+        assert quoted in ROW, quoted
+    assert G.rod_euler_n(d40.length) == pytest.approx(math.pi**3 * P.STEEL_E_MPA * P.PUSHROD_D**4 / (64 * d40.length**2)) and "modulus an estimate" in ROW
+    gate = G.pushrod_gate(lim)
+    assert gate == {"transmission": True, "travel": True, "inside the shells": True, "safety factor, continuous": False, "safety factor, stall": True, "rod end tilt": False, "rod end load": True, "rod buckling": True, "clearance": False}
+    assert G.pushrod_gate(floor)["safety factor, continuous"] is False
+    hit = G.pushrod_clearance(G.PUSHROD_BEST[lim, "direction"])
+    assert hit.gap == 0.0 and hit.b.startswith(("spool_", "mg90s_")) and "did not weigh the rods' clearance" in ROW and "they hit the MG90S rows" in ROW
+    assert "does not pass" in ROW and "Nothing was drawn or bought" in ROW and "fails on every reading" in ROW
+
+
+def test_a_short_pushrod_search_finds_nothing_better_than_the_typed_candidates():
+    """PUSHROD_BEST is typed in. A short run of the search it came from must not beat it."""
+    for (limit, by), x in G.PUSHROD_BEST.items():
+        _, short = G.pushrod_search(limit, by, maxiter=60, popsize=15)
+        typed = G.pushrod_figures(x)
+        score = (lambda f: f.sf_direction) if by == "direction" else (lambda f: min(f.sf_pitch, f.sf_yaw))
+        feasible = short is not None and min(short.mu_crank, short.mu_hand) >= limit and short.travel <= G.SERVO_SWING and short.reach <= 0.0
+        assert not feasible or score(short) <= score(typed) + 0.01, (limit, by)

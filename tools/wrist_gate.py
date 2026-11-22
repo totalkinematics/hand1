@@ -27,6 +27,9 @@ Lying. The pitch servo stays as built. The yaw servo hangs from the palmar face,
 mount mirrored, and may be moved towards the hub. Each yaw rope leans straight from its eyelet
 on the wrist to one sheave and runs on in its groove's plane.
 
+Option (A), a drive with no ropes, is gated here too: a crank on each horn and a pushrod to the hand. It is
+solved as a linkage and held to its own rules (transmission angle, servo travel, safety factor, rod ends).
+
 Every dimension comes from cad/parameters.py. tests/test_wrist_gate.py holds decisions M22 to
 what this prints.
 """
@@ -446,6 +449,211 @@ def lying_stage_b(lower: tuple[float, ...] = (0.0, 5.0, 10.0, 15.0, 20.0)) -> li
     return sorted(out, key=lambda r: (-r.margin, r.growth))
 
 
+# --- Option (A): pushrods on the two horns ------------------------------------------
+# Each MG996R, where it is built, turns a crank on its stock horn. A rod with a rod end at each end joins the
+# crank's ball to a ball on the hand, so the two rods carry pitch and yaw between them (a 2-RSS linkage). A
+# candidate is ten numbers: each crank's radius, each hand ball's place (across the axis from its servo's shaft,
+# dorsal, distal) and each crank's angle at home. Nothing is drawn for it: the figures below decide first.
+ROD_R = P.PUSHROD_D / 2
+STALL_NM = L.stall_nm(P.MG996R_STALL_KGCM)
+# The plane the cranks' balls turn in: a plate on the horn as thick as a wrist spool's base, and half a ball above it.
+CRANK_PLANE_Y = F.wrist_spool_axis(1, 0.0)[1] + P.MG996R_HORN_T + P.HORN_CLEAR + P.WRIST_SPOOL_WEB + P.ROD_END_BALL_W / 2
+HEAD_REACH = R_IN - P.CLEARANCE - P.ROD_END_HEAD_D / 2  # how far from the axis a rod end's centre may be, inside the shells
+ROD_REACH = R_IN - P.ROUTE_CLEARANCE - ROD_R  # and a rod's centreline
+SERVO_SWING = P.SERVO_RANGE_DEG / 2 - P.WRIST_SERVO_END_MARGIN_DEG  # what L2 lets a wrist servo turn each way
+PUSHROD_BOUNDS = ((8.0, 30.0), (8.0, 30.0), (2.0, 45.0), (5.0, 45.0), (-25.0, 30.0), (2.0, 45.0), (5.0, 45.0), (-25.0, 30.0), (-45.0, 45.0), (-45.0, 45.0))
+
+
+@lru_cache(maxsize=None)
+def wrist_need() -> tuple[float, float]:
+    """(pitch, yaw) holding torque the load model asks of the wrist, N*m: the hand and the payload, gravity square to the lever."""
+    return tuple(float(L.wrist_load(j).need_nm) for j in P.WRIST_SERVO_JOINTS)
+
+
+def _pose_grid(n: int) -> tuple[np.ndarray, np.ndarray]:
+    j16, j17 = P.JOINT_BY_NAME["wrist_pitch"], P.JOINT_BY_NAME["wrist_yaw"]
+    pitch, yaw = np.meshgrid(np.linspace(j16.lo, j16.hi, n), np.linspace(j17.lo, j17.hi, n), indexing="ij")
+    return np.radians(pitch.ravel()), np.radians(yaw.ravel())
+
+
+def pushrod_poses(x, n: int = 13) -> dict[str, np.ndarray]:
+    """A candidate's linkage solved at n x n poses of pitch and yaw. Arrays are (poses, rods) unless said. 'short'
+    is how far, as a fraction of the crank, a rod falls short of reaching at the worst pose (0: it reaches at
+    every pose). The hand turns as cad.wrist.pose_hand turns it."""
+    r, ball, home = np.asarray(x[:2], float), (x[2:5], x[5:8]), np.radians(x[8:10])
+    th, ps = _pose_grid(n)
+    ct, st, cp, sp = np.cos(th), np.sin(th), np.cos(ps), np.sin(ps)
+    yaw_axis = np.stack([np.zeros_like(th), ct, st], axis=1)  # the ring's Y axis, turned by the pitch
+    out = {k: [] for k in ("angle", "row", "mu_crank", "mu_hand", "tilt_hand", "tilt_crank", "crank_ball", "hand_ball")}
+    short = 0.0
+    for i, (_, flip, z) in enumerate(F.wrist_servos()):
+        sg = -flip  # the crank reaches across the forearm's axis
+        c = np.array([F.wrist_spool_axis(flip, z)[0], CRANK_PLANE_Y, z])
+        a, b, d = ball[i]
+        p0 = np.array([sg * a, b, d])
+        length = np.linalg.norm(p0 - (c + r[i] * np.array([sg * math.cos(home[i]), 0.0, math.sin(home[i])])))
+        hx, hy, hz = p0[0] * cp + p0[2] * sp, np.full_like(th, p0[1]), -p0[0] * sp + p0[2] * cp  # yaw about Y
+        pw = np.stack([hx, hy * ct - hz * st, hy * st + hz * ct], axis=1)  # then pitch about X
+        dv = pw - c
+        k = ((dv * dv).sum(axis=1) + r[i] ** 2 - length**2) / (2 * r[i])
+        ax, bz = sg * dv[:, 0], dv[:, 2]
+        h = np.hypot(ax, bz)
+        short = max(short, float((np.abs(k) - h).max() / r[i]))
+        base, swing = np.arctan2(bz, ax), np.arccos(np.clip(k / np.maximum(h, 1e-9), -1.0, 1.0))
+        both = np.stack([base + swing, base - swing])
+        both = (both - home[i] + math.pi) % (2 * math.pi) - math.pi + home[i]
+        al = np.where(np.abs(both[0] - home[i]) < np.abs(both[1] - home[i]), both[0], both[1])
+        s = c + r[i] * np.stack([sg * np.cos(al), np.zeros_like(al), np.sin(al)], axis=1)
+        u = (pw - s) / length
+        t = np.stack([-sg * np.sin(al), np.zeros_like(al), np.cos(al)], axis=1)  # the way the crank's ball moves
+        den = r[i] * (u * t).sum(axis=1)
+        vp = np.cross(np.array([1.0, 0.0, 0.0]), pw)  # the way the hand's ball moves per radian of pitch, and of yaw
+        vy = np.cross(yaw_axis, pw)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            out["row"].append(np.stack([(u * vp).sum(axis=1) / den, (u * vy).sum(axis=1) / den], axis=1))
+        stud = np.stack([cp, sp * st, -sp * ct], axis=1)  # the hand ball's stud lies along the hand's X axis
+        out["angle"].append(np.degrees(al - home[i]))
+        out["mu_crank"].append(np.degrees(np.arcsin(np.clip(np.abs((u * t).sum(axis=1)), 0, 1))))
+        out["mu_hand"].append(np.degrees(np.arcsin(np.clip(np.linalg.norm(np.cross(u, pw / np.linalg.norm(pw, axis=1)[:, None]), axis=1), 0, 1))))
+        out["tilt_hand"].append(np.degrees(np.arcsin(np.clip(np.abs((u * stud).sum(axis=1)), 0, 1))))
+        out["tilt_crank"].append(np.degrees(np.arcsin(np.clip(np.abs(u[:, 1]), 0, 1))))
+        out["crank_ball"].append(s)
+        out["hand_ball"].append(pw)
+    return {**{k: np.stack(v, axis=1) for k, v in out.items()}, "short": max(short, 0.0)}
+
+
+@dataclass(frozen=True)
+class PushrodFigures:
+    """A pushrod candidate's worst figures over the wrist's whole range."""
+
+    sf_direction: float  # continuous safety factor with gravity in the worst direction across the forearm
+    sf_pitch: float  # the same with the load on one axis only, as tools/loads.py checks a wrist joint
+    sf_yaw: float
+    mu_crank: float  # smallest transmission angle at a crank, degrees
+    mu_hand: float  # and at a hand ball: between the rod and the line from the gimbal's centre
+    travel: float  # the most a servo turns from its centre, degrees
+    tilt_hand: float  # the most a rod leans out of the plane square to its hand ball's stud, degrees
+    tilt_crank: float
+    reach: float  # how far past HEAD_REACH or ROD_REACH the linkage comes, mm (negative: inside)
+    rod_n: float  # the largest rod force at servo stall
+    length: float  # the longer rod, ball centre to ball centre
+
+    @property
+    def sf_stall(self) -> float:
+        return self.sf_direction / L.continuous_fraction()
+
+
+def pushrod_figures(x, n: int = 13) -> PushrodFigures | None:
+    k = pushrod_poses(x, n)
+    if k["short"] > 0.0:
+        return None
+    jac = k["row"]  # (poses, rods, 2): servo degrees per degree of pitch and of yaw
+    det = jac[:, 0, 0] * jac[:, 1, 1] - jac[:, 0, 1] * jac[:, 1, 0]
+    if not np.isfinite(jac).all() or (np.abs(det) < 1e-9).any():
+        return None
+    inv_t = np.stack([np.stack([jac[:, 1, 1], -jac[:, 1, 0]], axis=1), np.stack([-jac[:, 0, 1], jac[:, 0, 0]], axis=1)], axis=1) / det[:, None, None]
+    need = np.array(wrist_need())
+    cont = STALL_NM * L.continuous_fraction()
+    per_axis = np.abs(inv_t * need).max(axis=1)  # (poses, 2): the busier servo's torque for each axis's load alone
+    # The forearm level and rolled to any angle: the two axes' loads go as the cosine and the sine of the roll.
+    any_way = np.linalg.norm(inv_t * need, axis=2).max(axis=1)
+    lean = [np.hypot(b[..., 0], b[..., 1]).max() for b in (k["crank_ball"], k["hand_ball"])]
+    z0 = W.BASE_Z0  # where a rod passes the wrist base: it must be inside the shells from there down
+    at_base = k["hand_ball"] + (k["crank_ball"] - k["hand_ball"]) * ((z0 - k["hand_ball"][..., 2]) / (k["crank_ball"][..., 2] - k["hand_ball"][..., 2]))[..., None]
+    reach = max(lean[0] - HEAD_REACH, np.hypot(at_base[..., 0], at_base[..., 1]).max() - ROD_REACH)
+    force = STALL_NM * 1000.0 / (np.asarray(x[:2]) * np.sin(np.radians(k["mu_crank"]))).min()
+    length = float(np.linalg.norm(k["hand_ball"] - k["crank_ball"], axis=2).max())
+    return PushrodFigures(
+        float(cont / any_way.max()), float(cont / per_axis[:, 0].max()), float(cont / per_axis[:, 1].max()),
+        float(k["mu_crank"].min()), float(k["mu_hand"].min()), float(np.abs(k["angle"]).max()),
+        float(k["tilt_hand"].max()), float(k["tilt_crank"].max()), float(reach), float(force), length,
+    )  # fmt: skip
+
+
+def _pushrod_cost(x, limit: float, by: str) -> float:
+    f = pushrod_figures(x, 7)
+    if f is None:
+        return 10.0 + pushrod_poses(x, 7)["short"]
+    short = max(0.0, limit - f.mu_crank) + max(0.0, limit - f.mu_hand) + max(0.0, f.travel - SERVO_SWING) + max(0.0, f.reach)
+    return short - (f.sf_direction if by == "direction" else min(f.sf_pitch, f.sf_yaw))
+
+
+def pushrod_search(limit: float, by: str = "direction", maxiter: int = 800, popsize: int = 40, seed: int = 22) -> tuple[tuple[float, ...], PushrodFigures]:
+    """The best pushrod candidate a seeded differential evolution finds with every transmission angle at least
+    `limit`, the servos inside L2's travel and the linkage inside the shells: (its ten numbers, its figures).
+    by: 'direction' ranks by the safety factor with gravity in the worst direction, 'axis' by the worse of the
+    two one-axis factors. A search, not a proof; a short run finds less than a long one."""
+    from scipy.optimize import differential_evolution
+
+    res = differential_evolution(_pushrod_cost, PUSHROD_BOUNDS, args=(limit, by), seed=seed, maxiter=maxiter, popsize=popsize, tol=1e-8, polish=False)
+    return tuple(float(v) for v in res.x), pushrod_figures(res.x)
+
+
+# The best candidates found, typed here like the coupler's pivots: (transmission limit, ranked by) -> ten numbers.
+# Each is the best of four seeds of pushrod_search at its default length, polished with a simplex and rounded.
+# tests/test_wrist_gate.py holds decisions M22 to their figures and checks a short search finds nothing better.
+PUSHROD_BEST = {
+    (P.TRANSMISSION_ANGLE_MIN_DEG, "direction"): (20.71, 21.97, 32.93, 5.0, -0.01, 2.1, 22.86, 1.46, -10.42, 2.3),
+    (P.TRANSMISSION_ANGLE_MIN_DEG, "axis"): (23.4, 23.27, 19.11, 17.31, 2.38, 18.89, 17.25, 2.24, -2.03, -1.67),
+    (P.TRANSMISSION_ANGLE_FLOOR_DEG, "direction"): (23.5, 18.61, 2.01, 27.9, -1.0, 34.46, 5.0, -2.95, 0.38, -10.74),
+    (P.TRANSMISSION_ANGLE_FLOOR_DEG, "axis"): (23.25, 23.16, 19.19, 20.51, 1.25, 19.0, 20.46, 1.13, -3.36, -2.96),
+}
+
+
+def pushrod_best(limit: float, by: str = "direction") -> PushrodFigures:
+    return pushrod_figures(PUSHROD_BEST[limit, by])
+
+
+def lone_crank_bound(limit: float) -> float:
+    """The most continuous safety factor one servo can give an axis it drives alone through a crank and a long
+    rod: the crank may swing 90 - limit degrees each way, so over the pitch range its ratio averages that over
+    the range's half, and it must be no less than its average somewhere."""
+    j = P.JOINT_BY_NAME["wrist_pitch"]
+    return (90.0 - limit) / ((j.hi - j.lo) / 2) * STALL_NM * L.continuous_fraction() / wrist_need()[0]
+
+
+def pushrod_clearance(x, n: int = 3) -> Gap:
+    """The worst gap of a candidate's two rods in the forearm as it is built, over n x n poses: each rod as a
+    tube from the wrist base down to its crank, against the field and the shells. The wrist base, the gimbal and
+    the two wrist servos are left out: they would be redrawn."""
+    k = pushrod_poses(x, n)
+    worst = None
+    for pose in range(k["hand_ball"].shape[0]):
+        for rod in range(2):
+            top, bottom = k["hand_ball"][pose, rod], k["crank_ball"][pose, rod]
+            start = top + (bottom - top) * ((W.BASE_Z0 - top[2]) / (bottom[2] - top[2])) if top[2] > W.BASE_Z0 else top
+            run = tube([start, bottom], ROD_R)
+            gap, other = field().min_distance_single(run, return_name=True)
+            gap = max(gap, 0.0)  # 0: the rod hits it
+            for g in (Gap(gap - P.ROUTE_CLEARANCE, gap, P.ROUTE_CLEARANCE, f"rod {rod}", other), Gap(R_IN - reach(run) - P.ROUTE_CLEARANCE, R_IN - reach(run), P.ROUTE_CLEARANCE, f"rod {rod}", "shell wall")):
+                if worst is None or g.margin < worst.margin:
+                    worst = g
+    return worst
+
+
+def rod_euler_n(length: float) -> float:
+    """Euler's buckling load of the rod, pinned at both ends, N."""
+    return math.pi**2 * P.STEEL_E_MPA * (math.pi * P.PUSHROD_D**4 / 64) / length**2
+
+
+def pushrod_gate(limit: float) -> dict[str, bool]:
+    """Option (A) at one transmission-angle limit: each rule of the gate, met or not, by the candidate that does
+    best with gravity in the worst direction. The search weighs every rule but the last four, so those are that
+    candidate's own figures, not the best a pushrod drive could show."""
+    x, f = PUSHROD_BEST[limit, "direction"], pushrod_best(limit)
+    return {
+        "transmission": min(f.mu_crank, f.mu_hand) >= limit - 1e-6,
+        "travel": f.travel <= SERVO_SWING + 1e-6,
+        "inside the shells": f.reach <= 1e-6,
+        "safety factor, continuous": f.sf_direction >= 1.0,
+        "safety factor, stall": f.sf_stall >= 1.0,
+        "rod end tilt": f.tilt_hand <= P.ROD_END_TILT_DEG and f.tilt_crank <= P.ROD_END_TILT_DEG,
+        "rod end load": f.rod_n <= P.ROD_END_TENSILE_N[1],
+        "rod buckling": f.rod_n <= rod_euler_n(f.length),
+        "clearance": pushrod_clearance(x).margin >= 0.0,
+    }
+
+
 # --- What no layout changes --------------------------------------------------------
 def pair_spans() -> dict[str, tuple[float, float]]:
     """joint -> (how far apart its two ropes leave the wrist base, its spool's pitch diameter). One straight
@@ -566,6 +774,19 @@ def report() -> str:
         lines.append(f"    {g.a} to {g.b}: {g.gap:.2f} mm, needs {g.need:.1f}")
     for down in sorted({r.growth for r in lying}):
         lines.append(f"    yaw servo {down:.0f} mm nearer the hub: best {max(r.margin for r in lying if r.growth == down):+.2f} mm")
+    lines.append("")
+    lines.append(f"option (A), pushrods on the two horns ({P.ROD_END_PART} rod ends, {P.PUSHROD_D:.0f} mm rods): the load model asks {wrist_need()[0]:.3f} N*m of pitch and {wrist_need()[1]:.3f} of yaw; a servo gives {STALL_NM:.3f} N*m at stall")
+    for limit, word in ((P.TRANSMISSION_ANGLE_MIN_DEG, "the source's limit"), (P.TRANSMISSION_ANGLE_FLOOR_DEG, "the brief's floor")):
+        lines.append(f"    transmission angle at least {limit:.0f} deg ({word}): one servo alone on pitch gives at most {lone_crank_bound(limit):.2f} continuous")
+        for by in ("direction", "axis"):
+            f = pushrod_best(limit, by)
+            lines.append(
+                f"        best for {'the worst load direction' if by == 'direction' else 'one axis at a time'}: continuous {f.sf_direction:.2f} any direction, {f.sf_pitch:.2f} pitch alone, {f.sf_yaw:.2f} yaw alone; "
+                f"stall {f.sf_stall:.2f}; transmission {f.mu_crank:.1f} deg at a crank, {f.mu_hand:.1f} at the hand; servo travel {f.travel:.1f} deg; rod end tilt {f.tilt_hand:.1f} deg at the hand, {f.tilt_crank:.1f} at a crank; rod {f.rod_n:.0f} N at stall"
+            )
+        gate, f, gap = pushrod_gate(limit), pushrod_best(limit), pushrod_clearance(PUSHROD_BEST[limit, "direction"])
+        lines.append("        gate: " + ", ".join(f"{k}: {'met' if v else 'NOT met'}" for k, v in gate.items()))
+        lines.append(f"        its rods in the forearm as built: {gap.gap:.2f} mm from {gap.b} (needs {gap.need:.1f}); Euler load {rod_euler_n(f.length):.0f} N over {f.length:.1f} mm; rod end {P.ROD_END_TENSILE_N[1]:.0f} N long-term, tilt {P.ROD_END_TILT_DEG:.0f} deg")
     lines.append("")
     for joint in P.WRIST_SERVO_JOINTS:
         row = ", ".join(f"{n} sheave{'s' if n > 1 else ''}: {with_sheaves(joint, n)[0]:.2f} / {with_sheaves(joint, n)[1]:.2f}" for n in (1, 2))
