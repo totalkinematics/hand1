@@ -486,7 +486,7 @@ def _wrist() -> list[Step]:
         moves.append((nhw([(mesh, T)], d), d))
     top = V(58, 32)
     s1 = build("s-wrist-ring", new(["wrist_ring"]), moves, top, max_scale=1.6,
-               marks=[label(S.pitch_tendons()[0][0], "sector anchor lug", -14, -10)])  # fmt: skip
+               marks=[label(S.pitch_tendons()[0][0], "sector anchor lug", 8, -22)])  # fmt: skip
     ring_hw = S.ring_bearings()
     moves = [(S.parts(["wrist_ring"], "old", (0, 0, 34)) + S.hw(ring_hw, shift=(0, 0, 34)), (0, 0, 34))]
     for mesh, T in S.wrist_dowels("pitch"):
@@ -676,7 +676,7 @@ def _forearm() -> list[Step]:
              f"hand to a seat beside its spool. Cut the {D.N_FINGER_TENDONS} liners to the lengths below and label each with its joint and "
              f"seat. A length is the liner's route in the CAD, {fmt(P.LINER_SLACK)} mm of slack for the wrist and {fmt(P.LINER_TRIM)} mm to trim "
              "at the hand.", "assembly 8.6, decisions M21", extra=[("liner", f"{D.N_FINGER_TENDONS} lengths"), ("labels", str(D.N_FINGER_TENDONS))],
-             tools=["cutters"], table=_liner_table(), full=True, key="liners",
+             tools=["cutters"], table=_liner_table(), full=True,
              checks=[Check(f"Not checked on hardware: how tightly this liner bends. Bend an offcut round a {fmt(2 * P.LINER_BEND_RADIUS)} mm "
                            "former before you cut the rest. If it kinks, stop: the routes are drawn for that bend.")]),
         Step(5, "Liners into the row combs", "Push one end of each liner into its seat in the row comb above its spool, to the shoulder, "
@@ -684,7 +684,7 @@ def _forearm() -> list[Step]:
              "spools; each outer tower has one outer seat. Lay an outer liner outside the spools nearer the wrist. Lay an inner liner down "
              "the middle: for a -X spool through the gates in the combs, for a +X spool over the combs and the spools. In the pictures a "
              "solid line is a liner to an inner seat, a dashed line a liner to an outer seat, and a thin line the bare rope from seat to spool.",
-             "assembly 8.6, decisions M21", extra=[("ca", "")], tools=["gloves"], fig=lin_d, more=[lin_p], full=True),
+             "assembly 8.6, decisions M21", extra=[("ca", "")], tools=["gloves"], fig=lin_d, more=[lin_p], full=True, key="rowcombs"),
         Step(5, "Up through the attic and the throat", "Bring every liner up through the attic, the clear length between the first row "
              "and the wrist, and through the throat, the frame on the spine's wrist end. The table gives each liner's place in the throat: "
              "the outer liners take the row on the spine. Let each liner find an easy curve, and do not pull one round a corner.",
@@ -738,8 +738,8 @@ def _liner_table() -> str:
         seat = F.joint_seats(j.name)[0]
         where = f"{'+Y' if seat.side > 0 else '-Y'} face, comb {face_rows[seat.side].index(seat.centre[1]) + 1}, {'+X' if seat.col > 0 else '-X'} spool"
         names = RT.tendon_names(j.name)
-        rows += f"<tr><td>{j.code}</td><td>{where}</td><td>{names[0]}: {_cut_mm(inner)} mm</td><td>{names[1]}: {_cut_mm(outer)} mm</td></tr>"
-    head = "<tr><th>Joint</th><th>Its row comb, counted from the wrist</th><th>Inner seat</th><th>Outer seat</th></tr>"
+        rows += f"<tr><td>{j.code}</td><td>{where}</td><td>{names[0]} {_cut_mm(inner)}</td><td>{names[1]} {_cut_mm(outer)}</td></tr>"
+    head = "<tr><th>Joint</th><th>Its row comb, counted from the wrist</th><th>Inner seat, mm</th><th>Outer seat, mm</th></tr>"
     return f"<div style='columns:2;column-gap:8mm'><table class='t'>{head}{rows}</table></div>"
 
 
@@ -852,9 +852,9 @@ def _tendons() -> list[Step]:
     pre = np.linalg.inv(M)
     tp = lambda pts: trimesh.transform_points(np.atleast_2d(pts), pre)  # noqa: E731
     marks = [route(tp(c), "a" if k == 0 else "b") for k, c in enumerate(circles)]
-    marks += [label(tp(seats[0])[0], "extensor\nseat", 5, -10), label(tp(seats[1])[0], "flexor\nseat", -5, 10)]
+    marks += [label(tp(seats[0])[0], "extensor seat", 4, 18), label(tp(seats[1])[0], "flexor seat", -4, -18)]
     sp = f"spool_{j['mcp_flex'].code}"
-    s5 = Fig("s-tendon-spool", S.parts([sp], "ghost", pre=pre), V(40, 32), (68.0, 56.0), marks, max_scale=2.4)
+    s5 = Fig("s-tendon-spool", S.parts([sp], "ghost", pre=pre), V(40, 32), (68.0, 80.0), marks, max_scale=2.4)
     # Forearm: which spool is which, seen from each face, with the wrist end up.
     old = S.parts(["forearm_spine"], "ghost") + S.hw(S.mg90s() + S.wrist_servos(), "ghost") + S.parts(S.SPOOLS, "old")
     notch = [np.array([(sx * ex, 0, F.Z_TOP + 4), (sx * ex, 0, F.Z_TOP - P.WRIST_YAW_NOTCH_DEPTH)]) for sx in (1, -1)]
@@ -873,9 +873,10 @@ def _tendons() -> list[Step]:
     top = max(y for _, y in seats.values())
     px, pz = P.THENAR_PORT_XZ
     palm_ghost = S.parts(["palm"], "ghost")
-    marks = [tag((x, top + 4.0, cz0), f[0].upper()) for (f, jn, tn), (x, y) in seats.items() if (jn, tn) == COMB_ROWS[0]]
-    marks += [label((0.0, top, cz0), "liner comb: a column per finger,\nindex (I) to pinky (P)", -30, 26),
-              label((px, -S.HT + P.PALM_CAVITY_FLOOR, pz), "thenar port for\nthe thumb's liners", 18, 6)]  # fmt: skip
+    ends = (P.FINGER_NAMES[0], P.FINGER_NAMES[-1])
+    marks = [tag((x, top + 8.0, cz0), f[0].upper()) for (f, jn, tn), (x, y) in seats.items() if (jn, tn) == COMB_ROWS[0] and f in ends]
+    marks += [label((max(x for x, _ in seats.values()) + 3.0, top, cz0), "liner comb: a column per finger,\nindex (I) to pinky (P)", -30, 26),
+              label((px, -S.HT + P.PALM_CAVITY_FLOOR, pz), "thenar port for\nthe thumb's liners", 14, -14)]  # fmt: skip
     s_comb = Fig("s-tendon-comb", palm_ghost, V_DORSAL, HALF, marks)
     spans = [route(S.gimbal_span(r), "a" if S.route_side(r) > 0 else "b") for r in S.all_routes()]
     spans += [
@@ -906,7 +907,7 @@ def _tendons() -> list[Step]:
              "beside the drum. The rope from the upright seat goes in the drum's groove nearer the wrist, round the drum's ulnar side. The "
              "rope from the leaning seat goes in the other groove, over the drum's dorsal side. Each must run straight from the palm to the drum.",
              "assembly 9.3, 9.4, decisions M20", extra=[("ca", "")], tools=["cutters", "gloves"], fig=s_rot),
-        Step(6, "Liners into the hand", "The liners already end in the forearm ([[liners]]). Lead their free ends from the throat up through "
+        Step(6, "Liners into the hand", "The liners already end in the forearm ([[rowcombs]]). Lead their free ends from the throat up through "
              "the ring and the wrist tunnel. A finger's liners end in the palm's comb. The four "
              f"{tj['cmc_abd'].code} and {tj['mcp_flex'].code} liners go down through the thenar port, loop once beside the turret and end in the "
              f"thumb rotor's seats. Trim each to reach its seat with the wrist straight, plus {liner_spare} mm. Push the end in to its shoulder, "

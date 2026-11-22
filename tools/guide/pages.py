@@ -556,13 +556,17 @@ def plates() -> list[list[tuple[D.Printed, float, float, float, float]]]:
 def _long_prints_note() -> str:
     """What the print plan says about the prints that do not fit the bed with the usual margin."""
     out = []
+    centred: dict[float, list[str]] = {}
     for p in D.PRINTED.values():
-        a, b = footprint(p)
+        a, _ = footprint(p)
         if is_diagonal(p):
             out.append(f"<code>{p.part}</code> is {fmt(a)} mm long and lies along the bed's diagonal.")
         elif a > P.PRINT_BED[0] - 2 * PLATE_GAP:
-            out.append(f"<code>{p.part}</code> is {fmt(a)} mm long: it lies centred, with {fmt((P.PRINT_BED[0] - a) / 2, 2)} mm of bed left at each end, "
-                       "so print it without a skirt or a brim.")  # fmt: skip
+            centred.setdefault(a, []).append(f"<code>{p.part}</code>")
+    for a, names in centred.items():
+        one = len(names) == 1
+        out.append(f"{' and '.join(names)} {'is' if one else 'are'} {fmt(a)} mm long: {'it lies' if one else 'each lies'} centred, with "
+                   f"{fmt((P.PRINT_BED[0] - a) / 2, 2)} mm of bed left at each end, so print {'it' if one else 'them'} without a skirt or a brim.")  # fmt: skip
     return " ".join(out)
 
 

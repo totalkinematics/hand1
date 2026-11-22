@@ -163,6 +163,18 @@ def test_decisions_l2_is_applied_with_the_model_numbers():
     assert f"supply limit {L.supply_limit_a():.1f} A" in row
 
 
+def test_readme_and_decisions_give_the_shell_length_the_cad_has():
+    """The shell grew with the attic (M21): the README's gap list and decisions M3 and L2 must give the CAD's length, not the old 190 mm."""
+    length, over = P.FOREARM_SHELL_LENGTH, P.FOREARM_SHELL_LENGTH - P.FOREARM_LENGTH
+    readme = (ROOT / "README.md").read_text()
+    assert f"The forearm shell is {length:g} mm, {over:g} mm longer than the spec's {P.FOREARM_LENGTH:g} mm" in readme
+    rows = {ln.split("|")[1].strip(): ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| ")}
+    assert f"the shell is {length:g} mm long, {over:g} mm more than the spec's envelope" in rows["M3"]
+    assert f"{length:g} mm since M21" in rows["L2"]
+    for text in (readme, rows["L2"]):
+        assert "shell is 190 mm" not in text and "longer (190 mm) and" not in text
+
+
 def test_decisions_l4_records_the_tendon_safety_factors():
     from tools import loads as L
 
