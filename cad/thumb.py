@@ -29,6 +29,8 @@ DRUM_LAYER = P.THUMB_DRUM_H + P.THUMB_STACK_GAP  # gear layer starts here (gear 
 GEAR_TOP = DRUM_LAYER + P.THUMB_GEAR_FACE_W
 HUB_TOP = GEAR_TOP + P.THUMB_HUB_LEN
 PINION_PHASE_DEG = 180.0 / P.THUMB_PINION_TEETH  # half a pitch, so a gap faces the rotor
+DRUM_GROOVE_Z = (P.THUMB_DRUM_H / 3, 2 * P.THUMB_DRUM_H / 3)  # the drum's two tendon grooves (gear frame)
+DRUM_ROOT_R = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2  # groove floor: the rope's centre runs at SERVO_SPOOL_PCD / 2
 
 
 # --- Shared placement (the kinematics and clash test reuse these) -----------------
@@ -41,6 +43,12 @@ def rotor_origin() -> tuple[float, float, float]:
 def pinion_origin() -> tuple[float, float, float]:
     x, y, z = rotor_origin()
     return (x - P.THUMB_GEAR_CENTRES, y, z)
+
+
+def drum_grooves() -> list[tuple[float, float, float]]:
+    """Centre of each of the drum's two groove circles in the hand frame, proximal first."""
+    x, y, z = pinion_origin()
+    return [(x, y, z + zc) for zc in DRUM_GROOVE_Z]
 
 
 def yoke_dims() -> tuple[float, float, float, float]:
@@ -140,9 +148,9 @@ def thumb_pinion() -> cq.Workplane:
     part = part.union(_zcyl(root_radius(P.THUMB_PINION_TEETH) - 0.2, P.THUMB_DRUM_H - 0.5, DRUM_LAYER + 0.5))
     r_drum = P.SPOOL_FLANGE_D / 2
     part = part.union(_zcyl(r_drum, 0.0, P.THUMB_DRUM_H))
-    r_groove = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2
+    r_groove = DRUM_ROOT_R
     gw = P.SERVO_SPOOL_GROOVE_W
-    for k, zc in enumerate((P.THUMB_DRUM_H / 3, 2 * P.THUMB_DRUM_H / 3)):
+    for k, zc in enumerate(DRUM_GROOVE_Z):
         ring = _zcyl(r_drum + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw))
         part = part.cut(ring)
         seat = (

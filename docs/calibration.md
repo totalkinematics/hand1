@@ -63,7 +63,7 @@ Do one tendon pair at a time, with the power off and the servo centred.
 1. Set the joint to its mid-range angle from the table, using the angle gauge.
 2. Pull both halves of the pair taut by hand. The joint must not move while you do this.
 3. Close the second crimp tube against the spool's ferrule seat.
-4. Fit the finger's backlash spring on the MCP extensor (`docs/assembly.md` section 9, step 5).
+4. Fit the finger's backlash spring on the MCP extensor (`docs/assembly.md` section 9, step 6).
 
 When all pairs are crimped, each joint should hold its mid-range angle with the power off, with less than 2° of play.
 

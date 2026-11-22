@@ -10,6 +10,7 @@ the flex tendons (decisions M11). Every dimension comes from cad/parameters.py.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import cadquery as cq
 
@@ -166,6 +167,9 @@ def palm() -> cq.Workplane:
     body = body.cut(seat_cutter(list(seats.values()), cz0, 1))
     px, pz = P.THENAR_PORT_XZ
     body = body.cut(_y_cyl(P.THENAR_PORT_D / 2, 2 * P.PALM_CAVITY_FLOOR + 2.0, x=px, z=pz).translate((0, -ht, 0)))
+    # Thumb rotation seats (decisions M20): the J13 pair runs straight from the pinion's drum into two seats
+    # through the floor, beside the comb. The boss closes each seat all round on the cavity side.
+    body = body.union(rot_boss()).cut(rot_seat_cutter())
     return body.cut(_arch_cutter())
 
 
@@ -228,6 +232,119 @@ def seat_cutter(xy: list[tuple[float, float]], z_open: float, direction: int) ->
     for x, y in xy[1:]:
         out = out.union(_seat(x, y, z_open, direction))
     return out
+
+
+# --- Thumb rotation (J13) seats (decisions M20) ---------------------------------------
+@dataclass(frozen=True)
+class RotSeat:
+    """One J13 rope's straight run from the drum into the palm, in the plane of its groove.
+    Points are (x, y) in the hand frame at height z; d is the rope's unit direction, drum to seat."""
+
+    z: float  # the plane of the drum's groove
+    sense: int  # +1: pulling this rope turns the drum counter-clockwise seen from +Z
+    tangent: tuple[float, float]  # where the rope leaves the drum's pitch circle
+    d: tuple[float, float]
+    face: tuple[float, float]  # where its axis enters the palmar face
+    mouth: tuple[float, float]  # where the rope leaves the seat's flared floor
+    shoulder: tuple[float, float]  # the liner's end
+    opening: tuple[float, float]  # where the liner leaves the boss
+
+    def at(self, xy: tuple[float, float]) -> tuple[float, float, float]:
+        return (xy[0], xy[1], self.z)
+
+    @property
+    def d3(self) -> tuple[float, float, float]:
+        return (self.d[0], self.d[1], 0.0)
+
+    @property
+    def normal(self) -> tuple[float, float]:
+        """Unit normal to the rope in its plane, on the side with the larger y."""
+        n = (-self.d[1], self.d[0])
+        return n if n[1] >= 0 else (-n[0], -n[1])
+
+
+ROT_SEAT_WALL = 2 * P.NOZZLE  # two perimeters round a J13 seat, and between it and the palmar face
+
+
+def rot_seats() -> list[RotSeat]:
+    """The two J13 seats, the drum's proximal groove first. Each rope's axis is the tangent to the
+    drum's pitch circle that crosses the top of the cavity floor at THUMB_ROT_SEAT_X, on the side
+    THUMB_ROT_SENSE gives. The seat sits as near the palmar face as leaves ROT_SEAT_WALL under it."""
+    from cad.thumb import drum_grooves  # cad.thumb imports this module
+
+    r, ht = P.SERVO_SPOOL_PCD / 2, P.PALM_THICKNESS / 2
+    out = []
+    for (cx, cy, z), x_floor, sense in zip(drum_grooves(), P.THUMB_ROT_SEAT_X, P.THUMB_ROT_SENSE):
+        qx, qy = x_floor - cx, -ht + P.PALM_CAVITY_FLOOR - cy
+        dist = math.hypot(qx, qy)
+        base, swing = math.atan2(qy, qx), math.acos(r / dist)
+        for side in (1, -1):
+            a = base + side * swing
+            t = (cx + r * math.cos(a), cy + r * math.sin(a))
+            d = ((cx + qx - t[0]), (cy + qy - t[1]))
+            n = math.hypot(*d)
+            d = (d[0] / n, d[1] / n)
+            if (-math.sin(a) * d[0] + math.cos(a) * d[1] > 0) == (sense > 0):
+                break
+        along = lambda s: (t[0] + s * d[0], t[1] + s * d[1])  # noqa: E731
+        s_face = (-ht - t[1]) / d[1]
+        # the seat's hole stays ROT_SEAT_WALL inside the palmar face: its lowest edge is |d_x| x radius below the axis
+        s_shoulder = s_face + max(P.LINER_SEAT_FLOOR, (ROT_SEAT_WALL + abs(d[0]) * P.PTFE_BORE / 2) / d[1])
+        out.append(
+            RotSeat(z, sense, t, d, along(s_face), along(s_shoulder - P.LINER_SEAT_FLOOR), along(s_shoulder), along(s_shoulder + P.LINER_SEAT_DEPTH))
+        )
+    return out
+
+
+def _hull(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Convex hull of 2D points, counter-clockwise (Andrew's monotone chain)."""
+    pts = sorted(set(points))
+
+    def half(seq):
+        h: list[tuple[float, float]] = []
+        for p in seq:
+            while len(h) >= 2 and (h[-1][0] - h[-2][0]) * (p[1] - h[-2][1]) - (h[-1][1] - h[-2][1]) * (p[0] - h[-2][0]) <= 0:
+                h.pop()
+            h.append(p)
+        return h[:-1]
+
+    return half(pts) + half(reversed(pts))
+
+
+def rot_boss() -> cq.Workplane:
+    """Boss on the cavity floor round the J13 seats: for each seat a slab in its groove's plane, a
+    sleeve of ROT_SEAT_WALL round the seat's hole and everything under the sleeve down to the floor,
+    so it prints without support with the palmar face down. Its end face is square to the liner."""
+    w = P.PTFE_BORE / 2 + ROT_SEAT_WALL
+    y_floor = -P.PALM_THICKNESS / 2 + P.PALM_CAVITY_FLOOR - 0.5  # into the floor, so the two fuse
+    out = None
+    for seat in rot_seats():
+        nx, ny = seat.normal
+        corners = [(p[0] + s * w * nx, p[1] + s * w * ny) for p in (seat.mouth, seat.opening) for s in (1, -1)]
+        outline = _hull(corners + [(x, y_floor) for x, _ in corners])
+        slab = cq.Workplane("XY", origin=(0, 0, seat.z - w)).polyline(outline).close().extrude(2 * w)
+        out = slab if out is None else out.union(slab)
+    reach = P.PALM_WIDTH
+    return out.intersect(_box(-reach, reach, y_floor, reach, 0.0, 2 * reach))  # nothing of it below the floor
+
+
+def _axis_cutter(seat: RotSeat) -> cq.Workplane:
+    """A liner seat along a J13 rope's axis: a relief from outside the palmar face to the mouth, the
+    flared bare-wire floor, then the PTFE_BORE hole to the opening."""
+
+    def plane(xy: tuple[float, float]) -> cq.Workplane:
+        return cq.Workplane(cq.Plane(origin=seat.at(xy), xDir=(0, 0, 1), normal=seat.d3))
+
+    back = math.dist(seat.face, seat.mouth) + 3.0
+    relief = plane(seat.mouth).circle(P.LINER_FLARE_D / 2).extrude(-back)
+    flare = plane(seat.mouth).circle(P.LINER_FLARE_D / 2).workplane(offset=P.LINER_SEAT_FLOOR + 0.01).circle(P.TENDON_BORE / 2).loft()
+    hole = plane(seat.shoulder).circle(P.PTFE_BORE / 2).extrude(P.LINER_SEAT_DEPTH + 0.5)
+    return relief.union(flare).union(hole)
+
+
+def rot_seat_cutter() -> cq.Workplane:
+    a, b = (_axis_cutter(seat) for seat in rot_seats())
+    return a.union(b)
 
 
 def palm_cover() -> cq.Workplane:

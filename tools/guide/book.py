@@ -725,11 +725,8 @@ def _tendons() -> list[Step]:
     tt = S.finger_tendons("thumb")
     yb = S.yoke_bores()
     thumb_parts = ["thumb_base", "thumb_pinion", "thumb_rotor", *S.THUMB_CHAIN]
-    pin = S.LINK0["thumb_pinion"]
-    zc = [P.THUMB_DRUM_H / 3, 2 * P.THUMB_DRUM_H / 3]
-    rg = P.SERVO_SPOOL_PCD / 2
-    ang = np.radians(np.linspace(0, 360, 49))
-    drum = [trimesh.transform_points(np.stack([rg * np.cos(ang), rg * np.sin(ang), np.full_like(ang, z)], axis=1), pin) for z in zc]
+    rot = S.thumb_rot_routes()
+    drum = [r.wrap[-49:] for r in rot]  # the last turn of each rope on the drum
     tj = {k: P.JOINT_BY_NAME[f"thumb_{k}"] for k in ("cmc_rot", "cmc_abd", "mcp_flex")}
     marks = [route(p, "a" if k == 0 else "b") for pair in (tt["first"], tt["second"]) for k, p in enumerate(pair)]
     marks += [route(p, "k") for p in yb] + [route(c, "a" if k == 0 else "b") for k, c in enumerate(drum)]
@@ -740,6 +737,18 @@ def _tendons() -> list[Step]:
         label(yb[0][1], "yoke bores", 10, 10),
     ]
     s2 = Fig("s-tendon-thumb", S.parts(thumb_parts, "ghost"), V(-64, 14), (112.0, 96.0), marks, max_scale=1.7, caption=LEGEND)
+    # Thumb rotation: from the drum, straight into the two seats in the palm's floor, then one turn into the wrist tunnel.
+    marks = [route(pts, "a" if k == 0 else "b") for k, r in enumerate(rot) for pts in (r.wrap[-49:], r.bare, r.liner)]
+    marks += [
+        label(rot[1].wrap[-13], f"{tj['cmc_rot'].code} drum", 8, 12),
+        label(rot[0].bare[-1], "upright seat: the groove\nnearer the wrist", 16, 14),
+        label(rot[1].bare[-1], "leaning seat:\nthe far groove", -14, -30),
+        label(rot[1].liner[len(rot[1].liner) // 2], f"one quarter turn each,\n{fmt(P.LINER_BEND_RADIUS)} mm radius or more", 24, 16),
+        label(rot[0].liner[-1], "down the\nwrist tunnel", 18, -12),
+    ]
+    cut = S.sliced("palm", (0.0, 0.0, max(z for _, _, z in S.drum_grooves()) + 6.0), (0.0, 0.0, -1.0))
+    s_rot = Fig("s-tendon-rot", [cut] + S.parts(["thumb_base", "thumb_pinion"]), V(168, -14, up="y"), HALF, marks, max_scale=2.6,
+                caption="Seen from the wrist, back of the hand up, the palm cut away past the drum. Solid: the rope in the drum's groove nearer the wrist. Dashed: the other.")  # fmt: skip
     # Wrist pitch and yaw.
     pt, yt = S.pitch_tendons(), S.yaw_tendons()
     wrist_parts = ["wrist_base", "wrist_ring", "wrist_hand_mount"]
@@ -807,15 +816,20 @@ def _tendons() -> list[Step]:
         Step(6, "Thumb tendons", f"Anchor {tj['cmc_abd'].code} in the metacarpal and {tj['mcp_flex'].code} in the proximal phalanx, as for a "
              f"finger, and run them back through the rotor's yoke. The {tj['cmc_rot'].code} pair winds on the pinion's drum, one tendon per groove.",
              "assembly 9, decisions M12", hw=[("crimp1", 6)], tools=["crimper"], fig=s2, checks=_yoke_check()),
+        Step(6, f"Thumb rotation tendons ({tj['cmc_rot'].code})", "Push a liner into each of the two seats in the boss on the palm's floor, beside the "
+             f"comb, to its shoulder. Give each one quarter turn towards the wrist, no tighter than {fmt(P.LINER_BEND_RADIUS)} mm in radius, and lead "
+             "it down the wrist tunnel. Thread each rope through its liner and seat: it comes out of the palmar face beside the drum. The rope "
+             "from the upright seat goes in the drum's groove nearer the wrist, round the drum's ulnar side. The rope from the leaning seat "
+             "goes in the other groove, over the drum's dorsal side. Each must run straight from the palm to the drum.",
+             "assembly 9.3, 9.4, decisions M20", extra=[("liner", "2 lengths"), ("ca", "")], tools=["cutters", "gloves"], fig=s_rot,
+             checks=[Check(f"From the wrist tunnel on, the {tj['cmc_rot'].code} pair's route is not modelled. Lead it to its two seats in the "
+                           "spine's comb with the other liners.", "docs/assembly.md section 11 lists this as still open")]),
         Step(6, "Liners across the wrist", f"Every finger and thumb tendon crosses the wrist in one {fmt(P.PTFE_TUBE_ID)} × "
              f"{fmt(P.PTFE_TUBE_OD)} mm liner with a seat at each end. Finger liners run from the palm's comb to the spine's comb. The four "
              f"{tj['cmc_abd'].code} and {tj['mcp_flex'].code} liners start in the thumb rotor's seats, loop once beside the turret and come up "
              f"through the thenar port. Cut each to reach from seat to seat with the wrist straight, plus {liner_spare} mm. Push each end in to "
              f"its shoulder, {fmt(P.LINER_SEAT_DEPTH)} mm, and fix it with a drop of CA glue.", "assembly 9.3, decisions M16",
-             extra=[("liner", f"{D.N_FINGER_TENDONS - 2} lengths"), ("ca", "")], tools=["cutters", "gloves"], fig=s_comb, table=_comb_table(),
-             checks=[Check(f"The {tj['cmc_rot'].code} pair on the pinion's drum has no liner seat or guide between the drum and the wrist "
-                           "tunnel. Find its route on the built hand before you close the palm.",
-                           "docs/assembly.md section 11 lists this as still open")]),
+             extra=[("liner", f"{D.N_FINGER_TENDONS - 2} lengths"), ("ca", "")], tools=["cutters", "gloves"], fig=s_comb, table=_comb_table()),
         Step(6, "Wrist pitch tendons (J16)", f"Push each tendon through the bore in its sector's anchor lug from the open end, so its flat "
              "#2 crimp seats in the lug. Lay the rope in the sector's groove and take it down through the ring's slot into the liner hole "
              "in the wrist base.", "assembly 9 (pitch)", hw=[("crimp2", 2)], extra=[("liner_wrist", "2 lengths")], tools=["crimper"], fig=s3,
@@ -825,14 +839,14 @@ def _tendons() -> list[Step]:
              "up through the base hole and ends inside the lug.", "assembly 9 (yaw)", extra=[("liner_wrist", "2 lengths")], fig=s4),
         Step(6, "Onto the spools", f"Through the shell's windows, wind each tendon {turns} turns round its spool groove, the two of a pair in "
              "opposite directions, and seat its second crimp tube in the spool's seat. Leave that crimp loose until calibration. Below the wrist base, each yaw liner "
-             "passes a notch in a top corner of the spine, and so does the -Y pitch liner.", "assembly 9.4, decisions M4",
+             "passes a notch in a top corner of the spine, and so does the -Y pitch liner.", "assembly 9.5, decisions M4",
              hw=[("crimp1", D.N_FINGER_TENDONS), ("crimp2", D.N_WRIST_TENDONS)], tools=["crimper"],
              fig=s6, more=[s6b, s5], full=True),
         Step(6, "Backlash springs", f"Fit one {P.SPRING_PART} spring, {fmt(P.SPRING_OD, 2)} mm across and {fmt(P.SPRING_FREE_LENGTH)} mm long, "
              "in series with each finger's MCP extensor, in the palm, on the straight run between the liner comb and the knuckle block. Cut "
              "the tendon there, pass each end through one of the spring's end loops and back, and close each rope loop with a #2 crimp "
              f"tube. It stretches about {stretch} mm under a firm pull and takes up backlash. Never stretch it more than "
-             f"{fmt(P.SPRING_MAX_DEFLECTION, 2)} mm.", "assembly 9.5, decisions M19", hw=[("spring", 1), ("crimp2", 2)],
+             f"{fmt(P.SPRING_MAX_DEFLECTION, 2)} mm.", "assembly 9.6, decisions M19", hw=[("spring", 1), ("crimp2", 2)],
              tools=["crimper", "cutters", "eyes"], repeat=4, fig=s_spring),
     ]  # fmt: skip
 

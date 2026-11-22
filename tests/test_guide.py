@@ -19,6 +19,7 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from bom import total as BOM
@@ -397,13 +398,17 @@ def test_tendon_routes_run_inside_real_channels():
         for pts in S.knuckle_tendons(f)["abd"]:
             assert clear(f"knuckle_{f}", pts[0], pts[1]), f"{f}: abduction pair"
             checked += 1
+    for r in S.thumb_rot_routes():  # J13: from under the palm, through the floor and its seat, into the cavity
+        u = (r.bare[-1] - r.bare[0]) / np.linalg.norm(r.bare[-1] - r.bare[0])
+        assert clear("palm", r.bare[1] - 2.0 * u, r.liner[1] + 2.0 * u), f"{r.name} leaves its bore in the palm"
+        checked += 1
     for pts in S.yoke_bores():  # open along their length; a closed end is the builder's check, below
         assert clear("thumb_rotor", pts[0], pts[0] + 0.98 * (pts[1] - pts[0])), "thumb yoke bore"
     for pts in S.yaw_tendons():  # through the ear, then down the liner hole in the wrist base
         assert clear("wrist_hand_mount", pts[0], pts[1]) and clear("wrist_base", pts[2], pts[4]), "yaw tendon"
     for pts in S.pitch_tendons():
         assert clear("wrist_base", pts[-2], pts[-1]), "pitch tendon through its liner hole"
-    assert checked == 28 and K.INSTANCES
+    assert checked == 30 and K.INSTANCES
 
 
 def test_closed_yoke_bores_are_flagged_to_the_builder(steps):

@@ -3,6 +3,7 @@ hardware at the positions cad/parameters.py and the CAD modules give. All in the
 
 from __future__ import annotations
 
+import manifold3d
 import numpy as np
 import trimesh
 
@@ -10,10 +11,11 @@ from cad import forearm as F
 from cad import kinematics as K
 from cad import parameters as P
 from cad import coupler
+from cad import routes
 from cad import wrist as W
 from cad.fingers import FINGER_JOINTS, PHALANX_NAMES, tongue_width
 from cad.palm import abd_anchor_x, abd_point, knuckle_dims
-from cad.thumb import pinion_origin, rotor_origin, yoke_dims
+from cad.thumb import drum_grooves, pinion_origin, rotor_origin, yoke_dims
 from tools import loads as L
 from tools.guide import data as D
 from tools.guide import solids as S
@@ -277,6 +279,25 @@ def yoke_bores() -> list[np.ndarray]:
         trimesh.transform_points(np.array([(sx * P.TENDON_PAIR_X, sy * y, z_end), (sx * P.TENDON_PAIR_X, sy * y, -6.0)]), M)
         for sx in (1, -1) for sy in (1, -1)
     ]  # fmt: skip
+
+
+def sliced(name: str, origin, normal, cls: str = "ghost") -> Item:
+    """A printed part at home with everything on the far side of a plane cut away, so a picture
+    can show one corner of it. The plane is in the hand frame; `normal` points at what is kept."""
+    T = T0[name]
+    inv = np.linalg.inv(T)
+    o = trimesh.transform_points([origin], inv)[0]
+    n = inv[:3, :3] @ np.asarray(normal, dtype=float)
+    mesh = stl(INST[name].stl)
+    solid = manifold3d.Manifold(manifold3d.Mesh(vert_properties=np.asarray(mesh.vertices, dtype=np.float32), tri_verts=np.asarray(mesh.faces, dtype=np.uint32)))
+    kept = solid.trim_by_plane(tuple(float(v) for v in n), float(n @ o)).to_mesh()
+    return Item(trimesh.Trimesh(np.asarray(kept.vert_properties)[:, :3], np.asarray(kept.tri_verts)), T, cls)
+
+
+def thumb_rot_routes() -> list[routes.Route]:
+    """The J13 pair at home, from cad/routes.py: the turns on the drum, the bare run into the
+    palm's floor, and the liner as far as the wrist tunnel's exit."""
+    return routes.thumb_rot_routes()
 
 
 def pitch_tendons() -> list[np.ndarray]:

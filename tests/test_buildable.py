@@ -181,7 +181,7 @@ def test_palm_comb_seats_every_finger_liner(palm_cad):
     px, pz = P.THENAR_PORT_XZ
     port = ycyl(P.THENAR_PORT_D / 2 - 0.1, px, pz, -HT - 1.0, -HT + P.PALM_CAVITY_FLOOR + 1.0)
     assert overlap(body, port) == pytest.approx(0.0, abs=1e-6), "thenar port for the thumb's liners"
-    assert 6 * math.pi * LINER**2 <= 0.6 * math.pi * (P.THENAR_PORT_D / 2) ** 2  # six liners pass it loosely
+    assert 4 * math.pi * LINER**2 <= 0.6 * math.pi * (P.THENAR_PORT_D / 2) ** 2  # the four J14 and J15 liners pass it loosely; J13's do not use it (decisions M20)
 
 
 def test_spine_comb_seats_every_liner_on_its_spools_face(forearm_cad):

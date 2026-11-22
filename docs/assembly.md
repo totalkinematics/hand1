@@ -82,7 +82,7 @@ All parts fit a 220 × 220 × 250 mm bed (checked by `cad/build_all.py`).
 | Ferrule seats | 2.0 × 3 mm | Seat | Beadalon #1 crimp tube (0.8 mm hole, 1.3 mm OD) |
 | Wrist crimp slots: ring lugs, hand-mount ears, wrist spools | 3.0 × 2.2 mm | Seat | Beadalon #2 crimp tube (1.3 mm hole, 2.0 mm OD), squeezed flat (decisions L4) |
 | Wrist liner holes: wrist base, eyelet lugs | 3.2 mm | Seat | 2 × 3 mm PTFE liner |
-| Liner seats: palm comb, spine comb, thumb rotor | 2.2 × 3 mm | Seat | 1 × 2 mm PTFE liner, pushed in to the shoulder (decisions M16) |
+| Liner seats: palm comb, palm floor (J13), spine comb, thumb rotor | 2.2 × 3 mm | Seat | 1 × 2 mm PTFE liner, pushed in to the shoulder (decisions M16, M20) |
 | Fingertip pad recesses | 1.6 mm deep | Glue | TPU pad |
 | Magnet pockets in the first two phalanges of each finger and the thumb | 4.1 × 2.1 mm | Left empty | 4 × 2 mm diametric magnet, in a later phase (decisions M15) |
 
@@ -132,7 +132,7 @@ Each joint should turn under its own weight with no side play. If one binds, rea
 4. Check that each finger swings through its abduction range: index and ring ±15°, middle ±10°, pinky ±20°.
 5. Leave the cover off until the tendons are tensioned.
 
-The rib across the cavity floor just past the wrist tunnel is the liner comb: 24 seats, one column per finger from index (radial) to pinky, and in each column, from the dorsal row down, the PIP extensor, the MCP extensor, the two abduction tendons, the MCP flexor and the PIP flexor (decisions M16). The 8 mm hole in the floor beside it is the thenar port for the thumb's liners. The shallow hollow in the palmar face is the arch (decisions M15).
+The rib across the cavity floor just past the wrist tunnel is the liner comb: 24 seats, one column per finger from index (radial) to pinky, and in each column, from the dorsal row down, the PIP extensor, the MCP extensor, the two abduction tendons, the MCP flexor and the PIP flexor (decisions M16). The 8 mm hole in the floor beside it is the thenar port for the thumb's J14 and J15 liners. The low boss on the floor on the comb's radial side holds the two seats of the thumb rotation (J13) liners, and each seat's bore runs on through the floor to the palmar face (decisions M20). The shallow hollow in the palmar face is the arch (decisions M15).
 
 ## 6. Thumb
 
@@ -171,9 +171,11 @@ There are 34 tendons: six per finger (abduction, MCP flex and PIP flex, each a p
 3. Route the wire back through its channel and across the palm to its liner. Every finger and thumb tendon crosses the wrist inside one 1 × 2 mm PTFE liner, and each liner has a seat at both ends (decisions M16):
    - **Finger liners** run from the palm's liner comb (section 5) through the wrist tunnel to the liner comb at the wrist end of the spine. In the spine's comb each joint has one column of two seats on the face its spool is on: the +X column's joints at +X, the first tier nearest the middle.
    - **Thumb liners for J14 and J15** start in the seats where the four bores leave the thumb rotor, loop once beside the turret so the rotor can turn 90°, come up through the thenar port, pass beside the palm's comb and end in the spine's comb.
+   - **Thumb liners for J13** start in the two seats in the boss on the palm's floor, beside the comb. The one nearer the comb stands almost upright and the other leans towards the comb. Each makes one quarter turn towards the wrist, no tighter than 10.5 mm in radius (a 21 mm circle), and goes down the wrist tunnel with the finger liners. They do not use the thenar port.
    - Cut each liner to reach from seat to seat with the wrist straight, plus 10 mm. Push each end into its seat until it meets the shoulder, 3 mm in, and fix it with a drop of CA glue.
-4. Through the shell's window, wind it two turns round its spool groove and seat its second crimp tube in the spool's seat. Leave the second crimp loose until calibration.
-5. Fit one backlash spring (Century Spring 5406: 3.18 mm across, 12.7 mm long) in series with each finger's MCP extensor tendon, in the palm cavity, on the straight run between the liner comb and the knuckle block. Cut the tendon there, pass each cut end through one of the spring's end loops and back, and close each rope loop with a #2 crimp tube, which takes two passes of the 0.5 mm rope. The spring stretches about 5 mm under a firm pull by hand. It takes up backlash; it does not hold the finger, and it must never be stretched more than 10.67 mm (decisions M19).
+4. Wind the J13 pair on the pinion's drum, under the palm: thread each rope down through its seat's bore from the cavity, so it comes out of the palmar face beside the drum. The rope from the upright seat goes in the drum's groove nearer the wrist and round the drum's ulnar side; the rope from the leaning seat goes in the other groove and over the drum's dorsal side. Each must run straight from the palm to the drum.
+5. Through the shell's window, wind it two turns round its spool groove and seat its second crimp tube in the spool's seat. Leave the second crimp loose until calibration.
+6. Fit one backlash spring (Century Spring 5406: 3.18 mm across, 12.7 mm long) in series with each finger's MCP extensor tendon, in the palm cavity, on the straight run between the liner comb and the knuckle block. Cut the tendon there, pass each cut end through one of the spring's end loops and back, and close each rope loop with a #2 crimp tube, which takes two passes of the 0.5 mm rope. The spring stretches about 5 mm under a firm pull by hand. It takes up backlash; it does not hold the finger, and it must never be stretched more than 10.67 mm (decisions M19).
 
 The wrist tendons differ (decisions L2, L4, M13):
 
@@ -200,7 +202,7 @@ Everything on the roll joint is fastened from above or from outside (decisions M
 
 The CAD now has the coupler links, the fingertip pads, the magnet pockets and the liner seats. These points are still open:
 
-- **Thumb rotation tendons (J13).** The pair winds on the pinion's drum under the palm. No liner seat or guide is modelled between the drum and the wrist tunnel, so the route of these two tendons has to be found on the built hand.
+- **Thumb rotation tendons (J13), past the wrist tunnel.** The pair's seats in the palm and its liners as far as the wrist tunnel's exit are in the CAD (decisions M20). From there to the spine's comb and on to the spool the pair is not modelled, like the other ropes below the comb.
 - **Rope paths inside the forearm.** Below the spine's liner comb each rope runs bare to its spool. Those paths are not modelled, and some pass close to other spools. Check each one on the built forearm, and add a liner or a guide where a rope rubs.
 - **Joint sensors.** The magnet pockets are in the CAD (two per finger and two in the thumb), but no sensor board or mount is designed, and the abduction joints and the coupled last joints have no pocket. The firmware estimates joint angles open loop until then.
 - **Backlash springs under load.** The spring is in series with the MCP extensor, so that tendon cannot pull harder than the spring's 8.0 N limit without overstretching it. Extension against a load has not been tried on hardware.

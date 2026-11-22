@@ -23,7 +23,7 @@ pinky,pinky_distal,pinky/pinky_distal.stl,1,PETG,12.78,11.50,18.08,1518
 pinky,pinky_coupler,pinky/pinky_coupler.stl,1,PETG,0.80,3.15,23.10,34
 pinky,pinky_pad,pinky/pinky_pad.stl,1,TPU 95A,8.90,2.41,5.40,77
 pinky,knuckle_pinky,pinky/knuckle_pinky.stl,1,PETG,15.00,13.50,24.80,2245
-palm,palm,palm/palm.stl,1,PETG,84.00,28.00,97.93,66351
+palm,palm,palm/palm.stl,1,PETG,84.00,28.00,97.93,66357
 palm,palm_cover,palm/palm_cover.stl,1,PETG,79.40,2.00,65.40,10349
 thumb,thumb_base,thumb/thumb_base.stl,1,PETG,29.55,32.55,43.70,12701
 thumb,thumb_pinion,thumb/thumb_pinion.stl,1,PETG,18.00,18.00,13.00,2099

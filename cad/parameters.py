@@ -142,8 +142,30 @@ PALM_ARCH_DEPTH, PALM_ARCH_RADIUS = 1.2, 30.0
 # bore runs on through the floor and flares to LINER_FLARE_D where the rope leaves it.
 LINER_SEAT_DEPTH, LINER_SEAT_FLOOR, LINER_FLARE_D = 3.0, 1.4, 2.4
 LINER_SEAT_PITCH = 3.2  # between seat centres: 1.0 mm of wall between two PTFE_BORE holes
-PALM_COMB_GAP = 6.0  # the palm's liner comb stands this far distal of the wrist tunnel's mouth
-THENAR_PORT_D, THENAR_PORT_XZ = 8.0, (21.0, 58.0)  # hole in the palm floor for the thumb's liners, (x, z)
+# The palm's liner comb stands this far distal of the wrist tunnel's mouth: the two J13 liners leave their seats
+# in the planes of the drum's grooves, up to 5.67 mm from the mouth, and cross in front of the comb (decisions M20).
+PALM_COMB_GAP = 8.0
+THENAR_PORT_D, THENAR_PORT_XZ = 8.0, (21.0, 58.0)  # hole in the palm floor for the thumb's J14 and J15 liners, (x, z)
+# Rope bends (decisions M20). Carl Stahl Sava Industries, "Pulley Design Expertise for Wire Rope & Cable",
+# savacable.com/sava-expertise/pulleys-design-information, read 2026-11-22: "Recommended Minimum Pulley Diameters
+# to Maximize Life", root diameter, "7X7 / 40 times rope uncoated dia", and "pulley diameters less than sixteen
+# rope diameters fall into a range in which cable life is relatively low". Every bend this route work adds meets
+# the first figure. The spec's 14 mm spools and the thumb's drum (13.5 mm at the groove's root, 27 times the
+# rope) only meet the second.
+ROPE_7X7_SHEAVE_RATIO, ROPE_7X7_SHEAVE_RATIO_FLOOR = 40.0, 16.0
+# Least centreline radius of a bend in a 1 x 2 mm liner: the rope rides the inside of the liner's bore, which
+# then stands in for a pulley's root. The rope sets it. No page read on 2026-11-22 gave a bend radius for
+# 1 x 2 mm PTFE tube (Zeus's representative table gives 8.4 mm for a 0.79 mm bore with a 0.76 mm wall), so
+# that the liner itself takes this bend without kinking is an estimate.
+LINER_BEND_RADIUS = ROPE_7X7_SHEAVE_RATIO * TENDON_WIRE_DIAMETER / 2 + PTFE_TUBE_ID / 2  # 10.5
+ROUTE_CLEARANCE = 1.0  # a rope's or a liner's surface to any part it does not run in: one rope travel error cannot close it
+LINER_SLACK = 10.0  # a liner is cut this much longer than its seat-to-seat path with the wrist straight (assembly section 9)
+# Thumb rotation (J13) liner seats in the palm (decisions M20): x at which each rope's axis crosses the top of
+# the cavity floor, and the side of the drum it leaves (+1: pulling it turns the drum counter-clockwise seen
+# from +Z), for the drum's proximal and distal groove. Each rope runs straight from the drum, in its groove's
+# plane, into a seat cut through the palm's floor; a boss on the floor closes the seat all round.
+THUMB_ROT_SEAT_X, THUMB_ROT_SENSE = (8.0, 15.0), (-1, 1)
+THUMB_ROT_LINER_LEAD = (1.0, 7.0)  # straight liner between a seat's opening and its bend towards the wrist tunnel
 
 # --- Thumb (decisions M12) -----------------------------------------------------------
 THUMB_AXIS_XY = (34.0, -25.0)  # opposition (turret) axis, parallel to +Z, under the thenar pocket

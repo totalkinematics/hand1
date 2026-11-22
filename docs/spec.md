@@ -171,8 +171,8 @@ Computed by `tools/loads.py` from `cad/parameters.py` and the STL meshes (docs/d
 
 | Wrist axis | Hand-side mass (g) | CoM lever (mm) | Fingertip lever (mm) | Torque needed with 200 g at the fingertips (N·m) | Spool radius (mm) | Tendon arm, travel / smallest (mm) | Tendon tension at stall (N) | Delivered, stall / continuous (N·m) | Safety factor, stall / continuous | Servo degrees per joint degree | Servo travel for the full range (°) | Margin at each end (°) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| wrist_pitch | 289 | 87.1 | 216.0 | 0.671 | 11.75 | 20.9 / 20.9 | 86 | 1.799 / 0.899 | 2.68 / 1.34 | 1.775 | 159.8 | 10.1 |
-| wrist_yaw | 278 | 90.8 | 216.3 | 0.672 | 10.30 | 32.9 / 30.5 | 98 | 2.996 / 1.498 | 4.46 / 2.23 | 3.197 | 159.9 | 10.1 |
+| wrist_pitch | 289 | 87.2 | 216.0 | 0.671 | 11.75 | 20.9 / 20.9 | 86 | 1.799 / 0.899 | 2.68 / 1.34 | 1.775 | 159.8 | 10.1 |
+| wrist_yaw | 278 | 90.9 | 216.3 | 0.672 | 10.30 | 32.9 / 30.5 | 98 | 2.996 / 1.498 | 4.46 / 2.23 | 3.197 | 159.9 | 10.1 |
 
 - **Tendon rope** (decisions L4): a tendon's rated breaking strength must be at least 3 times its tension at servo stall. Ratings are Loos & Co's minimum breaking strength for 7x7 302/304 stainless cable, taken at the table row not thicker than the rope.
 
