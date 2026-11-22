@@ -419,6 +419,14 @@ def test_no_step_commands_a_joint_whose_tendons_are_not_fitted(monkeypatch):
     for step in cal:  # the guide prints the docs' code: the same skip, not a copy that could drift
         for line in (step.code or "").splitlines():
             assert "P.JOINTS" not in line or "UNROUTED_JOINTS" in line, f"step {step.n}: {line}"
+    # The app's own gestures are not the docs' code: one preset poses the wrist. The unplugged leads are the guard
+    # there, and the docs and the guide's last step name the preset to skip.
+    posing = book.wrist_presets()
+    assert posing == ["wrist_wave"]
+    finish = text[text.index("## 6. Finish") :]
+    last = by_title["Cover on, trims written down"].text
+    for name in posing:
+        assert f"except `{name}`" in finish and "with their leads unplugged it does nothing" in finish and f"but {name}" in last
     spools = next(s for s in book.steps() if s.title == "Onto the spools")
     assert all(code in spools.text for code in codes) and "unplug" in spools.text and "do not power the wrist" in spools.text
     from tools.guide import pages

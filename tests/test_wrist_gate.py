@@ -59,10 +59,25 @@ def test_gate_holds_a_rope_and_a_part_to_their_own_rules():
     assert (P.ROUTE_CLEARANCE, P.CLEARANCE) == (1.0, 0.3)
 
 
-def test_no_layout_gives_every_rope_a_straight_run():
-    """Option (b). A pair needs its two ropes on opposite sides of one spool, so one straight run each needs the
-    ropes as far apart as the spool is wide. Both pairs leave the wrist far wider than that, and a spool that
-    wide would undo the ratios of L3."""
+def test_no_spool_position_gives_both_ropes_of_a_pair_a_straight_run():
+    """Option (b), measured: one straight run for each rope to a spool lying on either face, the spool's axis
+    swept over the bay and 60 mm past it, with only the rope drawn. Each pitch rope alone has a run on its own
+    face; a yaw rope has none; and no position serves both ropes of a pair."""
+    single, pairs = G.straight_runs()
+    assert len(G.STRAIGHT_X) == 15 and len(G.STRAIGHT_Z) == 7 and G.STRAIGHT_Z[0] == pytest.approx(F.wrist_servos()[0][2])
+    assert f"{len(G.STRAIGHT_X)} places across the forearm and {len(G.STRAIGHT_Z)} along it" in ROW and "60 mm further" in ROW
+    assert {k: round(v.clear, 2) for k, v in single.items()} == {"P+": 1.53, "P-": 1.86, "Y+": 0.11, "Y-": 0.11}
+    assert single["P+"].where["face"] == 1 and single["P-"].where["face"] == -1, "each pitch rope's run is on its own face"
+    for rope in ("P+", "P-"):
+        assert single[rope].clear >= P.ROUTE_CLEARANCE and f"{single[rope].clear:.2f} mm" in ROW
+    for rope in ("Y+", "Y-"):
+        assert single[rope].clear < P.ROUTE_CLEARANCE and single[rope].off_plane > P.FLEET_ANGLE_MAX_DEG["grooved"]
+    assert f"{single['Y+'].clear:.2f} mm at best, {single['Y+'].off_plane:.1f}° out of plane" in ROW and f"{single['P+'].off_plane:.1f}° out of its groove's plane" in ROW
+    assert set(pairs) == set(P.WRIST_SERVO_JOINTS)
+    for joint, both in pairs.items():
+        assert both.clear == 0.0, f"{joint}: a spool position now gives both ropes a straight run of {both.clear:.2f} mm: see decisions M22"
+    assert "the best pair hits something, 0.00 mm, for pitch and for yaw" in ROW
+    # why: the pairs leave the wrist far wider than their spools, and spools that wide would undo L3
     spans = G.pair_spans()
     assert set(spans) == set(P.WRIST_SERVO_JOINTS) == set(P.UNROUTED_JOINTS)
     for joint, (apart, spool) in spans.items():
@@ -70,10 +85,10 @@ def test_no_layout_gives_every_rope_a_straight_run():
         assert f"{apart:.1f} mm apart" in ROW and f"{spool:.1f} mm spool" in ROW
     assert spans["wrist_pitch"] == pytest.approx((41.7, 23.5), abs=0.05) and spans["wrist_yaw"] == pytest.approx((68.0, 20.6), abs=0.05)
     pitch = L.wrist_load("wrist_pitch")
-    as_wide = pitch.sf_cont * (pitch.arm_mm / pitch.spool_mm) ** -1 * (pitch.arm_mm / (spans["wrist_pitch"][0] / 2))  # the same servo on a spool as wide as the pair
+    as_wide = pitch.sf_cont * pitch.spool_mm / (spans["wrist_pitch"][0] / 2)  # the same servo on a spool as wide as the pair
     assert as_wide == pytest.approx(0.75, abs=0.01) and as_wide < 1.0 and "about 0.75" in ROW
     assert spans["wrist_yaw"][0] < 2 * F.R_IN < spans["wrist_yaw"][0] + 2 * (P.WRIST_SPOOL_FLANGE + P.CLEARANCE) + 0.1  # a 68 mm spool with its flanges does not turn in the bore
-    assert f"{2 * F.R_IN:.1f} mm bore" in ROW
+    assert f"{2 * F.R_IN:.1f} mm bore" in ROW and "cannot work on any layout" not in ROW
 
 
 def test_a_yaw_rope_cannot_run_beside_the_rows_but_can_lean_into_the_palmar_strip():
@@ -85,7 +100,7 @@ def test_a_yaw_rope_cannot_run_beside_the_rows_but_can_lean_into_the_palmar_stri
     assert (free, as_is) == pytest.approx((1.59, 0.96), abs=0.02) and point == (29.5, -17.0)
     lean = math.degrees(math.atan2(math.hypot(P.WRIST_YAW_EYELET_X - point[0], point[1]), -(G.LAST_ROW_Z - P.SPOOL_FLANGE_D / 2 - 1.5)))
     assert f"to ({point[0]:.1f}, {point[1]:.1f}) mm" in ROW and f"{lean:.1f}° from the forearm's axis" in ROW
-    assert f"{free:.2f} mm from the nearest servo ({as_is:.2f} mm from the spine" in ROW
+    assert f"{free:.2f} mm from the nearest servo ({as_is:.2f} mm from the spine" in ROW and "the worse of the two ropes" in ROW
     dorsal, _, _, _ = G.yaw_lean(1)
     assert dorsal < P.ROUTE_CLEARANCE and dorsal == pytest.approx(0.82, abs=0.02) and f"the dorsal strip gives {dorsal:.2f} mm" in ROW
 
@@ -125,6 +140,7 @@ def test_sheave_bearing_friction_and_fleet_figures_are_sourced_and_quoted():
     src = (ROOT / "cad" / "parameters.py").read_text()
     for cited in ("nsk.com/engineering/mf63zzmc5-apn.html", "read 2026-11-22", "Friction is between around 3% and 5% per sheave", "maximum fleet angle is 5° for a grooved drum"):
         assert cited in src, cited
+    assert "as reported, not quoted" in src and "caged" not in src and "caged" not in ROW and "cut short" in ROW  # how far the NSK read goes
     assert (P.MF63ZZ_DYNAMIC_N, P.MF63ZZ_STATIC_N, P.SHEAVE_FRICTION, P.FLEET_ANGLE_MAX_DEG) == (230.0, 74.0, (0.03, 0.05), {"grooved": 5.0, "ungrooved": 3.0})
     assert P.WRIST_SHEAVE_ROOT_D == pytest.approx(P.ROPE_7X7_SHEAVE_RATIO_FLOOR * P.WRIST_TENDON_WIRE_DIAMETER) == 12.8
     assert f"{P.WRIST_SHEAVE_ROOT_D} mm at the root" in ROW and "16 times" in ROW

@@ -235,9 +235,10 @@ UNROUTED_JOINTS = ("wrist_pitch", "wrist_yaw")
 WRIST_SHEAVE_ROOT_D = ROPE_7X7_SHEAVE_RATIO_FLOOR * WRIST_TENDON_WIRE_DIAMETER  # 12.8
 WRIST_SHEAVE_FLANGE, WRIST_SHEAVE_RIM_WALL, WRIST_SHEAVE_HUB_D = 1.0, 0.8, 10.0
 WRIST_GATE_STANDOFF = 0.5  # a candidate wrist servo's body ends this far from the last MG90S row (chosen)
-# MF63ZZ basic load ratings, N: NSK, "MF63ZZ", nsk.com/engineering/mf63zzmc5-apn.html, read 2026-11-22:
-# "Cr 230 N Basic dynamic load rating", "C0r 74 N Basic static load rating". NSK's part has a cage of 8 balls; the
-# BOM buys a full-complement bearing whose seller gives no rating, so NSK's figure stands in for it.
+# MF63ZZ basic load ratings, N: NSK, "MF63ZZ", nsk.com/engineering/mf63zzmc5-apn.html, read 2026-11-22: basic
+# dynamic load rating Cr 230 N, basic static load rating C0r 74 N, 8 balls of 0.8 mm. The page came back cut
+# short and was read through a summary, so the figures are as reported, not quoted. The BOM buys a bearing sold
+# as full-complement whose seller gives no rating, so NSK's figure stands in for it.
 MF63ZZ_DYNAMIC_N, MF63ZZ_STATIC_N = 230.0, 74.0
 # Rope friction at a sheave, as a fraction of the rope's load: NSW Government, "Dogging and rigging guide", part 1,
 # "Mechanical advantage" (nsw.gov.au/employment/dogging-and-rigging/guide/part-1-general-rigging-principles/

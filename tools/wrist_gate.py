@@ -348,22 +348,28 @@ def standing_stage_b(deeper: tuple[float, ...] = (0.0, 3.5, 7.0, 10.5)) -> list[
 
 # --- Lying family ------------------------------------------------------------------
 def yaw_lean(face: int, points: list[tuple[float, float]] | None = None, z_end: float | None = None) -> tuple[float, float, tuple[float, float], str]:
-    """A yaw rope leaning straight from its eyelet into the edge strip of one face, beside the MG90S rows:
-    (best clearance to everything but the spine, the same with the spine as it is, the end point, what is
-    nearest). The spine's notch can be cut to suit, which is why it is taken out of the first figure."""
+    """The yaw ropes leaning straight from their eyelets into the edge strips of one face, beside the MG90S rows,
+    to mirrored end points: (best clearance to everything but the spine, the same with the spine as it is, the
+    +X rope's end point, what is nearest), each figure the worse of the two ropes. The spine's notch can be cut
+    to suit, which is why it is taken out of the first figure."""
     z_end = LAST_ROW_Z - P.SPOOL_FLANGE_D / 2 - 1.5 if z_end is None else z_end
     points = points or [(x, y) for x in (28.0, 28.5, 29.0, 29.5, 30.0) for y in (16.0, 16.5, 17.0, 17.5, 18.0, 19.0, 19.5)]
-    eye = np.array(EYELET["Y+"])
     best = (-math.inf, -math.inf, (0.0, 0.0), "")
     for x, y in points:
-        end = np.array([x, face * y, z_end])
         if math.hypot(x, y) > R_IN - P.ROUTE_CLEARANCE - ROPE:
             continue
-        d = (end - eye) / np.linalg.norm(end - eye)
-        run = tube([eye + d * ((W.BASE_Z0 - P.WRIST_BASE_T) / d[2]), end])
-        gap, other = field(spine=False).min_distance_single(run, return_name=True)
-        if gap > best[0]:
-            best = (gap, field().min_distance_single(run), (x, face * y), other)
+        worst = (math.inf, math.inf, "")
+        for rope, sx in (("Y+", 1), ("Y-", -1)):  # the two sides differ: the throat and the liners are not mirrored
+            eye, end = np.array(EYELET[rope]), np.array([sx * x, face * y, z_end])
+            d = (end - eye) / np.linalg.norm(end - eye)
+            run = tube([eye + d * ((W.BASE_Z0 - P.WRIST_BASE_T) / d[2]), end])
+            gap, other = field(spine=False).min_distance_single(run, return_name=True)
+            if gap < worst[0]:
+                worst = (gap, min(field().min_distance_single(run), worst[1]), other)
+            else:
+                worst = (worst[0], min(field().min_distance_single(run), worst[1]), worst[2])
+        if worst[0] > best[0]:
+            best = (worst[0], worst[1], (x, face * y), worst[2])
     return best
 
 
@@ -448,6 +454,66 @@ def pair_spans() -> dict[str, tuple[float, float]]:
     return {"wrist_pitch": (2 * py, P.WRIST_SPOOL_PCD["wrist_pitch"]), "wrist_yaw": (2 * P.WRIST_YAW_EYELET_X, P.WRIST_SPOOL_PCD["wrist_yaw"])}
 
 
+STARTS = {  # where each rope leaves the wrist on a straight run: its sector's tangent point or its eyelet
+    "P+": ("wrist_pitch", (P.WRIST_PITCH_ANCHOR_X, W.SECTOR_R, 0.0)),
+    "P-": ("wrist_pitch", (P.WRIST_PITCH_ANCHOR_X, -W.SECTOR_R, 0.0)),
+    "Y+": ("wrist_yaw", EYELET["Y+"]),
+    "Y-": ("wrist_yaw", EYELET["Y-"]),
+}
+STRAIGHT_X = tuple(np.arange(-14.0, 14.1, 2.0))  # where a spool's axis may be put across the forearm
+STRAIGHT_Z = tuple(LAST_ROW_Z - d for d in np.arange(20.0, 80.1, 10.0))  # and along it: from where the pitch spool is, 60 mm on
+
+
+@dataclass(frozen=True)
+class Straight:
+    clear: float  # the rope's gap to everything but the spine, mm (0: it hits something)
+    with_spine: float  # the same with the spine as it is
+    off_plane: float  # degrees between the rope and its groove's plane
+    where: dict
+
+
+def straight_runs(xs=STRAIGHT_X, zs=STRAIGHT_Z) -> tuple[dict[str, Straight], dict[str, Straight]]:
+    """Option (b): one straight run for each rope, from the wrist to a spool lying as built (axis across the
+    spine) on either face, with the spool's axis moved over the bay and beyond. No servo, spool or sheave is
+    drawn: only the rope is measured, against the forearm's field, so this is the most a layout could give.
+    Returns (rope -> its best run anywhere, joint -> the best pair: both ropes on one spool, one in each groove,
+    pulling opposite ways, scored by the worse of the two)."""
+    planes = F.wrist_spool_axis(1, 0.0)[1]
+    z0 = W.BASE_Z0 - P.WRIST_BASE_T
+    single: dict[str, Straight] = {}
+    pairs: dict[str, Straight] = {}
+    for face, cx, cz in itertools.product((1, -1), xs, zs):
+        runs: dict[tuple[str, int, int], Straight] = {}
+        for rope, (joint, start) in STARTS.items():
+            s = np.asarray(start, float)
+            for groove, gz in enumerate(F.wrist_spool_groove_z()):
+                gy = face * (planes + gz)
+                for t, _, sense in tangents((s[0], s[2]), (cx, cz), P.WRIST_SPOOL_PCD[joint] / 2):
+                    end = np.array([t[0], gy, t[1]])
+                    d = (end - s) / np.linalg.norm(end - s)
+                    if d[2] >= 0:
+                        continue
+                    run = tube([s + d * ((z0 - s[2]) / d[2]), end])
+                    wall = R_IN - reach(run) - P.ROUTE_CLEARANCE
+                    clear = max(min(field(spine=False).min_distance_single(run), wall + P.ROUTE_CLEARANCE), 0.0)  # 0: it hits something
+                    off = math.degrees(math.atan2(abs(gy - s[1]), math.hypot(end[0] - s[0], end[2] - s[2])))
+                    one = Straight(clear, max(min(field().min_distance_single(run), clear), 0.0), off, dict(rope=rope, face=face, axis=(float(cx), float(cz)), groove=groove, sense=sense))
+                    runs[rope, groove, sense] = one
+                    if rope not in single or one.clear > single[rope].clear:
+                        single[rope] = one
+        for joint in P.WRIST_SERVO_JOINTS:
+            a, b = (r for r, (j, _) in STARTS.items() if j == joint)
+            for groove, sense in itertools.product((0, 1), (1, -1)):
+                if (a, groove, sense) not in runs or (b, 1 - groove, -sense) not in runs:
+                    continue
+                ra, rb = runs[a, groove, sense], runs[b, 1 - groove, -sense]
+                worse = min((ra, rb), key=lambda r: r.clear)
+                both = Straight(worse.clear, min(ra.with_spine, rb.with_spine), max(ra.off_plane, rb.off_plane), dict(face=face, axis=(float(cx), float(cz)), **{a: (groove, sense), b: (1 - groove, -sense)}))
+                if joint not in pairs or both.clear > pairs[joint].clear:
+                    pairs[joint] = both
+    return single, pairs
+
+
 def edge_gap() -> tuple[float, float]:
     """(the room between the end of an MG90S tab and the shell, where a rope beside the spine's face would
     run; the room that rope needs): why a yaw rope cannot run beside the rows parallel to the forearm."""
@@ -478,6 +544,12 @@ def report() -> str:
     for face, word in ((-1, "palmar"), (1, "dorsal")):
         free, as_is, point, other = yaw_lean(face)
         lines.append(f"a yaw rope leaning into the {word} edge strip, to ({point[0]:.1f}, {point[1]:.1f}): {free:.2f} mm from {other}; {as_is:.2f} mm with the spine's notch as it is")
+    single, pairs = straight_runs()
+    lines.append("one straight run each, to a spool lying on either face with its axis anywhere in or past the bay (only the rope is drawn):")
+    for rope, r in single.items():
+        lines.append(f"    {rope} alone: {r.clear:.2f} mm ({r.with_spine:.2f} with the spine as it is), {r.off_plane:.1f} deg out of its groove's plane, {r.where}")
+    for joint, r in pairs.items():
+        lines.append(f"    {joint} pair on one spool: {r.clear:.2f} mm ({r.with_spine:.2f} with the spine as it is), {r.off_plane:.1f} deg out of plane, {r.where}")
     lines.append("")
     a = standing_stage_a()
     lines.append(f"standing, stage A (servos and spools): best margin {a[0].margin:+.2f} mm at +{a[0].growth:.2f} mm, {a[0].what}")

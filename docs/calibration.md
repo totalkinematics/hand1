@@ -133,6 +133,6 @@ If a servo hums at a limit without moving, the joint is at a hard stop. Lower th
 
 ## 6. Finish
 
-1. Run each gesture in the app (`fist`, `point`, `pinch` and the rest). The presets are checked for clashes on the CAD meshes (`tests/test_app.py`). On the real hand, look for any rubbing.
+1. Run each gesture in the app (`fist`, `point`, `pinch` and the rest) except `wrist_wave`, the one preset that poses J16 and J17: with their leads unplugged it does nothing. The presets are checked for clashes on the CAD meshes (`tests/test_app.py`). On the real hand, look for any rubbing.
 2. Fit the palm cover with its four M2 screws.
 3. Write down the trims from `hc.trims()` with the date. If a servo is ever replaced, redo sections 2–4 for that joint only.

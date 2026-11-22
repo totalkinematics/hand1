@@ -1023,6 +1023,13 @@ def _wiring() -> list[Step]:
     ]  # fmt: skip
 
 
+def wrist_presets() -> list[str]:
+    """The app's gestures that move a joint whose ropes have no route yet (decisions M22)."""
+    from app import poses
+
+    return [name for name, q in poses.load_presets().items() if any(q.get(j, 0.0) != P.JOINT_BY_NAME[j].home for j in P.UNROUTED_JOINTS)]
+
+
 def _calibration() -> list[Step]:
     blocks = code_blocks("calibration.md", "## 1. Connect")
     trim = code_blocks("calibration.md", "## 4. Trim each joint")
@@ -1054,7 +1061,7 @@ def _calibration() -> list[Step]:
              "<code>firmware/config.h</code> and reflash.", "calibration 5", tools=["gauge", "computer"], code=rng,
              checks=[Check(f"If a servo hums at a limit without moving, lower the command. A stalled MG90S draws about {fmt(P.MG90S_STALL_A)} A, "
                            f"a stalled MG996R {fmt(P.MG996R_STALL_A)} A, and both heat up within seconds.")]),
-        Step(8, "Cover on, trims written down", f"Run each gesture in the app and look for rubbing. Fit the palm cover with four "
+        Step(8, "Cover on, trims written down", f"Run each gesture in the app but {' and '.join(wrist_presets())} and look for rubbing. Fit the palm cover with four "
              f"{_screw_label('cover')}s. Write down <code>hc.trims()</code> with the date.", "calibration 6", printed=["palm_cover"],
              hw=[("screw_cover", len(P.PALM_COVER_SCREWS))], tools=["hex", "computer"], fig=s_cover),
     ]  # fmt: skip
