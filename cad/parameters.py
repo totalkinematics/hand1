@@ -450,6 +450,7 @@ class Joint:
     board: int  # PCA9685 index: 0 -> 0x40, 1 -> 0x41 (decisions E1)
     channel: int
     ratio: float = 1.0  # servo degrees per joint degree: tendon moment arm / spool radius (decisions L3)
+    turn: int = 0  # which way its servo's horn turns as the angle rises, seen from the horn: +1 counter-clockwise, -1 clockwise (decisions E9)
 
 
 # Joint scale (decisions L3): each ratio is the load model's tendon moment arm over the spool
@@ -463,13 +464,27 @@ FINGER_RATIOS = {
 }
 
 
+# Horn turn (decisions E9): which way each joint's servo turns its horn as the joint's angle rises, seen from the
+# horn with the shaft pointing at you: +1 counter-clockwise, -1 clockwise. tools/turns.py works each one out from
+# the CAD: the tendon the rise takes in, the way its seat in the row comb winds it on, the thumb's gear, the wrist
+# ropes, the roll hub. Like the ratios these are typed here, and tests/test_turns.py fails if one differs from the
+# model. (MCP abduction, MCP flex, PIP flex) per finger.
+FINGER_TURNS = {
+    "index": (-1, -1, -1),
+    "middle": (-1, 1, -1),
+    "ring": (1, 1, 1),
+    "pinky": (1, -1, 1),
+}
+
+
 def _finger(code0: int, name: str, abd: float) -> list[Joint]:
     ch = code0 - 1
     r_abd, r_mcp, r_pip = FINGER_RATIOS[name]
+    t_abd, t_mcp, t_pip = FINGER_TURNS[name]
     return [
-        Joint(f"J{code0:02d}", f"{name}_mcp_abd", "MG90S", -abd, abd, 0.0, 0, ch, r_abd),
-        Joint(f"J{code0 + 1:02d}", f"{name}_mcp_flex", "MG90S", 0.0, 90.0, 0.0, 0, ch + 1, r_mcp),
-        Joint(f"J{code0 + 2:02d}", f"{name}_pip_flex", "MG90S", 0.0, 100.0, 0.0, 0, ch + 2, r_pip),
+        Joint(f"J{code0:02d}", f"{name}_mcp_abd", "MG90S", -abd, abd, 0.0, 0, ch, r_abd, t_abd),
+        Joint(f"J{code0 + 1:02d}", f"{name}_mcp_flex", "MG90S", 0.0, 90.0, 0.0, 0, ch + 1, r_mcp, t_mcp),
+        Joint(f"J{code0 + 2:02d}", f"{name}_pip_flex", "MG90S", 0.0, 100.0, 0.0, 0, ch + 2, r_pip, t_pip),
     ]
 
 
@@ -478,12 +493,12 @@ JOINTS: list[Joint] = [
     *_finger(4, "middle", 10.0),
     *_finger(7, "ring", 15.0),
     *_finger(10, "pinky", 20.0),
-    Joint("J13", "thumb_cmc_rot", "MG90S", 0.0, 90.0, 0.0, 0, 12, THUMB_GEAR_RATIO),
-    Joint("J14", "thumb_cmc_abd", "MG90S", 0.0, 60.0, 0.0, 0, 13, 0.8340),
-    Joint("J15", "thumb_mcp_flex", "MG90S", 0.0, 80.0, 0.0, 0, 14, 0.7569),
-    Joint("J16", "wrist_pitch", "MG996R", -45.0, 45.0, 0.0, 0, 15, 1.7750),  # decisions L2
-    Joint("J17", "wrist_yaw", "MG996R", -25.0, 25.0, 0.0, 1, 0, 3.1970),
-    Joint("J18", "forearm_roll", "MG996R", -90.0, 90.0, 0.0, 1, 1, 1.0),  # direct drive
+    Joint("J13", "thumb_cmc_rot", "MG90S", 0.0, 90.0, 0.0, 0, 12, THUMB_GEAR_RATIO, 1),
+    Joint("J14", "thumb_cmc_abd", "MG90S", 0.0, 60.0, 0.0, 0, 13, 0.8340, 1),
+    Joint("J15", "thumb_mcp_flex", "MG90S", 0.0, 80.0, 0.0, 0, 14, 0.7569, -1),
+    Joint("J16", "wrist_pitch", "MG996R", -45.0, 45.0, 0.0, 0, 15, 1.7750, -1),  # decisions L2
+    Joint("J17", "wrist_yaw", "MG996R", -25.0, 25.0, 0.0, 1, 0, 3.1970, -1),
+    Joint("J18", "forearm_roll", "MG996R", -90.0, 90.0, 0.0, 1, 1, 1.0, 1),  # direct drive
 ]
 JOINT_BY_NAME = {j.name: j for j in JOINTS}
 THUMB_IP_RATIO = 70.0 / 80.0  # thumb IP coupled to MCP: 80 deg MCP gives 70 deg IP
@@ -546,4 +561,5 @@ WRIST_PAYLOAD_G = 200.0  # object held at the fingertips for the wrist check
 GRIP_FRICTION = 0.5  # PETG or TPU on a dry object, assumed, not measured
 
 assert len(JOINTS) == 18
+assert all(j.turn in (1, -1) for j in JOINTS)
 assert len({(j.board, j.channel) for j in JOINTS}) == 18

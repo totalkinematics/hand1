@@ -170,17 +170,20 @@ def supply_margin() -> float:
 
 
 # --- Fingers and thumb -------------------------------------------------------------
+def body_end_mm(chain: str, i: int) -> float:
+    """z, in its own frame, at which phalanx i's body ends and its tendon anchors sit
+    (the same expression cad/fingers.py uses)."""
+    lengths = P.FINGER_LENGTHS[chain]
+    if i == len(lengths) - 1:
+        return lengths[i]
+    _, t_e = section(chain, sum(lengths[: i + 1]))
+    return lengths[i] - math.hypot(FINGER_JOINTS[i + 1].tongue_r + P.CLEARANCE, t_e / 2) - P.CLEARANCE
+
+
 def channel_offset_mm(chain: str, i: int) -> float:
     """Flex-tendon channel offset from the centreline of phalanx i at its anchor
     (the same expression cad/fingers.py uses to cut the channel)."""
-    lengths = P.FINGER_LENGTHS[chain]
-    s0 = sum(lengths[:i])
-    if i == len(lengths) - 1:
-        z_end = lengths[i]
-    else:
-        _, t_e = section(chain, s0 + lengths[i])
-        z_end = lengths[i] - math.hypot(FINGER_JOINTS[i + 1].tongue_r + P.CLEARANCE, t_e / 2) - P.CLEARANCE
-    _, t_z = section(chain, s0 + z_end)
+    _, t_z = section(chain, sum(P.FINGER_LENGTHS[chain][:i]) + body_end_mm(chain, i))
     return t_z / 2 - P.MIN_WALL - P.TENDON_BORE / 2
 
 
