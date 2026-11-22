@@ -85,6 +85,14 @@ def wrist_servo(flip: int, z: float) -> trimesh.Trimesh:
 
 
 @lru_cache(maxsize=None)
+def yaw_servo() -> trimesh.Trimesh:
+    """The yaw MG996R lying along the forearm (cad/wrist_bay.py)."""
+    from cad import wrist_bay
+
+    return from_cq(wrist_bay.yaw_servo_envelope())
+
+
+@lru_cache(maxsize=None)
 def roll_servo() -> trimesh.Trimesh:
     return from_cq(F.mg996r_envelope())
 

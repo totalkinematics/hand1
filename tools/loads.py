@@ -332,6 +332,7 @@ class WristLoad:
     sf_cont: float
     travel_deg: float  # servo travel the joint range needs through this transmission
     margin_deg: float  # servo travel left unused at each end
+    sheaves: int = 0  # the most idler sheaves either rope of the pair turns on (decisions M22)
 
 
 def wrist_tendon_mm(joint: str, steps: int = 200) -> tuple[float, float]:
@@ -347,7 +348,17 @@ def wrist_tendon_mm(joint: str, steps: int = 200) -> tuple[float, float]:
     return travel / math.radians(j.hi - j.lo), min(arms)
 
 
-def wrist_load(joint: str) -> WristLoad:
+def wrist_sheaves(joint: str) -> int:
+    """The most idler sheaves either rope of a wrist joint's pair turns on between the wrist and its spool."""
+    from cad import wrist_bay
+
+    return max(len(r.turns) for r in wrist_bay.ropes().values() if r.joint == joint)
+
+
+def wrist_load(joint: str, sheaves: int | None = None) -> WristLoad:
+    """The wrist check for one joint. Each sheave in a rope loses the larger of the two friction figures read
+    (SHEAVE_FRICTION), so what reaches the joint is counted on the rope with the most sheaves. `sheaves`
+    overrides that count, for tools/wrist_gate.py."""
     if joint == "wrist_pitch":  # about X: lever in the YZ plane; the ring turns with pitch
         links, (a, b) = HAND_LINKS | {"ring"}, (1, 2)
     elif joint == "wrist_yaw":  # about Y: lever in the XZ plane
@@ -362,7 +373,8 @@ def wrist_load(joint: str) -> WristLoad:
     spool = spool_r_mm(joint)
     arm, arm_min = wrist_tendon_mm(joint)
     tension = tension_n(stall_nm(STALL_KGCM[j.servo]), spool)
-    deliver = tension * arm_min / 1000.0
+    n_sheaves = wrist_sheaves(joint) if sheaves is None else sheaves
+    deliver = tension * arm_min / 1000.0 * (1.0 - max(P.SHEAVE_FRICTION)) ** n_sheaves
     frac = continuous_fraction()
     travel = (j.hi - j.lo) * arm / spool
     return WristLoad(
@@ -381,6 +393,7 @@ def wrist_load(joint: str) -> WristLoad:
         deliver * frac / need,
         travel,
         (P.SERVO_RANGE_DEG - travel) / 2,
+        n_sheaves,
     )
 
 
@@ -502,7 +515,9 @@ def render() -> str:
         "",
         f"- **Wrist servos:** {', '.join(f'{n} {P.JOINT_BY_NAME[n].servo}' for n in WRIST_JOINTS)} (decisions L2). MG996R "
         f"stall torque {interp(P.MG996R_STALL_KGCM, P.SERVO_BUS_V):.1f} kg·cm at {P.SERVO_BUS_V} V, interpolated from "
-        f"TowerPro's datasheet. Each wrist tendon's delivered torque uses its smallest moment arm over the joint range.",
+        f"TowerPro's datasheet. Each wrist tendon's delivered torque uses its smallest moment arm over the joint range, "
+        f"less {max(P.SHEAVE_FRICTION):.0%} of the rope's pull at each idler sheave the rope turns on "
+        f"({', '.join(f'{n} {wrist_sheaves(n)}' for n in WRIST_JOINTS)}; decisions M22).",
         "",
         f"| Wrist axis | Hand-side mass (g) | CoM lever (mm) | Fingertip lever (mm) | Torque needed with {P.WRIST_PAYLOAD_G:.0f} g "
         "at the fingertips (N·m) | Spool radius (mm) | Tendon arm, travel / smallest (mm) | Tendon tension at stall (N) | "

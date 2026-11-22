@@ -4,9 +4,11 @@ Layout (docs/decisions.md M3, M14). The forearm runs from FOREARM_START_Z down t
 FOREARM_END_Z. Dorsal and palmar half-tubes clamp the spine plate between them with
 bolted ears. Each MG90S drops through a spine cutout and hangs on its tabs. The +Y and
 -Y rows are staggered half a tier, so each body passes between the opposite face's
-spools. Each servo drives one two-groove spool. Below the MG90S tiers, the two wrist
-MG996R (J16, J17) hang through the spine from its +Y face, lying across the forearm with
-their shafts on opposite sides of the axis, each under its own spool (decisions L2). The
+spools. Each servo drives one two-groove spool. Below the MG90S tiers, the pitch
+MG996R (J16) hangs through the spine from its +Y face, lying across the forearm with
+its shaft on the +X side of the axis, under its spool (decisions L2). The yaw MG996R lies along
+the forearm below it, shaft first through the spine, and four sheaves on forks bring the wrist
+ropes to the two spools (cad/wrist_bay.py; decisions M22). Each shell is printed in two lengths. The
 roll MG996R stands in the roll base with its shaft on the forearm axis and turns the
 roll hub, which carries the shells (J18).
 The PCA9685 boards and the Pico stand in rails in the base, which does not turn.
@@ -107,10 +109,10 @@ def mg90s_envelope(side: int, col: int, z: float) -> cq.Workplane:
 
 
 def wrist_servos() -> list[tuple[str, int, float]]:
-    """(joint name, flip, z) of the two wrist MG996R, in bay order from the wrist end.
-    flip is the side of the forearm axis the shaft sits on, z is the body centre."""
-    z0 = min(z for *_, z in slots()) - P.WRIST_SERVO_GAP
-    return [(name, flip, z0 - k * P.WRIST_SERVO_PITCH) for k, (name, flip) in enumerate(zip(P.WRIST_SERVO_JOINTS, (1, -1)))]
+    """(joint name, flip, z) of each wrist MG996R that lies across the forearm: the pitch servo alone, since M22.
+    flip is the side of the forearm axis the shaft sits on, z is the body centre. The yaw servo lies along
+    the forearm below it: cad.wrist_bay.yaw_servo()."""
+    return [("wrist_pitch", 1, min(z for *_, z in slots()) - P.WRIST_SERVO_GAP)]
 
 
 def wrist_spool_axis(flip: int, z: float) -> tuple[float, float, float]:
@@ -157,16 +159,21 @@ def wrist_spool_r(joint: str) -> float:
 
 def shell_windows(side: int) -> list[tuple[float, float, float]]:
     """(half width in X, z0, z1) of the spool windows in a shell (decisions M17): one per
-    MG90S row on that face, and one over both wrist spools in the dorsal shell."""
+    MG90S row on that face, and one over that face's wrist spool."""
     top = Z_TOP - P.SHELL_WINDOW_RIM
     reach = P.SPOOL_FLANGE_D / 2 + P.SHELL_WINDOW_REACH
     half = abs(spool_axis(1, 1, 0.0)[0]) + P.SERVO_SPOOL_PCD / 2 + P.SHELL_WINDOW_SIDE
     out = [(half, z - reach, min(z + reach, top)) for z in sorted({z for _, s, _, z in slots() if s == side}, reverse=True)]
-    if side > 0:
+    if side > 0:  # over the pitch spool
         ws = [(abs(wrist_spool_axis(flip, z)[0]), z, name) for name, flip, z in wrist_servos()]
-        half = max(x + P.WRIST_SPOOL_PCD[n] / 2 for x, _, n in ws) + P.SHELL_WINDOW_SIDE
-        z0 = max(min(z - wrist_spool_r(n) for _, z, n in ws) - P.SHELL_WINDOW_REACH, Z_END + P.SHELL_BOSS_LEN)  # above the hub's posts
-        out.append((half, z0, max(z + wrist_spool_r(n) for _, z, n in ws) + P.SHELL_WINDOW_REACH))
+    else:  # over the yaw spool, which stands on the palmar face (decisions M22)
+        from cad import wrist_bay
+
+        c = wrist_bay.yaw_spool()[0]
+        ws = [(abs(float(c[0])), float(c[2]), "wrist_yaw")]
+    half = max(x + P.WRIST_SPOOL_PCD[n] / 2 for x, _, n in ws) + P.SHELL_WINDOW_SIDE
+    z0 = max(min(z - wrist_spool_r(n) for _, z, n in ws) - P.SHELL_WINDOW_REACH, Z_END + P.SHELL_BOSS_LEN)  # above the hub's posts
+    out.append((half, z0, max(z + wrist_spool_r(n) for _, z, n in ws) + P.SHELL_WINDOW_REACH))
     return out
 
 
@@ -436,6 +443,32 @@ def forearm_shell(side: int) -> cq.Workplane:
     return part
 
 
+SHELL_ENDS = ("wrist", "hub")  # the two lengths a shell is printed in (decisions M22)
+
+
+def shell_split(side: int) -> float:
+    return P.FOREARM_SHELL_SPLIT_Z[0 if side > 0 else 1]
+
+
+def shell_piece(side: int, end: str) -> cq.Workplane:
+    """One printed length of a shell. The two overlap in a half lap in the wall between two spool windows: the
+    wrist length keeps the outer half of the wall there and the hub length the inner half, with
+    FOREARM_SHELL_LAP_FIT between them and at each tongue's tip."""
+    split, lap, fit = shell_split(side), P.FOREARM_SHELL_LAP / 2, P.FOREARM_SHELL_LAP_FIT
+    r_mid = (R_IN + R_OUT) / 2
+    if end == "wrist":
+        keep = _box(-F_REACH, F_REACH, -F_REACH, F_REACH, split + lap, Z_TOP + 1.0)
+        tongue = _zcyl(F_REACH, split - lap + fit, split + lap + 0.01).cut(_zcyl(r_mid + fit / 2, split - lap - 1.0, split + lap + 1.0))
+    else:
+        keep = _box(-F_REACH, F_REACH, -F_REACH, F_REACH, Z_END - 1.0, split - lap)
+        tongue = _zcyl(r_mid - fit / 2, split - lap - 0.01, split + lap - fit)
+    return forearm_shell(side).intersect(keep.union(tongue))
+
+
+def shell_pieces() -> dict[str, cq.Workplane]:
+    return {f"forearm_shell_{word}_{end}": shell_piece(side, end) for side, word in ((1, "dorsal"), (-1, "palmar")) for end in SHELL_ENDS}
+
+
 def forearm_spine() -> cq.Workplane:
     s, c = P.MG90S, P.CLEARANCE
     part = _box(-R_OUT, R_OUT, -T2, T2, Z_END, Z_TOP).union(_ears(-T2, T2))
@@ -461,14 +494,26 @@ def forearm_spine() -> cq.Workplane:
     part = part.union(throat())  # where the liners enter the forearm
     for side, z_row in comb_rows():  # and a comb above each row of spools, where they end (decisions M21)
         part = part.union(row_comb(side, z_row))
-    return part
+    from cad import wrist_bay
+
+    return part.cut(wrist_bay.spine_cuts())  # the yaw servo, the crossing rope, the brackets' screws, the yaw ropes' corners (decisions M22)
 
 
-def wrist_spool_groove_z() -> tuple[float, float]:
+def _wrist_drum_z(joint: str) -> float:
+    """Where a wrist spool's drum starts, above its horn face: over the horn's pocket and its roof. The yaw
+    spool's stands WRIST_YAW_DRUM_RISE higher (decisions M22)."""
+    return P.MG996R_HORN_T + P.HORN_CLEAR + P.WRIST_SPOOL_WEB + (P.WRIST_YAW_DRUM_RISE if joint == "wrist_yaw" else 0.0)
+
+
+def wrist_spool_groove_z(joint: str = "wrist_pitch") -> tuple[float, float]:
     """Centre heights of a wrist spool's two tendon grooves, above its horn face."""
     web, gw = P.WRIST_SPOOL_WEB, P.WRIST_SPOOL_GROOVE_W
-    z_drum = P.MG996R_HORN_T + P.HORN_CLEAR + web
+    z_drum = _wrist_drum_z(joint)
     return (z_drum + gw / 2, z_drum + gw / 2 + gw + web)
+
+
+def wrist_spool_height(joint: str) -> float:
+    return _wrist_drum_z(joint) + 2 * (P.WRIST_SPOOL_GROOVE_W + P.WRIST_SPOOL_WEB)
 
 
 def wrist_spool(joint: str) -> cq.Workplane:
@@ -477,13 +522,13 @@ def wrist_spool(joint: str) -> cq.Workplane:
     r = P.WRIST_SPOOL_PCD[joint] / 2
     web, gw, hc = P.WRIST_SPOOL_WEB, P.WRIST_SPOOL_GROOVE_W, P.HORN_CLEAR
     pocket = P.MG996R_HORN_T + hc
-    z_drum = pocket + web
-    h = z_drum + 2 * (gw + web)
+    z_drum = _wrist_drum_z(joint)
+    h = wrist_spool_height(joint)
     r_flange = r + P.WRIST_SPOOL_FLANGE
     r_base = max(r_flange, P.MG996R_HORN_D / 2 + hc + web)
     part = _zcyl(r_base, 0.0, z_drum).union(_zcyl(r_flange, z_drum, h))
     r_groove = r - P.WRIST_TENDON_WIRE_DIAMETER / 2
-    for k, zc in enumerate(wrist_spool_groove_z()):
+    for k, zc in enumerate(wrist_spool_groove_z(joint)):
         part = part.cut(_zcyl(r_base + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw)))
         seat = (  # a slot along the groove for the flat crimp (decisions L4)
             cq.Workplane("YZ", origin=(r_groove - P.SPOOL_SEAT_DEPTH, 0, zc))
@@ -591,13 +636,19 @@ def roll_base() -> cq.Workplane:
     return part.cut(hole)
 
 
+def shell_pieces_names() -> tuple[str, ...]:
+    return tuple(f"forearm_shell_{word}_{end}" for word in ("dorsal", "palmar") for end in SHELL_ENDS)
+
+
 def all_parts() -> dict[str, cq.Workplane]:
+    from cad import wrist_bay
+
     return {
-        "forearm_shell_dorsal": forearm_shell(1),
-        "forearm_shell_palmar": forearm_shell(-1),
+        **shell_pieces(),
         "forearm_spine": forearm_spine(),
         "servo_spool": servo_spool(),
         **{f"{name}_spool": wrist_spool(name) for name in P.WRIST_SERVO_JOINTS},
+        **wrist_bay.printed(),
         "roll_hub": roll_hub(),
         "roll_base": roll_base(),
     }
@@ -617,9 +668,12 @@ def _bbox_hit(a: cq.Workplane, b: cq.Workplane, tol: float = 0.01) -> bool:
 
 
 def forearm_items(parts: dict[str, cq.Workplane] | None = None) -> dict[str, cq.Workplane]:
-    """Everything that turns with J18, with all 16 MG90S slots and both wrist servos in."""
+    """Everything that turns with J18, with all 16 MG90S slots, both wrist servos, the four sheaves and what
+    carries them in."""
+    from cad import wrist_bay
+
     parts = parts or all_parts()
-    items = {k: parts[k] for k in ("forearm_shell_dorsal", "forearm_shell_palmar", "forearm_spine", "roll_hub")}
+    items = {k: parts[k] for k in (*shell_pieces_names(), "forearm_spine", "roll_hub")}
     items["wrist_base"] = wrist_base()
     for tier, side, col, z in slots():
         tag = f"t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"
@@ -628,6 +682,12 @@ def forearm_items(parts: dict[str, cq.Workplane] | None = None) -> dict[str, cq.
     for name, flip, z in wrist_servos():
         items[f"mg996r_{name}"] = wrist_servo_envelope(flip, z)
         items[f"spool_{name}"] = place_wrist_spool(parts[f"{name}_spool"], flip, z)
+    items["mg996r_wrist_yaw"] = wrist_bay.yaw_servo_envelope()
+    items["spool_wrist_yaw"] = wrist_bay.place_yaw_spool(parts["wrist_yaw_spool"])
+    for name in ("wrist_fork_palmar", "wrist_fork_dorsal", "wrist_yaw_bracket_radial", "wrist_yaw_bracket_ulnar"):
+        items[name] = parts[name]
+    for at in wrist_bay.sheaves():
+        items[f"wrist_sheave_{wrist_bay.SHEAVE_PLACE[at.name]}"] = wrist_bay.place_sheave(parts[wrist_bay.sheave_part(at.bearings)], at)
     return items
 
 

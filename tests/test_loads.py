@@ -88,9 +88,17 @@ def test_wrist_torque_comes_from_its_mg996r_on_its_own_spool(joint: str):
     spool = P.WRIST_SPOOL_PCD[joint] / 2
     assert w.spool_mm == pytest.approx(spool)
     assert w.tension_stall_n == pytest.approx(L.stall_nm(P.MG996R_STALL_KGCM) / (spool / 1000.0))
-    assert w.deliver_stall_nm == pytest.approx(w.tension_stall_n * w.arm_min_mm / 1000.0)
+    # Each idler sheave the rope turns on loses the larger of the two friction figures read (decisions M22). The
+    # palmar pitch rope crosses the spine on two; each yaw rope turns on one.
+    assert w.sheaves == L.wrist_sheaves(joint) == {"wrist_pitch": 2, "wrist_yaw": 1}[joint]
+    keep = (1.0 - max(P.SHEAVE_FRICTION)) ** w.sheaves
+    assert max(P.SHEAVE_FRICTION) == 0.05 and keep < 1.0
+    assert w.deliver_stall_nm == pytest.approx(w.tension_stall_n * w.arm_min_mm / 1000.0 * keep)
     assert w.deliver_cont_nm == pytest.approx(w.deliver_stall_nm * L.continuous_fraction())
     assert 0.0 < w.arm_min_mm <= w.arm_mm
+    bare = L.wrist_load(joint, sheaves=0)
+    assert bare.sf_stall == pytest.approx(w.sf_stall / keep) and bare.sf_cont > w.sf_cont >= 1.0
+    assert (round(float(w.sf_stall), 2), round(float(w.sf_cont), 2)) == {"wrist_pitch": (2.42, 1.21), "wrist_yaw": (4.23, 2.12)}[joint]
 
 
 def test_pitch_tendon_arm_is_the_sector_radius():

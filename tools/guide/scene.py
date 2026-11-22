@@ -13,6 +13,7 @@ from cad import parameters as P
 from cad import coupler
 from cad import routes
 from cad import wrist as W
+from cad import wrist_bay as WB
 from cad.fingers import FINGER_JOINTS, PHALANX_NAMES, tongue_width
 from cad.palm import abd_anchor_x, abd_point, knuckle_dims
 from cad.thumb import drum_grooves, pinion_origin, rotor_origin, yoke_dims
@@ -36,7 +37,10 @@ MG90S_SLOTS = list(zip(K.MG90S_JOINTS, F.slots()))  # (joint, (tier, side, colum
 FINGER_PARTS = {f: [f"knuckle_{f}", *(f"{f}_{n}" for n in PHALANX_NAMES), f"{f}_coupler", f"{f}_pad"] for f in P.FINGER_NAMES}
 THUMB_CHAIN = [f"thumb_{n}" for n in K.THUMB_NAMES] + ["thumb_coupler", "thumb_pad"]
 PALM_SIDE = ["palm", "thumb_base", "thumb_pinion", "thumb_rotor", *THUMB_CHAIN] + [p for f in P.FINGER_NAMES for p in FINGER_PARTS[f]]
-SHELLS = ["forearm_shell_dorsal", "forearm_shell_palmar"]
+SHELLS = list(F.shell_pieces_names())  # each shell in two lengths (decisions M22)
+SHELL_OF = {side: [n for n in SHELLS if word in n] for side, word in ((1, "dorsal"), (-1, "palmar"))}
+BRACKETS = ["wrist_fork_palmar", "wrist_fork_dorsal", "wrist_yaw_bracket_radial", "wrist_yaw_bracket_ulnar"]
+SHEAVES = [f"wrist_sheave_{WB.SHEAVE_PLACE[s.name]}" for s in WB.sheaves()]
 SPOOLS = [f"spool_{j.code}" for j in P.JOINTS if j.name != "forearm_roll"]
 
 
@@ -164,7 +168,8 @@ def mg90s() -> list[tuple]:
 
 
 def wrist_servos() -> list[tuple]:
-    return [(S.wrist_servo(flip, z), I4) for _, flip, z in F.wrist_servos()]
+    """The pitch MG996R across the forearm, then the yaw MG996R along it (decisions M22)."""
+    return [(S.wrist_servo(flip, z), I4) for _, flip, z in F.wrist_servos()] + [(S.yaw_servo(), I4)]
 
 
 def wrist_servo_holes() -> list[tuple[float, float]]:
@@ -172,7 +177,53 @@ def wrist_servo_holes() -> list[tuple[float, float]]:
     return [
         (-flip * P.WRIST_SERVO_X + d * s.hole_spacing / 2, z + e * P.MG996R_HOLE_PITCH_W / 2)
         for _, flip, z in F.wrist_servos() for d in (1, -1) for e in (1, -1)
-    ]  # fmt: skip
+    ] + WB.yaw_servo().holes  # fmt: skip
+
+
+# --- The wrist ropes' sheaves (decisions M22) ----------------------------------------
+def sheave_bearings() -> list[tuple]:
+    """The MF63ZZ in each sheave: one seated from the side its axle points to, a second from the other side of a double sheave."""
+    out = []
+    for s in WB.sheaves():
+        c, a, seat = s.turn.centre, s.turn.axis, WB.sheave_width(s.bearings) / 2 - D.BEARING_SEAT
+        out.append((S.bearing(), at(c + a * seat, a)))
+        if s.bearings > 1:
+            out.append((S.bearing(), at(c - a * seat, -a)))
+    return out
+
+
+def sheave_dowels() -> list[tuple]:
+    return [(S.dowel(P.BEARING_AXLE_D, s.dowel_length), at(s.turn.centre, s.turn.axis)) for s in WB.sheaves()]
+
+
+def fork_bolts() -> list[tuple]:
+    return [(_screw("fork"), at((x, T2 + P.WRIST_FORK_PAD_T, z), (0, 1, 0))) for x, z in WB.cross_bolts()]
+
+
+def fork_nuts() -> list[tuple]:
+    return [(S.nut(), at((x, -(T2 + P.WRIST_FORK_PAD_T), z), (0, -1, 0))) for x, z in WB.cross_bolts()]
+
+
+def _bracket_points() -> list[np.ndarray]:
+    return [q for sx in (1, -1) for q in WB.yaw_bracket_screws(sx)]
+
+
+def bracket_inserts() -> list[tuple]:
+    return [(S.insert("m3"), at((q[0], -T2, q[2]), (0, 1, 0))) for q in _bracket_points()]
+
+
+def bracket_screws() -> list[tuple]:
+    return [(_screw("yaw_bracket"), at((q[0], T2, q[2]), (0, 1, 0))) for q in _bracket_points()]
+
+
+def wrist_ropes() -> dict[str, np.ndarray]:
+    """Each wrist rope's centreline in the forearm, from under the wrist base to its spool."""
+    out = {}
+    for name, r in WB.ropes().items():
+        pts = r.points()
+        d = (pts[1] - pts[0]) / np.linalg.norm(pts[1] - pts[0])
+        out[name] = np.array([pts[0] + d * ((W.BASE_Z0 - pts[0][2]) / d[2]), *pts[1:]])
+    return out
 
 
 def wrist_servo_screws() -> list[tuple]:
@@ -346,8 +397,15 @@ def pitch_tendons() -> list[np.ndarray]:
     for s in (1, -1):
         seat = (xc, s * r * np.cos(t) - s * np.sin(t) * end, r * np.sin(t) + np.cos(t) * end)
         arc = [(xc, s * r * np.cos(a), r * np.sin(a)) for a in np.radians(np.linspace(a_anchor, 0.0, 12))]
-        out.append(np.array([seat, *arc, (xc, s * r, W.BASE_Z0 - 14.0)]))
+        d = _lean("P+" if s > 0 else "P-")
+        out.append(np.array([seat, *arc, np.array((xc, s * r, 0.0)) + d * ((W.BASE_Z0 - 14.0) / d[2])]))
     return out
+
+
+def _lean(rope: str) -> np.ndarray:
+    """The way a wrist rope runs from the wrist down the forearm: its liner's hole in the wrist base leans with it (decisions M22)."""
+    a, b = WB.ropes()[rope].runs()[0]
+    return (b - a) / np.linalg.norm(b - a)
 
 
 def yaw_tendons() -> list[np.ndarray]:
@@ -355,8 +413,8 @@ def yaw_tendons() -> list[np.ndarray]:
     the eyelet lug on the pitch axis, then down the liner through the wrist base."""
     top = P.WRIST_TO_PALM - P.WRIST_FERRULE_SEAT_DEPTH
     return [
-        np.array([(ax, 0, top), (ax, 0, W.MOUNT_Z0), (ex, 0, P.WRIST_YAW_LUG_R), (ex, 0, 0), (ex, 0, W.BASE_Z0 - 14.0)])
-        for (ax, _), (ex, _) in zip(W.yaw_anchor_xy(), W.yaw_eyelet_xy())
+        np.array([(ax, 0, top), (ax, 0, W.MOUNT_Z0), (ex, 0, P.WRIST_YAW_LUG_R), (ex, 0, 0), np.array((ex, 0, 0.0)) + _lean(rope) * ((W.BASE_Z0 - 14.0) / _lean(rope)[2])])
+        for (ax, _), (ex, _), rope in zip(W.yaw_anchor_xy(), W.yaw_eyelet_xy(), ("Y+", "Y-"))
     ]
 
 
@@ -365,7 +423,7 @@ def spool_grooves(joint: str) -> tuple[np.ndarray, list[np.ndarray], list[np.nda
     name = f"spool_{P.JOINT_BY_NAME[joint].code}"
     M = T0[name]
     if joint in P.WRIST_SPOOL_PCD:
-        r, zs = P.WRIST_SPOOL_PCD[joint] / 2, F.wrist_spool_groove_z()
+        r, zs = P.WRIST_SPOOL_PCD[joint] / 2, F.wrist_spool_groove_z(joint)
     else:
         r, zs = P.SERVO_SPOOL_PCD / 2, (P.SPOOL_HEIGHT / 3, 2 * P.SPOOL_HEIGHT / 3)
     ang = np.radians(np.linspace(0, 360, 49))

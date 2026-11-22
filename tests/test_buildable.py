@@ -246,7 +246,7 @@ def test_roll_joint_can_be_assembled_from_above_and_from_outside(forearm_cad):
     the hub's top face. Nothing is fastened from the hub's underside, which the roll base
     covers. With the forearm on, each shell screw is driven radially from outside."""
     hub, base, spine = forearm_cad["roll_hub"], forearm_cad["roll_base"], forearm_cad["forearm_spine"]
-    shells = [forearm_cad["forearm_shell_dorsal"], forearm_cad["forearm_shell_palmar"]]
+    shells = [forearm_cad["forearm_shell_dorsal_hub"], forearm_cad["forearm_shell_palmar_hub"]]  # the lengths at the hub end
     z_end, hub_z0 = forearm.Z_END, forearm.HUB_Z0
     driver = zcyl(P.M3_HEAD_D / 2 - 0.05, z_end - P.M3_HEAD_H + 0.01, z_end + 150.0)
     assert overlap(hub, driver) == pytest.approx(0.0, abs=1e-6) and overlap(base, driver) == pytest.approx(0.0, abs=1e-6)
@@ -280,11 +280,14 @@ def test_roll_joint_can_be_assembled_from_above_and_from_outside(forearm_cad):
 def test_every_spool_shows_through_a_shell_window(forearm_cad):
     """Decisions M17: with the shells closed, the whole tendon pitch circle of every spool is
     open to the outside along the spool's axis, so a tendon can be wound and its crimp closed."""
-    shell = {1: forearm_cad["forearm_shell_dorsal"], -1: forearm_cad["forearm_shell_palmar"]}
+    from cad import wrist_bay
+
+    shell = {side: forearm_cad[f"forearm_shell_{word}_wrist"].union(forearm_cad[f"forearm_shell_{word}_hub"]) for side, word in ((1, "dorsal"), (-1, "palmar"))}
     out = forearm.R_OUT + 5.0
     spools = [(side, forearm.spool_axis(side, col, z), P.SERVO_SPOOL_PCD / 2, P.SPOOL_HEIGHT) for _, side, col, z in forearm.slots()]
     spools += [(1, forearm.wrist_spool_axis(flip, z), P.WRIST_SPOOL_PCD[name] / 2, 0.0) for name, flip, z in forearm.wrist_servos()]
-    assert len(spools) == 18
+    spools.append((-1, tuple(float(v) for v in wrist_bay.yaw_spool()[0]), P.WRIST_SPOOL_PCD["wrist_yaw"] / 2, 0.0))  # the yaw spool stands palmar (decisions M22)
+    assert len(spools) == 18 and sum(1 for s, *_ in spools if s < 0) == 9
     for side in (1, -1):
         probes = together([ycyl(r, x, z, y + s * height, s * out) for s, (x, y, z), r, height in spools if s == side])
         assert overlap(shell[side], probes) == pytest.approx(0.0, abs=1e-6), f"a spool on side {side} is covered by its shell"
@@ -294,6 +297,40 @@ def test_every_spool_shows_through_a_shell_window(forearm_cad):
         assert min(z0 for _, z0, _ in wins) >= forearm.Z_END + P.SHELL_BOSS_LEN
         for (_, lo, _), (_, _, hi) in zip(wins, wins[1:]):
             assert lo - hi >= 4.0, "a bridge of shell is left between two windows"
+
+
+def test_each_shell_is_two_lengths_that_meet_in_a_half_lap_between_two_windows(forearm_cad):
+    """Decisions M22: a shell is longer than the bed, so it is printed in two lengths. Together they are the
+    whole shell less the lap's gap, they do not overlap, each keeps half the wall over the joint, the joint lies
+    in the wall between two spool windows, and each length has two rows of ears and its own end's fixings."""
+    half_ear = P.SHELL_EAR_LEN / 2
+    for k, (side, word) in enumerate(((1, "dorsal"), (-1, "palmar"))):
+        wrist, hub, whole = forearm_cad[f"forearm_shell_{word}_wrist"], forearm_cad[f"forearm_shell_{word}_hub"], forearm.forearm_shell(side)
+        split, lap, fit = P.FOREARM_SHELL_SPLIT_Z[k], P.FOREARM_SHELL_LAP / 2, P.FOREARM_SHELL_LAP_FIT
+        assert overlap(wrist, hub) == pytest.approx(0.0, abs=1e-6)
+        assert wrist.val().distance(hub.val()) == pytest.approx(fit, abs=0.02), "the lap's gap"
+        assert fit >= 2 * P.HUB_POST_FIT, "two printed lengths need at least the gap the hub's posts have, each side, to go together"
+        lost = whole.val().Volume() - wrist.val().Volume() - hub.val().Volume()
+        ring = math.pi * (forearm.R_OUT**2 - forearm.R_IN**2) / 2  # half a tube's wall, per mm
+        assert 0.0 < lost < ring * (3 * fit + 0.3), "the two lengths are the shell less the lap's gap"
+        bw, bh = wrist.val().BoundingBox(), hub.val().BoundingBox()
+        assert (bw.zmin, bw.zmax, bh.zmin, bh.zmax) == pytest.approx((split - lap + fit, forearm.Z_TOP, forearm.Z_END, split + lap - fit), abs=0.02)
+        r_mid, y = (forearm.R_IN + forearm.R_OUT) / 2, side * 20.0
+        for z in (split - lap / 2, split + lap / 2):  # over the lap the wrist length is the outer half of the wall, the hub length the inner half
+            x_out, x_in = math.sqrt((r_mid + 0.6) ** 2 - y**2), math.sqrt((r_mid - 0.6) ** 2 - y**2)
+            assert overlap(wrist, zcyl(0.2, z - 0.1, z + 0.1, x_out, y)) > 0 and overlap(wrist, zcyl(0.2, z - 0.1, z + 0.1, x_in, y)) == pytest.approx(0.0, abs=1e-9)
+            assert overlap(hub, zcyl(0.2, z - 0.1, z + 0.1, x_in, y)) > 0 and overlap(hub, zcyl(0.2, z - 0.1, z + 0.1, x_out, y)) == pytest.approx(0.0, abs=1e-9)
+        rows = sorted(forearm.shell_windows(side)[: P.SERVO_TIERS], key=lambda w: -w[1])
+        assert any(below[2] + P.NOZZLE <= split - lap and split + lap <= above[1] - P.NOZZLE for above, below in zip(rows, rows[1:])), "the joint is cut through a window"
+        ears = {"wrist": [z for z in P.SHELL_EAR_Z if z - half_ear >= split + lap], "hub": [z for z in P.SHELL_EAR_Z if z + half_ear <= split - lap]}
+        assert len(ears["wrist"]) == len(ears["hub"]) == 2 and sorted(ears["wrist"] + ears["hub"]) == sorted(P.SHELL_EAR_Z), "an ear on the joint, or a length with one row"
+        for end, part in (("wrist", wrist), ("hub", hub)):
+            for z in ears[end]:
+                for sx in (1, -1):
+                    ear = forearm._box(*sorted((sx * (forearm.R_OUT + 1.0), sx * (forearm.R_OUT + P.SHELL_EAR_REACH - 1.0))), *sorted((side * (forearm.T2 + 0.5), side * (forearm.T2 + P.SHELL_EAR_T - 0.5))), z + half_ear - 1.0, z + half_ear - 0.5)  # its end, clear of the bolt and the nut's trap
+                    bolt = cq.Workplane("XZ", origin=(sx * P.SHELL_EAR_BOLT_X, 0, z)).circle(P.M3_CLEAR / 2 - 0.05).extrude(forearm.T2 + P.SHELL_EAR_T + 1.0, both=True)
+                    assert overlap(part, ear) == pytest.approx(ear.val().Volume(), rel=1e-3) and overlap(part, bolt) == pytest.approx(0.0, abs=1e-6)
+        assert bw.zmax == pytest.approx(forearm.Z_TOP) and bh.zmin == pytest.approx(forearm.Z_END)  # the insert bosses and the hub's screws stay with their ends
 
 
 # --- Wrist (decisions M13) -----------------------------------------------------------------

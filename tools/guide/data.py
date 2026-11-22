@@ -20,6 +20,7 @@ from cad import forearm as F
 from cad import kinematics as K
 from cad import parameters as P
 from cad import wrist as W
+from cad import wrist_bay
 from cad.fingers import FINGER_JOINTS, section
 from tools import loads as L
 
@@ -219,13 +220,14 @@ def hardware_totals() -> dict[str, int]:
     bearing_joints = sum(1 for j in FINGER_JOINTS if j.pocket_d)
     pin_joints = len(FINGER_JOINTS) - bearing_joints
     fingers = len(P.FINGER_NAMES)
-    # palm (wrist face, thenar roof), the shells' wrist end, the hub's posts, the roll base's tab posts
-    n_m3 = len(P.WRIST_BOLTS) + len(P.THUMB_MOUNT_Z) + len(F.end_boss_xy()) + len(F.boss_angles()) + len(F.roll_servo_holes())
+    # palm (wrist face, thenar roof), the shells' wrist end, the hub's posts, the roll base's tab posts, the yaw brackets' feet
+    n_m3 = len(P.WRIST_BOLTS) + len(P.THUMB_MOUNT_Z) + len(F.end_boss_xy()) + len(F.boss_angles()) + len(F.roll_servo_holes()) + SCREWS["yaw_bracket"].count
+    sheaves = wrist_bay.sheaves()  # the wrist ropes' four idlers: MF63ZZ in each, on a dowel through two cheeks (decisions M22)
     out = {
         "mg90s": N_SERVO["MG90S"],
         "mg996r": N_SERVO["MG996R"],
-        "bearing": 2 * bearing_joints * chains + 4 + 4,
-        "dowel3": bearing_joints * chains + 2 * fingers + 2 + 4,
+        "bearing": 2 * bearing_joints * chains + 4 + 4 + sum(s.bearings for s in sheaves),
+        "dowel3": bearing_joints * chains + 2 * fingers + 2 + 4 + len(sheaves),
         "dowel2": pin_joints * chains + chains,  # the last joint's pin and the coupler's dowel (decisions M5)
         "crimp1": 2 * N_FINGER_TENDONS,
         "crimp2": 2 * N_WRIST_TENDONS + 2 * fingers,  # and the two rope loops of each backlash spring (M19)
@@ -233,7 +235,7 @@ def hardware_totals() -> dict[str, int]:
         "spring": fingers,
         "insert_m3": n_m3,
         "insert_m2": len(P.PALM_COVER_SCREWS),
-        "nut_m3": 2 * len(P.SHELL_EAR_Z) + 4 * len(P.WRIST_SERVO_JOINTS),
+        "nut_m3": 2 * len(P.SHELL_EAR_Z) + 4 * len(P.WRIST_SERVO_JOINTS) + SCREWS["fork"].count,
         "pico": 1,
         "pca9685": len(P.PCA9685_ADDRESSES),
         "psu": 1,

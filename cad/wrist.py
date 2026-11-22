@@ -84,6 +84,14 @@ def _seg(axis: str, r: float, a: float, b: float) -> cq.Workplane:
     return c if axis == "x" else c.rotate((0, 0, 0), (0, 0, 1), 90)
 
 
+def _along(run, r: float, z0: float, z1: float) -> cq.Workplane:
+    """Cylinder of radius r about the line a rope's run lies on, between heights z0 and z1."""
+    a, b = (cq.Vector(*(float(v) for v in p)) for p in run)
+    d = (b - a).normalized()
+    p0, p1 = a + d * ((z1 - a.z) / d.z), a + d * ((z0 - a.z) / d.z)
+    return cq.Workplane("XY").add(cq.Solid.makeCylinder(r, (p1 - p0).Length, p0, d))
+
+
 def _cheek(axis: str, s: int, z_web: float) -> cq.Workplane:
     """Pivot cheek on `axis` at side s: a boss on the axis plus a web to z_web, with
     the 3 mm dowel press bore."""
@@ -176,7 +184,7 @@ def wrist_ring() -> cq.Workplane:
 def wrist_base() -> cq.Workplane:
     """Forearm cap with the pitch cheeks, bolt holes, tendon liner holes and the yaw
     eyelet lugs: each lug extends a pitch cheek along the pitch axis and stays open for
-    the pivot dowel."""
+    the pivot dowel. Each liner hole leans the way its rope does on its way down the forearm."""
     part = _zcyl(P.FOREARM_DIAMETER / 2, BASE_Z0, BASE_Z1)
     part = part.cut(_zcyl(P.WRIST_BASE_BORE / 2, BASE_Z0 - 1, BASE_Z1 + 1))
     for s in (1, -1):
@@ -185,15 +193,17 @@ def wrist_base() -> cq.Workplane:
         a = math.radians(45.0 + k * 360.0 / P.WRIST_BASE_BOLT_N)
         x, y = P.WRIST_BASE_BOLT_R * math.cos(a), P.WRIST_BASE_BOLT_R * math.sin(a)
         part = part.cut(_zcyl(P.M3_CLEAR / 2, BASE_Z0 - 1, BASE_Z1 + 1, x, y))
-    for x, y in pitch_anchor_xy():
-        part = part.cut(_zcyl(P.WRIST_PTFE_BORE / 2, BASE_Z0 - 1, BASE_Z1 + 1, x, y))
+    from cad import wrist_bay  # each liner's hole lies along its rope's lean (decisions M22)
+
+    runs = {name: rope.runs()[0] for name, rope in wrist_bay.ropes().items()}
+    for name in ("P+", "P-"):
+        part = part.cut(_along(runs[name], P.WRIST_PTFE_BORE / 2, BASE_Z0 - 1, BASE_Z1 + 1))
     r = P.WRIST_YAW_LUG_R
     for x, y in yaw_eyelet_xy():
         s = 1 if x > 0 else -1
         part = part.union(_seg("x", r, s * CHEEK_MID, x + s * P.WRIST_YAW_LUG_REACH))
         part = part.cut(_seg("x", P.BEARING_AXLE_D / 2, s * (CHEEK_MID - P.WRIST_CHEEK_T), x + s * (P.WRIST_YAW_LUG_REACH + 1)))
-        part = part.cut(_zcyl(P.WRIST_PTFE_BORE / 2, BASE_Z0 - 1, BASE_Z1 + 1, x, y))
-        part = part.cut(_zcyl(P.WRIST_PTFE_BORE / 2, -r - 1, 0.0, x, y))  # the liner ends under the pitch axis
+        part = part.cut(_along(runs["Y+" if s > 0 else "Y-"], P.WRIST_PTFE_BORE / 2, BASE_Z0 - 1, 0.0))  # the liner ends under the pitch axis
         flare = cq.Workplane("XY", origin=(x, y, 0)).circle(P.WRIST_TENDON_BORE / 2).workplane(offset=r + 0.5)
         part = part.cut(flare.circle(P.WRIST_YAW_EYELET_FLARE).loft())
     return part

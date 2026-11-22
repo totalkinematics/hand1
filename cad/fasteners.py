@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from cad import forearm as F
 from cad import parameters as P
+from cad import wrist_bay
 
 # ISO 4762 socket-head cap screws: preferred lengths, and (head diameter, head height) by thread.
 ISO_LENGTHS = (4, 5, 6, 8, 10, 12, 16, 20, 25, 30)
@@ -70,6 +71,9 @@ def screws() -> list[Screw]:
         into_insert("thumb", 3.0, P.THENAR_Y1 + ht, len(P.THUMB_MOUNT_Z), "thumb base to palm", "block"),
         through_nut("wrist_servo", 3.0, tab + P.SPINE_THICKNESS, 4 * len(P.WRIST_SERVO_JOINTS), "wrist servos to spine",
                     f"{_fmt(tab)} mm tab + {_fmt(P.SPINE_THICKNESS)} mm spine"),
+        through_nut("fork", 3.0, 2 * P.WRIST_FORK_PAD_T + P.SPINE_THICKNESS, len(wrist_bay.cross_bolts()), "crossover forks to spine",
+                    f"two {_fmt(P.WRIST_FORK_PAD_T)} mm feet + {_fmt(P.SPINE_THICKNESS)} mm spine"),
+        into_insert("yaw_bracket", 3.0, P.SPINE_THICKNESS, sum(len(wrist_bay.yaw_bracket_screws(sx)) for sx in (1, -1)), "yaw brackets to spine", "spine"),
         through_nut("ear", 3.0, ear - P.M3_NUT_T, 2 * len(P.SHELL_EAR_Z), "shell ears",
                     f"two {_fmt(P.SHELL_EAR_T)} mm ears + {_fmt(P.SPINE_THICKNESS)} mm spine, nut sunk in its trap", sunk=True),
         into_insert("base", 3.0, P.WRIST_BASE_T, P.WRIST_BASE_BOLT_N, "wrist base to shells", "flange"),

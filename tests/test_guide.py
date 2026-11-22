@@ -179,7 +179,13 @@ def test_step_hardware_matches_what_the_bom_and_joint_map_say(steps):
     for model, key in (("MG90S", "mg90s"), ("MG996R", "mg996r")):
         assert total[key] == sum(1 for j in P.JOINTS if j.servo == model)
     needed = lambda pattern: int(re.search(r"(\d+) needed", data.bom_one(pattern).note).group(1))  # noqa: E731
-    assert total["bearing"] == needed(r"MF63ZZ") == 2 * 5 * sum(1 for j in FINGER_JOINTS if j.pocket_d) + 4 + 4
+    from cad import wrist_bay
+
+    sheaves = wrist_bay.sheaves()  # the wrist ropes' four idlers (decisions M22): two bearings where the rope turns a quarter turn, one where it turns less
+    assert [s.bearings for s in sheaves] == [2, 2, 1, 1]
+    assert total["bearing"] == needed(r"MF63ZZ") == 2 * 5 * sum(1 for j in FINGER_JOINTS if j.pocket_d) + 4 + 4 + sum(s.bearings for s in sheaves)
+    assert total["dowel3"] == needed(r"dowel pin 3 x") and total["insert_m3"] == needed(r"insert M3 ")
+    assert total["screw_fork"] == len(wrist_bay.cross_bolts()) == 2 and total["screw_yaw_bracket"] == 4
     assert total["crimp1"] == needed(r"#1 crimp") and total["crimp2"] == needed(r"#2 crimp")
     tendon_joints = [j for j in P.JOINTS if j.name != "forearm_roll"]
     # two tendons a joint, two ends each, and the two rope loops of each finger's backlash spring (decisions M19)
@@ -187,7 +193,7 @@ def test_step_hardware_matches_what_the_bom_and_joint_map_say(steps):
     assert total["spring"] == len(P.FINGER_NAMES) and total["dowel2"] == 2 * 5  # a DIP pin and a coupler dowel per chain
     assert total["insert_m2"] == total["screw_cover"] == len(P.PALM_COVER_SCREWS)
     assert total["screw_mount"] == len(P.WRIST_BOLTS) and total["screw_thumb"] == len(P.THUMB_MOUNT_Z)
-    assert total["screw_ear"] == 2 * len(P.SHELL_EAR_Z) and total["nut_m3"] == total["screw_ear"] + total["screw_wrist_servo"]
+    assert total["screw_ear"] == 2 * len(P.SHELL_EAR_Z) and total["nut_m3"] == total["screw_ear"] + total["screw_wrist_servo"] + total["screw_fork"]
     for key, pattern in data.BOM_FOR.items():
         assert total[key] <= data.pieces(data.bom_one(pattern)), f"{key}: the steps use more than the BOM buys"
 
@@ -213,7 +219,7 @@ def test_quoted_numbers_match_their_sources(committed):
     assert f"its {P.SUPPLY_FUSE_A:.0f} A fuse" in plain and f"{P.SUPPLY_FUSE_A:.0f} A blade fuse" in plain
     assert "115/230 V input switch" in plain
     for j in P.JOINTS:  # ratio, mid-range and servo travel of every joint
-        mid = "noropesyet" if j.name in P.UNROUTED_JOINTS else f"{(j.lo + j.hi) / 2:g}°"  # decisions M22: not set until the wrist is routed
+        mid = "noropesyet" if j.name in P.UNROUTED_JOINTS else f"{(j.lo + j.hi) / 2:g}°"  # a joint named in UNROUTED_JOINTS is not set: none is, since M22
         row = f"{j.code}{j.name}{mid}{j.ratio:.4f}{j.ratio * (j.hi - j.lo):.1f}°"
         assert row in plain.replace(" ", "").replace("\n", ""), j.code
     for servo, table in L.STALL_KGCM.items():  # stall torque at the bus voltage
@@ -434,19 +440,21 @@ def test_closed_yoke_bores_are_flagged_to_the_builder(steps):
 
 
 def test_tools_page_states_the_bed_the_prints_need(committed):
-    """The printer line gives the bed the prints need in the orientation the docs print them in: the longest
-    print that lies square along the bed, the one that lies on the diagonal, and the tallest."""
+    """The printer line gives the bed the prints need in the orientation the docs print them in: the print that
+    lies on the diagonal and the square it takes, the longest print that lies square along the bed, and the
+    tallest. The shells are longer than the bed, so each is in two lengths (decisions M22)."""
     need = pages.bed_need()
     shells = [p for p in data.PRINTED.values() if p.part.startswith("forearm_shell")]
     spine = data.PRINTED["forearm_spine"]
-    assert {max(p.bbox) for p in shells} == {P.FOREARM_SHELL_LENGTH}
-    assert f"at least {P.FOREARM_SHELL_LENGTH:g} mm long" in need and "forearm_shell" in need
-    assert f"leaves {(P.PRINT_BED[0] - P.FOREARM_SHELL_LENGTH) / 2:.2f} mm at each end" in need
+    assert len(shells) == 4 and P.FOREARM_SHELL_LENGTH > P.PRINT_BED[0] > max(max(p.bbox) for p in shells)
+    longest = max(shells, key=lambda p: max(p.bbox))
     a, b = pages.footprint(spine)
+    square = (a + b) / 2**0.5
     assert a == max(spine.bbox) > P.PRINT_BED[0] - 2 * pages.PLATE_GAP and pages.is_diagonal(spine) and not any(pages.is_diagonal(p) for p in shells)
-    assert f"<code>forearm_spine</code> at {a:g} mm, lies along the diagonal" in need and f"a square of {(a + b) / 2**0.5:.1f} mm" in need
+    assert f"at least {square:.1f} mm square" in need and f"<code>forearm_spine</code> at {a:g} mm, lies along the diagonal" in need and f"a square of {square:.1f} mm" in need
+    assert f"<code>{longest.part}</code>, {max(longest.bbox):g} mm" in need and "each forearm shell is printed in two lengths" in need
     assert f"Everything fits {' × '.join(f'{v:g}' for v in P.PRINT_BED)} mm" in need
-    assert P.FOREARM_SHELL_LENGTH <= P.PRINT_BED[0] and (a + b) / 2**0.5 <= P.PRINT_BED[0]
+    assert square <= P.PRINT_BED[0] - 2 * pages.PLATE_GAP
     page = committed[committed.index("<h1>Tools and equipment</h1>") :]
     page = page[: page.index("</div></div>")]
     flat = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", page)))

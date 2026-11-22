@@ -132,10 +132,13 @@ def test_key_dimensions_match_parameters():
     ring = extents("wrist/wrist_ring.stl")
     assert ring[0] == pytest.approx(P.WRIST_GIMBAL_OD, abs=0.1)
     assert ring[1] == pytest.approx(P.WRIST_GIMBAL_OD, abs=0.1)
-    for side in ("dorsal", "palmar"):
-        shell = extents(f"forearm/forearm_shell_{side}.stl")
-        assert shell[2] == pytest.approx(P.FOREARM_LENGTH + P.FOREARM_WRIST_BAY + P.FOREARM_ATTIC, abs=0.1) and shell[2] == pytest.approx(215.5, abs=0.1)  # decisions L2, M21
-        assert shell[1] == pytest.approx(P.FOREARM_DIAMETER / 2 - P.SPINE_THICKNESS / 2, abs=0.1)
+    assert P.FOREARM_SHELL_LENGTH == pytest.approx(P.FOREARM_LENGTH + P.FOREARM_WRIST_BAY + P.FOREARM_ATTIC) == pytest.approx(246.0)  # decisions L2, M21, M22
+    for side in ("dorsal", "palmar"):  # each shell in two lengths, which overlap in a half lap
+        wrist, hub = (extents(f"forearm/forearm_shell_{side}_{end}.stl") for end in ("wrist", "hub"))
+        assert wrist[2] + hub[2] == pytest.approx(P.FOREARM_SHELL_LENGTH + P.FOREARM_SHELL_LAP - 2 * P.FOREARM_SHELL_LAP_FIT, abs=0.1)
+        assert max(wrist[2], hub[2]) <= min(P.PRINT_BED[:2])
+        for shell in (wrist, hub):
+            assert shell[1] == pytest.approx(P.FOREARM_DIAMETER / 2 - P.SPINE_THICKNESS / 2, abs=0.1)
     base = extents("forearm/roll_base.stl")
     assert base[0] == pytest.approx(P.FOREARM_BASE_DIAMETER, abs=0.1)
     assert base[2] == pytest.approx(P.FOREARM_BASE_LENGTH, abs=0.1)
@@ -170,3 +173,36 @@ def test_thumb_gears_mesh_without_interference():
     assert P.THUMB_GEAR_RATIO == pytest.approx(1.5)
     assert P.THUMB_GEAR_CENTRES == pytest.approx(16.0)
     assert thumb.mesh_interference() == pytest.approx(0.0, abs=1e-6)
+
+
+# --- Parts that are being printed (decisions M22) ------------------------------------
+LOCKED_FOLDERS = ("index", "middle", "ring", "pinky", "thumb")  # the fingers and the thumb: every phalanx, knuckle, coupler, pad and gear
+UNTOUCHED = ("palm/palm.stl", "palm/palm_cover.stl", "wrist/wrist_hand_mount.stl", "wrist/wrist_ring.stl")  # nothing of the hand changed with the wrist bay
+
+
+def _locked(names) -> list[str]:
+    return sorted(n for n in names if n.split("/")[0] in LOCKED_FOLDERS or "coupler" in n or "pad" in n or n in UNTOUCHED)
+
+
+def _on_main(path: str) -> bytes:
+    return subprocess.run(["git", "show", f"main:stl/{path}"], cwd=ROOT, check=True, capture_output=True, timeout=60).stdout
+
+
+def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_export):
+    """The owner is printing the fingers and the thumb while the wrist bay is redrawn (decisions M22), so not a
+    byte of any file in stl/index, stl/middle, stl/ring, stl/pinky or stl/thumb, nor of any coupler or pad, may
+    differ from main's. The palm, its cover, the hand mount and the ring did not change either. Both the
+    committed files and what cad/build_all.py writes now are held to main."""
+    import hashlib
+
+    listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main", "stl"], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60).stdout.split()
+    on_main = _locked(n.removeprefix("stl/") for n in listed if n.endswith(".stl"))
+    here = _locked(p.relative_to(ROOT / "stl").as_posix() for p in (ROOT / "stl").rglob("*.stl"))
+    out, _ = fresh_export
+    fresh = _locked(p.relative_to(out).as_posix() for p in out.rglob("*.stl"))
+    assert on_main == here == fresh, "a locked part was added, removed or renamed"
+    assert len(on_main) == 32 + len(UNTOUCHED) and sum(1 for n in on_main if "coupler" in n) == 5 and sum(1 for n in on_main if "pad" in n) == 5
+    for name in on_main:
+        want = hashlib.sha256(_on_main(name)).hexdigest()
+        assert hashlib.sha256((ROOT / "stl" / name).read_bytes()).hexdigest() == want, f"stl/{name} differs from main"
+        assert hashlib.sha256((out / name).read_bytes()).hexdigest() == want, f"cad/build_all.py no longer writes main's {name}"

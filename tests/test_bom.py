@@ -210,7 +210,7 @@ def test_every_screw_length_is_computed_from_what_it_joins():
     bottom of the hole, with the thread engaged. Through a nut: the shortest that fills it."""
     from cad import fasteners as Fz
 
-    assert [s.key for s in Fz.screws()] == ["cover", "mount", "thumb", "wrist_servo", "ear", "base", "roll_servo", "hub", "bench"]
+    assert [s.key for s in Fz.screws()] == ["cover", "mount", "thumb", "wrist_servo", "fork", "yaw_bracket", "ear", "base", "roll_servo", "hub", "bench"]
     for s in Fz.screws():
         longer = [n for n in Fz.ISO_LENGTHS if n > s.length]
         shorter = [n for n in Fz.ISO_LENGTHS if n < s.length]
@@ -255,7 +255,7 @@ def test_bom_buys_what_the_build_uses():
         line = one(pattern)
         assert "2026-11-21" in line.note or "Estimate" in line.note, line.part
     hw = data.hardware_totals()
-    assert (hw["dowel3"], hw["dowel2"], hw["insert_m3"]) == (24, 10, 18)
+    assert (hw["dowel3"], hw["dowel2"], hw["insert_m3"], hw["bearing"], hw["nut_m3"]) == (28, 10, 22, 34, 18)  # the wrist's four sheaves added 4, 0, 4, 6 and 2 (decisions M22)
     assert one(r"dowel pin 3 x").note.startswith(f"{hw['dowel3']} needed") and one(r"dowel pin 2 x").note.startswith(f"{hw['dowel2']} needed")
     assert one(r"heat-set insert M3 ").note.startswith(f"{hw['insert_m3']} needed")
     with open(ROOT / "stl" / "manifest.csv", newline="") as fh:

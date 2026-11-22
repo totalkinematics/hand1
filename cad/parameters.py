@@ -223,18 +223,17 @@ WRIST_YAW_EYELET_FLARE = 2.75  # the eyelet opens to this radius at the lug top,
 WRIST_YAW_EAR_HALF_Y, WRIST_YAW_EAR_REACH = 6.0, 3.5  # ear on the hand mount; reach past the anchor
 WRIST_YAW_NOTCH_W, WRIST_YAW_NOTCH_DEPTH = 4.0, 12.0  # spine notch that lets the yaw liner reach its base hole
 WRIST_LINER_TAIL = 15.0  # each wrist liner is a guide glued in its base hole; it ends this far below the base's flange, past the notch
-# Wrist ropes: what a fix must meet (decisions M22).
-# The four wrist ropes have no route from the wrist base to their spools (docs/assembly.md section 11). Until
-# they do, these joints' servos stay unplugged, and no step of the docs or the build guide poses, trims or
-# range-checks them (tests/test_docs.py).
-UNROUTED_JOINTS = ("wrist_pitch", "wrist_yaw")
-# What an idler sheave for the 0.8 mm rope may be, for tools/wrist_gate.py. Its root is the least Sava's page
+# Joints whose tendons are not on the hand. Their servos stay unplugged, and no step of the docs or the build
+# guide poses, trims or range-checks them (tests/test_docs.py). The wrist's two were here until its ropes had a
+# route (decisions M22); now every joint has its tendons.
+UNROUTED_JOINTS: tuple[str, ...] = ()
+# An idler sheave for the 0.8 mm wrist rope (decisions M22; cad/wrist_bay.py). Its root is the least Sava's page
 # allows (ROPE_7X7_SHEAVE_RATIO_FLOOR, 16 times the rope): the smallest sheave is the one a full bay has most room
 # for. Chosen, not bought: the flange above the rope's centreline, the wall each side of the groove, and the hub
 # round its MF63ZZ.
 WRIST_SHEAVE_ROOT_D = ROPE_7X7_SHEAVE_RATIO_FLOOR * WRIST_TENDON_WIRE_DIAMETER  # 12.8
 WRIST_SHEAVE_FLANGE, WRIST_SHEAVE_RIM_WALL, WRIST_SHEAVE_HUB_D = 1.0, 0.8, 10.0
-WRIST_GATE_STANDOFF = 0.5  # a candidate wrist servo's body ends this far from the last MG90S row (chosen)
+WRIST_GATE_STANDOFF = 0.5  # the yaw servo's tabs start this far, and WRIST_YAW_SERVO_DROP, below the pitch servo's body (chosen)
 # MF63ZZ basic load ratings, N: NSK, "MF63ZZ", nsk.com/engineering/mf63zzmc5-apn.html, read 2026-11-22: basic
 # dynamic load rating Cr 230 N, basic static load rating C0r 74 N, 8 balls of 0.8 mm. The page came back cut
 # short and was read through a summary, so the figures are as reported, not quoted. The BOM buys a bearing sold
@@ -267,7 +266,7 @@ ROD_END_TILT_DEG, ROD_END_TENSILE_N = 30.0, (800.0, 400.0)
 ROD_END_HEAD_D, ROD_END_BALL_W = 13.0, 6.0
 PUSHROD_D = 3.0  # the rod between two rod ends: M3 studding, counted at its full diameter, which flatters it
 STEEL_E_MPA = 200.0e3  # estimate: Young's modulus of steel, for the rod's Euler load; no page was read for it
-# The wrist bay with sheaves (decisions M22): the candidate tools/wrist_gate.py measures, built by cad/wrist_bay.py.
+# The wrist bay with sheaves (decisions M22), built by cad/wrist_bay.py and measured by tools/wrist_gate.py.
 # The pitch servo stays as L2 put it. The yaw servo lies along the forearm, put in shaft first from the dorsal
 # face: its body centre across the forearm, and how far its tabs start below the pitch servo's body.
 WRIST_YAW_SERVO_X, WRIST_YAW_SERVO_DROP = -3.7, 5.5
@@ -280,19 +279,16 @@ WRIST_CROSS_START, WRIST_CROSS_Z = (3.0, -28.8), (-226.25, -229.65)
 # A sheave runs on MF63ZZ on a 3 mm dowel pressed through two cheeks, as a finger joint does (decisions M10).
 WRIST_FORK_BOSS = 3.5  # half the width of a cheek round its dowel
 WRIST_FORK_WEB, WRIST_FORK_RIM_GAP = 1.6, 0.5  # the wall that joins a yaw bracket's outer cheek to its pedestal, and its gap to the sheave's rim
-WRIST_FORK_PAD_T, WRIST_FORK_PAD_EAR = 3.0, 12.0  # a crossover fork's foot on the spine: thickness, and how far it runs past the cheeks for its two bolts
+WRIST_FORK_PAD_T = 2.8  # a crossover fork's foot on the spine: two feet, the spine and a nut fill an M3 x 12
 WRIST_FORK_BOLT_X, WRIST_FORK_BOLT_DROP = 2.5, 13.0  # the two bolts: either side of where the rope crosses the spine, and below the lower fork's dowel
 WRIST_YAW_FOOT = 12.5  # a yaw bracket's pedestal runs this far past its dowel, under the rope's arc, for its second screw
 WRIST_YAW_PEDESTAL = 4.7  # half the pedestal's width: an insert, MIN_WALL round it, and the millimetre the pedestal leans over the insert's depth
 WRIST_YAW_FOOT_SCREW = 7.5  # that screw, from the dowel
 WRIST_ROPE_SLOT_R = 1.5  # a slot for a wrist rope through a part it does not run in: the rope and ROUTE_CLEARANCE, and 0.1 mm
-# What that bay asks of the shells (decisions M22). They run this far past the spec's envelope instead of
-# FOREARM_WRIST_BAY, which is longer than the bed, so each is printed in two lengths: where each face's shell is
-# divided (dorsal, palmar: each in the 6 mm bridge between two spool windows), how far the two lengths overlap
-# in a half lap, and where the ears' bolts clamp them to the spine.
-WRIST_SHEAVE_BAY = 45.5
-FOREARM_SHELL_SPLIT_Z, FOREARM_SHELL_LAP = (-147.5, -130.5), 3.0
-SHEAVE_BAY_EAR_Z = (-32.0, -115.0, -180.0, -262.0)
+# What that bay asks of the shells (decisions M22). They are 246 mm long (FOREARM_WRIST_BAY), longer than the bed,
+# so each is printed in two lengths: where each face's shell is divided (dorsal, palmar: each in the 6 mm bridge
+# between two spool windows), how far the two lengths overlap in a half lap, and the gap left in that lap.
+FOREARM_SHELL_SPLIT_Z, FOREARM_SHELL_LAP, FOREARM_SHELL_LAP_FIT = (-147.5, -130.5), 3.0, 0.2
 FOREARM_WALL = 2.4
 FOREARM_SPLIT = 2  # shell printed as two half-shells (dorsal, palmar)
 FOREARM_START_Z = -WRIST_TO_PALM  # distal end of the forearm envelope
@@ -303,13 +299,14 @@ SERVO_TIER_PITCH = 34.0
 # row combs and their lanes (decisions M21). It was 2.5 mm; cad.routes.attic_need() gives the least that works.
 SERVO_TOP_MARGIN = 28.0
 FOREARM_ATTIC = SERVO_TOP_MARGIN - 2.5  # what the attic adds to the shell's length
-# Wrist servo bay (decisions L2): two MG996R hang through the spine from its +Y face, below the MG90S
-# tiers, lying across the forearm with their shafts on opposite sides of the axis.
-FOREARM_WRIST_BAY = 15.0  # the shell runs this far past the spec's 175 mm envelope to hold them
+# Wrist servo bay (decisions L2, M22). The pitch MG996R hangs through the spine from its +Y face, below the MG90S
+# tiers, lying across the forearm. Since M22 the yaw MG996R lies along the forearm below it, with the four
+# sheaves round them (cad/wrist_bay.py). L2's bay, both servos across, was 15 mm.
+FOREARM_WRIST_BAY = 45.5  # the shell runs this far past the spec's 175 mm envelope to hold them
 FOREARM_SHELL_LENGTH = FOREARM_LENGTH + FOREARM_WRIST_BAY + FOREARM_ATTIC
 WRIST_SERVO_JOINTS = ("wrist_pitch", "wrist_yaw")  # in bay order from the wrist end
 WRIST_SERVO_GAP = 20.0  # last MG90S row centre to the first wrist servo centre, along Z
-WRIST_SERVO_PITCH = 23.0  # between the two wrist servo centres, along Z
+WRIST_SERVO_PITCH = 23.0  # L2's layout, both servos across the forearm: between their centres along Z. Kept for the record tools/wrist_gate.py holds of option (A)
 WRIST_SERVO_X = 2.25  # body centre offset from the forearm axis, away from the shaft
 MG996R_HOLE_PITCH_W = 10.0  # the two holes in each MG996R tab, across the body width (nominal, measure yours)
 WRIST_SPOOL_PCD = {"wrist_pitch": 23.5, "wrist_yaw": 20.6}  # tendon pitch circle of each wrist spool
@@ -319,7 +316,7 @@ FOREARM_BASE_LENGTH = 60.0  # MG996R roll housing below the forearm envelope
 FOREARM_BASE_DIAMETER = 86.0
 RIBBON_SPRING_TURNS = 1.25  # flat ribbon clock spring through the roll joint (decisions E7)
 # Forearm layout (decisions M14)
-FOREARM_END_Z = FOREARM_START_Z - FOREARM_SHELL_LENGTH  # proximal end of the shell, z = -216
+FOREARM_END_Z = FOREARM_START_Z - FOREARM_SHELL_LENGTH  # proximal end of the shell, z = -272
 SERVO_COLUMN_X = 16.5  # MG90S body centres at x = +/- this on each spine face
 SERVO_SIDE_OFFSET = (0.25, 0.75)  # +Y and -Y slot centres, as a fraction of the tier from its distal end
 SERVO_SCREW_PILOT = 1.6  # M2 self-tapping screws from the servo bag
@@ -329,7 +326,7 @@ MG90S_HORN_HUB_D, MG90S_HORN_HUB_H = 7.0, 4.0  # stock single-arm horn (nominal,
 MG90S_HORN_ARM_W, MG90S_HORN_ARM_T, MG90S_HORN_ARM_LEN = 5.5, 2.0, 4.5  # arm trimmed to 4.5 mm from the centre
 HORN_SCREW_CLEAR, HORN_SCREW_HEAD_D, HORN_SCREW_HEAD_H = 2.4, 4.4, 1.0
 SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat in each spool groove
-SHELL_EAR_Z = (-32.0, -99.0, -166.0, -233.5)  # clamshell ears: M3 bolt through shell, spine, shell
+SHELL_EAR_Z = (-32.0, -115.0, -180.0, -262.0)  # clamshell ears: M3 bolt through shell, spine, shell. Two rows on each printed length of a shell, none on a joint
 SHELL_EAR_REACH, SHELL_EAR_T, SHELL_EAR_LEN, SHELL_EAR_BOLT_X = 8.0, 4.0, 10.0, 42.0
 M3_NUT_AF, M3_NUT_T = 5.5, 2.4
 M4_NUT_T = 3.2  # ISO 4032

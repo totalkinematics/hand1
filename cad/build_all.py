@@ -3,7 +3,7 @@
 Usage: uv run python cad/build_all.py [--out DIR]
 
 Each part is checked before export: it must be a valid single solid and fit the print
-bed (PRINT_BED) in some axis-aligned orientation. STLs go to <out>/<group>/<part>.stl
+bed (PRINT_BED), square to it or turned on its diagonal. STLs go to <out>/<group>/<part>.stl
 in the spec's folders (index, middle, ring, pinky, thumb, palm, wrist, forearm), and
 <out>/manifest.csv lists every file with its print quantity and bounding box. Old STLs
 under <out> are removed first, so a renamed part leaves no stale file behind. Every
@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import itertools
+import math
 import sys
 import time
 from pathlib import Path
@@ -46,12 +48,21 @@ def part_table() -> list[tuple[str, str, cq.Workplane, int]]:
     rows += [("palm", k, v, 1) for k, v in palm_parts.items()]
     rows += [("thumb", k, v, 1) for k, v in thumb.all_parts().items()]
     rows += [("wrist", k, v, 1) for k, v in wrist.all_parts().items()]
-    rows += [("forearm", k, v, n_spools if k == "servo_spool" else 1) for k, v in forearm.all_parts().items()]
+    from cad import wrist_bay
+
+    qty = {"servo_spool": n_spools, **{wrist_bay.sheave_part(n): sum(1 for at in wrist_bay.sheaves() if at.bearings == n) for n in (1, 2)}}
+    rows += [("forearm", k, v, qty.get(k, 1)) for k, v in forearm.all_parts().items()]
     return rows
 
 
 def fits_bed(dims: tuple[float, float, float]) -> bool:
-    return all(d <= b for d, b in zip(sorted(dims), sorted(P.PRINT_BED)))
+    """Whether a box of these sizes fits the printer: square to the bed in some orientation, or lying with its
+    footprint turned 45 degrees on the bed (a footprint a x b then needs a square of (a + b) / sqrt 2)."""
+    bx, by, bz = P.PRINT_BED
+    for x, y, z in itertools.permutations(dims):
+        if z <= bz and ((x <= bx and y <= by) or (x + y) / math.sqrt(2) <= min(bx, by)):
+            return True
+    return False
 
 
 def export_all(out: Path) -> list[dict[str, str]]:

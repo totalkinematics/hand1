@@ -1,9 +1,10 @@
 """The wrist ropes' gate (tools/wrist_gate.py; decisions M22).
 
-The four wrist ropes have no route yet. Two families of fixes were measured and neither passes.
-These tests rerun the gate and hold docs/decisions.md M22 and docs/assembly.md section 11 to its
-figures, so the record cannot drift from the CAD it was measured on. If one of the "fails" tests
-starts to pass, a route may exist: close the item in the docs, do not loosen the test.
+The wrist bay is measured on the forearm as it is built: both wrist servos and spools, the spine with every
+cut, the four sheaves, their forks and brackets, every bolt head and nut and all four ropes. These tests rerun
+that and hold docs/decisions.md M22 to its figures, so the record cannot drift from the CAD. Option (A), the
+pushrod drive that failed, is rerun too. M22's first two sheave layouts and its sweep of straight runs were
+measured on the forearm as it stood before this bay; tools/wrist_gate.py at commit c4d3e72 reruns those.
 """
 
 from __future__ import annotations
@@ -22,22 +23,6 @@ from tools import wrist_gate as G
 
 ROOT = Path(__file__).resolve().parents[1]
 ROW = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| M22 |"))
-OPEN = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
-
-
-@pytest.fixture(scope="module")
-def standing_a() -> list[G.Result]:
-    return G.standing_stage_a()
-
-
-@pytest.fixture(scope="module")
-def standing_b() -> list[G.Result]:
-    return G.standing_stage_b(deeper=(0.0, 7.0))
-
-
-@pytest.fixture(scope="module")
-def lying_b() -> list[G.Result]:
-    return G.lying_stage_b(lower=(0.0, 20.0))
 
 
 def test_gate_holds_a_rope_and_a_part_to_their_own_rules():
@@ -58,123 +43,6 @@ def test_gate_holds_a_rope_and_a_part_to_their_own_rules():
     part_gap = next(g for g in G.measure({"yaw_body": part, "pitch_body": far}, {}, F.Z_END) if (g.a, g.b) == ("yaw_body", "pitch_body"))
     assert part_gap.gap == pytest.approx(18.0, abs=0.01) and part_gap.need == P.CLEARANCE
     assert (P.ROUTE_CLEARANCE, P.CLEARANCE) == (1.0, 0.3)
-
-
-def test_no_spool_position_gives_both_ropes_of_a_pair_a_straight_run():
-    """Option (b), measured: one straight run for each rope to a spool lying on either face, the spool's axis
-    swept over the bay and 60 mm past it, with only the rope drawn. Each pitch rope alone has a run on its own
-    face; a yaw rope has none; and no position serves both ropes of a pair."""
-    single, pairs = G.straight_runs()
-    assert len(G.STRAIGHT_X) == 15 and len(G.STRAIGHT_Z) == 7 and G.STRAIGHT_Z[0] == pytest.approx(F.wrist_servos()[0][2])
-    assert f"{len(G.STRAIGHT_X)} places across the forearm and {len(G.STRAIGHT_Z)} along it" in ROW and "60 mm further" in ROW
-    assert {k: round(v.clear, 2) for k, v in single.items()} == {"P+": 1.53, "P-": 1.86, "Y+": 0.11, "Y-": 0.11}
-    assert single["P+"].where["face"] == 1 and single["P-"].where["face"] == -1, "each pitch rope's run is on its own face"
-    for rope in ("P+", "P-"):
-        assert single[rope].clear >= P.ROUTE_CLEARANCE and f"{single[rope].clear:.2f} mm" in ROW
-    for rope in ("Y+", "Y-"):
-        assert single[rope].clear < P.ROUTE_CLEARANCE and single[rope].off_plane > P.FLEET_ANGLE_MAX_DEG["grooved"]
-    assert f"{single['Y+'].clear:.2f} mm at best, {single['Y+'].off_plane:.1f}° out of plane" in ROW and f"{single['P+'].off_plane:.1f}° out of its groove's plane" in ROW
-    assert set(pairs) == set(P.WRIST_SERVO_JOINTS)
-    for joint, both in pairs.items():
-        assert both.clear == 0.0, f"{joint}: a spool position now gives both ropes a straight run of {both.clear:.2f} mm: see decisions M22"
-    assert "the best pair hits something, 0.00 mm, for pitch and for yaw" in ROW
-    # why: the pairs leave the wrist far wider than their spools, and spools that wide would undo L3
-    spans = G.pair_spans()
-    assert set(spans) == set(P.WRIST_SERVO_JOINTS) == set(P.UNROUTED_JOINTS)
-    for joint, (apart, spool) in spans.items():
-        assert apart > spool + 2 * P.ROUTE_CLEARANCE, joint
-        assert f"{apart:.1f} mm apart" in ROW and f"{spool:.1f} mm spool" in ROW
-    assert spans["wrist_pitch"] == pytest.approx((41.7, 23.5), abs=0.05) and spans["wrist_yaw"] == pytest.approx((68.0, 20.6), abs=0.05)
-    pitch = L.wrist_load("wrist_pitch")
-    as_wide = pitch.sf_cont * pitch.spool_mm / (spans["wrist_pitch"][0] / 2)  # the same servo on a spool as wide as the pair
-    assert as_wide == pytest.approx(0.75, abs=0.01) and as_wide < 1.0 and "about 0.75" in ROW
-    assert spans["wrist_yaw"][0] < 2 * F.R_IN < spans["wrist_yaw"][0] + 2 * (P.WRIST_SPOOL_FLANGE + P.CLEARANCE) + 0.1  # a 68 mm spool with its flanges does not turn in the bore
-    assert f"{2 * F.R_IN:.1f} mm bore" in ROW and "cannot work on any layout" not in ROW
-
-
-def test_a_yaw_rope_cannot_run_beside_the_rows_but_can_lean_into_the_palmar_strip():
-    have, need = G.edge_gap()
-    assert (have, need) == pytest.approx((2.69, 2.80), abs=0.005) and have < need
-    assert f"{have:.2f} mm where {need:.2f} are needed" in ROW
-    free, as_is, point, _ = G.yaw_lean(-1)
-    assert free >= P.ROUTE_CLEARANCE > as_is, "the palmar lean clears the servos, and the spine's notch only once it is cut deeper"
-    assert (free, as_is) == pytest.approx((1.59, 0.96), abs=0.02) and point == (29.5, -17.0)
-    lean = math.degrees(math.atan2(math.hypot(P.WRIST_YAW_EYELET_X - point[0], point[1]), -(G.LAST_ROW_Z - P.SPOOL_FLANGE_D / 2 - 1.5)))
-    assert f"to ({point[0]:.1f}, {point[1]:.1f}) mm" in ROW and f"{lean:.1f}° from the forearm's axis" in ROW
-    assert f"{free:.2f} mm from the nearest servo ({as_is:.2f} mm from the spine" in ROW and "the worse of the two ropes" in ROW
-    dorsal, _, _, _ = G.yaw_lean(1)
-    assert dorsal < P.ROUTE_CLEARANCE and dorsal == pytest.approx(0.82, abs=0.02) and f"the dorsal strip gives {dorsal:.2f} mm" in ROW
-
-
-def test_standing_servos_fit_alone_only_with_the_hubs_posts_turned(standing_a):
-    best = standing_a[0]
-    assert best.margin >= -1e-6 and best.growth == pytest.approx(2.50, abs=0.005) and best.what["post_turn"] != 0.0
-    assert f"{best.growth:.2f} mm longer" in ROW and f"turned {abs(best.what['post_turn']):.0f}°" in ROW
-    as_built = max(r.margin for r in standing_a if r.what["post_turn"] == 0.0)
-    assert as_built == pytest.approx(-0.96, abs=0.01) and f"the margin to the pitch spool is {as_built:.2f} mm" in ROW
-    assert all(g.b.startswith("post") and g.a == "pitch_spool" for r in standing_a if r.what["post_turn"] == 0.0 for g in r.worst[:1])
-
-
-def test_standing_bay_fails_once_the_yaw_ropes_and_sheaves_are_in(standing_b):
-    assert standing_b and all(r.margin < 0 for r in standing_b), "a standing layout now passes stage B: see decisions M22"
-    by_depth = {deep: max(r.margin for r in standing_b if r.what["deeper"] == deep) for deep in (0.0, 7.0)}
-    assert by_depth == pytest.approx({0.0: -2.59, 7.0: -3.28}, abs=0.01)
-    assert f"the best margin is {by_depth[0.0]:.2f} mm" in ROW and f"{by_depth[7.0]:.2f} mm at 7.0" in ROW
-    worst = standing_b[0].worst[0]
-    assert {worst.a.split("_")[0], worst.b.split("_")[0]} == {"pitch", "sheave"}, "the sheave meets the other servo"
-    assert f"{2 * G.SHEAVE_RIM_R:.1f} mm across" in ROW and f"{standing_b[0].margin:.1f} mm" in OPEN.replace("2.6 mm", "-2.6 mm")
-
-
-def test_lying_bay_with_leaning_yaw_ropes_fails(lying_b):
-    assert lying_b and all(r.margin < 0 for r in lying_b), "a lying layout now passes stage B: see decisions M22"
-    by_move = {down: max(r.margin for r in lying_b if r.growth == down) for down in (0.0, 20.0)}
-    assert by_move == pytest.approx({0.0: -1.74, 20.0: -1.01}, abs=0.01)
-    assert f"{by_move[0.0]:.2f} mm where the servo is and {by_move[20.0]:.2f} mm with it 20 mm nearer the hub" in ROW
-    assert "miss by 1.0 to 1.7 mm" in OPEN
-    assert lying_b[0].worst[0].a.startswith("lean_") and lying_b[0].worst[0].b.startswith("mg90s_t3d")  # the dorsal servos that come through the spine
-    for y in G.LYING_GROOVE_Y:
-        assert f"{-y:.2f}" in ROW
-    assert f"{math.sqrt((F.R_IN - P.ROUTE_CLEARANCE - G.ROPE) ** 2 - G.LYING_GROOVE_Y[0] ** 2):.1f} mm from the axis" in ROW
-
-
-def test_sheave_bearing_friction_and_fleet_figures_are_sourced_and_quoted():
-    src = (ROOT / "cad" / "parameters.py").read_text()
-    for cited in ("nsk.com/engineering/mf63zzmc5-apn.html", "read 2026-11-22", "Friction is between around 3% and 5% per sheave", "maximum fleet angle is 5° for a grooved drum"):
-        assert cited in src, cited
-    assert "as reported, not quoted" in src and "caged" not in src and "caged" not in ROW and "cut short" in ROW  # how far the NSK read goes
-    assert (P.MF63ZZ_DYNAMIC_N, P.MF63ZZ_STATIC_N, P.SHEAVE_FRICTION, P.FLEET_ANGLE_MAX_DEG) == (230.0, 74.0, (0.03, 0.05), {"grooved": 5.0, "ungrooved": 3.0})
-    assert P.WRIST_SHEAVE_ROOT_D == pytest.approx(P.ROPE_7X7_SHEAVE_RATIO_FLOOR * P.WRIST_TENDON_WIRE_DIAMETER) == 12.8
-    assert f"{P.WRIST_SHEAVE_ROOT_D} mm at the root" in ROW and "16 times" in ROW
-    for joint in P.WRIST_SERVO_JOINTS:  # the spools' own ratio at the groove's root, which a sheave at the floor is under
-        root = P.WRIST_SPOOL_PCD[joint] - P.WRIST_TENDON_WIRE_DIAMETER
-        assert P.ROPE_7X7_SHEAVE_RATIO_FLOOR < root / P.WRIST_TENDON_WIRE_DIAMETER < P.ROPE_7X7_SHEAVE_RATIO and f"{root / P.WRIST_TENDON_WIRE_DIAMETER:.1f}" in ROW
-    quarter = math.pi / 2
-    for joint, press, factor in (("wrist_pitch", 122, 1.21), ("wrist_yaw", 139, 1.06)):
-        assert round(2 * G.STALL_N[joint] * math.sin(quarter / 2)) == press and G.bearings_for(joint, quarter) == 2
-        assert G.bearing_static_factor(joint, quarter) == pytest.approx(factor, abs=0.005) and f"{press} N" in ROW and f"{factor:.2f}" in ROW
-    one = 2 * math.degrees(math.asin(P.MF63ZZ_STATIC_N / (2 * G.STALL_N["wrist_yaw"])))  # the wrap one bearing carries at yaw stall
-    assert G.bearings_for("wrist_yaw", math.radians(one - 0.5)) == 1 and G.bearings_for("wrist_yaw", math.radians(one + 0.5)) == 2
-    assert f"under {one:.0f}° of wrap one bearing" in ROW
-    floor = 1.0  # the wrist's safety-factor floor (tests/test_loads.py)
-    for joint in P.WRIST_SERVO_JOINTS:
-        w = L.wrist_load(joint)
-        for n in (1, 2):
-            stall, cont = G.with_sheaves(joint, n)
-            assert (stall, cont) == pytest.approx((w.sf_stall * 0.95**n, w.sf_cont * 0.95**n)) and cont >= floor
-            assert f"{stall:.2f} / {cont:.2f}" in ROW, f"{joint} with {n} sheaves"
-    assert "3 to 5 %" in ROW and "5° on a grooved drum and 3° on a plain one" in ROW and "HTTP 429" in ROW
-
-
-def test_decisions_m22_is_open_and_the_wrist_stays_unrouted():
-    """Until a fix is built the docs must keep saying the wrist has no route, in every place a builder reads."""
-    assert "**option (C) passes the gate; not built yet**" in ROW and "Neither way passes" in ROW and "UNROUTED_JOINTS" in ROW
-    assert P.UNROUTED_JOINTS == P.WRIST_SERVO_JOINTS == ("wrist_pitch", "wrist_yaw")
-    assert "four wrist ropes have no route" in OPEN and "decisions M22" in OPEN and "leave the J16 and J17 leads unplugged" in OPEN
-    assert "Do not wind or power the wrist until one does" in OPEN and "neither fits yet" in OPEN
-    readme = (ROOT / "README.md").read_text()
-    assert "decisions M22" in readme and "calibration skips J16 and J17" in readme
-    assert "grid, not a proof" in ROW and len(re.findall(r"an estimate", ROW)) >= 2  # what the row must not overstate
-    assert "Not tried:" in ROW and "shells printed upright" in ROW and "a different servo" in ROW
 
 
 # --- Option (A): pushrods on the two horns ------------------------------------------
@@ -304,7 +172,8 @@ def test_wrist_rope_turns_are_tangent_and_each_rope_meets_its_spool_on_its_pitch
 
 def test_wrist_bay_parts_are_single_solids_with_their_dowels_bolts_and_slot():
     parts = B.parts()
-    assert set(parts) == {"wrist_fork_palmar", "wrist_fork_dorsal", "wrist_yaw_bracket_radial", "wrist_yaw_bracket_ulnar", "sheave_P-1", "sheave_P-2", "sheave_Y+", "sheave_Y-"}
+    assert set(parts) == {"wrist_fork_palmar", "wrist_fork_dorsal", "wrist_yaw_bracket_radial", "wrist_yaw_bracket_ulnar", *(f"wrist_sheave_{place}" for place in B.SHEAVE_PLACE.values())}
+    assert set(B.printed()) == {"wrist_fork_palmar", "wrist_fork_dorsal", "wrist_yaw_bracket_radial", "wrist_yaw_bracket_ulnar", "wrist_sheave_single", "wrist_sheave_double"}
     for name, wp in parts.items():
         assert wp.val().isValid() and len(wp.solids().vals()) == 1, name
     import cadquery as cq
@@ -344,14 +213,14 @@ def test_wrist_bay_parts_are_single_solids_with_their_dowels_bolts_and_slot():
         assert wheel.val().BoundingBox().xmax == pytest.approx(B.SHEAVE_RIM_R) and B.SHEAVE_RIM_R == G.SHEAVE_RIM_R
 
 
-def test_candidate_bay_clears_every_part_and_rope_by_its_rule(bay):
+def test_wrist_bay_clears_every_part_and_rope_by_its_rule(bay):
     """One scene: both servos and spools, the spine with every cut, the four brackets, the four sheaves, every bolt
     head and nut, and all four ropes, against each other, the forearm as built, the shells and the hub."""
     solids, spool_of, z_end = G.bay_scene()
     assert {n for n in solids if n.startswith(("lean_", "rope_"))} == {"lean_P+", "lean_P-", "lean_Y+", "lean_Y-", "rope_P-", "rope_Y+", "rope_Y-"}
     assert len([n for n in solids if n.startswith("sheave_")]) == 4 and len([n for n in solids if "head" in n or "nut" in n]) == 8
     assert {"pitch_body", "pitch_spool", "yaw_body", "yaw_spool", "spine_plate", "spine_fork_palmar", "spine_fork_dorsal", "spine_bracket_radial", "spine_bracket_ulnar"} <= set(solids)
-    assert spool_of == {"P+": "pitch", "P-": "pitch", "Y+": "yaw", "Y-": "yaw"} and z_end == B.z_end() == pytest.approx(-272.0)
+    assert spool_of == {"P+": "pitch", "P-": "pitch", "Y+": "yaw", "Y-": "yaw"} and z_end == F.Z_END == pytest.approx(-272.0)
     assert G.MOUNTED == {("pitch_body", "spine_plate"), ("yaw_body", "spine_plate"), ("spine_plate", "hub")}, "only what is bolted or stood together is let touch"
     assert len(bay) == 458 and f"Of {len(bay)} gaps" in ROW
     assert all(g.margin >= 0.0 for g in bay), [(g.a, g.b, round(g.gap, 2)) for g in bay if g.margin < 0][:5]
@@ -366,20 +235,22 @@ def test_candidate_bay_clears_every_part_and_rope_by_its_rule(bay):
     assert "0.03 mm (a yaw sheave's rim, 0.33 mm from the shell), 0.07 mm (a yaw bracket under the pitch servo) and 0.08 mm (the yaw servo beside a fork's foot)" in ROW
     for a, b, gap, words in (("lean_Y+", "mg90s_t3dr", 1.17, "1.17 mm from the nearest servo"), ("lean_P+", "spool_J01", 1.49, "1.49 mm over the first spool it passes"), ("pitch_body", "lean_P-", 1.18, "leans under the pitch servo (1.18 mm)")):
         assert _gap(bay, a, b).gap == pytest.approx(gap, abs=0.006) and words in ROW, words
-    assert _gap(bay, "lean_Y+", "spine above the bay").gap == pytest.approx(P.WRIST_ROPE_SLOT_R - B.ROPE_R, abs=0.02) and "wrist corners recut" in ROW
+    # each yaw rope passes the spine's recut corner in a slot cut for its liner's tail, and the crossing rope its own slot
+    assert _gap(bay, "lean_Y+", "spine above the bay").gap == pytest.approx(P.WRIST_PTFE_BORE / 2 + P.CLEARANCE - B.ROPE_R, abs=0.07) and "wrist corners recut" in ROW  # a faceted slot
+    assert _gap(bay, "spine_plate", "rope_P-").gap == pytest.approx(P.WRIST_ROPE_SLOT_R - B.ROPE_R, abs=0.02) and P.WRIST_ROPE_SLOT_R - B.ROPE_R >= P.ROUTE_CLEARANCE
     # nothing of the bay reaches the shells, so the roll joint cannot bring it against the base or the supply
     assert all(G.reach(m) < G.R_IN for n, m in solids.items() if n != "spine_plate")
     assert min(float(m.vertices[:, 2].min()) for m in solids.values()) >= z_end - 1e-6
 
 
-def test_candidate_sheaves_meet_the_rules_m22_set_for_a_rope_on_a_sheave():
+def test_wrist_sheaves_meet_the_rules_m22_set_for_a_rope_on_a_sheave():
     ropes, sheaves = B.ropes(), {s.name: s for s in B.sheaves()}
     assert {n: (round(math.degrees(s.turn.wrap), 1), s.bearings) for n, s in sheaves.items()} == {"P-1": (88.6, 2), "P-2": (93.6, 2), "Y+": (31.6, 1), "Y-": (21.8, 1)}
     factor = {n: s.bearings * P.MF63ZZ_STATIC_N / B.sheave_load(B.JOINT_OF[s.rope], s.turn.wrap) for n, s in sheaves.items()}
     assert {n: round(v, 2) for n, v in factor.items()} == {"P-1": 1.23, "P-2": 1.18, "Y+": 1.38, "Y-": 1.99} and min(factor.values()) >= 1.0
     for joint in P.WRIST_SERVO_JOINTS:
         assert B.stall_tension(joint) == pytest.approx(G.STALL_N[joint]), "cad/wrist_bay.py and tools/loads.py disagree on the rope's pull"
-    assert B.bearings_for("wrist_pitch", math.pi / 2) == G.bearings_for("wrist_pitch", math.pi / 2) == 2
+    assert B.bearings_for("wrist_pitch", math.pi / 2) == B.bearings_for("wrist_yaw", math.pi / 2) == 2 and B.bearings_for("wrist_yaw", math.radians(40.0)) == 1
     for quoted in ("wraps of 31.6° and 21.8°, one MF63ZZ each, static factors 1.38 and 1.99", "turns 88.6° on a sheave on the palmar face", "turns 93.6° on a second sheave", "two MF63ZZ (static factors 1.23 and 1.18)"):
         assert quoted in ROW, quoted
     fleet = {n: (round(r.fleet_start_deg, 1), round(r.fleet_end_deg, 1)) for n, r in ropes.items()}
@@ -401,16 +272,71 @@ def test_option_b_fails_on_the_bed_alone_and_option_c_passes_every_rule(bay):
     assert [k for k, v in b.items() if not v] == ["shells fit the bed in one piece"], b
     assert all(c.values()) and len(c) == 11, c
     bed = min(P.PRINT_BED[:2])
-    assert B.shell_length() == pytest.approx(246.0) and B.shell_length() > bed == 220.0 and f"the shells would be {B.shell_length():.1f} mm long" in ROW
-    assert f"the bay is {P.WRIST_SHEAVE_BAY} mm deep where L2's was {P.FOREARM_WRIST_BAY:.0f}" in ROW
-    assert B.yaw_servo().tab_z[0] - B.z_end() >= P.CLEARANCE, "the shells end above the yaw servo's tabs"
-    assert B.z_end() - F.Z_END == pytest.approx(-30.5) and "measured, it is 30.5 mm" in ROW
+    assert B.shell_length() == P.FOREARM_SHELL_LENGTH == pytest.approx(246.0) and B.shell_length() > bed == 220.0 and f"so the shells are {B.shell_length():.1f} mm long" in ROW
+    l2_bay = 15.0  # both servos across the forearm (decisions L2)
+    assert f"the bay is {P.FOREARM_WRIST_BAY} mm deep where L2's was {l2_bay:.0f}" in ROW
+    assert B.yaw_servo().tab_z[0] - F.Z_END >= P.CLEARANCE, "the shells end above the yaw servo's tabs"
+    assert P.FOREARM_WRIST_BAY - l2_bay == pytest.approx(30.5) and "measured, it is 30.5 mm" in ROW and "The forearm is 30.5 mm longer" in ROW
     pieces = G.shell_pieces()
     lengths = [round(z1 - z0, 1) for z0, z1 in pieces.values()]
     assert lengths == [123.0, 126.0, 106.0, 143.0] and max(lengths) <= bed and "lengths of 123.0, 126.0, 106.0 and 143.0 mm" in ROW
     assert f"divided at z = {P.FOREARM_SHELL_SPLIT_Z[0]} mm and the palmar one at {P.FOREARM_SHELL_SPLIT_Z[1]} mm" in ROW and f"{P.FOREARM_SHELL_LAP:.0f} mm half lap" in ROW
-    assert "z = -32, -115, -180 and -262 mm" in ROW and P.SHEAVE_BAY_EAR_Z == (-32.0, -115.0, -180.0, -262.0) and len(P.SHEAVE_BAY_EAR_Z) == len(P.SHELL_EAR_Z)
+    assert "z = -32, -115, -180 and -262 mm" in ROW and P.SHELL_EAR_Z == (-32.0, -115.0, -180.0, -262.0)
     length, thick, square, height = G.spine_bed()
     assert (length, round(thick, 1), round(square, 1), height) == (250.0, 39.1, 204.4, 92.0) and square <= bed < length and height <= P.PRINT_BED[2]
     assert "250.0 mm long and 39.1 mm thick over its combs" in ROW and "a square of 204.4 mm" in ROW
-    assert "passes the gate" in ROW and "no other layout was searched" in ROW and "fails" not in ROW.split("**(C)")[1].split("**Not tried")[0]
+    assert "passes the gate" in ROW and "no other layout was searched" in ROW and "fails" not in ROW.split("**(C) The same bay")[1].split("**Not tried")[0]
+
+
+def test_sheave_bearing_friction_and_fleet_figures_are_sourced_and_quoted():
+    src = (ROOT / "cad" / "parameters.py").read_text()
+    for cited in ("nsk.com/engineering/mf63zzmc5-apn.html", "read 2026-11-22", "Friction is between around 3% and 5% per sheave", "maximum fleet angle is 5° for a grooved drum"):
+        assert cited in src, cited
+    assert "as reported, not quoted" in src and "caged" not in src and "caged" not in ROW and "cut short" in ROW  # how far the NSK read goes
+    assert (P.MF63ZZ_DYNAMIC_N, P.MF63ZZ_STATIC_N, P.SHEAVE_FRICTION, P.FLEET_ANGLE_MAX_DEG) == (230.0, 74.0, (0.03, 0.05), {"grooved": 5.0, "ungrooved": 3.0})
+    assert P.WRIST_SHEAVE_ROOT_D == pytest.approx(P.ROPE_7X7_SHEAVE_RATIO_FLOOR * P.WRIST_TENDON_WIRE_DIAMETER) == 12.8
+    assert f"{P.WRIST_SHEAVE_ROOT_D} mm at the root" in ROW and "16 times" in ROW
+    assert "3 to 5 %" in ROW and "5° on a grooved drum and 3° on a plain one" in ROW and "HTTP 429" in ROW
+    for joint in P.WRIST_SERVO_JOINTS:  # the friction figure is in the load model, on the rope with the most sheaves
+        n = L.wrist_sheaves(joint)
+        assert G.with_sheaves(joint, n) == pytest.approx((L.wrist_load(joint).sf_stall, L.wrist_load(joint).sf_cont))
+        assert G.with_sheaves(joint, 0)[1] == pytest.approx(L.wrist_load(joint).sf_cont / (1 - max(P.SHEAVE_FRICTION)) ** n)
+
+
+def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
+    """The wrist is routed: the docs say so in every place a builder reads, and M22's account of what option (C)
+    changed is the manifest's, the load model's and the BOM's."""
+    import csv
+    import subprocess
+
+    assert "**closed: option (C) is built**" in ROW and "`UNROUTED_JOINTS` is empty" in ROW and P.UNROUTED_JOINTS == ()
+    assert "Neither of those two passed" in ROW and "commit c4d3e72" in ROW and "(A) failed, (B) failed on the bed alone, and **(C) passed and is built**" in ROW
+    assert "grid, not a proof" in ROW and len(re.findall(r"an estimate", ROW)) >= 2 and "Not tried:" in ROW and "shells printed upright" in ROW
+    rows = list(csv.DictReader((ROOT / "stl" / "manifest.csv").open()))
+    files, prints = len(rows), sum(int(r["qty"]) for r in rows)
+    assert (files, prints) == (53, 69) and f"{files} files and {prints} prints where there were 45 and 59" in ROW
+    names = {r["part"]: int(r["qty"]) for r in rows}
+    for part, qty in (("wrist_fork_palmar", 1), ("wrist_fork_dorsal", 1), ("wrist_yaw_bracket_radial", 1), ("wrist_yaw_bracket_ulnar", 1), ("wrist_sheave_single", 2), ("wrist_sheave_double", 2)):
+        assert names[part] == qty and f"`{part}`" in ROW, part
+    assert {n for n in names if n.startswith("forearm_shell")} == set(F.shell_pieces_names())
+    petg = sum(float(r["volume_mm3"]) * int(r["qty"]) for r in rows if r["material"] == "PETG") * P.PETG_DENSITY / 1000.0
+    was = subprocess.run(["git", "show", "main:stl/manifest.csv"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    before = sum(float(r["volume_mm3"]) * int(r["qty"]) for r in csv.DictReader(was.splitlines()) if r["material"] == "PETG") * P.PETG_DENSITY / 1000.0
+    assert f"{petg:.1f} g where it was {before:.1f}" in ROW and before == pytest.approx(620.4, abs=0.05) and 40.0 < petg - before < 50.0
+    bearings = sum(s.bearings for s in B.sheaves())
+    assert bearings == 6 and "six more MF63ZZ (34 where 28)" in ROW
+    lengths = sorted({round(s.dowel_length, 1) for s in B.sheaves()})
+    assert lengths == [10.1, 10.8] and "two cut to 10.8 mm, two to 10.1 mm" in ROW
+    for joint, was, now in (("wrist_pitch", (2.68, 1.34), (2.42, 1.21)), ("wrist_yaw", (4.46, 2.23), (4.23, 2.12))):
+        w, bare = L.wrist_load(joint), L.wrist_load(joint, sheaves=0)
+        assert (round(float(w.sf_stall), 2), round(float(w.sf_cont), 2)) == now and (round(float(bare.sf_stall), 2), round(float(bare.sf_cont), 2)) == was
+    assert "fall to 2.42 / 1.21 and 4.23 / 2.12" in ROW
+    assert [P.JOINT_BY_NAME[n].ratio for n in P.WRIST_SERVO_JOINTS] == [1.775, 3.197] and "the ratios of L3 and `firmware/config.h` are as they were" in ROW
+    main = subprocess.run(["git", "show", "main:firmware/config.h"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    assert main == (ROOT / "firmware" / "config.h").read_text(), "the wrist's ratios did not change, so neither did the firmware's table"
+    opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
+    assert "four wrist ropes have no route" not in opened and "every rope's route to its spool, the four wrist ropes included" in opened
+    for figure in ("0.33 mm from the shell", "0.37 mm under the pitch servo's body", "0.38 mm from a fork's foot", "0.39 mm from the dorsal shell", "3.7° out of the groove's plane", "1.18 to 1.99"):
+        assert figure in opened, figure
+    readme = (ROOT / "README.md").read_text()
+    assert "decisions M22" in readme and "calibration skips J16 and J17" not in readme and "as little as 0.03 mm" in readme

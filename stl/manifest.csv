@@ -33,14 +33,22 @@ thumb,thumb_proximal,thumb/thumb_proximal.stl,1,PETG,17.42,15.59,37.38,4790
 thumb,thumb_distal,thumb/thumb_distal.stl,1,PETG,16.30,14.59,25.08,3889
 thumb,thumb_coupler,thumb/thumb_coupler.stl,1,PETG,0.80,3.15,33.84,51
 thumb,thumb_pad,thumb/thumb_pad.stl,1,TPU 95A,12.18,3.02,12.40,242
-wrist,wrist_base,wrist/wrist_base.stl,1,PETG,76.00,76.00,32.00,15987
+wrist,wrist_base,wrist/wrist_base.stl,1,PETG,76.00,76.00,32.00,15986
 wrist,wrist_ring,wrist/wrist_ring.stl,1,PETG,48.00,48.00,35.13,6817
 wrist,wrist_hand_mount,wrist/wrist_hand_mount.stl,1,PETG,69.00,58.00,32.00,13384
-forearm,forearm_shell_dorsal,forearm/forearm_shell_dorsal.stl,1,PETG,92.00,36.00,215.50,44120
-forearm,forearm_shell_palmar,forearm/forearm_shell_palmar.stl,1,PETG,92.00,36.00,215.50,49351
-forearm,forearm_spine,forearm/forearm_spine.stl,1,PETG,92.00,39.13,219.50,55849
+forearm,forearm_shell_dorsal_wrist,forearm/forearm_shell_dorsal_wrist.stl,1,PETG,92.00,36.00,122.80,26005
+forearm,forearm_shell_dorsal_hub,forearm/forearm_shell_dorsal_hub.stl,1,PETG,92.00,36.00,125.80,27845
+forearm,forearm_shell_palmar_wrist,forearm/forearm_shell_palmar_wrist.stl,1,PETG,92.00,36.00,105.80,23970
+forearm,forearm_shell_palmar_hub,forearm/forearm_shell_palmar_hub.stl,1,PETG,92.00,36.00,142.80,31306
+forearm,forearm_spine,forearm/forearm_spine.stl,1,PETG,92.00,39.13,250.00,64854
 forearm,servo_spool,forearm/servo_spool.stl,15,PETG,18.00,18.00,7.00,1278
 forearm,wrist_pitch_spool,forearm/wrist_pitch_spool.stl,1,PETG,26.50,26.50,9.30,3412
-forearm,wrist_yaw_spool,forearm/wrist_yaw_spool.stl,1,PETG,24.80,24.80,9.30,2581
+forearm,wrist_yaw_spool,forearm/wrist_yaw_spool.stl,1,PETG,24.80,24.80,11.05,3392
+forearm,wrist_fork_palmar,forearm/wrist_fork_palmar.stl,1,PETG,19.54,25.14,22.56,1426
+forearm,wrist_fork_dorsal,forearm/wrist_fork_dorsal.stl,1,PETG,17.39,18.62,20.00,1104
+forearm,wrist_yaw_bracket_radial,forearm/wrist_yaw_bracket_radial.stl,1,PETG,12.28,21.09,24.27,2858
+forearm,wrist_yaw_bracket_ulnar,forearm/wrist_yaw_bracket_ulnar.stl,1,PETG,11.01,21.48,24.25,2945
+forearm,wrist_sheave_single,forearm/wrist_sheave_single.stl,2,PETG,15.60,15.60,3.10,431
+forearm,wrist_sheave_double,forearm/wrist_sheave_double.stl,2,PETG,15.60,15.60,3.80,443
 forearm,roll_hub,forearm/roll_hub.stl,1,PETG,80.60,80.60,14.00,40778
 forearm,roll_base,forearm/roll_base.stl,1,PETG,86.00,86.00,60.00,65925

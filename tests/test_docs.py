@@ -164,15 +164,15 @@ def test_decisions_l2_is_applied_with_the_model_numbers():
 
 
 def test_readme_and_decisions_give_the_shell_length_the_cad_has():
-    """The shell grew with the attic (M21): the README's gap list and decisions M3 and L2 must give the CAD's length, not the old 190 mm."""
+    """The shell grew with the attic (M21) and with the wrist bay (M22): the README's gap list and decisions M3 and L2 must give the CAD's length, not an older one."""
     length, over = P.FOREARM_SHELL_LENGTH, P.FOREARM_SHELL_LENGTH - P.FOREARM_LENGTH
     readme = (ROOT / "README.md").read_text()
     assert f"The forearm shell is {length:g} mm, {over:g} mm longer than the spec's {P.FOREARM_LENGTH:g} mm" in readme
     rows = {ln.split("|")[1].strip(): ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| ")}
     assert f"the shell is {length:g} mm long, {over:g} mm more than the spec's envelope" in rows["M3"]
-    assert f"{length:g} mm since M21" in rows["L2"]
-    for text in (readme, rows["L2"]):
-        assert "shell is 190 mm" not in text and "longer (190 mm) and" not in text
+    assert f"{length:g} mm since M22" in rows["L2"] and length == 246.0 and over == 71.0
+    for text in (readme, rows["L2"], rows["M3"], rows["M14"]):
+        assert "shell is 190 mm" not in text and "longer (190 mm) and" not in text and "shell is 215.5 mm" not in text and "215.5 mm long, see" not in text
 
 
 def test_decisions_l4_records_the_tendon_safety_factors():
@@ -285,7 +285,9 @@ def test_assembly_section_11_lists_only_what_is_open():
         assert closed not in section
     for closed in ("Thumb rotation tendons (J13)", "Rope paths inside the forearm", "has to be found on the built hand"):  # decisions M20, M21
         assert closed not in section, closed
-    for still_open in ("four wrist ropes have no route", "0.77 mm", "Do not wind or power the wrist", "bend radius", "liner as a strut",
+    for closed in ("four wrist ropes have no route", "0.77 mm", "Do not wind or power the wrist", "leave the J16 and J17 leads unplugged"):  # decisions M22
+        assert closed not in section, closed
+    for still_open in ("wrist bay's small gaps", "wrist sheaves", "Threading the wrist ropes", "bend radius", "liner as a strut",
                        "Liners inside the palm", "Joint sensors", "pull test", "8.0 N"):
         assert still_open in section, still_open
     for where in ("palm's liner comb", "row comb above its spool", "the throat", "thumb rotor", "thenar port", "15 mm below the base's flange"):
@@ -302,7 +304,7 @@ def test_guide_check_boxes_are_only_what_hardware_must_settle():
     boxes = [c.text for s in steps for c in s.checks]
     for gone in ("not in the CAD", "Order changed from the docs", "no tightening torque", "cannot be fitted", "No printed part has",
                  "Each post has one insert", "not in the CAD. Check it clears", "stop", "Check you can reach every spool",
-                 "Find its route on the built hand", "From the wrist tunnel on"):
+                 "Find its route on the built hand", "From the wrist tunnel on", "no route"):
         if gone == "stop":
             continue
         assert not any(gone in b for b in boxes), gone
@@ -310,12 +312,13 @@ def test_guide_check_boxes_are_only_what_hardware_must_settle():
     joined = " ".join(boxes) + " ".join(s.table for s in steps)
     for kept in ("295 N", "No seller rates what a crimp tube holds", "MG996R's fit in the cutout", "MG996R's tab holes", "horn's fit in the spool pocket",
                  "round horn in the spool pocket", "round horn in the hub's pocket", "wrong switch setting", "Never fit a fuse larger", "7 strands",
-                 "is no more than 2.2 mm across", "Bend an offcut round a 21 mm former"):
+                 "is no more than 2.2 mm across", "Bend an offcut round a 21 mm former",
+                 "Each sheave must spin freely", "a printed sheave under a wrist rope's pull", "the gaps in this bay", "leading these ropes with the hand hanging on them"):
         assert kept in joined, f"a hardware check is missing: {kept}"
-    # The wrist ropes' missing route is a design gap, not a check on hardware: the step says so in its text, and no box hands it to the builder.
-    assert not any("wrist ropes" in b for b in boxes)
+    # The wrist ropes have a route (decisions M22): no step tells the builder to leave them off, and the spools step winds them.
     spools = next(s for s in steps if s.title == "Onto the spools")
-    assert "The four wrist ropes and their #2 crimp tubes wait" in spools.text and "do not power the wrist" in spools.text
+    assert "wait" not in spools.text and "do not power the wrist" not in spools.text and "unplug" not in spools.text
+    assert "wind each pitch rope round its groove through the dorsal shell's last window" in spools.text
 
 
 def test_liners_go_in_before_the_shells_close():
@@ -325,21 +328,27 @@ def test_liners_go_in_before_the_shells_close():
 
     text = (DOCS / "assembly.md").read_text()
     forearm = text[text.index("## 8. Forearm") : text.index("## 9. Tendons")]
-    assert forearm.index("Fit the 30 liners") < forearm.index("Close the two shells")
+    assert forearm.index("Fit the 30 liners") < forearm.index("Lead the four wrist ropes down the forearm") < forearm.index("Close the four lengths")
     titles = [s.title for s in book.steps()]
     assert titles.index("Liners into the row combs") < titles.index("Up through the attic and the throat") < titles.index("Close the shells")
+    # The wrist ropes go in while the forearm is open too (decisions M22): anchored at the hand, then round the sheaves, then the shells.
+    order = ["Forks and brackets onto the spine", "Wrist pitch tendons (J16)", "Wrist yaw tendons (J17)", "Wrist ropes round the sheaves", "Close the shells", "Wrist onto the forearm", "Onto the spools"]
+    assert [titles.index(t) for t in order] == sorted(titles.index(t) for t in order)
+    stages = {s.title: s.stage for s in book.steps()}
+    assert all(stages[t] == book.STAGES.index("Forearm") for t in order[:6]) and titles.index("Pull-test one wrist crimp") < titles.index("Wrist pitch tendons (J16)")
     by_title = {s.title: s for s in book.steps()}
     assert f"(step {by_title['Liners into the row combs'].n})" in by_title["Liners into the hand"].text  # where the liners were seated, not where they were cut
 
 
 def test_print_plan_says_once_how_the_long_prints_lie():
-    """Three prints are longer than the bed less its margins (decisions M21). The plan names each one once."""
-    from tools.guide import pages
+    """One print is longer than the bed less its margins: the spine, which lies on the diagonal. The shells were
+    two more until each was divided in two lengths (decisions M22). The plan names the spine once and no shell."""
+    from tools.guide import data, pages
 
     note = pages._long_prints_note()
-    assert note.count("forearm_spine") == note.count("forearm_shell_dorsal") == note.count("forearm_shell_palmar") == 1
-    assert note.count("without a skirt or a brim") == 1 and "diagonal" in note
-    assert f"{(P.PRINT_BED[0] - P.FOREARM_SHELL_LENGTH) / 2:.2f} mm of bed left at each end" in note
+    assert note.count("forearm_spine") == 1 and "diagonal" in note and "forearm_shell" not in note and "without a skirt or a brim" not in note
+    long = [p.part for p in data.PRINTED.values() if pages.footprint(p)[0] > P.PRINT_BED[0] - 2 * pages.PLATE_GAP]
+    assert long == ["forearm_spine"] and pages.is_diagonal(data.PRINTED["forearm_spine"])
 
 
 class _RecordingHand:
@@ -390,46 +399,51 @@ def _run_doc_python(monkeypatch) -> _RecordingHand:
     return scope["hc"]
 
 
-def test_no_step_commands_a_joint_whose_tendons_are_not_fitted(monkeypatch):
-    """Decisions M22: the wrist has no ropes, so nothing in the calibration guide, the assembly guide or the
-    build guide's calibration steps may pose, trim or range-check J16 or J17. Every other joint is still taken
-    to both of its limits."""
-    from tools.guide import book
+@pytest.mark.parametrize("waiting", [(), ("wrist_pitch", "wrist_yaw"), ("thumb_cmc_rot",)])
+def test_no_step_commands_a_joint_whose_tendons_are_not_fitted(monkeypatch, waiting):
+    """The calibration guide, the assembly guide and the build guide's calibration steps pose, trim and
+    range-check exactly the joints whose tendons are on. That is every joint, now that the wrist is routed
+    (decisions M22): UNROUTED_JOINTS is empty, and J16 and J17 are taken to both their limits like the rest.
+    The guard itself is kept and exercised: name a joint in UNROUTED_JOINTS, as the wrist's two were, and no
+    step commands it, while every other joint is still taken to both of its limits."""
+    from tools.guide import book, pages
 
-    waiting = set(P.UNROUTED_JOINTS)
-    assert waiting, "the wrist is routed: put J16 and J17 back into calibration and drop this skip"
+    assert P.UNROUTED_JOINTS == (), "a joint is named as having no tendons: the docs and the guide then skip it. Is that meant?"
+    monkeypatch.setattr(P, "UNROUTED_JOINTS", waiting)
     hand = _run_doc_python(monkeypatch)
     posed = {name for pose in hand.poses for name in pose}
-    assert posed and not posed & waiting, f"a pose names {sorted(posed & waiting)}"
-    assert not set(hand.named) & waiting, f"a command names {sorted(set(hand.named) & waiting)}"
+    assert posed and not posed & set(waiting), f"a pose names {sorted(posed & set(waiting))}"
+    assert not set(hand.named) & set(waiting), f"a command names {sorted(set(hand.named) & set(waiting))}"
     fitted = [j for j in P.JOINTS if j.name not in waiting]
-    assert posed == {j.name for j in fitted}
-    for j in fitted:  # the range check still reaches every fitted joint's two limits
+    assert posed == {j.name for j in fitted} and len(fitted) == len(P.JOINTS) - len(waiting)
+    for j in fitted:  # the range check reaches every fitted joint's two limits: the wrist's too, when it is fitted
         seen = {pose[j.name] for pose in hand.poses}
         assert {j.lo, j.hi} <= seen, j.name
     text = (DOCS / "calibration.md").read_text()
-    codes = [P.JOINT_BY_NAME[n].code for n in P.UNROUTED_JOINTS]
-    assert "unplug the J16 and J17 leads" in text and "FITTED = [j for j in P.JOINTS if j.name not in P.UNROUTED_JOINTS]" in text
+    assert "FITTED = [j for j in P.JOINTS if j.name not in P.UNROUTED_JOINTS]" in text and "`UNROUTED_JOINTS` in `cad/parameters.py` is empty" in text
     assert "for j in P.JOINTS:" not in text and "for j in P.JOINTS}" not in text and "for j in FITTED:" in text
+    assert "unplug the J16 and J17 leads" not in text and "Not set: no rope route yet" not in text and "except `wrist_wave`" not in text
+    assert "Wrist pitch (J16), wrist yaw (J17), forearm roll (J18) | 0°" in text and "keep a wrist trim within ±10°" in text
+    codes = [P.JOINT_BY_NAME[n].code for n in waiting]
     cal = [s for s in book.steps() if s.stage == 8]
     by_title = {s.title: s for s in cal}
     for title in ("Centre the servos", "Set each tendon pair", "Trim each joint"):
-        assert all(code in by_title[title].text for code in codes), f"step '{title}' does not say the wrist waits"
+        assert all(code in by_title[title].text for code in codes), f"step '{title}' does not say which joints wait"
+        if not waiting:
+            assert "unplug" not in by_title[title].text and " but " not in by_title[title].text and "until their ropes" not in by_title[title].text, title
     assert "each fitted joint" in by_title["Check the range and the scale"].text
-    for step in cal:  # the guide prints the docs' code: the same skip, not a copy that could drift
+    for step in cal:  # the guide prints the docs' code: the same guard, not a copy that could drift
         for line in (step.code or "").splitlines():
             assert "P.JOINTS" not in line or "UNROUTED_JOINTS" in line, f"step {step.n}: {line}"
-    # The app's own gestures are not the docs' code: one preset poses the wrist. The unplugged leads are the guard
-    # there, and the docs and the guide's last step name the preset to skip.
+    # The app's own gestures are not the docs' code: a preset may pose a joint that waits, and the guide's last step then names it.
     posing = book.wrist_presets()
-    assert posing == ["wrist_wave"]
-    finish = text[text.index("## 6. Finish") :]
+    if set(waiting) <= {"wrist_pitch", "wrist_yaw"}:
+        assert posing == (["wrist_wave"] if waiting else [])  # the one preset that moves the wrist
+    else:
+        assert posing and "wrist_wave" not in posing  # the gestures that turn the thumb
     last = by_title["Cover on, trims written down"].text
-    for name in posing:
-        assert f"except `{name}`" in finish and "with their leads unplugged it does nothing" in finish and f"but {name}" in last
-    spools = next(s for s in book.steps() if s.title == "Onto the spools")
-    assert all(code in spools.text for code in codes) and "unplug" in spools.text and "do not power the wrist" in spools.text
-    from tools.guide import pages
-
+    assert ("but " + " and ".join(posing) in last) if posing else ("Run each gesture in the app and look for rubbing" in last)
     table = pages.calibration_tables()
-    assert table.count("no ropes yet") == len(codes) and "are not set, trimmed or checked until their ropes have a route" in table
+    assert table.count("no ropes yet") == len(waiting) and ("until their ropes have a route" in table) == bool(waiting)
+
+

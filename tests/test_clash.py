@@ -139,49 +139,65 @@ def test_supply_fits_its_bench_station(forearm_cad):
             assert gap >= P.PSU_BENCH_GAP, f"{name} at roll {roll:+.0f}: {gap:.1f} mm from the supply"
 
 
+BAY_PARTS = ("mg996r_wrist", "spool_wrist", "wrist_fork", "wrist_yaw_bracket", "wrist_sheave")  # the wrist bay's own: tools/wrist_gate.py holds each of their gaps to its rule
+
+
 def test_wrist_servos_fit_their_slots(forearm_cad):
-    """Each wrist MG996R drops through its spine cutout with the sliding clearance, its
-    four tab holes line up with through holes in the spine, and it keeps 1 mm from the
-    shells and its neighbours."""
+    """Each wrist MG996R passes its spine cutout with the sliding clearance and its four tab holes line up with
+    through holes in the spine. The pitch servo lies across the forearm and keeps 1 mm from the shells, the MG90S
+    and their spools (decisions L2); the yaw servo lies along it, shaft first through the spine (decisions M22)."""
+    from cad import wrist_bay
+
     forearm, parts, items = forearm_cad
     s, c = P.MG996R, P.CLEARANCE
     spine = parts["forearm_spine"]
     servos = forearm.wrist_servos()
-    assert [n for n, _, _ in servos] == [j.name for j in P.JOINTS if j.servo == "MG996R" and j.name != "forearm_roll"]
+    assert [n for n, _, _ in servos] == ["wrist_pitch"]
+    assert [j.name for j in P.JOINTS if j.servo == "MG996R" and j.name != "forearm_roll"] == ["wrist_pitch", "wrist_yaw"] == list(P.WRIST_SERVO_JOINTS)
     assert s.hole_spacing / 2 > s.length / 2 + c + P.M3_CLEAR / 2  # the holes clear the cutout
     assert s.hole_spacing / 2 + P.M3_CLEAR / 2 < s.tab_span / 2  # and sit inside the tabs
-    for name, flip, z in servos:
-        xc = -flip * P.WRIST_SERVO_X
-        y0 = P.SPINE_THICKNESS / 2 - s.tab_height
-        grown = forearm._box(
-            xc - s.length / 2 - c + 0.01, xc + s.length / 2 + c - 0.01, y0, y0 + s.height,
-            z - s.width / 2 - c + 0.01, z + s.width / 2 + c - 0.01,
-        )  # fmt: skip
-        assert forearm._overlap(grown, spine) == pytest.approx(0.0, abs=1e-6), f"{name}: body does not pass the spine"
-        tight = forearm._box(xc - s.length / 2 - 2 * c, xc + s.length / 2 + 2 * c, -1.0, 1.0, z - 1.0, z + 1.0)
-        assert forearm._overlap(tight, spine) > 0.0, f"{name}: cutout is looser than the sliding clearance"
-        for d in (1, -1):
-            for e in (1, -1):
-                hx, hz = xc + d * s.hole_spacing / 2, z + e * P.MG996R_HOLE_PITCH_W / 2
-                hole = forearm._box(hx - 1.0, hx + 1.0, -1.0, 1.0, hz - 1.0, hz + 1.0)
-                assert forearm._overlap(hole, spine) == pytest.approx(0.0, abs=1e-6), f"{name}: no hole at ({hx}, {hz})"
+    ys = wrist_bay.yaw_servo()
+    y0 = P.SPINE_THICKNESS / 2 - s.tab_height
+    bodies = {  # (the body less 0.01 mm of its clearance, a bar 2 c wider than the body across its narrow way, its tab holes)
+        "wrist_pitch": (
+            lambda g, xc=-servos[0][1] * P.WRIST_SERVO_X, z=servos[0][2]: forearm._box(xc - s.length / 2 - g, xc + s.length / 2 + g, y0, y0 + s.height, z - s.width / 2 - g, z + s.width / 2 + g),
+            [(-servos[0][1] * P.WRIST_SERVO_X + d * s.hole_spacing / 2, servos[0][2] + e * P.MG996R_HOLE_PITCH_W / 2) for d in (1, -1) for e in (1, -1)],
+        ),
+        "wrist_yaw": (lambda g: forearm._box(ys.x - s.width / 2 - g, ys.x + s.width / 2 + g, ys.tower_y, ys.bottom_y, ys.body_z[0] - g, ys.body_z[1] + g), ys.holes),
+    }
+    assert ys.body_z[1] - ys.body_z[0] == pytest.approx(s.length) and ys.tab_z[1] - ys.tab_z[0] == pytest.approx(s.tab_span) and len(ys.holes) == 4
+    assert ys.tower_y < -P.SPINE_THICKNESS / 2 < P.SPINE_THICKNESS / 2 < ys.bottom_y, "the yaw servo's gear tower comes through to the palmar face"
+    assert ys.shaft_z == pytest.approx(ys.body_z[0] + s.shaft_offset) and ys.tab_z[1] < servos[0][2] - s.width / 2, "below the pitch servo, shaft at the hub end"
+    for name, (body, holes) in bodies.items():
+        assert forearm._overlap(body(c - 0.01), spine) == pytest.approx(0.0, abs=1e-6), f"{name}: body does not pass the spine"
+        assert forearm._overlap(body(2 * c).intersect(forearm._box(-99, 99, -1.0, 1.0, -999, 99)), spine) > 0.0, f"{name}: cutout is looser than the sliding clearance"
+        for hx, hz in holes:
+            hole = forearm._box(hx - 1.0, hx + 1.0, -1.0, 1.0, hz - 1.0, hz + 1.0)
+            assert forearm._overlap(hole, spine) == pytest.approx(0.0, abs=1e-6), f"{name}: no hole at ({hx}, {hz})"
         env, spool = items[f"mg996r_{name}"].val(), items[f"spool_{name}"].val()
         assert env.distance(spool) == pytest.approx(P.HORN_GAP, abs=0.01)
         for other, wp in items.items():
             if other in (f"mg996r_{name}", f"spool_{name}", "forearm_spine"):
                 continue
-            floor = P.HORN_GAP if other.startswith("spool_wrist") else 1.0
+            floor = P.CLEARANCE if other.startswith(BAY_PARTS) or name == "wrist_yaw" else 1.0
             assert env.distance(wp.val()) >= floor - 0.01, f"{name} servo to {other}"
             if not other.startswith("mg996r_"):
-                assert spool.distance(wp.val()) >= 1.0, f"{name} spool to {other}"
+                assert spool.distance(wp.val()) >= floor, f"{name} spool to {other}"
+    # the yaw spool stands on the palmar face, the pitch spool on the dorsal one
+    assert items["spool_wrist_yaw"].val().BoundingBox().ymax < 0 < items["spool_wrist_pitch"].val().BoundingBox().ymin
+    assert items["spool_wrist_yaw"].val().BoundingBox().ylen == pytest.approx(forearm.wrist_spool_height("wrist_yaw")) == pytest.approx(forearm.wrist_spool_height("wrist_pitch") + P.WRIST_YAW_DRUM_RISE)
 
 
 def test_wrist_spools_turn_clear_over_the_servo_travel(forearm_cad):
+    from cad import wrist_bay
+
     forearm, _, items = forearm_cad
-    for name, flip, z in forearm.wrist_servos():
+    axes = {name: forearm.wrist_spool_axis(flip, z) for name, flip, z in forearm.wrist_servos()}
+    axes["wrist_yaw"] = tuple(float(v) for v in wrist_bay.yaw_spool()[0])
+    assert set(axes) == set(P.WRIST_SERVO_JOINTS)
+    for name, (x, y, z) in axes.items():
         j = P.JOINT_BY_NAME[name]
         half = j.ratio * (j.hi - j.lo) / 2
-        x, y, _ = forearm.wrist_spool_axis(flip, z)
         for a in np.linspace(-half, half, 5):
             turned = items[f"spool_{name}"].rotate((x, y, z), (x, y + 1.0, z), float(a))
             for other, wp in items.items():
@@ -215,13 +231,25 @@ def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
     def rod(d: float, x: float, y: float, z0: float, z1: float):
         return W._zcyl(d / 2, z0, z1, x, y)
 
-    # Wrist base: every liner hole takes the 3 mm liner, and each eyelet takes the rope above it.
-    for x, y in W.pitch_anchor_xy() + W.yaw_eyelet_xy():
-        assert hit(base, rod(liner, x, y, W.BASE_Z0, W.BASE_Z1)) == pytest.approx(0.0, abs=1e-6), f"liner hole at ({x}, {y:.1f})"
-        assert hit(base, rod(P.WRIST_PTFE_BORE + 0.2, x, y, W.BASE_Z0, W.BASE_Z1)) > 0.0
-    for x, y in W.yaw_eyelet_xy():
-        assert hit(base, rod(liner, x, y, -P.WRIST_YAW_LUG_R, 0.0)) == pytest.approx(0.0, abs=1e-6), "liner inside the lug"
+    # Wrist base: every liner hole lies along its rope's lean and takes the 3 mm liner, and each eyelet takes the
+    # rope above it (decisions M22: the ropes lean on their way down the forearm, so their holes do).
+    from cad import wrist_bay
+
+    runs = {name: r.runs()[0] for name, r in wrist_bay.ropes().items()}
+    assert set(runs) == {"P+", "P-", "Y+", "Y-"}
+    for name, run in runs.items():
+        assert hit(base, W._along(run, liner / 2, W.BASE_Z0, W.BASE_Z1)) == pytest.approx(0.0, abs=1e-6), f"{name}: its liner does not pass the flange along the rope"
+        assert hit(base, W._along(run, (P.WRIST_PTFE_BORE + 0.2) / 2, W.BASE_Z0, W.BASE_Z1)) > 0.0
+        start = run[0]
+        lean = math.degrees(math.acos(abs((run[1] - run[0])[2]) / float(np.linalg.norm(run[1] - run[0]))))
+        assert 0.5 < lean < 6.0 and wrist_bay.base_holes()[name][1] == pytest.approx(lean)
+        assert hit(base, rod(liner, float(start[0]), float(start[1]), W.BASE_Z0, W.BASE_Z1)) > 0.0, f"{name}: its hole still stands square under its start"
+    for (x, y), name in zip(W.yaw_eyelet_xy(), ("Y+", "Y-")):
+        assert runs[name][0][:2] == pytest.approx((x, y)), "the yaw rope starts at its eyelet"
+        assert hit(base, W._along(runs[name], liner / 2, -P.WRIST_YAW_LUG_R, -0.01)) == pytest.approx(0.0, abs=1e-6), "liner inside the lug"
         assert hit(base, rod(bore, x, y, 0.0, P.WRIST_YAW_LUG_R)) == pytest.approx(0.0, abs=1e-6), "eyelet throat"
+    for (x, y), name in zip(W.pitch_anchor_xy(), ("P+", "P-")):
+        assert runs[name][0][:2] == pytest.approx((x, y)), "the pitch rope starts where it leaves its sector"
 
     # Hand mount: rope through each ear, and the flat crimp in its slot with a floor left under it.
     wide, thick = P.WRIST_FERRULE_SEAT
@@ -258,13 +286,13 @@ def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
     # Spools: the rope lies on each groove's pitch circle, and the flat crimp fits its slot.
     for name in P.WRIST_SERVO_JOINTS:
         spool, pcr = parts[f"{name}_spool"], P.WRIST_SPOOL_PCD[name] / 2
-        for zc in forearm.wrist_spool_groove_z():
+        for zc in forearm.wrist_spool_groove_z(name):
             def turn(d: float):
                 return W._zcyl(pcr + d / 2 + 2.0, zc - d / 2 + 0.01, zc + d / 2 - 0.01).cut(W._zcyl(pcr - d / 2 + 0.01, zc - d, zc + d))
 
             assert hit(spool, turn(rope)) == pytest.approx(0.0, abs=1e-6), f"{name}: rope in the spool groove"
             assert hit(spool, turn(rope + 0.4)) > 0.0
-        for k, zc in enumerate(forearm.wrist_spool_groove_z()):
+        for k, zc in enumerate(forearm.wrist_spool_groove_z(name)):
             r_groove = pcr - rope / 2
             flat = W._box(r_groove - P.SPOOL_SEAT_DEPTH + 0.01, r_groove, -wide / 2 + 0.01, wide / 2 - 0.01, zc - thick / 2 + 0.01, zc + thick / 2 - 0.01)
             assert hit(spool, flat.rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)) == pytest.approx(0.0, abs=1e-6), f"{name}: crimp slot {k}"

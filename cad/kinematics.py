@@ -28,7 +28,8 @@ import numpy as np
 from cad import parameters as P
 from cad.coupler import linkage
 from cad.fingers import PHALANX_NAMES
-from cad.forearm import slots, spool_axis, wrist_servos, wrist_spool_axis
+from cad import wrist_bay
+from cad.forearm import shell_pieces_names, slots, spool_axis, wrist_servos, wrist_spool_axis
 from cad.palm import abd_point
 from cad.thumb import HUB_TOP, PINION_PHASE_DEG, pinion_origin, rotor_origin, yoke_dims
 
@@ -92,7 +93,7 @@ class Instance:
 
 def _instances() -> tuple[Instance, ...]:
     out: list[Instance] = [Instance("roll_base", "base", "forearm/roll_base.stl")]
-    for n in ("forearm_shell_dorsal", "forearm_shell_palmar", "forearm_spine", "roll_hub"):
+    for n in (*shell_pieces_names(), "forearm_spine", "roll_hub"):
         out.append(Instance(n, "forearm", f"forearm/{n}.stl"))
     out.append(Instance("wrist_base", "forearm", "wrist/wrist_base.stl"))
     for j, (_, side, col, z) in zip(MG90S_JOINTS, slots()):  # 15 of 16 slots; the last is spare
@@ -101,6 +102,13 @@ def _instances() -> tuple[Instance, ...]:
     for name, flip, z in wrist_servos():
         local = trans(*wrist_spool_axis(flip, z)) @ rot("x", -90.0)
         out.append(Instance(f"spool_{P.JOINT_BY_NAME[name].code}", "forearm", f"forearm/{name}_spool.stl", local))
+    # The yaw spool stands on the palmar face, and the four sheaves run in their forks and brackets (decisions M22).
+    local = trans(*(float(v) for v in wrist_bay.yaw_spool()[0])) @ rot("x", 90.0)
+    out.append(Instance(f"spool_{P.JOINT_BY_NAME['wrist_yaw'].code}", "forearm", "forearm/wrist_yaw_spool.stl", local))
+    for n in ("wrist_fork_palmar", "wrist_fork_dorsal", "wrist_yaw_bracket_radial", "wrist_yaw_bracket_ulnar"):
+        out.append(Instance(n, "forearm", f"forearm/{n}.stl"))
+    for at in wrist_bay.sheaves():
+        out.append(Instance(f"wrist_sheave_{wrist_bay.SHEAVE_PLACE[at.name]}", "forearm", f"forearm/{wrist_bay.sheave_part(at.bearings)}.stl", wrist_bay.sheave_frame(at)))
     out.append(Instance("wrist_ring", "ring", "wrist/wrist_ring.stl"))
     for n, group in (("palm", "palm"), ("palm_cover", "palm"), ("wrist_hand_mount", "wrist"), ("thumb_base", "thumb")):
         out.append(Instance(n, "hand", f"{group}/{n}.stl"))

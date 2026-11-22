@@ -81,6 +81,7 @@ img.fig {{ display: block }}
 .call {{ border: .3mm solid {INK}; border-radius: 1.6mm; padding: 1.2mm 1.6mm; margin: 0 0 2mm; display: flex; flex-wrap: wrap;
   column-gap: 3mm; row-gap: .6mm }}
 .row {{ display: flex; align-items: center; gap: 1.6mm; min-height: 8mm; font-size: 7.6pt; line-height: 1.2; width: 100% }}
+.row > span:last-child {{ min-width: 0; overflow-wrap: anywhere }}
 .step.full .row {{ width: auto; min-width: 42mm }}
 .row .th {{ width: 14mm; height: 10mm; display: flex; align-items: center; justify-content: center; flex: none }}
 .row .q {{ font-weight: 700; font-size: 9.5pt; min-width: 6mm; text-align: right; flex: none }}
@@ -247,12 +248,14 @@ def _lines(text: str, per_line: int) -> int:
 
 
 def _table_height(table_html: str) -> float:
-    """A table's height: 4.9 mm a row, plus a line for every ~120 characters a row holds
-    past its first line. A two-column table is half as tall."""
+    """A table's height: 4.9 mm a row, plus a line for each line past the first that its fullest cell takes. A
+    cell is taken to hold about 150 characters a line shared between the row's columns, since each cell wraps
+    in its own column and not across the row. A two-column table is half as tall."""
     h = 0.0
     for r in re.findall(r"<tr.*?</tr>", table_html, re.S):
-        chars = len(re.sub(r"<[^>]+>", "", r))
-        h += 4.9 + 3.3 * max(0, math.ceil(chars / 120) - 1)
+        cells = [len(re.sub(r"<[^>]+>", "", c)) for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, re.S)] or [len(re.sub(r"<[^>]+>", "", r))]
+        per_line = max(18.0, 150.0 / len(cells))
+        h += 4.9 + 3.3 * max(0, max(math.ceil(n / per_line) for n in cells) - 1)
     return h / 2 + 3 if "columns:2" in table_html else h
 
 
@@ -390,12 +393,15 @@ def bed_need() -> str:
     across = max((p for p in D.PRINTED.values() if is_diagonal(p)), key=lambda p: footprint(p)[0], default=None)
     tall = max(D.PRINTED.values(), key=lambda p: p.bbox[orientation(p)[1]] if orientation(p)[1] is not None else 0.0)
     need = footprint(along)[0]
-    text = (f"The bed must be at least {fmt(need)} mm long: <code>{along.part}</code> is {fmt(need)} mm and lies square along it, so a "
-            f"{fmt(P.PRINT_BED[0])} mm bed leaves {fmt((P.PRINT_BED[0] - need) / 2, 2)} mm at each end.")
-    if across is not None:
+    if across is None:
+        text = (f"The bed must be at least {fmt(need)} mm long: <code>{along.part}</code> is {fmt(need)} mm and lies square along it, so a "
+                f"{fmt(P.PRINT_BED[0])} mm bed leaves {fmt((P.PRINT_BED[0] - need) / 2, 2)} mm at each end.")
+    else:
         a, b = footprint(across)
-        text += (f" The longest print, <code>{across.part}</code> at {fmt(a)} mm, lies along the diagonal, which takes a square of "
-                 f"{fmt((a + b) / math.sqrt(2))} mm.")
+        square = (a + b) / math.sqrt(2)
+        text = (f"The bed must be at least {fmt(max(square, need))} mm square: the longest print, <code>{across.part}</code> at {fmt(a)} mm, "
+                f"lies along the diagonal, which takes a square of {fmt(square)} mm. The longest that lies square along the bed is "
+                f"<code>{along.part}</code>, {fmt(need)} mm, so each forearm shell is printed in two lengths.")
     height = tall.bbox[orientation(tall)[1]]
     return text + f" The tallest print, <code>{tall.part}</code>, stands {fmt(height)} mm. Everything fits {' × '.join(fmt(b) for b in P.PRINT_BED)} mm."
 
@@ -511,6 +517,8 @@ ORIENT = {  # the docs' row for a part group: (CAD axis that points up, which pa
     "Roll base": (2, lambda p: p.part == "roll_base"),
     "Roll hub": (2, lambda p: p.part == "roll_hub"),
     "Servo spools": (2, lambda p: p.part.endswith("spool")),
+    "Wrist forks and yaw brackets": (1, lambda p: p.part.startswith(("wrist_fork", "wrist_yaw_bracket"))),
+    "Wrist sheaves": (2, lambda p: p.part.startswith("wrist_sheave")),
 }
 
 
@@ -630,15 +638,15 @@ def print_plan(doc: Doc) -> None:
                 f"<p class=lead>{n_files} files, {n_prints} prints: {n_prints - n_tpu} in PETG and the {n_tpu} fingertip pads in {P.PAD_MATERIAL}, which "
                 "needs a direct-drive extruder. The orientation under each part is the docs' wording. Supports only where it says so.</p>"
             )
-        tail = ""
-        if i + per_page >= len(cells):
-            tail = (
-                f"<h2>Batches on a {fmt(bx)} × {fmt(by)} mm bed</h2><p>Footprints in the orientation above, {fmt(5)} mm apart, drawn at 1:5. "
-                "The batches keep each subassembly together; your slicer may fit more per plate. "
-                + _long_prints_note() + "</p>"
-                f"<div style='display:flex;gap:4mm;flex-wrap:wrap'>{''.join(svgs)}</div>"
-            )
-        doc.page("0", B.STAGES[0], f"<h1>{title}</h1>{intro}<div class=grid5>{''.join(cells[i : i + per_page])}</div>{tail}", anchor="print" if i == 0 else "")
+        doc.page("0", B.STAGES[0], f"<h1>{title}</h1>{intro}<div class=grid5>{''.join(cells[i : i + per_page])}</div>", anchor="print" if i == 0 else "")
+    # The batches take a page of their own: with the wrist's sheaves and the shells in two lengths they no longer fit under the last parts.
+    batches_html = (
+        f"<h1>Print plan: batches on a {fmt(bx)} × {fmt(by)} mm bed</h1><p class=lead>Footprints in the orientation the parts pages give, {fmt(5)} mm "
+        "apart, drawn at 1:5. The batches keep each subassembly together; your slicer may fit more per plate. "
+        + _long_prints_note() + "</p>"
+        f"<div style='display:flex;gap:4mm;flex-wrap:wrap'>{''.join(svgs)}</div>"
+    )
+    doc.page("0", B.STAGES[0], batches_html)
 
 
 def sorting(doc: Doc, steps: list[B.Step]) -> None:
@@ -653,8 +661,12 @@ def sorting(doc: Doc, steps: list[B.Step]) -> None:
         for s in mine:
             for key, n in s.hw_total().items():
                 totals[key] = totals.get(key, 0) + n
+        merged: dict[str, tuple[str, int]] = {}  # one row a size: two places that take the same screw share a row
         for key, n in totals.items():
-            items.append(row(doc, hw_thumb(key), f"{n}×", B.HW_LABEL[key]))
+            first, count = merged.get(B.HW_LABEL[key], (key, 0))
+            merged[B.HW_LABEL[key]] = (first, count + n)
+        for text, (key, n) in merged.items():
+            items.append(row(doc, hw_thumb(key), f"{n}×", text))
         extras: dict[str, None] = {}
         for s in mine:
             for key, _ in s.extra:
@@ -670,10 +682,11 @@ def sorting(doc: Doc, steps: list[B.Step]) -> None:
         "<p class=lead>Sort the printed parts and the hardware into one tray per stage before you start. Counts are for the whole stage. "
         "Screw lengths are on the next page at full size.</p>"
     )
-    # The bags run over two pages: split at stage 5.
+    # The bags run over three pages: the forearm's tray, with the wrist's sheaves and brackets, has a page with the tendons'.
     chunks = bags.split("<div class=bag>")[1:]
     doc.page("0", B.STAGES[0], f"<h1>Parts sorting</h1>{intro}" + "".join("<div class=bag>" + c for c in chunks[:4]), anchor="sorting")
-    doc.page("0", B.STAGES[0], "<h1>Parts sorting, continued</h1>" + "".join("<div class=bag>" + c for c in chunks[4:]))
+    doc.page("0", B.STAGES[0], "<h1>Parts sorting, continued</h1>" + "".join("<div class=bag>" + c for c in chunks[4:6]))
+    doc.page("0", B.STAGES[0], "<h1>Parts sorting, continued</h1>" + "".join("<div class=bag>" + c for c in chunks[6:]))
 
 
 def one_to_one(doc: Doc) -> None:
@@ -892,11 +905,11 @@ def calibration_tables() -> str:
         waits = j.name in P.UNROUTED_JOINTS
         mid.append([j.code, j.name, "no ropes yet" if waits else f"{fmt((j.lo + j.hi) / 2)}°", f"{j.ratio:.4f}", f"{j.ratio * (j.hi - j.lo):.1f}°"])
     unrouted = " and ".join(P.JOINT_BY_NAME[n].code for n in P.UNROUTED_JOINTS)
+    waiting = f" {unrouted} are not set, trimmed or checked until their ropes have a route." if unrouted else ""
     return (
         "<h2>Mid-range, ratio and servo travel for every joint</h2>"
         "<p>Mid-range is the angle to set by hand in the tendon step. The ratio is servo degrees per joint degree. These ratios are "
-        f"computed from the CAD; none has been measured on a built hand. {unrouted} are not set, trimmed or checked until their ropes "
-        "have a route.</p>"
+        f"computed from the CAD; none has been measured on a built hand.{waiting}</p>"
         f"<div style='columns:2;column-gap:8mm'>{table(mid, right=(2, 3, 4))}</div>"
     )
 

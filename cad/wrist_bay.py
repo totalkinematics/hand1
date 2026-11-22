@@ -14,7 +14,8 @@ A sheave runs on MF63ZZ on a 3 mm dowel pressed through two cheeks, the way a fi
 yaw bracket is a pedestal on the palmar face with its outer cheek hung from a wall above the sheave.
 
 Everything is in the hand frame at the home pose. Every dimension comes from cad/parameters.py.
-tools/wrist_gate.py measures this module's solids; nothing here is exported until that gate passes.
+tools/wrist_gate.py measures this module's solids with the rest of the forearm; cad/forearm.py cuts the
+spine for them and cad/build_all.py exports them.
 """
 
 from __future__ import annotations
@@ -92,23 +93,19 @@ def yaw_servo() -> YawServo:
     return YawServo(P.WRIST_YAW_SERVO_X, (top - S.tab_span, top), body, body[0] + S.shaft_offset, T2 - (S.height - S.tab_height - S.tab_thickness), T2 + S.tab_thickness + S.tab_height)
 
 
-def yaw_spool_height() -> float:
-    return P.MG996R_HORN_T + P.HORN_CLEAR + P.WRIST_SPOOL_WEB + P.WRIST_YAW_DRUM_RISE + 2 * (P.WRIST_SPOOL_GROOVE_W + P.WRIST_SPOOL_WEB)
-
-
 def yaw_spool() -> tuple[np.ndarray, float, tuple[float, float]]:
     """(horn-face centre, tendon pitch radius, y of its two grooves) of the yaw spool, which stands palmar."""
     ys = yaw_servo()
-    return np.array([ys.x, ys.horn_y, ys.shaft_z]), P.WRIST_SPOOL_PCD["wrist_yaw"] / 2, tuple(ys.horn_y - P.WRIST_YAW_DRUM_RISE - g for g in F.wrist_spool_groove_z())
+    return np.array([ys.x, ys.horn_y, ys.shaft_z]), P.WRIST_SPOOL_PCD["wrist_yaw"] / 2, tuple(ys.horn_y - g for g in F.wrist_spool_groove_z("wrist_yaw"))
 
 
 def z_end() -> float:
-    """Where the shells end once the bay is this one."""
-    return P.FOREARM_START_Z - (P.FOREARM_LENGTH + P.WRIST_SHEAVE_BAY + P.FOREARM_ATTIC)
+    """Where the shells end."""
+    return P.FOREARM_END_Z
 
 
 def shell_length() -> float:
-    return P.FOREARM_START_Z - z_end()
+    return P.FOREARM_SHELL_LENGTH
 
 
 def yaw_servo_envelope() -> cq.Workplane:
@@ -119,7 +116,7 @@ def yaw_servo_envelope() -> cq.Workplane:
 
 def yaw_spool_envelope() -> cq.Workplane:
     c, _, _ = yaw_spool()
-    return cq.Workplane("XZ", origin=tuple(c)).circle(F.wrist_spool_r("wrist_yaw")).extrude(yaw_spool_height())  # XZ extrudes towards -Y
+    return cq.Workplane("XZ", origin=tuple(c)).circle(F.wrist_spool_r("wrist_yaw")).extrude(F.wrist_spool_height("wrist_yaw"))  # XZ extrudes towards -Y
 
 
 # --- Ropes -------------------------------------------------------------------------
@@ -243,7 +240,7 @@ def _ropes(key) -> dict[str, Rope]:
 
 
 def _key() -> tuple:
-    return (P.WRIST_YAW_SERVO_X, P.WRIST_YAW_SERVO_DROP, P.WRIST_YAW_DRUM_RISE, P.WRIST_YAW_TURN, P.WRIST_CROSS_START, P.WRIST_CROSS_Z, F.wrist_servos()[0])
+    return (P.WRIST_YAW_SERVO_X, P.WRIST_YAW_SERVO_DROP, P.WRIST_YAW_DRUM_RISE, P.WRIST_YAW_TURN, P.WRIST_CROSS_START, P.WRIST_CROSS_Z, pitch_servo())
 
 
 def ropes() -> dict[str, Rope]:
@@ -456,14 +453,16 @@ def yaw_bracket(sx: int) -> cq.Workplane:
 
 def yaw_notch(sx: int) -> cq.Workplane:
     """What a yaw rope's lean cuts from the spine's wrist corner: a round slot along the rope, from the spine's end
-    to where the rope has left the plate."""
+    to where it has left the plate. Its liner's tail lies in the slot's first 15 mm, so the slot is the liner's
+    hole and CLEARANCE wide."""
     r = ropes()["Y+" if sx > 0 else "Y-"]
     a, b = r.runs()[0]
     d = _unit(b - a)
+    radius = P.WRIST_PTFE_BORE / 2 + P.CLEARANCE
     p0 = a + d * ((F.Z_TOP + 1.0 - a[2]) / d[2])
-    far = (-T2 - P.WRIST_ROPE_SLOT_R - 0.5 - a[1]) / d[1]  # where its slot is wholly off the palmar face
+    far = (-T2 - radius - 0.5 - a[1]) / d[1]  # where its slot is wholly off the palmar face
     plane = _frame(p0, _unit(np.cross(d, [0.0, 1.0, 0.0])), d)
-    return _lcyl(plane, P.WRIST_ROPE_SLOT_R, (0.0, float(np.linalg.norm(a + d * far - p0))))
+    return _lcyl(plane, radius, (0.0, float(np.linalg.norm(a + d * far - p0))))
 
 
 def spine_cuts() -> cq.Workplane:
@@ -480,9 +479,39 @@ def spine_cuts() -> cq.Workplane:
     return cut
 
 
+SHEAVE_PLACE = {"P-1": "cross_palmar", "P-2": "cross_dorsal", "Y+": "yaw_radial", "Y-": "yaw_ulnar"}  # a sheave's name by where it stands
+
+
+def sheave_part(bearings: int) -> str:
+    """The printed sheave with that many bearings: its part name."""
+    return {1: "wrist_sheave_single", 2: "wrist_sheave_double"}[bearings]
+
+
+def printed() -> dict[str, cq.Workplane]:
+    """The bay's printed parts: the two forks and the two yaw brackets in the hand frame, and the two kinds of
+    sheave in their own."""
+    out = {"wrist_fork_palmar": cross_fork(0), "wrist_fork_dorsal": cross_fork(1), "wrist_yaw_bracket_radial": yaw_bracket(1), "wrist_yaw_bracket_ulnar": yaw_bracket(-1)}
+    for n in sorted({at.bearings for at in sheaves()}):
+        out[sheave_part(n)] = sheave(n)
+    return out
+
+
+def sheave_frame(at: SheaveAt) -> np.ndarray:
+    """Sheave frame to hand frame, as a 4 x 4 matrix: what place_sheave() does."""
+    z, x = at.turn.axis, at.turn.inward
+    m = np.eye(4)
+    m[:3, 0], m[:3, 1], m[:3, 2], m[:3, 3] = x, np.cross(z, x), z, at.turn.centre
+    return m
+
+
 def parts() -> dict[str, cq.Workplane]:
     """The bay's printed parts in the hand frame, sheaves included, each where it runs."""
-    out = {"wrist_fork_palmar": cross_fork(0), "wrist_fork_dorsal": cross_fork(1), "wrist_yaw_bracket_radial": yaw_bracket(1), "wrist_yaw_bracket_ulnar": yaw_bracket(-1)}
+    out = {k: v for k, v in printed().items() if not k.startswith("wrist_sheave")}
     for at in sheaves():
-        out[f"sheave_{at.name}"] = place_sheave(sheave(at.bearings), at)
+        out[f"wrist_sheave_{SHEAVE_PLACE[at.name]}"] = place_sheave(sheave(at.bearings), at)
     return out
+
+
+def place_yaw_spool(wp: cq.Workplane) -> cq.Workplane:
+    """Spool frame to hand frame for the yaw spool: its horn face on the yaw servo's shaft, local +Z palmar."""
+    return wp.rotate((0, 0, 0), (1, 0, 0), 90.0).translate(tuple(float(v) for v in yaw_spool()[0]))

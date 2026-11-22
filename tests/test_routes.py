@@ -27,6 +27,7 @@ from cad import kinematics as K
 from cad import palm, routes, thumb
 from cad import parameters as P
 from cad import wrist as W
+from cad import wrist_bay
 from tools import attic
 from tools import loads as L
 
@@ -469,11 +470,14 @@ def bought() -> tuple:
     liner glued in each of the wrist base's four holes."""
     out = [(f"mg90s_{tag(t, s, c)}", cq_mesh(F.mg90s_envelope(s, c, z)), "forearm") for t, s, c, z in F.slots()]
     out += [(f"mg996r_{name}", cq_mesh(F.wrist_servo_envelope(flip, z)), "forearm") for name, flip, z in F.wrist_servos()]
+    out.append(("mg996r_wrist_yaw", cq_mesh(wrist_bay.yaw_servo_envelope()), "forearm"))
     out += [("mg996r_roll", cq_mesh(F.mg996r_envelope()), "base"), ("supply", cq_mesh(F.psu_envelope()), "base")]
-    tail = W.BASE_Z1 - P.WRIST_LINER_TAIL - P.WRIST_BASE_T
-    for k, (x, y) in enumerate(W.pitch_anchor_xy() + W.yaw_eyelet_xy()):
-        out.append((f"wrist_liner_{k}", cq_mesh(zcyl(P.WRIST_PTFE_TUBE_OD / 2, tail, W.BASE_Z1, x, y)), "forearm"))
+    for name, rope in wrist_bay.ropes().items():  # each tail lies along its rope's lean (decisions M22)
+        out.append((f"wrist_liner_{name}", cq_mesh(W._along(rope.runs()[0], P.WRIST_PTFE_TUBE_OD / 2, WRIST_TAIL_Z, W.BASE_Z1)), "forearm"))
     return tuple(out)
+
+
+WRIST_TAIL_Z = W.BASE_Z1 - P.WRIST_LINER_TAIL - P.WRIST_BASE_T  # where a wrist liner's tail ends
 
 
 ROLL = P.JOINT_BY_NAME["forearm_roll"]
@@ -538,66 +542,55 @@ def test_no_two_liners_share_space_in_the_forearm(all_routes):
     assert worst[0] >= P.PTFE_TUBE_OD - 1e-6, f"{worst[1]} and {worst[2]} are {worst[0]:.2f} mm apart, centre to centre"
 
 
-# --- The four wrist ropes: no route yet (assembly section 11) --------------------------------
-WRIST_ROPES = ("pitch +Y", "pitch -Y", "yaw +X", "yaw -X")  # in the order of the wrist base's holes
-
-
-def wrist_straight_runs(meshes, bought, all_routes) -> dict[tuple[str, str], list[tuple[float, str, float]]]:
-    """Every straight run a wrist rope could take from its hole in the wrist base to its spool: to
-    either tangent of either groove, starting at the end of its liner's 15 mm tail ("tail") or at
-    the base's underside with the tail lying along the rope ("base"). For each, the rope's smallest
-    distance to anything in the forearm, that thing's name, and the angle between the run and the
-    groove's plane. The 30 liners and their ropes are in the way too."""
+# --- The four wrist ropes (decisions M22) ------------------------------------------------------
+def test_wrist_ropes_run_clear_from_the_wrist_to_their_spools_over_the_roll_range(meshes, bought, all_routes):
+    """Each wrist rope, from the end of its liner's tail to its spool, keeps ROUTE_CLEARANCE from everything it
+    does not run on: the printed parts as exported (the spine with its cuts, the shells with their windows and
+    joints, the brackets, the other sheaves and spools, the hub), every servo body, the 30 liners and their
+    ropes, the other three wrist liners, and the fixed roll base, roll servo and supply at roll -90, 0 and +90
+    degrees. It runs on its own sheaves and its own spool, and nothing else."""
     extras = list(bought)
     for r in all_routes:
         extras += [(f"liner {r.name}", tube(forearm_part(r), LINER), "forearm"), (f"rope {r.name}", tube(r.bares[-1], ROPE), "forearm")]
-    spool = {name: (F.wrist_spool_axis(flip, z), P.WRIST_SPOOL_PCD[name] / 2) for name, flip, z in F.wrist_servos()}
-    tail = W.BASE_Z1 - P.WRIST_LINER_TAIL - P.WRIST_BASE_T
-    out = {}
-    for k, (x, y) in enumerate(W.pitch_anchor_xy() + W.yaw_eyelet_xy()):
-        joint = (J16, J17)[k // 2]
-        (cx, cy, cz), radius = spool[joint.name]
-        scene = Scene(meshes, skip=(f"spool_{joint.code}", f"wrist_liner_{k}"), extras=tuple(extras))
-        for where, z0 in (("tail", tail), ("base", W.BASE_Z0)):
-            runs = []
-            reach, bearing = math.hypot(cx - x, cz - z0), math.atan2(cz - z0, cx - x)
-            length = math.sqrt(reach**2 - radius**2)
-            for groove in F.wrist_spool_groove_z():
-                for side in (1, -1):
-                    turn = bearing + side * math.asin(radius / reach)
-                    a, b = np.array([x, y, z0]), np.array([x + length * math.cos(turn), cy + groove, z0 + length * math.sin(turn)])
-                    start = a + (b - a) / np.linalg.norm(b - a) * (P.ROUTE_CLEARANCE + P.WRIST_TENDON_WIRE_DIAMETER / 2)  # once it is out of its hole
-                    gap, name = scene.gap(None, tube(np.array([start, b]), P.WRIST_TENDON_WIRE_DIAMETER / 2))
-                    runs.append((gap, name, math.degrees(math.atan2(abs(b[1] - y), length))))
-            out[WRIST_ROPES[k], where] = runs
-    return out
-
-
-def test_wrist_ropes_have_no_clear_straight_run_to_their_spools(meshes, bought, all_routes):
-    """Still open, and held here to the figures assembly section 11 and decisions M21 quote. The +Y
-    pitch rope is the only one with a straight run that hits nothing, and it clears the first +X
-    spool by less than ROUTE_CLEARANCE unless its liner's tail lies along it. The other three hit a
-    servo, a spool or the spine on every straight run. If this test fails because a route now
-    exists, close the item in the docs."""
-    runs = wrist_straight_runs(meshes, bought, all_routes)
-    for rope in WRIST_ROPES[1:]:
-        for where in ("tail", "base"):
-            assert all(gap <= 1e-6 for gap, _, _ in runs[rope, where]), f"{rope} has a straight run from the {where}: {runs[rope, where]}"
-    hit = {name.split("_")[0] for rope in WRIST_ROPES[1:] for gap, name, _ in runs[rope, "tail"]}
-    assert hit and hit <= {"mg90s", "mg996r", "forearm", "spool"}, hit  # servo bodies, the spine, spools: never only a liner
-    angles = [angle for rope in WRIST_ROPES[1:] for _, _, angle in runs[rope, "tail"]]
-    assert min(angles) == pytest.approx(6.7, abs=0.05) and max(angles) == pytest.approx(15.9, abs=0.05)  # none comes in near its groove's plane
-    best_tail, best_base = max(runs["pitch +Y", "tail"]), max(runs["pitch +Y", "base"])
-    assert best_tail[1] == best_base[1] == "spool_J01"
-    assert best_tail[0] == pytest.approx(0.77, abs=0.02) and best_tail[0] < P.ROUTE_CLEARANCE
-    assert best_base[0] == pytest.approx(1.07, abs=0.02) and best_base[0] >= P.ROUTE_CLEARANCE
-    assert best_base[2] == pytest.approx(1.27, abs=0.02)  # degrees out of the far groove's plane
+    wrist_rope = P.WRIST_TENDON_WIRE_DIAMETER / 2
+    ropes = wrist_bay.ropes()
+    assert set(ropes) == {"P+", "P-", "Y+", "Y-"} and {r.joint for r in ropes.values()} == {J16.name, J17.name}
+    worst = (math.inf, "", "")
+    for name, rope in ropes.items():
+        own = [f"wrist_sheave_{wrist_bay.SHEAVE_PLACE[s.name]}" for s in wrist_bay.sheaves() if s.rope == name]
+        assert len(own) == len(rope.turns)
+        scene = Scene(meshes, skip=(f"spool_{P.JOINT_BY_NAME[rope.joint].code}", f"wrist_liner_{name}", *own), extras=tuple(extras))
+        a, b = rope.runs()[0]
+        d = (b - a) / np.linalg.norm(b - a)
+        start = a + d * ((WRIST_TAIL_Z - a[2]) / d[2]) + d * (P.ROUTE_CLEARANCE + wrist_rope)  # once it is out of its liner
+        line = np.array([start, *rope.points()[1:]])
+        assert np.all(np.linalg.norm(np.diff(line, axis=0), axis=1) > 0)
+        for roll in (ROLL.lo, 0.0, ROLL.hi):
+            q = {ROLL.name: roll}
+            gap, other = scene.gap(q, tube(routes.apply(K.link_transforms(q)["forearm"], line), wrist_rope))
+            worst = min(worst, (gap, other, name), key=lambda w: w[0])
+            assert gap >= P.ROUTE_CLEARANCE, f"{name} passes {gap:.2f} mm from {other} at roll {roll:+.0f}"
+        # where it turns, it lies in its sheave's groove: on the pitch circle, in the sheave's mid-plane
+        for at in (s for s in wrist_bay.sheaves() if s.rope == name):
+            local = np.linalg.inv(wrist_bay.sheave_frame(at))
+            for p in at.turn.arc():
+                x, y, z = (local @ np.array([*p, 1.0]))[:3]
+                assert abs(z) < 1e-9 and math.hypot(x, y) == pytest.approx(wrist_bay.SHEAVE_R)
+    assert worst[0] == pytest.approx(1.10, abs=0.02) and worst[1].startswith(("wrist_fork", "forearm_spine")) and worst[2] == "P-", worst  # the figure decisions M22 quotes: the crossing rope in its slot
+    # a wrist liner's tail touches nothing but its own hole and the corner cut for it
+    for name in ropes:
+        scene = Scene(meshes, skip=("wrist_base", f"wrist_liner_{name}"), extras=tuple(extras))
+        run = ropes[name].runs()[0]
+        tail = cq_mesh(W._along(run, P.WRIST_PTFE_TUBE_OD / 2, WRIST_TAIL_Z, W.BASE_Z0 - 0.5))
+        gap, other = scene.gap(None, tail)
+        assert gap >= P.CLEARANCE - 1e-3, f"the tail of {name}'s liner is {gap:.2f} mm from {other}"
 
 
 def test_ptfe_liners_are_not_rated_for_the_load_they_carry():
-    """A liner held at both ends carries its rope's tension in compression. The figures the docs give:
-    the tube's wall area and the stress on it at servo stall, for a finger liner and for a 2 x 3 mm
-    wrist liner if it were run the whole way. No maker's figure for the tube was read."""
+    """A liner held at both ends carries its rope's tension in compression. The figure the docs give: the
+    tube's wall area and the stress on it at servo stall, for a finger liner. A wrist rope would press a 2 x 3 mm
+    liner twice as hard if it were run the whole way, which is why it is not: it turns on sheaves instead
+    (decisions M22). No maker's figure for the tube was read."""
     from tools import loads as L
 
     def wall(od: float, bore: float) -> float:
@@ -608,8 +601,9 @@ def test_ptfe_liners_are_not_rated_for_the_load_they_carry():
     wrist = [pull[j.name] / wall(P.WRIST_PTFE_TUBE_OD, P.WRIST_PTFE_TUBE_ID) for j in (J16, J17)]
     assert finger == pytest.approx(11.6, abs=0.05) and wrist == pytest.approx([22.0, 25.1], abs=0.05)
     section = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
-    for figure in (f"{finger:.1f} MPa", f"{wrist[0]:.1f}", f"{wrist[1]:.1f} MPa", "0.77 mm", "1.07 mm", "1.27°"):
-        assert figure in section, figure
+    assert f"{finger:.1f} MPa" in section and min(wrist) > 1.8 * finger
+    row = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| M21 |"))
+    assert f"{wrist[0]:.1f} to {wrist[1]:.1f} MPa" in row
 
 
 def wrist_grid() -> list[dict[str, float]]:
@@ -643,13 +637,24 @@ def test_liners_cross_the_gimbal_clear_and_never_run_out_of_slack(meshes):
 
 
 def test_printed_parts_fit_the_bed_the_way_they_are_printed():
-    """The shells lie on their split face and the spine stands on its long edge (docs/assembly.md
-    section 2): the longer forearm must still fit a 220 mm bed that way, not just in some way."""
+    """Each length of a shell lies on its split face along the bed, and the spine stands on its long edge
+    (docs/assembly.md section 2): the forearm must fit a 220 mm bed that way, not just in some way. The shells
+    are longer than the bed, so each is in two lengths; the spine is longer too, and is turned on the bed's
+    diagonal, where a footprint a x b needs a square of (a + b) / sqrt 2 (decisions M22)."""
     parts = F.all_parts()
     bed_x, bed_y, bed_z = P.PRINT_BED
-    for name in ("forearm_shell_dorsal", "forearm_shell_palmar"):
+    assert P.FOREARM_SHELL_LENGTH > bed_y, "a shell in one piece would fit: see decisions M22"
+    lengths = {}
+    for name in F.shell_pieces_names():
         bb = parts[name].val().BoundingBox()
-        assert bb.zlen == pytest.approx(P.FOREARM_SHELL_LENGTH) and bb.zlen <= bed_y and bb.xlen <= bed_x and bb.ylen <= bed_z, name
+        lengths[name] = bb.zlen
+        assert bb.zlen <= bed_y and bb.xlen <= bed_x and bb.ylen <= bed_z, name
+    for side in ("dorsal", "palmar"):
+        assert lengths[f"forearm_shell_{side}_wrist"] + lengths[f"forearm_shell_{side}_hub"] == pytest.approx(P.FOREARM_SHELL_LENGTH + P.FOREARM_SHELL_LAP - 2 * P.FOREARM_SHELL_LAP_FIT)
     bb = parts["forearm_spine"].val().BoundingBox()  # on edge: its length and its thickness on the bed, its width upwards
-    assert bb.zlen == pytest.approx(P.FOREARM_SHELL_LENGTH + P.WRIST_BASE_T) and bb.zlen <= bed_y and bb.ylen <= bed_x and bb.xlen <= bed_z
+    assert bb.zlen == pytest.approx(P.FOREARM_SHELL_LENGTH + P.WRIST_BASE_T) and bb.zlen > bed_y, "the spine no longer needs the diagonal"
+    assert (bb.zlen + bb.ylen) / math.sqrt(2) <= min(bed_x, bed_y) and bb.xlen <= bed_z
+    for name in ("wrist_fork_palmar", "wrist_fork_dorsal", "wrist_yaw_bracket_radial", "wrist_yaw_bracket_ulnar", "wrist_sheave_single", "wrist_sheave_double"):
+        bb = parts[name].val().BoundingBox()
+        assert max(bb.xlen, bb.ylen, bb.zlen) <= 30.0, name
 
