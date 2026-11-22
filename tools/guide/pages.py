@@ -1,0 +1,978 @@
+"""Lay the guide out as one HTML document: US Letter pages, a fixed grid, one stylesheet.
+
+US Letter, because the BOM is bought from US sellers in dollars, so that is the paper the
+builder has, and the 1:1 screw page is only true at 100% on the paper it was laid out for.
+The text block is 186 mm wide, which also fits A4 at 100%.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import math
+import re
+from decimal import Decimal
+
+import numpy as np
+
+from bom import total as BOM
+from cad import forearm as F
+from cad import kinematics as K
+from cad import parameters as P
+from tools import loads as L
+from tools.guide import book as B
+from tools.guide import data as D
+from tools.guide import scene as S
+from tools.guide import solids
+from tools.guide.data import fmt, md
+from tools.guide.figs import ACCENT, ACCENT_DARK, Fig, label, route, side_label, tag
+from tools.guide.render import INK, Item, stl, view_matrix
+
+PAGE_W, PAGE_H = 215.9, 279.4  # US Letter, mm
+MARGIN_X, TOP, BOTTOM = 15.0, 19.0, 15.0
+BODY_H = PAGE_H - TOP - BOTTOM
+MM_PER_PT = 25.4 / 72
+BAR_MM, BAR_H = 50.0, 2.0  # the calibration bar on the 1:1 page, mm
+BAR_FILL = "#141415"  # one step off the ink colour, so tests can find the bar in the PDF
+TITLE = "hand1 build guide"
+HASH_SLOT = "0" * 16
+
+CSS = f"""
+@page {{ size: 8.5in 11in; margin: 0 }}
+* {{ box-sizing: border-box }}
+html, body {{ margin: 0; padding: 0 }}
+body {{ font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 8.6pt; line-height: 1.34; color: {INK};
+  -webkit-print-color-adjust: exact; print-color-adjust: exact }}
+code, pre {{ font-family: Menlo, monospace; font-size: 0.86em }}
+.page {{ width: {PAGE_W}mm; height: {PAGE_H}mm; position: relative; overflow: hidden; break-after: page;
+  padding: {TOP}mm {MARGIN_X}mm {BOTTOM}mm {MARGIN_X}mm }}
+.head {{ position: absolute; top: 9mm; left: {MARGIN_X}mm; right: {MARGIN_X}mm; display: flex; justify-content: space-between;
+  font-size: 6.6pt; letter-spacing: .09em; text-transform: uppercase; border-bottom: .25mm solid {INK}; padding-bottom: 1.5mm }}
+.foot {{ position: absolute; bottom: 7mm; left: {MARGIN_X}mm; right: {MARGIN_X}mm; display: flex; justify-content: space-between;
+  align-items: baseline; font-size: 6.6pt; color: #555 }}
+.foot b {{ font-size: 9.5pt; color: {INK} }}
+.tab {{ position: absolute; right: 0; width: 7mm; height: 23mm; background: {INK}; color: #fff; display: flex; align-items: center;
+  justify-content: center; border-radius: 1.2mm 0 0 1.2mm; font-weight: 700; font-size: 11pt }}
+h1 {{ font-size: 19pt; line-height: 1.1; margin: 0 0 1.5mm; font-weight: 700; letter-spacing: -.01em }}
+h2 {{ font-size: 10.5pt; margin: 5mm 0 1.6mm; font-weight: 700 }}
+h1 + .lead {{ margin: 0 0 4mm; max-width: 150mm; font-size: 9.2pt }}
+p {{ margin: 0 0 1.6mm }}
+table.t {{ border-collapse: collapse; width: 100%; font-size: 7.3pt; line-height: 1.28 }}
+table.t th {{ text-align: left; font-weight: 700; border-bottom: .25mm solid {INK}; padding: 0 1.4mm .9mm 0; vertical-align: bottom }}
+table.t td {{ border-bottom: .1mm solid #bbb; padding: .8mm 1.4mm .8mm 0; vertical-align: top }}
+table.t td.r, table.t th.r {{ text-align: right; padding-right: 3mm; padding-left: 1.4mm; white-space: nowrap }}
+table.t tr.sub td {{ font-weight: 700; border-bottom: .25mm solid {INK}; padding-top: 2.2mm }}
+table.t small, .row small {{ font-size: 6.2pt; color: #555; display: block }}
+a {{ color: inherit; text-decoration: none }}
+.est {{ font-weight: 700; color: {ACCENT_DARK} }}
+.nb {{ font-weight: 700; color: {ACCENT_DARK}; white-space: nowrap }}
+img.fig {{ display: block }}
+.cap {{ font-size: 6.8pt; line-height: 1.25; margin-top: 1mm; max-width: 110mm }}
+
+.stage {{ display: flex; align-items: baseline; gap: 3mm; margin: 0 0 3mm }}
+.stage .k {{ font-size: 8pt; letter-spacing: .09em; text-transform: uppercase }}
+.step {{ display: grid; grid-template-columns: 66mm 1fr; column-gap: 6mm; border-top: .25mm solid {INK}; padding: 2.4mm 0 3mm }}
+.step.full {{ grid-template-columns: 1fr }}
+.step .sl > .hd {{ display: flex; align-items: baseline; gap: 2.6mm; margin-bottom: 1.6mm }}
+.num {{ font-size: 21pt; font-weight: 700; line-height: 1; letter-spacing: -.02em }}
+.step h3 {{ font-size: 10pt; margin: 0; font-weight: 700; line-height: 1.15 }}
+.rep {{ font-size: 10pt; font-weight: 700; border: .3mm solid {INK}; border-radius: 1mm; padding: 0 1.4mm; white-space: nowrap }}
+.call {{ border: .3mm solid {INK}; border-radius: 1.6mm; padding: 1.2mm 1.6mm; margin: 0 0 2mm; display: flex; flex-wrap: wrap;
+  column-gap: 3mm; row-gap: .6mm }}
+.row {{ display: flex; align-items: center; gap: 1.6mm; min-height: 8mm; font-size: 7.6pt; line-height: 1.2; width: 100% }}
+.step.full .row {{ width: auto; min-width: 42mm }}
+.row .th {{ width: 14mm; height: 10mm; display: flex; align-items: center; justify-content: center; flex: none }}
+.row .q {{ font-weight: 700; font-size: 9.5pt; min-width: 6mm; text-align: right; flex: none }}
+.check {{ border-left: 1.1mm solid {ACCENT}; padding: .6mm 0 .8mm 2mm; margin: 1.6mm 0; font-size: 7.8pt }}
+.check b.k {{ display: block; font-size: 6.2pt; letter-spacing: .09em; text-transform: uppercase; color: {ACCENT_DARK} }}
+.meta {{ font-size: 6.4pt; color: #555; margin-top: 1.4mm }}
+.sr {{ display: flex; align-items: center; justify-content: center; gap: 4mm; flex-wrap: wrap }}
+.step.full .top {{ display: grid; grid-template-columns: 66mm 1fr; column-gap: 6mm }}
+.under {{ grid-column: 1 / -1; margin-top: 1.6mm }}
+pre {{ background: #f2f2f0; border-radius: 1mm; padding: 1.4mm 1.8mm; margin: 1.4mm 0 0; font-size: 6.4pt; line-height: 1.35;
+  white-space: pre-wrap; word-break: break-all }}
+
+.cover h1 {{ font-size: 54pt; letter-spacing: -.03em; margin: 0 }}
+.cover .sub {{ font-size: 13pt; margin: 1mm 0 0 }}
+.cover .art {{ position: absolute; left: 0; right: 0; top: 58mm; display: flex; justify-content: center }}
+.cover .ver {{ position: absolute; left: {MARGIN_X}mm; right: {MARGIN_X}mm; bottom: 14mm; display: flex; justify-content: space-between;
+  border-top: .25mm solid {INK}; padding-top: 2mm; font-size: 8pt }}
+.cols2 {{ display: grid; grid-template-columns: 1fr 1fr; column-gap: 8mm }}
+.cols3 {{ display: grid; grid-template-columns: 1fr 1fr 1fr; column-gap: 6mm }}
+.grid5 {{ display: grid; grid-template-columns: repeat(5, 1fr); gap: 2mm 2mm }}
+.cell {{ border: .2mm solid #bbb; border-radius: 1.4mm; padding: 1.2mm 1.4mm; font-size: 6.6pt; line-height: 1.25; min-height: 39mm }}
+.cell .th {{ height: 22mm; display: flex; align-items: center; justify-content: center }}
+.cell b {{ font-size: 7.2pt; display: block; word-break: break-all }}
+.bag {{ border-top: .25mm solid {INK}; padding: 1.4mm 0 1.6mm; display: grid; grid-template-columns: 30mm 1fr; column-gap: 4mm }}
+.bag .n {{ font-size: 15pt; font-weight: 700; line-height: 1 }}
+.bag .items {{ display: grid; grid-template-columns: repeat(3, 1fr); column-gap: 3mm; row-gap: 0 }}
+.bag .row {{ min-width: 0 }}
+ol.list, ul.list {{ margin: 0; padding-left: 4.4mm }}
+ol.list li, ul.list li {{ margin-bottom: 1.1mm }}
+svg text {{ font-family: "Helvetica Neue", Helvetica, Arial, sans-serif }}
+"""
+
+
+# --- Small pieces ------------------------------------------------------------------
+class Doc:
+    """Collects the pages and every figure they use."""
+
+    def __init__(self) -> None:
+        self.pages: list[tuple[str, str, str, str]] = []  # (tab, section, body, extra class)
+        self.figs: dict[str, Fig] = {}
+        self.anchors: dict[str, int] = {}
+
+    def img(self, fig: Fig, cls: str = "fig") -> str:
+        self.figs[fig.name] = fig
+        w, h = fig.size_mm()
+        tag_ = f'<img class="{cls}" src="{fig.file}?k={fig.key()}" style="width:{w:.1f}mm;height:{h:.1f}mm" alt="{fig.name}">'
+        return f"<div class=figc>{tag_}<div class=cap>{fig.caption}</div></div>" if fig.caption else tag_
+
+    def page(self, tab: str, section: str, body: str, cls: str = "", anchor: str = "") -> None:
+        if anchor:
+            self.anchors[anchor] = len(self.pages) + 1
+        self.pages.append((tab, section, body, cls))
+
+
+def esc(text: str) -> str:
+    return html.escape(text, quote=False)
+
+
+def table(rows: list[list[str]], right: tuple[int, ...] = (), raw: bool = False) -> str:
+    def cell(tagname: str, i: int, c: str) -> str:
+        return f"<{tagname}{' class=r' if i in right else ''}>{c if raw else md(c)}</{tagname}>"
+
+    head = "".join(cell("th", i, c) for i, c in enumerate(rows[0]))
+    body = "".join("<tr>" + "".join(cell("td", i, c) for i, c in enumerate(r)) + "</tr>" for r in rows[1:])
+    return f"<table class=t><tr>{head}</tr>{body}</table>"
+
+
+THUMB_VIEW = view_matrix(38, 24)
+
+
+def part_thumb(part: str, fit=(14.0, 10.0), prefix: str = "t") -> Fig:
+    p = D.PRINTED[part]
+    return Fig(f"{prefix}-{part}", [Item(stl(p.file), np.eye(4), "old")], THUMB_VIEW, fit, max_scale=1.2, pad=(0.4, 0.4, 0.4, 0.4))
+
+
+def hw_thumb(key: str) -> Fig | None:
+    lay = S.to((1, 0, 0))
+    mesh = None
+    if key == "bearing":
+        mesh = (solids.bearing(), lay)
+    elif key == "dowel3":
+        mesh = (solids.dowel(P.BEARING_AXLE_D, S.AXLE_LEN), lay)
+    elif key == "dowel2":
+        mesh = (solids.dowel(P.PIVOT_PIN_DIAMETER, D.bom_number(r"2 x (\d+) mm", r"dowel pin 2 x")), lay)
+    elif key in ("insert_m3", "insert_m2"):
+        mesh = (solids.insert(key[-2:]), lay)
+    elif key == "nut_m3":
+        mesh = (solids.nut(), lay)
+    elif key.startswith("screw_"):
+        s = D.SCREWS[key[6:]]
+        mesh = (solids.screw(s.thread, float(s.length)), lay)
+    elif key == "mg90s":
+        mesh = (solids.mg90s(*F.slots()[0][1:]), S.to((0, 1, 0)))
+    elif key == "mg996r":
+        mesh = (solids.roll_servo(), np.eye(4))
+    elif key == "pca9685":
+        mesh = (solids.pca9685(1), np.eye(4))
+    elif key == "pico":
+        mesh = (solids.pico(), np.eye(4))
+    elif key == "psu":
+        mesh = (solids.psu(), np.eye(4))
+    if mesh is None:
+        return None
+    return Fig(f"h-{key}", [Item(mesh[0], mesh[1], "metal")], THUMB_VIEW, (14.0, 10.0), max_scale=1.6, pad=(0.4, 0.4, 0.4, 0.4))
+
+
+def row(doc: Doc, thumb: Fig | None, qty: str, text: str, note: str = "") -> str:
+    th = doc.img(thumb) if thumb else ""
+    small = f"<small>{note}</small>" if note else ""
+    return f'<div class=row><span class=th>{th}</span><span class=q>{qty}</span><span>{text}{small}</span></div>'
+
+
+def extra_row(doc: Doc, key: str, qty: str) -> str:
+    text, origin = B.EXTRAS[key]
+    note = f"<span class=nb>{origin}</span>" if origin == "not in the BOM" else (origin if origin != "BOM" else "")
+    return row(doc, None, f"{qty}×" if qty.isdigit() else "", text, " ".join(x for x in (qty if not qty.isdigit() else "", note) if x))
+
+
+# --- Steps -------------------------------------------------------------------------
+def callout(doc: Doc, step: B.Step) -> str:
+    rows = []
+    shown = step.show if step.show is not None else [(p, p, D.PRINTED[p].qty) for p in step.printed]
+    for part, text, count in shown:
+        rows.append(row(doc, part_thumb(part), f"{count}×", text))
+    for key, count, *note in step.hw:
+        rows.append(row(doc, hw_thumb(key), f"{count}×", B.HW_LABEL[key], note[0] if note else ""))
+    for key, qty in step.extra:
+        rows.append(extra_row(doc, key, qty))
+    return f"<div class=call>{''.join(rows)}</div>" if rows else ""
+
+
+UNIT = re.compile(r"(\d) (mm|cm|kg|g|N|A|V|ms|µs|°C|AWG|turns)\b")
+RANGE = re.compile(r"(\d+(?:\.\d+)?–\d+(?:\.\d+)?°?)")
+
+
+def tidy(text: str) -> str:
+    """Keep a number with its unit, and a range in one piece, when a line breaks."""
+    return RANGE.sub(r"<span style='white-space:nowrap'>\1</span>", UNIT.sub("\\1\u00a0\\2", text))
+
+
+def step_html(doc: Doc, step: B.Step) -> str:
+    rep = f"<span class=rep>×{step.repeat}</span>" if step.repeat > 1 else ""
+    head = f"<div class=hd><span class=num>{step.n}</span><h3>{esc(step.title)}</h3>{rep}</div>"
+    checks = "".join(f"<div class=check><b class=k>Check before you continue</b>{tidy(c.text)}</div>" for c in step.checks)
+    tools = " · ".join(B.TOOLS[t][0] for t in step.tools)
+    meta = f"<div class=meta>{'<b>Tools</b> ' + tools + '<br>' if tools else ''}<b>Source</b> {esc(step.src)}</div>"
+    text = f"<p>{tidy(step.text)}</p>" if step.text else ""
+    figs = "".join(doc.img(f) for f in ([step.fig] if step.fig else []) + step.more)
+    under = (step.table or "") + (f"<pre>{esc(step.code.rstrip())}</pre>" if step.code else "")
+    under = f"<div class=under>{under}</div>" if under else ""
+    if step.full:
+        top = f"<div class=top><div class=sl>{head}{callout(doc, step)}</div><div>{text}{checks}{meta}</div></div>"
+        return f"<section class='step full'>{top}{under}<div class=sr style='margin-top:2mm'>{figs}</div></section>"
+    left = f"<div class=sl>{head}{callout(doc, step)}{text}{checks}{meta}</div>"
+    right = f"<div class=sr>{figs}</div>" if figs else "<div></div>"
+    if not figs:  # no picture: the text takes the full width, in two columns
+        return f"<section class='step full'><div class=top><div class=sl>{head}{callout(doc, step)}</div><div>{text}{checks}{meta}</div></div>{under}</section>"
+    return f"<section class=step>{left}{right}{under}</section>"
+
+
+def _lines(text: str, per_line: int) -> int:
+    plain = re.sub(r"<[^>]+>", "", text)
+    return max(1, math.ceil(len(plain) / per_line))
+
+
+def _table_height(table_html: str) -> float:
+    """A table's height: 4.9 mm a row, plus a line for every ~120 characters a row holds
+    past its first line. A two-column table is half as tall."""
+    h = 0.0
+    for r in re.findall(r"<tr.*?</tr>", table_html, re.S):
+        chars = len(re.sub(r"<[^>]+>", "", r))
+        h += 4.9 + 3.3 * max(0, math.ceil(chars / 120) - 1)
+    return h / 2 + 3 if "columns:2" in table_html else h
+
+
+def step_height(step: B.Step) -> float:
+    """Estimated height of a step block in mm, for packing pages. tools.guide's Chrome
+    measurement refuses to print a page whose content passes the footer, so an estimate
+    that runs short stops the build instead of clipping a page."""
+    rows = len(step.show if step.show is not None else step.printed) + len(step.hw) + len(step.extra)
+    figs = ([step.fig] if step.fig else []) + step.more
+    wide = step.full or not figs
+    call = (rows * 8.4 + 4.5) if rows else 0.0
+    per = 84 if wide else 50
+    words = (_lines(step.text, per) * 4.05 if step.text else 0) + sum(4.6 + _lines(c.text, per + 6) * 3.7 + 3.2 for c in step.checks) + 4.5
+    under = 0.0
+    if step.table:
+        under += 3 + _table_height(step.table)
+    if step.code:
+        under += 5 + 3.1 * sum(_lines(ln, 150) for ln in step.code.rstrip().splitlines())
+    head = 9.0 + (4.0 if len(step.title) > 26 and not wide else 0.0)
+    if wide:
+        fig_h = 0.0
+        if figs:
+            sizes = [f.size_mm() for f in figs]
+            one_row = sum(w for w, _ in sizes) + 4 * (len(sizes) - 1) <= PAGE_W - 2 * MARGIN_X + 0.5
+            fig_h = (max(h for _, h in sizes) if one_row else sum(h for _, h in sizes) + 4 * (len(sizes) - 1)) + 2
+            fig_h += 7.0 if any(f.caption for f in figs) else 0.0
+        return max(head + call, words) + under + fig_h + 6
+    return max(head + call + words, max(f.size_mm()[1] + (7.0 if f.caption else 0.0) for f in figs)) + under + 6
+
+
+def stage_pages(doc: Doc, stage: int, steps: list[B.Step], title: str | None = None, intro: str = "", first_extra: float = 0.0,
+                tail: tuple[str, float] | None = None, anchor: str = "") -> None:
+    """Pack a stage's steps onto pages. `tail` is (html, height in mm) to set after the last step."""
+    name = title or B.STAGES[stage]
+    budget = BODY_H - 3
+    pages: list[list[B.Step]] = [[]]
+    used = 13.0 + first_extra
+    for s in steps:
+        h = step_height(s)
+        if pages[-1] and used + h > budget:
+            pages.append([])
+            used = 0.0
+        pages[-1].append(s)
+        used += h
+    tails = [""] * len(pages)
+    if tail:
+        if used + tail[1] > budget:
+            pages.append([])
+            tails.append("")
+        tails[-1] = tail[0]
+    for k, group in enumerate(pages):
+        head = ""
+        if k == 0:
+            head = f"<div class=stage><h1>{esc(name)}</h1><span class=k>Stage {stage} · steps {steps[0].n}–{steps[-1].n}</span></div>{intro}"
+        doc.page(str(stage), name, head + "".join(step_html(doc, s) for s in group) + tails[k], anchor=anchor if k == 0 else "")
+
+
+# --- Front matter ------------------------------------------------------------------
+POSE = {
+    **{f"{f}_mcp_flex": 12.0 for f in P.FINGER_NAMES}, **{f"{f}_pip_flex": 18.0 for f in P.FINGER_NAMES},
+    "thumb_cmc_rot": 30.0, "thumb_cmc_abd": 25.0, "thumb_mcp_flex": 15.0,
+}  # fmt: skip
+
+
+def posed(q: dict[str, float], cls: str = "old") -> list[Item]:
+    T = K.instance_transforms(q)
+    return [Item(stl(i.stl), T[i.name], cls) for i in K.INSTANCES]
+
+
+def cover(doc: Doc) -> None:
+    sha, date = D.source_revision()
+    art = Fig("cover", posed(POSE), view_matrix(52, 16), (170.0, 196.0), max_scale=0.42)
+    n = len(P.JOINTS)
+    body = (
+        f"<h1>hand1</h1><p class=sub>Build guide · {n}-DoF tendon hand, wrist, forearm and roll base</p>"
+        f"<div class=art>{doc.img(art)}</div>"
+        f"<div class=ver><span>Generated from totalkinematics/hand1 at <b>{sha}</b>, {date}</span>"
+        f"<span>{len(D.PRINTED)} STL files · {sum(p.qty for p in D.PRINTED.values())} prints · {len(D.BOM_LINES)} BOM lines · "
+        f"${BOM.total(D.BOM_LINES)} USD</span></div>"
+    )
+    doc.pages.append(("", "", body, "cover"))
+
+
+def overview(doc: Doc) -> None:
+    T = S.LINK0
+    code = lambda name: P.JOINT_BY_NAME[name].code  # noqa: E731
+    marks = []
+    for f in P.FINGER_NAMES:
+        k = T[f"{f}_knuckle"]
+        marks += [
+            tag(K.point(k, y=S.HT, z=-P.KNUCKLE_ABD_TO_FLEX), code(f"{f}_mcp_abd"), 0, 1.2),
+            tag(K.point(k, y=S.HT), code(f"{f}_mcp_flex"), 0, -1.2),
+            tag(K.point(T[f"{f}_intermediate"], y=S.HT), code(f"{f}_pip_flex")),
+        ]
+    marks += [
+        tag(K.point(T["thumb_rotor"], z=4.0), code("thumb_cmc_rot"), -6, 5),
+        tag(K.point(T["thumb_metacarpal"]), code("thumb_cmc_abd"), -2, 0),
+        tag(K.point(T["thumb_proximal"]), code("thumb_mcp_flex")),
+        tag((S.W.CHEEK_OUT, 0, 0), code("wrist_pitch"), -7, 2),
+        tag((0, S.W.CHEEK_OUT, 0), code("wrist_yaw"), 11, -2),
+        tag((0, P.FOREARM_BASE_DIAMETER / 2, F.Z_END), code("forearm_roll"), 0, 5),
+        side_label(K.point(T["middle_proximal"], z=30.0), "Fingers", "r", -10),
+        side_label((-P.PALM_WIDTH / 2, 0, P.WRIST_TO_PALM + 50), "Palm", "r", 0),
+        side_label(K.point(T["thumb_proximal"], z=10.0), "Thumb", "l", -6),
+        side_label((0, S.W.CHEEK_OUT, -4), "Wrist", "r", 8),
+        side_label((-P.FOREARM_DIAMETER / 2, 0, -120), "Forearm", "r", 0),
+        side_label((-P.FOREARM_BASE_DIAMETER / 2, 0, F.BASE_Z0 + 30), "Roll base", "r", 0),
+    ]
+    art = Fig("overview", posed({}), view_matrix(72, 12), (120.0, 218.0), marks, max_scale=0.47, pad=(20, 2, 24, 8))
+    count = {m: D.N_SERVO[m] for m in D.N_SERVO}
+    groups = [
+        ("Fingers", "J01–J12", "Four fingers, three driven joints each: MCP abduction, MCP flex, PIP flex. The DIP is coupled to the PIP."),
+        ("Palm", "", "One body with the four knuckle slots, the tendon cavity under a cover, and the thenar pocket."),
+        ("Thumb", "J13–J15", f"A {P.THUMB_PINION_TEETH}:{P.THUMB_DRIVEN_TEETH} gear turret for opposition, then CMC and MCP flex."),
+        ("Wrist", "J16–J17", "A gimbal: base, ring and hand mount, on four pivots."),
+        ("Forearm and roll base", "J18", f"A spine with {count['MG90S']} MG90S and two MG996R between two shells, on a hub that an MG996R "
+         "turns in the fixed base. The base holds the Pico and both PCA9685 boards."),
+    ]  # fmt: skip
+    side_html = "".join(f"<h2>{g}{' · ' + j if j else ''}</h2><p>{t}</p>" for g, j, t in groups)
+    rows = [["Joint", "Name", "Servo", "Range"]] + [[j.code, j.name, j.servo, f"{fmt(j.lo)}° to {fmt(j.hi)}°"] for j in P.JOINTS]
+    body = (
+        "<h1>What you are building</h1>"
+        f"<p class=lead>{len(P.JOINTS)} joints, each with its own servo, pulled by pairs of steel tendons. Frame: +Z towards the fingertips, "
+        "+X towards the thumb, +Y towards the back of the hand.</p>"
+        f"<div style='display:grid;grid-template-columns:1fr 60mm;column-gap:6mm'><div>{doc.img(art)}</div>"
+        f"<div>{side_html}<h2>Joints</h2>{table(rows)}</div></div>"
+    )
+    doc.page("0", B.STAGES[0], body)
+
+
+def tools_page(doc: Doc, steps: list[B.Step]) -> None:
+    uses: dict[str, list[int]] = {}
+    for s in steps:
+        for t in s.tools:
+            uses.setdefault(t, []).append(s.n)
+    settings = D.md_table("assembly.md", "## 2. Printing", 0)
+    biggest = max(D.PRINTED.values(), key=lambda p: max(p.bbox))
+    bed = " × ".join(fmt(b) for b in P.PRINT_BED)
+    printer = (
+        f"<p>Bed at least {bed} mm: the largest part, <code>{biggest.part}</code>, is "
+        f"{' × '.join(fmt(b, 0) for b in biggest.bbox)} mm. Material and settings as the docs give them:</p>{table(settings)}"
+    )
+    rows = [["Tool", "Used for", "Steps"]]
+    for key, (name, why) in B.TOOLS.items():
+        if key in uses:
+            rows.append([name, why, ", ".join(map(str, uses[key]))])
+    unused = [k for k in B.TOOLS if k not in uses]
+    assert not unused, f"tools no step uses: {unused}"
+    setup = B.code_blocks("README.md", "### 1. Python environment")[0] + B.code_blocks("README.md", "### 3. Firmware")[0].split("\n")[0] + "\n"
+    consum = [["Also needed", "Steps", ""]]
+    for key, (name, origin) in B.EXTRAS.items():
+        if origin != "not in the BOM":
+            continue
+        ns = [s.n for s in steps if any(k == key for k, _ in s.extra)]
+        if ns:
+            consum.append([name, ", ".join(map(str, ns)), "<span class=nb>not in the BOM</span>"])
+    body = (
+        "<h1>Tools and equipment</h1><p class=lead>Only what a step uses. "
+        "<span class=nb>None of the tools is in the BOM</span>: the BOM buys the hand's parts, not the bench.</p>"
+        f"<div class=cols2><div><h2>Printer</h2>{printer}<h2>Computer</h2><p>Install uv and arduino-cli, then from the repo root:</p>"
+        f"<pre>{esc(setup.rstrip())}</pre><p style='margin-top:2mm'>The Pico is powered and programmed over USB.</p>"
+        f"<h2>Parts and consumables the BOM does not buy</h2>{table(consum, raw=True)}</div>"
+        f"<div><h2>Hand tools and instruments</h2>{table(rows)}</div></div>"
+    )
+    doc.page("0", B.STAGES[0], body, anchor="tools")
+
+
+def estimate_flag(line: BOM.Line) -> str:
+    if line.note.startswith("Estimate"):
+        return "estimate"
+    return "part estimate" if "as an estimate" in line.note else ""
+
+
+def shopping(doc: Doc) -> None:
+    lines = D.BOM_LINES
+    cats: dict[str, list[BOM.Line]] = {}
+    for ln in lines:
+        cats.setdefault(ln.category, []).append(ln)
+    sub = BOM.by_category(lines)
+    dates = sorted({D.price_date(ln) for ln in lines} - {""})
+    est = sum((ln.total for ln in lines if estimate_flag(ln) == "estimate"), Decimal("0.00"))
+    rows = ""
+    for cat, group in cats.items():
+        for ln in group:
+            flag = estimate_flag(ln)
+            when = D.price_date(ln) or "–"
+            rows += (
+                f"<tr class=bom><td>{esc(ln.part)}<small><a href='{html.escape(ln.link)}'>{esc(ln.link)}</a></small></td>"
+                f"<td class=r>{ln.qty}</td><td>{esc(ln.supplier)}</td><td class=r>${ln.unit_price}</td><td class=r>${ln.total}</td>"
+                f"<td>{when}{f'<br><span class=est>{flag}</span>' if flag else ''}</td></tr>"
+            )
+        rows += f"<tr class=sub><td colspan=4>{esc(cat)}</td><td class=r>${sub[cat]}</td><td></td></tr>"
+    rows += f"<tr class=sub><td colspan=4>Total, {len(lines)} lines</td><td class=r id=bomtotal>${BOM.total(lines)}</td><td>USD</td></tr>"
+    head = "<tr><th>Part and link</th><th class=r>Qty</th><th>Seller</th><th class=r>Unit</th><th class=r>Line</th><th>Price read</th></tr>"
+    half = len(lines) // 2
+    intro = (
+        f"<p class=lead>The BOM, line for line, from <code>bom/bom.csv</code>. Prices were read on {' and '.join(dates)}; a line marked "
+        f"<span class=est>estimate</span> has no page read behind it (${est} of the total), and the second MG996R pack is the "
+        f"<span class=est>part estimate</span>. The BOM's Note column, in the repo, lists alternates and what to reject.</p>"
+    )
+    del half
+    # Two pages: split the table where it fits.
+    parts = re.findall(r"<tr class=(?:bom|sub)>.*?</tr>", rows, re.S)
+    first, used = [], 0.0
+    while parts and used < BODY_H - 46:
+        r = parts[0]
+        used += 3.6 if "class=sub" in r else 7.9 + (3.0 if len(re.sub(r"<[^>]+>", "", r.split("<small>")[0])) > 75 else 0) + (
+            2.9 if len(re.findall(r"https://[^<]+", r)[0]) > 118 else 0)
+        first.append(parts.pop(0))
+    doc.page("0", B.STAGES[0], f"<h1>Shopping list</h1>{intro}<table class=t>{head}{''.join(first)}</table>", anchor="shopping")
+    printed = [["Printed part", "Qty", "Volume, cm³", "Solid PETG, g"]]
+    for p in D.PRINTED.values():
+        printed.append([f"`{p.part}`", str(p.qty), fmt(p.qty * p.volume_mm3 / 1000, 1), fmt(p.qty * p.grams, 1)])
+    total_g = sum(p.qty * p.grams for p in D.PRINTED.values())
+    printed.append(["**All prints**", f"**{sum(p.qty for p in D.PRINTED.values())}**", "", f"**{fmt(total_g, 0)}**"])
+    note = (
+        f"<p>Filament estimate: each STL's volume from <code>stl/manifest.csv</code> times PETG at {fmt(P.PETG_DENSITY, 2)} g/cm³, as if "
+        f"printed solid. That is an upper bound of {fmt(total_g, 0)} g; at the docs' infill the parts weigh less, and supports and failed "
+        "prints add to it. One 1 kg spool covers it.</p>"
+    )
+    doc.page("0", B.STAGES[0], f"<h1>Shopping list, continued</h1><table class=t>{head}{''.join(parts)}</table>"
+             f"<h2>Print it yourself</h2>{note}<div style='columns:2;column-gap:8mm'>{table(printed, right=(1, 2, 3))}</div>")  # fmt: skip
+
+
+# Which CAD axis points up on the bed, for each row of the docs' orientation table (assembly section 2).
+# cad/fingers.py puts every joint bore on X; the palm, cover, spine and shells are thin along Y; gears,
+# wrist parts, roll parts and spools have their flat face normal to Z.
+ORIENT = {
+    "Phalanges and knuckle blocks": (0, lambda p: p.group in P.FINGER_NAMES or p.part in ("thumb_metacarpal", "thumb_proximal", "thumb_distal")),
+    "Palm": (1, lambda p: p.part == "palm"),
+    "Palm cover, spine": (1, lambda p: p.part in ("palm_cover", "forearm_spine")),
+    "Forearm shells": (1, lambda p: p.part.startswith("forearm_shell")),
+    "Thumb pinion and rotor": (2, lambda p: p.part in ("thumb_pinion", "thumb_rotor")),
+    "Wrist ring, base, hand mount": (2, lambda p: p.group == "wrist"),
+    "Roll base, roll hub": (2, lambda p: p.part in ("roll_base", "roll_hub")),
+    "Servo spools": (2, lambda p: p.part.endswith("spool")),
+}
+
+
+def orientation(p: D.Printed) -> tuple[str, int | None]:
+    """(the docs' words for how the part lies on the bed, the CAD axis that points up)."""
+    rows = {r[0]: r[1] for r in D.md_table("assembly.md", "## 2. Printing", 1)[1:]}
+    for name, (axis, match) in ORIENT.items():
+        if match(p):
+            return rows[name], axis
+    return "", None
+
+
+def plates() -> list[list[tuple[D.Printed, float, float, float, float]]]:
+    """Print batches: every print's footprint, in the docs' orientation, shelf-packed onto beds."""
+    gap = 5.0
+    bed_x, bed_y = P.PRINT_BED[0] - 2 * gap, P.PRINT_BED[1] - 2 * gap
+    todo = []
+    for p in D.PRINTED.values():
+        _, axis = orientation(p)
+        dims = sorted((d for k, d in enumerate(p.bbox) if k != axis), reverse=True) if axis is not None else sorted(p.bbox, reverse=True)[:2]
+        todo += [(p, dims[0], dims[1])] * p.qty
+    out, shelf_y, shelf_h, x = [[]], 0.0, 0.0, 0.0
+    for p, a, b in todo:  # manifest order keeps each subassembly together
+        w, h = (a, b) if a <= bed_x else (b, a)
+        if x + w > bed_x:
+            shelf_y, x, shelf_h = shelf_y + shelf_h + gap, 0.0, 0.0
+        if shelf_y + h > bed_y:
+            out.append([])
+            shelf_y, x, shelf_h = 0.0, 0.0, 0.0
+        out[-1].append((p, gap + x, gap + shelf_y, w, h))
+        x += w + gap
+        shelf_h = max(shelf_h, h)
+    return out
+
+
+def print_plan(doc: Doc) -> None:
+    batches = plates()
+    where = {}
+    for n, batch in enumerate(batches, start=1):
+        for p, *_ in batch:
+            where.setdefault(p.part, []).append(n)
+    cells = []
+    for p in D.PRINTED.values():
+        words, axis = orientation(p)
+        how = esc(words) if words else "<span class=nb>orientation not in the docs</span>"
+        ns = sorted(set(where[p.part]))
+        cells.append(
+            f"<div class=cell><div class=th>{doc.img(part_thumb(p.part, (32.0, 21.0), 'pp'))}</div><b>{p.part}</b>"
+            f"{p.qty}× {p.material} · plate {', '.join(map(str, ns))}<br>{how}</div>"
+        )
+    k = 0.2  # plates drawn at 1:5
+    bx, by = P.PRINT_BED[0], P.PRINT_BED[1]
+    svgs = []
+    for n, batch in enumerate(batches, start=1):
+        rects = "".join(
+            f'<rect x="{x * k:.2f}" y="{(by - y - h) * k:.2f}" width="{w * k:.2f}" height="{h * k:.2f}" fill="#E2E2DE" stroke="{INK}" stroke-width=".15"/>'
+            for _, x, y, w, h in batch
+        )
+        svgs.append(
+            f'<div><svg width="{bx * k}mm" height="{by * k}mm" viewBox="0 0 {bx * k} {by * k}"><rect width="{bx * k}" height="{by * k}" fill="#fff" '
+            f'stroke="{INK}" stroke-width=".3"/>{rects}</svg><div style="font-size:6.6pt"><b>Plate {n}</b> · {len(batch)} prints</div></div>'
+        )
+    n_files, n_prints = len(D.PRINTED), sum(p.qty for p in D.PRINTED.values())
+    per_page = 25
+    for i in range(0, len(cells), per_page):
+        title = "Print plan" if i == 0 else "Print plan, continued"
+        intro = ""
+        if i == 0:
+            intro = (
+                f"<p class=lead>{n_files} files, {n_prints} prints, all PETG. The orientation under each part is the docs' wording. "
+                "Supports only where it says so.</p>"
+            )
+        tail = ""
+        if i + per_page >= len(cells):
+            tail = (
+                f"<h2>Batches on a {fmt(bx)} × {fmt(by)} mm bed</h2><p>Footprints in the orientation above, {fmt(5)} mm apart, drawn at 1:5. "
+                "The batches keep each subassembly together; your slicer may fit more per plate.</p>"
+                f"<div style='display:flex;gap:4mm;flex-wrap:wrap'>{''.join(svgs)}</div>"
+            )
+        doc.page("0", B.STAGES[0], f"<h1>{title}</h1>{intro}<div class=grid5>{''.join(cells[i : i + per_page])}</div>{tail}", anchor="print" if i == 0 else "")
+
+
+def sorting(doc: Doc, steps: list[B.Step]) -> None:
+    bags = ""
+    for stage in range(1, len(B.STAGES)):
+        mine = [s for s in steps if s.stage == stage]
+        items = []
+        for s in mine:
+            for part in s.printed:
+                items.append(row(doc, part_thumb(part), f"{D.PRINTED[part].qty}×", part))
+        totals: dict[str, int] = {}
+        for s in mine:
+            for key, n in s.hw_total().items():
+                totals[key] = totals.get(key, 0) + n
+        for key, n in totals.items():
+            items.append(row(doc, hw_thumb(key), f"{n}×", B.HW_LABEL[key]))
+        extras: dict[str, None] = {}
+        for s in mine:
+            for key, _ in s.extra:
+                extras[key] = None
+        for key in extras:
+            text, origin = B.EXTRAS[key]
+            items.append(row(doc, None, "", text, "<span class=nb>not in the BOM</span>" if origin == "not in the BOM" else origin if origin != "BOM" else ""))
+        bags += (
+            f"<div class=bag><div><div class=n>{stage}</div><b>{esc(B.STAGES[stage])}</b><br>"
+            f"<span class=meta>steps {mine[0].n}–{mine[-1].n}</span></div><div class=items>{''.join(items)}</div></div>"
+        )
+    intro = (
+        "<p class=lead>Sort the printed parts and the hardware into one tray per stage before you start. Counts are for the whole stage. "
+        "Screw lengths are on the next page at full size.</p>"
+    )
+    # The bags run over two pages: split at stage 5.
+    chunks = bags.split("<div class=bag>")[1:]
+    doc.page("0", B.STAGES[0], f"<h1>Parts sorting</h1>{intro}" + "".join("<div class=bag>" + c for c in chunks[:4]), anchor="sorting")
+    doc.page("0", B.STAGES[0], "<h1>Parts sorting, continued</h1>" + "".join("<div class=bag>" + c for c in chunks[4:]))
+
+
+def one_to_one(doc: Doc) -> None:
+    """Every screw, insert, nut, bearing and cut dowel in side view at full size, in millimetres."""
+    w = PAGE_W - 2 * MARGIN_X
+    out, y = [], 6.0
+
+    def text(x: float, yy: float, s: str, size: float = 2.5, weight: int = 400, anchor: str = "start") -> str:
+        return f'<text x="{x:.2f}" y="{yy:.2f}" font-size="{size}" font-weight="{weight}" text-anchor="{anchor}">{esc(s)}</text>'
+
+    def outline(x: float, yc: float, length: float, d: float, head: tuple[float, float] | None = None) -> str:
+        s = ""
+        if head:
+            s += f'<rect x="{x - head[1]:.2f}" y="{yc - head[0] / 2:.2f}" width="{head[1]:.2f}" height="{head[0]:.2f}"/>'
+        return s + f'<rect x="{x:.2f}" y="{yc - d / 2:.2f}" width="{length:.2f}" height="{d:.2f}"/>'
+
+    bx = 3.0
+    out.append(f'<rect id="bar" x="{bx}" y="{y}" width="{BAR_MM}" height="{BAR_H}" fill="{BAR_FILL}" stroke="none"/>')
+    for k in range(6):
+        out.append(f'<path d="M{bx + k * 10} {y + BAR_H}v2.2"/>' + text(bx + k * 10, y + 7.2, str(k * 10), 2.2, anchor="middle"))
+    out.append(text(BAR_MM + 9, y + 2, f"This bar is {fmt(BAR_MM)} mm long. Print at 100%, not “fit to page”, and measure it.", 2.9, 700))
+    out.append(text(BAR_MM + 9, y + 6.4, "If it is not, the outlines below are not full size.", 2.6))
+    y += 17
+    out.append(text(0, y, "Screws: lay the screw on its outline, head against the step", 3.2, 700))
+    y += 5
+    col = [0.0, w / 2]
+    yy = [y, y]
+    for i, s in enumerate(D.SCREWS.values()):
+        c = i % 2
+        hd, hh = D.ISO_HEAD[s.thread]
+        out.append(outline(col[c] + 6, yy[c] + 4, s.length, s.thread, (hd, hh)))
+        out.append(text(col[c] + 34, yy[c] + 3.2, f"{D.screw_name(s.key).replace(' x ', ' × ')} · {s.count}× · {s.where}", 2.7, 700))
+        out.append(text(col[c] + 34, yy[c] + 6.8, s.derived, 2.25))
+        yy[c] += 12
+    y = max(yy) + 4
+    out.append(text(0, y, "Inserts, nut and bearing", 3.2, 700))
+    y += 5
+    x = 0.0
+    for size in ("m3", "m2"):
+        od, length, thread = solids.INSERT[size]
+        out.append(outline(x + 2, y + 4, length, od))
+        out.append(text(x + 10, y + 3.2, f"M{fmt(thread)} insert", 2.7, 700) + text(x + 10, y + 6.8, f"{fmt(od)} mm outside × {fmt(length)} mm", 2.25))
+        x += 46
+    out.append(outline(x + 2, y + 4, P.M3_NUT_T, P.M3_NUT_AF))
+    out.append(text(x + 8, y + 3.2, "M3 nut", 2.7, 700) + text(x + 8, y + 6.8, f"{fmt(P.M3_NUT_AF)} mm across flats", 2.25))
+    x += 40
+    fw = P.BEARING_FLANGE_W
+    out.append(outline(x + 2, y + 4, P.PIVOT_BEARING_W - fw, P.PIVOT_BEARING_OD) + outline(x + 2 + P.PIVOT_BEARING_W - fw, y + 4, fw, P.BEARING_FLANGE_OD))
+    out.append(text(x + 9, y + 3.2, "MF63ZZ", 2.7, 700))
+    out.append(text(x + 9, y + 6.8, f"{fmt(P.PIVOT_BEARING_ID)} × {fmt(P.PIVOT_BEARING_OD)} × {fmt(P.PIVOT_BEARING_W)} mm, flange {fmt(P.BEARING_FLANGE_OD)} mm", 2.25))
+    y += 16
+    out.append(text(0, y, "Dowels: cut to these lengths, then check each on its outline", 3.2, 700))
+    y += 5
+    d3, d2 = P.BEARING_AXLE_D, P.PIVOT_PIN_DIAMETER
+    cuts: list[tuple[float, float, str]] = [
+        (d3, S.AXLE_LEN, "uncut · 2× gear axles"),
+        (d3, S.WRIST_DOWEL_LEN, "4× wrist pivots"),
+        (d3, S.STUB_LEN, f"{2 * len(P.FINGER_NAMES)}× abduction stubs"),
+    ]
+    names = {"index": "index", "middle": "middle", "ring": "ring", "pinky": "pinky", "thumb": "thumb"}
+    for chain in L.CHAINS:
+        joints = ("CMC", "MCP", "IP") if chain == "thumb" else ("MCP", "PIP", "DIP")
+        for i, jn in enumerate(joints):
+            cuts.append((d2 if i == 2 else d3, D.joint_width(chain, i), f"{names[chain]} {jn}"))
+    yy = [y, y, y]
+    cols = [0.0, w / 3, 2 * w / 3]
+    for i, (d, length, what) in enumerate(cuts):
+        c = i % 3
+        out.append(outline(cols[c] + 1, yy[c] + 2.5, length, d))
+        out.append(text(cols[c] + 22, yy[c] + 3.4, f"{fmt(d)} × {fmt(length)} mm · {what}", 2.4))
+        yy[c] += 7.2
+    y = max(yy) + 4
+    svg = (
+        f'<svg width="{w:.1f}mm" height="{y:.1f}mm" viewBox="0 0 {w:.1f} {y:.1f}" fill="none" stroke="{INK}" stroke-width=".2">'
+        f'<g>{"".join(out)}</g></svg>'
+    ).replace("<text ", f'<text fill="{INK}" stroke="none" ')
+    intro = (
+        "<p class=lead>Full size. The BOM's screw kit does not list its lengths, so each length here is worked out from the CAD: the longest "
+        "standard screw that does not bottom in its insert, or the shortest that fills its nut. Check the kit has them.</p>"
+    )
+    doc.page("0", B.STAGES[0], f"<h1>Screws and pins at 1:1</h1>{intro}{svg}", anchor="scale")
+
+
+# --- Wiring diagrams ---------------------------------------------------------------
+def _svg(w: float, h: float, body: str) -> str:
+    return (
+        f'<svg width="{w:.1f}mm" height="{h:.1f}mm" viewBox="0 0 {w:.1f} {h:.1f}" fill="none" stroke="{INK}" stroke-width=".25">'
+        f"{body}</svg>"
+    ).replace("<text ", f'<text fill="{INK}" stroke="none" ')
+
+
+def _t(x: float, y: float, s: str, size: float = 2.5, weight: int = 400, anchor: str = "start", extra: str = "") -> str:
+    return f'<text x="{x:.2f}" y="{y:.2f}" font-size="{size}" font-weight="{weight}" text-anchor="{anchor}" {extra}>{esc(s)}</text>'
+
+
+def pin_map_svg() -> str:
+    rows = D.md_table("wiring.md", "### Pico to both PCA9685 boards")[1:]
+    w, h = 186.0, 62.0
+    out = [f'<rect x="2" y="6" width="44" height="{h - 8}" rx="1.5"/>', _t(24, 4, "Raspberry Pi Pico", 2.8, 700, "middle")]
+    for bx, name, addr in ((92, "PCA9685 board A", P.PCA9685_ADDRESSES[0]), (146, "PCA9685 board B", P.PCA9685_ADDRESSES[1])):
+        out.append(f'<rect x="{bx}" y="6" width="38" height="{h - 8}" rx="1.5"/>')
+        out.append(_t(bx + 19, 4, f"{name} · 0x{addr:02X}", 2.8, 700, "middle"))
+    for k, (pin, signal, pca, note) in enumerate(rows):
+        y = 13 + k * 9.6
+        out.append(_t(44, y + 0.9, pin, 2.5, 700, "end") + _t(94, y + 0.9, pca.split(" ")[0], 2.5, 700) + _t(148, y + 0.9, pca.split(" ")[0], 2.5, 700))
+        out.append(f'<path d="M46 {y}H92M130 {y}H146" stroke-width=".45"/>' + _t(69, y - 1.2, signal, 2.2, anchor="middle"))
+        if note:
+            out.append(_t(69, y + 3.6, note.replace("(decisions E1)", "").strip(), 2.0, anchor="middle"))
+    oe = 13 + 2 * 9.6
+    v33 = 13 + 3 * 9.6
+    out.append(f'<path d="M50 {oe}V{v33}" stroke="{ACCENT_DARK}" stroke-width=".6"/><rect x="48.6" y="{oe + 2.6}" width="2.8" height="4.4" fill="#fff" stroke="{ACCENT_DARK}" stroke-width=".4"/>')
+    return _svg(w, h, "".join(out))
+
+
+def channel_map_svg() -> str:
+    w, cell = 186.0, 10.6
+    out = []
+    for b, name in enumerate(("A", "B")):
+        y = 8 + b * 22
+        out.append(_t(0, y + 6.4, f"Board {name}", 2.8, 700) + _t(0, y + 10, f"0x{P.PCA9685_ADDRESSES[b]:02X}", 2.3))
+        for ch in range(16):
+            x = 16 + ch * cell
+            j = next((j for j in P.JOINTS if j.board == b and j.channel == ch), None)
+            fill = "#E2E2DE" if j else "#fff"
+            out.append(f'<rect x="{x:.2f}" y="{y}" width="{cell - 0.8:.2f}" height="12" rx=".8" fill="{fill}"/>')
+            out.append(_t(x + (cell - 0.8) / 2, y - 1.2, str(ch), 2.0, anchor="middle"))
+            if j:
+                out.append(_t(x + (cell - 0.8) / 2, y + 5.4, j.code, 2.6, 700, "middle"))
+                out.append(_t(x + (cell - 0.8) / 2, y + 9.4, j.servo, 1.55, anchor="middle"))
+    return _svg(w, 46.0, "".join(out))
+
+
+def power_svg() -> str:
+    near = D.doc_num("wiring.md", r"within (\d+) mm of the terminal")
+    boxes = [
+        (0, f"{P.PSU_MODEL}", f"trimmed to {P.SERVO_BUS_V:.2f} V"), (40, "Fuse holder", f"{fmt(P.SUPPLY_FUSE_A)} A blade fuse"),
+        (80, "XT60", "socket | plug"), (120, "Board A", "V+ and GND block"), (160, "Board B", "V+ and GND block"),
+    ]  # fmt: skip
+    out = []
+    for x, a, b in boxes:
+        out.append(f'<rect x="{x}" y="8" width="26" height="14" rx="1.2"/>' + _t(x + 13, 14, a, 2.5, 700, "middle") + _t(x + 13, 18.4, b, 1.9, anchor="middle"))
+    for x in (26, 66, 106, 146):
+        out.append(f'<path d="M{x} 12H{x + 14}" stroke="{ACCENT_DARK}" stroke-width=".7"/><path d="M{x} 18H{x + 14}" stroke-width=".7"/>')
+    out.append(f'<path d="M26 18H40" stroke="#fff" stroke-width="1.2"/><path d="M26 18V27H80V18" stroke-width=".7"/>')
+    out.append(_t(33, 6, f"+V, within {near} mm", 2.0, anchor="middle") + _t(53, 30.4, "-V, 16 AWG black: the star ground point", 2.0, anchor="middle"))
+    out.append(_t(73, 10.6, "16 AWG red", 1.9, anchor="middle") + _t(113, 10.6, "16 AWG", 1.9, anchor="middle") + _t(153, 10.6, "16 AWG", 1.9, anchor="middle"))
+    out.append(f'<path d="M133 22V34" stroke-width=".7"/>' + _t(131, 31, "V+ and GND rows to the ribbon clock spring", 2.0, anchor="end"))
+    return _svg(186.0, 36.0, "".join(out))
+
+
+def ribbon_svg() -> str:
+    rows = D.md_table("wiring.md", "### Ribbon clock spring (decisions E7)")[1:]
+    total = max(int(r[0].split("–")[1]) for r in rows)
+    k = 186.0 / total
+    out = []
+    for i, (span, use) in enumerate(rows):
+        a, b = (int(v) for v in span.split("–"))
+        fill = ("#fff", "#F99A55", "#CBCBC6")[i % 3]
+        out.append(f'<rect x="{(a - 1) * k:.2f}" y="4" width="{(b - a + 1) * k:.2f}" height="7" fill="{fill}"/>')
+        out.append(_t((a - 1) * k + 1, 15.4, f"{span}: {use}", 2.2))
+    for n in range(1, total):
+        out.append(f'<path d="M{n * k:.2f} 4v7" stroke-width=".08"/>')
+    return _svg(186.0, 17.0, "".join(out))
+
+
+def bench_fig() -> Fig:
+    top = view_matrix(0, 0, up="y")  # looking down the forearm axis: +X right, +Y up
+    items = [S.part("roll_base", "old"), Item(solids.psu(), np.eye(4), "metal")]
+    r = P.FOREARM_BASE_DIAMETER / 2
+    z = F.BASE_Z0 + P.PSU_SIZE[2]
+    marks = [
+        route(np.array([(0, -r, z), (0, -r - P.PSU_BENCH_GAP, z)]), "a"),
+        label((0, -r - P.PSU_BENCH_GAP / 2, z), f"{fmt(P.PSU_BENCH_GAP)} mm", 14, 0),
+        label((0, -r, P.BASE_CABLE_HOLE_Z), "cable hole", 20, -6),
+        label((-60, -r - P.PSU_BENCH_GAP - P.PSU_SIZE[1] / 2, z), f"{P.PSU_MODEL}\n{' × '.join(fmt(d) for d in P.PSU_SIZE)} mm", 0, 0),
+    ]
+    return Fig("bench", items, top, (90.0, 62.0), marks, max_scale=0.3, pad=(2, 2, 2, 2))
+
+
+def wiring_pages(doc: Doc, steps: list[B.Step]) -> None:
+    first = (
+        "<p class=lead>Read the safety pages before you connect mains power. The pin map and channel map below are generated from "
+        "<code>cad/parameters.py</code>, which the firmware and the app also read.</p>"
+        f"<h2>Pin map: Pico to both boards, one I2C bus</h2>{pin_map_svg()}"
+        f"<h2>Servo channels</h2>{channel_map_svg()}"
+        f"<h2>Power</h2>{power_svg()}"
+        f"<h2>Ribbon clock spring: {D.md_table('wiring.md', '### Ribbon clock spring (decisions E7)')[-1][0].split('–')[1]} conductors</h2>{ribbon_svg()}"
+    )
+    doc.page("7", "Wiring", f"<h1>Wiring</h1>{first}", anchor="wiring")
+    checks = D.md_table("wiring.md", "## 4. Meter checks before the first power-up")
+    current = D.md_table("wiring.md", "### 3.1 Supply current (decisions E6, L2)", 1)
+    bench = (
+        "<div style='display:grid;grid-template-columns:1fr 86mm;column-gap:6mm;align-items:start'>"
+        f"<div><h2>On the bench</h2>{doc.img(bench_fig())}</div>"
+        f"<div><h2>Supply current</h2>{table(current)}<p style='margin-top:2mm'>The supply covers every servo stalled at once with "
+        f"{L.supply_margin():.0%} to spare. Its own overload trip is above what the wiring should carry, so the "
+        f"{fmt(P.SUPPLY_FUSE_A)} A fuse protects the wiring.</p></div></div>"
+    )
+    meter = (
+        "<h2 id=meter>Meter checks before the first power-up</h2><p>Meter on DC volts and resistance, no servos connected. Do all seven, "
+        f"in order.</p>{table(checks)}{bench}"
+    )
+    stage_pages(doc, 7, steps, title="Wiring steps", tail=(meter, 20 + _table_height(table(checks)) + 70))
+
+
+# --- Calibration, safety, back page ------------------------------------------------
+def lst(items: list[str], kind: str = "ul") -> str:
+    return f"<{kind} class=list>" + "".join(f"<li>{md(i)}</li>" for i in items) + f"</{kind}>"
+
+
+def calibration_tables() -> str:
+    mid = [["Joint", "Name", "Mid-range", "Ratio", "Servo travel"]]
+    for j in P.JOINTS:
+        mid.append([j.code, j.name, f"{fmt((j.lo + j.hi) / 2)}°", f"{j.ratio:.4f}", f"{j.ratio * (j.hi - j.lo):.1f}°"])
+    return (
+        "<h2>Mid-range, ratio and servo travel for every joint</h2>"
+        "<p>Mid-range is the angle to set by hand in the tendon step. The ratio is servo degrees per joint degree. These ratios are "
+        "computed from the CAD; none has been measured on a built hand.</p>"
+        f"<div style='columns:2;column-gap:8mm'>{table(mid, right=(2, 3, 4))}</div>"
+    )
+
+
+def safety_pages(doc: Doc) -> None:
+    checklist = D.md_list("safety.md", "## 6. Before every session")
+    stop = D.md_table("safety.md", "## 4. Stopping the hand")
+    mains = D.md_list("safety.md", "## 1. Mains and the power supply")
+    moving = D.md_list("safety.md", "## 3. Moving parts")
+    building = D.md_list("safety.md", "## 7. Building safely")
+    t = D.TENDONS
+    loads = [
+        ["At stall, on the 5.5 V bus".replace("5.5", fmt(P.SERVO_BUS_V)), "MG90S", "MG996R"],
+        ["Servo torque", f"{D.stall_kgcm('MG90S'):.2f} kg·cm", f"{D.stall_kgcm('MG996R'):.1f} kg·cm"],
+        ["Current", f"about {fmt(P.MG90S_STALL_A)} A", f"{fmt(P.MG996R_STALL_A)} A"],
+        ["Tendon tension", f"{fmt(t['index_mcp_flex'].tension_n)} N", f"{fmt(t['wrist_pitch'].tension_n)} N pitch, {fmt(t['wrist_yaw'].tension_n)} N yaw"],
+        ["Every servo stalled", f"{L.all_stalled_a():.1f} A", f"supply limit {L.supply_limit_a():.1f} A"],
+    ]
+    body = (
+        f"<h1>Safety</h1><p class=lead>hand1 runs from a mains supply and moves {len(P.JOINTS)} geared servos. Go through the checklist "
+        "before every session.</p>"
+        f"<div class=cols2><div><h2>Before every session</h2>{lst(checklist, 'ol')}<h2>Stopping the hand</h2>{table(stop)}"
+        "<p style='margin-top:2mm'>After any stop the hand stays off until you press Enable or send <code>E</code>. With the outputs off the "
+        f"servos go limp.</p><h2>Loads</h2>{table(loads)}</div>"
+        f"<div><h2>Mains and the supply</h2>{lst(mains)}<h2>Moving parts</h2>{lst(moving)}</div></div>"
+    )
+    doc.page("S", "Safety", body, anchor="safety")
+    j18 = P.JOINT_BY_NAME["forearm_roll"]
+    rows = [
+        ["What you see", "Check", "Source"],
+        ["No joint moves", f"The app must show the hand's status and Enable must be pressed: after boot, a stop or {P.COMMAND_TIMEOUT_MS} ms of "
+         "silence the outputs stay off until `E`.", "wiring 5, safety 4"],
+        ["No joint moves, app enabled", "Meter check 5: the OE line must read below 0.3 V after `E`. If not, GP6 is not driving it.".replace(
+            "0.3 V", D.doc_num("wiring.md", r"\| Below ([\d.]+ V) \|")), "wiring 4"],
+        ["No joint moves, OE is low", f"The XT60 is connected, the {fmt(P.SUPPLY_FUSE_A)} A fuse is whole and the supply reads "
+         f"{P.SERVO_BUS_V:.2f} V (meter check 2).", "wiring 3, 4"],
+        ["The app refuses to start", "The firmware's joint limits differ from `cad/parameters.py`. Regenerate `firmware/config.h` and reflash.",
+         "calibration 1"],
+        ["One joint does not move", f"Its servo plug: the right board and channel from the channel map, signal wire towards the PWM row. Then "
+         f"swap in a spare servo on {j18.code}'s channel to test the servo alone.", "wiring 2, assembly 1"],
+        ["One joint moves, then goes slack", "A crimp has slipped or is still loose at the spool. Redo that pair's tendon step.", "calibration 3"],
+        ["A joint moves the wrong way", "Its two tendons are wound the wrong way round on the spool: the two of a pair wind in opposite "
+         "directions. Or its servo is plugged into a neighbour's channel.", "assembly 9, wiring 2"],
+        ["A joint stops short at both ends", "Its real moment arm differs from the model's: correct the joint's ratio.", "calibration 5"],
+        ["A joint is offset but travels fully", f"Set its trim, within ±{fmt(P.CAL_TRIM_LIMIT_DEG)} servo degrees.", "calibration 4"],
+        ["A servo hums at a limit", "The joint is at a hard stop. Lower the command or check the tendon routing. Do not leave it there.",
+         "calibration 5"],
+        ["A finger joint binds by hand", f"Ream its bore with a {fmt(P.BEARING_AXLE_D)} mm or {fmt(P.PIVOT_PIN_DIAMETER)} mm drill turned by hand.",
+         "assembly 4"],
+        ["The DIP joints flop", "Expected: the PIP-to-DIP coupler link is not in the CAD yet.", "assembly 11"],
+    ]  # fmt: skip
+    enforce = D.md_table("safety.md", "## 5. What the firmware enforces")
+    body = (
+        "<h1>Troubleshooting</h1><p class=lead>If a joint does not move, or moves the wrong way. Every check is from the docs named in its row.</p>"
+        f"{table(rows)}<div class=cols2><div><h2>What the firmware enforces</h2>{table(enforce)}</div>"
+        f"<div><h2>While building</h2>{lst(building)}</div></div>"
+        "<p style='margin-top:2mm'>These rules are tested on the firmware's logic compiled for a computer. They have not been run on a built hand.</p>"
+    )
+    doc.page("S", "Safety", body, anchor="trouble")
+
+
+def back_page(doc: Doc, steps: list[B.Step]) -> None:
+    gaps = D.md_list("README.md", "## Known gaps and unverified items")
+    cad_gaps = D.md_list("assembly.md", "## 11. Known gaps in the CAD")
+    sha, date = D.source_revision()
+    sources = [
+        ["What", "Where in the repo"],
+        ["Dimensions, joint map, limits, ratios", "`cad/parameters.py`"],
+        ["Parts and placements", "`cad/*.py`, `cad/kinematics.py`"],
+        ["Printable files", "`stl/`, `stl/manifest.csv`"],
+        ["Shopping list", "`bom/bom.csv`, `bom/total.py`"],
+        ["Loads, tensions, currents", "`tools/loads.py`"],
+        ["Build, wiring, calibration, safety", "`docs/assembly.md`, `docs/wiring.md`, `docs/calibration.md`, `docs/safety.md`"],
+        ["Why each choice was made", "`docs/decisions.md`, `docs/spec.md`"],
+        ["Firmware and app", "`firmware/`, `app/`"],
+        ["This guide", "`tools/guide/`: `uv run python -m tools.guide`"],
+    ]
+    items = "".join(f"<li>{md(g)}</li>" for g in gaps)
+    cad = "".join(f"<li>{md(g)}</li>" for g in cad_gaps)
+    body = (
+        "<h1>Not verified on hardware</h1><p class=lead>No hand has been built from these files yet. This page is the repo's own list of "
+        "what that leaves open.</p>"
+        f"<div class=cols2 style='font-size:7.2pt;line-height:1.3'><ul class=list>{items}</ul>"
+        f"<div><h2 style='margin-top:0'>Not yet in the CAD</h2><ul class=list>{cad}</ul>"
+        f"<h2>Checks this guide adds</h2><p>Steps {', '.join(str(s.n) for s in steps if any(c.added for c in s.checks))} carry a check the "
+        "docs do not have: a fit the docs leave open, or an order the CAD needs. Each is marked in its step.</p>"
+        f"<h2>Source files</h2>{table(sources)}"
+        f"<p style='margin-top:3mm'>Generated from totalkinematics/hand1 at <b>{sha}</b> ({date}). Pictures are rendered from the STL files "
+        "and from hardware solids built from the parameters. Numbers in the text are read from the files above when the guide is built.</p>"
+        "</div></div>"
+    )
+    doc.page("R", "Reference", body, anchor="back")
+
+
+# --- The document ------------------------------------------------------------------
+TAB_TOP = {"0": 22, "1": 47, "2": 72, "3": 97, "4": 122, "5": 147, "6": 172, "7": 197, "8": 222, "S": 247, "R": 247}
+
+
+def build() -> tuple[str, dict[str, Fig]]:
+    """(the HTML document, every figure it uses by name)."""
+    doc = Doc()
+    steps = B.steps()
+    wiring = [s for s in steps if s.src.startswith(("wiring", "safety 1", "README 3"))]
+    cover(doc)
+    overview(doc)
+    tools_page(doc, steps)
+    shopping(doc)
+    print_plan(doc)
+    sorting(doc, steps)
+    one_to_one(doc)
+    stage_pages(doc, 0, [s for s in steps if s.stage == 0], title="Check before you build")
+    finger_intro = (
+        f"<p class=lead>Build four: index, middle, ring and pinky. The steps are drawn for the {B.DRAWN} finger; the others differ only "
+        "in size. Work one finger at a time and keep its parts together.</p>"
+    )
+    for stage in range(1, 8):
+        mine = [s for s in steps if s.stage == stage and s not in wiring]
+        stage_pages(doc, stage, mine, intro=finger_intro if stage == 1 else "", first_extra=12.0 if stage == 1 else 0.0)
+    wiring_pages(doc, wiring)
+    cal = [s for s in steps if s.stage == 8]
+    stage_pages(doc, 8, cal[:3], title="Calibration and first power", intro=(
+        "<p class=lead>Do the meter checks first and read the safety pages. Order: centre the servos, set the tendons, trim each joint, "
+        "check the range.</p>"), first_extra=10.0, tail=(calibration_tables(), 66.0))  # fmt: skip
+    stage_pages(doc, 8, cal[3:], title="Calibration, continued")
+    safety_pages(doc)
+    back_page(doc, steps)
+
+    sha, date = D.source_revision()
+    out = []
+    total = len(doc.pages)
+    for n, (tab, section, body, cls) in enumerate(doc.pages, start=1):
+        if cls == "cover":
+            out.append(f"<div class='page cover' id=p{n}>{body}</div>")
+            continue
+        head = f"<div class=head><span>hand1 build guide</span><span>{esc(section)}</span></div>"
+        foot = f"<div class=foot><span>{sha} · {date}</span><b>{n}</b></div>"
+        mark = f"<div class=tab style='top:{TAB_TOP[tab]}mm'>{tab}</div>"
+        out.append(f"<div class=page id=p{n} data-tab='{tab}'>{head}{body}{foot}{mark}</div>")
+    del total
+    doc_html = (
+        f"<!doctype html>\n<html lang=en><head><meta charset=utf-8><title>{TITLE} {sha} {HASH_SLOT}</title>"
+        f"<style>{CSS}</style></head><body>\n" + "\n".join(out) + "\n</body></html>\n"
+    )
+    return stamp(doc_html), doc.figs
+
+
+def content_hash(doc_html: str) -> str:
+    """Hash of the document with its own hash slot blanked. Every picture's key is in its URL, so
+    this one value pins the text, the layout and the pictures."""
+    blank = re.sub(r"(<title>[^<]* )[0-9a-f]{16}(</title>)", rf"\g<1>{HASH_SLOT}\g<2>", doc_html, count=1)
+    return hashlib.sha256(blank.encode()).hexdigest()[:16]
+
+
+def stamp(doc_html: str) -> str:
+    return doc_html.replace(f"{HASH_SLOT}</title>", f"{content_hash(doc_html)}</title>", 1)

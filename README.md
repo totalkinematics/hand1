@@ -24,6 +24,7 @@ The design is specified in `docs/spec.md`. Every choice the spec left open, and 
 | `docs/wiring.md` | Pin map, power and star ground, meter checks before power-up, and the serial protocol |
 | `docs/calibration.md` | Centring the servos, setting the tendons, trims, and the range check |
 | `docs/safety.md` | Mains, servo power, moving parts, the ways to stop the hand, and checklists |
+| `docs/guide/hand1-build-guide.pdf` | The whole build as a picture book: shopping list, print plan, screws at 1:1, one picture per step, wiring, calibration and safety. `uv run python -m tools.guide` generates it from the files above, and `tests/test_guide.py` fails if it falls behind them |
 
 ## Bill of materials
 
