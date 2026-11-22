@@ -292,6 +292,7 @@ ROW_COMB_WALL = 2 * NOZZLE  # round a seat in a row comb
 ROW_COMB_INNER_X, ROW_COMB_OUTER_X = 2.8, 19.5  # where a row's inner and outer ropes leave its comb, from the forearm's axis
 ROW_COMB_SPOOL_GAP = 0.6  # the comb's wall stops this far under the spools' horn face
 ROW_COMB_GATE = (5.1, 11.9)  # the gate through the wall on the forearm's axis, from the spine's mid-plane: three liners pass it
+ROW_COMB_GATE_FIT = 0.25  # each side of a liner in a gate (chosen: one perimeter's worth of sag and stringing, more than THROAT_FIT)
 LINER_LANE_PITCH = PTFE_TUBE_OD + 0.1  # between two liners that run side by side
 # Lanes: where a liner runs past the rows before its own. y is from the spine's mid-plane, on the liner's face.
 # A row's inner liners pass each comb on the forearm's axis: the one for the -X spool through the comb's gate

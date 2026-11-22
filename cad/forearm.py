@@ -305,7 +305,7 @@ def row_comb(side: int, z_row: float) -> cq.Workplane:
                 part = part.union(slab(x0, x1, top))
             part = part.union(_sleeve(s))
     g0, g1 = sorted(side * g for g in P.ROW_COMB_GATE)
-    gate = P.LINER_LANE_PITCH / 2 + P.THROAT_FIT + 0.1
+    gate = P.LINER_LANE_PITCH / 2 + P.ROW_COMB_GATE_FIT
     part = part.cut(_box(-gate, gate, g0, g1, z0 - 1.0, z1 + 1.0))
     # The other face's servos come through the spine just past the comb, towards the wrist. Whatever of an
     # outer seat's sleeve would stand within ROW_COMB_GAP of one is cut away: the seat is open on that side
