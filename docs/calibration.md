@@ -29,10 +29,13 @@ def hold(seconds):
         hc.heartbeat()
         time.sleep(0.05)
 
-MID = {j.name: (j.lo + j.hi) / 2 for j in P.JOINTS}
+FITTED = [j for j in P.JOINTS if j.name not in P.UNROUTED_JOINTS]
+MID = {j.name: (j.lo + j.hi) / 2 for j in FITTED}
 ```
 
 Run it with `uv run python -i` from the repo root.
+
+**The wrist is not calibrated yet.** The four wrist ropes have no route to their spools (`docs/assembly.md` section 11, decisions M22), so J16 and J17 have no tendons to set. Their servos are centred with the others in section 2, before the spools go on. After that, unplug the J16 and J17 leads from their boards and leave them unplugged. `FITTED` is every other joint, and sections 3 to 5 pose, trim and check only those. With no wrist ropes the hand hangs free on its gimbal: rest the palm on a block while you work.
 
 ## 2. Centre the servos (before fitting spools)
 
@@ -54,7 +57,8 @@ The mid-range angles each joint must be set to by hand in section 3:
 | Thumb opposition rotation (J13) | 45° (the servo turns 67.5° through the 1:1.5 gear) |
 | Thumb CMC abduction (J14) | 30° |
 | Thumb MCP flex (J15) | 40° |
-| Wrist pitch (J16), wrist yaw (J17), forearm roll (J18) | 0° (the wrist servos sit at their centre and use 80° either way, which leaves 10° at each end) |
+| Forearm roll (J18) | 0° |
+| Wrist pitch (J16), wrist yaw (J17) | Not set: no rope route yet. Once routed, 0° (the wrist servos sit at their centre and use 80° either way, which leaves 10° at each end) |
 
 ## 3. Set the tendons
 
@@ -77,7 +81,7 @@ hc.set_trim("index_mcp_flex", -2.0)          # servo degrees
 hc.enable(); hc.set_pose(MID); hold(5)       # measure again
 ```
 
-If the joint measures `e` degrees past its commanded angle, set its trim to `-e` × ratio, with the joint's ratio from the table in section 5. A wrist servo has 10° of travel spare at each end, so keep a wrist trim within ±10°. Repeat until each joint is within 1° at mid-range. Then save the trims to the Pico's flash and confirm they survive a power cycle:
+If the joint measures `e` degrees past its commanded angle, set its trim to `-e` × ratio, with the joint's ratio from the table in section 5. The wrist joints get no trim until their ropes are routed; a wrist servo has 10° of travel spare at each end, so a wrist trim will have to stay within ±10°. Repeat until each joint is within 1° at mid-range. Then save the trims to the Pico's flash and confirm they survive a power cycle:
 
 ```python
 hc.save_trims()
@@ -88,10 +92,10 @@ print(hc.trims())   # after unplugging and reconnecting USB
 
 ## 5. Check the range and the scale
 
-Command each joint to its low and high limit in turn and measure it:
+Command each fitted joint to its low and high limit in turn and measure it:
 
 ```python
-for j in P.JOINTS:
+for j in FITTED:
     for a in (j.lo, j.hi):
         hc.enable(); hc.set_pose({**MID, j.name: a}); hold(2)
         input(f"{j.code} {j.name} at {a}: measure, then press Enter")
@@ -121,7 +125,7 @@ The firmware turns each servo by the joint angle times the joint's ratio, in ser
 | J17 | wrist_yaw | 3.1970 | 159.8° |
 | J18 | forearm_roll | 1.0000 | 180.0° |
 
-J13 is the thumb's 1:1.5 gear and J18 is driven directly. The finger and thumb ratios use the tendon channel's offset at full extension, which is an approximation at large flexion. The wrist yaw ratio is the average over ±25°: between the centre and the ends the joint sits up to 0.5° from the command.
+J13 is the thumb's 1:1.5 gear and J18 is driven directly. J16 and J17 are listed for when their ropes are routed: nothing in this guide commands them until then. The finger and thumb ratios use the tendon channel's offset at full extension, which is an approximation at large flexion. The wrist yaw ratio is the average over ±25°: between the centre and the ends the joint sits up to 0.5° from the command.
 
 A trim shifts a joint but cannot change how far it travels. If a joint travels more than 5° short of or past a limit at both ends, its real moment arm differs from the model's. Multiply its ratio in `cad/parameters.py` by commanded travel / measured travel, note the measured value beside it (the ratio test will then fail until the model is corrected too), regenerate `firmware/config.h` and reflash. These ratios are computed. None has been measured on a built hand yet.
 

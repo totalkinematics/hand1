@@ -1,0 +1,506 @@
+"""hand1 wrist ropes: what was measured when two families of fixes were tried (decisions M22).
+
+Usage: uv run python tools/wrist_gate.py
+
+The four wrist ropes (J16 pitch, J17 yaw) have no route from the wrist base to their spools
+(docs/assembly.md section 11). This tool is the gate a fix has to pass before any part is
+drawn for it. It builds a candidate wrist bay from plain solids (servo bodies and tabs, spools
+at their flange radius, idler sheaves with their hub and rim, ropes as tubes), puts it in the
+forearm as it is built (every MG90S, every spool, the 30 liners and their ropes, the spine and
+its row combs), and measures every gap against its rule:
+
+- a rope to anything it does not run in: ROUTE_CLEARANCE;
+- a part to a part: CLEARANCE;
+- anything to the shells: the same two figures, measured to the shells' inner radius.
+
+A candidate passes only if no gap is short. Length is not a rule: a bay may be made deeper, and
+the growth of the forearm is reported beside the margin.
+
+Two families are tried, one staged pass each.
+
+Standing. Both MG996R stand along the forearm, one on each face of the spine, with their spools
+towards the roll hub. Each rope comes down the forearm, turns a quarter turn on a sheave and
+runs level to its spool, so no rope leaves a groove's plane. Stage A is the servos and spools
+alone. Stage B adds the two yaw ropes and their sheaves.
+
+Lying. The pitch servo stays as built. The yaw servo hangs from the palmar face, the present
+mount mirrored, and may be moved towards the hub. Each yaw rope leans straight from its eyelet
+on the wrist to one sheave and runs on in its groove's plane.
+
+Every dimension comes from cad/parameters.py. tests/test_wrist_gate.py holds decisions M22 to
+what this prints.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import sys
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import numpy as np  # noqa: E402
+import trimesh  # noqa: E402
+from trimesh.collision import CollisionManager  # noqa: E402
+
+from cad import forearm as F  # noqa: E402
+from cad import kinematics as K  # noqa: E402
+from cad import parameters as P  # noqa: E402
+from cad import routes  # noqa: E402
+from cad import wrist as W  # noqa: E402
+from tools import loads as L  # noqa: E402
+
+S = P.MG996R
+R_IN = F.R_IN
+ROPE = P.WRIST_TENDON_WIRE_DIAMETER / 2
+SHEAVE_PITCH_R = P.WRIST_SHEAVE_ROOT_D / 2 + ROPE  # the rope's centreline on a sheave
+SHEAVE_RIM_R = SHEAVE_PITCH_R + P.WRIST_SHEAVE_FLANGE
+SHEAVE_RIM_W = P.WRIST_SPOOL_GROOVE_W + 2 * P.WRIST_SHEAVE_RIM_WALL
+SPOOL_H = P.MG996R_HORN_T + P.HORN_CLEAR + P.WRIST_SPOOL_WEB + 2 * (P.WRIST_SPOOL_GROOVE_W + P.WRIST_SPOOL_WEB)  # cad.forearm.wrist_spool
+LAST_ROW_Z = min(z for *_, z in F.slots())  # the MG90S row nearest the hub: on the palmar face
+# How near the wrist a standing servo's far end may come, per face: under the palmar row's bodies, which come
+# through the spine, on the dorsal face; under that row's spools on the palmar face.
+STANDING_TOP = {1: LAST_ROW_Z - P.MG90S.width / 2 - P.WRIST_GATE_STANDOFF, -1: LAST_ROW_Z - P.SPOOL_FLANGE_D / 2 - P.WRIST_GATE_STANDOFF}
+STANDING_D = P.SPINE_THICKNESS / 2 + P.CLEARANCE  # a standing servo's near face, from the spine's mid-plane
+EYELET = {"Y+": (P.WRIST_YAW_EYELET_X, 0.0, 0.0), "Y-": (-P.WRIST_YAW_EYELET_X, 0.0, 0.0)}  # where a yaw rope turns down, on the pitch axis
+STALL_N = {t.joint: t.tension_n for t in L.tendon_loads()}
+
+
+# --- Plain solids ------------------------------------------------------------------
+def box(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float) -> trimesh.Trimesh:
+    b = trimesh.creation.box(extents=(x1 - x0, y1 - y0, z1 - z0))
+    b.apply_translation(((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2))
+    return b
+
+
+def cylinder(radius: float, a, b) -> trimesh.Trimesh:
+    return trimesh.creation.cylinder(radius=radius, segment=[np.asarray(a, float), np.asarray(b, float)], sections=48)
+
+
+def disc(centre, axis, radius: float, width: float) -> trimesh.Trimesh:
+    axis = np.asarray(axis, float) / np.linalg.norm(axis)
+    return cylinder(radius, np.asarray(centre) - axis * width / 2, np.asarray(centre) + axis * width / 2)
+
+
+def tube(points, radius: float = ROPE) -> trimesh.Trimesh:
+    segs = [trimesh.creation.cylinder(radius=radius, segment=[a, b], sections=8) for a, b in zip(points[:-1], points[1:]) if np.linalg.norm(np.asarray(b) - np.asarray(a)) > 1e-6]
+    return trimesh.util.concatenate(segs)
+
+
+def cq_mesh(wp) -> trimesh.Trimesh:
+    verts, tris = wp.val().tessellate(0.05, 0.2)
+    return trimesh.Trimesh([(v.x, v.y, v.z) for v in verts], tris)
+
+
+def reach(mesh: trimesh.Trimesh) -> float:
+    """How far from the forearm's axis a solid reaches."""
+    return float(np.hypot(mesh.vertices[:, 0], mesh.vertices[:, 1]).max())
+
+
+def tangents(a, centre, radius: float) -> list[tuple[np.ndarray, np.ndarray, int]]:
+    """The two straight runs from point a to a circle, in the circle's plane: (tangent point, unit direction,
+    which way a pull along the rope turns the circle: +1 or -1)."""
+    a, centre = np.asarray(a, float), np.asarray(centre, float)
+    d = float(np.linalg.norm(centre - a))
+    if d <= radius + 0.5:
+        return []
+    base, half = math.atan2(centre[1] - a[1], centre[0] - a[0]), math.asin(radius / d)
+    out = []
+    for sg in (1, -1):
+        u = np.array([math.cos(base + sg * half), math.sin(base + sg * half)])
+        t = a + math.sqrt(d * d - radius * radius) * u
+        arm = t - centre
+        out.append((t, u, int(np.sign(arm[0] * -u[1] - arm[1] * -u[0]))))
+    return out
+
+
+# --- The forearm as it is built ----------------------------------------------------
+@lru_cache(maxsize=None)
+def forearm_scene() -> dict[str, trimesh.Trimesh]:
+    """Everything that turns with J18 at home, in the forearm's frame: the printed parts, every MG90S and both
+    wrist servos as their envelopes, and the 30 liners with their ropes' bare runs."""
+    meshes = {s: trimesh.load(ROOT / "stl" / s, force="mesh") for s in {i.stl for i in K.INSTANCES}}
+    T = K.instance_transforms(None)
+    out = {}
+    for i in K.INSTANCES:
+        if i.link == "forearm":
+            m = meshes[i.stl].copy()
+            m.apply_transform(T[i.name])
+            out[i.name] = m
+    for tier, side, col, z in F.slots():
+        out[f"mg90s_t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"] = cq_mesh(F.mg90s_envelope(side, col, z))
+    for name, flip, z in F.wrist_servos():
+        out[f"mg996r_{name}"] = cq_mesh(F.wrist_servo_envelope(flip, z))
+    for r in routes.routes():
+        out[f"liner {r.name}"] = tube(r.liner[r.forearm_from :], routes.LINER_R)
+        out[f"rope {r.name}"] = tube(r.bares[-1], routes.ROPE_R)
+    return out
+
+
+WRIST_SPOOLS = tuple(f"spool_{P.JOINT_BY_NAME[n].code}" for n in P.WRIST_SERVO_JOINTS)
+REDRAWN = ("mg996r_", "wrist_base", "roll_hub", "forearm_shell", *WRIST_SPOOLS)  # what a new bay replaces, or is measured another way
+
+
+@lru_cache(maxsize=None)
+def field(spine: bool = True) -> CollisionManager:
+    """The forearm less what a new wrist bay redraws: the wrist servos and their spools, the hub, and the spine
+    below the last row of MG90S. The shells are left out and measured as a radius; the wrist base is left out
+    because a rope's hole in it moves with the rope. Without `spine`, the spine is left out too."""
+    mgr = CollisionManager()
+    for name, mesh in forearm_scene().items():
+        if name.startswith(REDRAWN) or (name == "forearm_spine" and not spine):
+            continue
+        if name == "forearm_spine":
+            keep = (mesh.vertices[mesh.faces][:, :, 2] > LAST_ROW_Z - P.SPOOL_FLANGE_D / 2 - P.WRIST_GATE_STANDOFF).all(axis=1)
+            mesh = trimesh.Trimesh(mesh.vertices, mesh.faces[keep], process=False)
+        mgr.add_object(name, mesh)
+    return mgr
+
+
+def hub_posts(z_end: float, turn: float) -> dict[str, trimesh.Trimesh]:
+    """The roll hub's top and its four posts (decisions M17), with the shell ending at z_end and the posts turned
+    by `turn` degrees from where they are."""
+    r_post = R_IN - P.HUB_POST_FIT
+    out = {"hub": cylinder(F.BASE_R_IN - P.ROLL_CLEAR, (0, 0, z_end - P.ROLL_HUB_T), (0, 0, z_end))}
+    for k, angle in enumerate(F.boss_angles()):
+        post = box(r_post - P.HUB_POST_DEPTH, r_post, -P.HUB_POST_HALF_W, P.HUB_POST_HALF_W, z_end, z_end + P.SHELL_BOSS_LEN)
+        post.apply_transform(trimesh.transformations.rotation_matrix(math.radians(angle + turn), [0, 0, 1]))
+        out[f"post{k}"] = post
+    return out
+
+
+# --- Measuring ---------------------------------------------------------------------
+@dataclass(frozen=True)
+class Gap:
+    margin: float  # the gap less what the rule asks: negative is a failure
+    gap: float
+    need: float
+    a: str
+    b: str
+
+
+def _is_rope(name: str) -> bool:
+    return name.startswith(("rope_", "lean_"))
+
+
+def _owner(name: str) -> str:
+    return name.split("_")[1] if name.startswith(("rope_", "lean_", "sheave_")) else name.split("_")[0]
+
+
+def measure(moving: dict[str, trimesh.Trimesh], spool_of: dict[str, str], z_end: float, turn: float = 0.0) -> list[Gap]:
+    """Every gap of a candidate bay, worst first. moving: its solids. spool_of: rope -> the servo whose spool
+    it winds on. A rope may touch its own sheave and spool; a servo's own body, tabs and spool belong together."""
+    fixed = hub_posts(z_end, turn)
+    mgr = {}
+    for name, mesh in {**moving, **fixed}.items():
+        mgr[name] = CollisionManager()
+        mgr[name].add_object(name, mesh)
+    out = []
+    for name, mesh in moving.items():
+        need = P.ROUTE_CLEARANCE if _is_rope(name) else P.CLEARANCE
+        gap, other = field().min_distance_single(mesh, return_name=True)
+        out.append(Gap(gap - need, gap, need, name, other))
+        out.append(Gap(R_IN - reach(mesh) - need, R_IN - reach(mesh), need, name, "shell wall"))
+        if not name.startswith("lean_"):  # the lean runs beside the MG90S rows, far above the hub
+            for other in fixed:
+                gap = mgr[name].min_distance_other(mgr[other])
+                out.append(Gap(gap - need, gap, need, name, other))
+    for a, b in itertools.combinations(list(moving), 2):
+        if _owner(a) == _owner(b):
+            continue
+        rope_part = {_is_rope(a), _is_rope(b)} == {True, False}
+        if rope_part:
+            rope, part = (a, b) if _is_rope(a) else (b, a)
+            if part == f"{spool_of[_owner(rope)]}_spool":
+                continue
+        need = P.CLEARANCE if not (_is_rope(a) or _is_rope(b)) else P.ROUTE_CLEARANCE
+        gap = mgr[a].min_distance_other(mgr[b])
+        out.append(Gap(gap - need, gap, need, a, b))
+    return sorted(out, key=lambda g: g.margin)
+
+
+# --- Standing family ---------------------------------------------------------------
+@dataclass(frozen=True)
+class Standing:
+    """One MG996R standing along the forearm on a face of the spine, shaft towards the hub."""
+
+    name: str  # 'yaw' or 'pitch'
+    centre: tuple[float, float]  # its spool's axis, (x, y)
+    radius: float  # tendon pitch radius of its spool
+    levels: tuple[float, float]  # z of its spool's two grooves
+    bottom: float  # z of its spool's far face
+    solids: dict[str, trimesh.Trimesh]
+
+
+def standing_servo(name: str, face: int, end: int, z_top: float) -> Standing:
+    """face: the spine face it stands on. end: which end of the body the shaft is at, along X."""
+    joint = f"wrist_{name}"
+    z_face = z_top - S.height  # the gear tower's end, where the horn sits
+    y0, y1 = sorted((face * STANDING_D, face * (STANDING_D + S.width)))
+    cx, cy = end * (S.length / 2 - S.shaft_offset), face * (STANDING_D + S.width / 2)
+    z_spool = z_face - P.HORN_GAP
+    solids = {
+        f"{name}_body": box(-S.length / 2, S.length / 2, y0, y1, z_face, z_top),
+        f"{name}_tabs": box(-S.tab_span / 2, S.tab_span / 2, y0, y1, z_top - S.tab_height - S.tab_thickness, z_top - S.tab_height),
+        f"{name}_spool": cylinder(F.wrist_spool_r(joint), (cx, cy, z_spool - SPOOL_H), (cx, cy, z_spool)),
+    }
+    levels = tuple(z_spool - g for g in F.wrist_spool_groove_z())
+    return Standing(name, (cx, cy), P.WRIST_SPOOL_PCD[joint] / 2, levels, z_spool - SPOOL_H, solids)
+
+
+def standing_bay(yaw_face: int, yaw_end: int, deeper: float = 0.0) -> tuple[Standing, Standing, float]:
+    """Both servos, the shafts at opposite ends so the spools pass each other, and where the shell must end.
+    deeper: how much further towards the hub the palmar servo stands than its face asks."""
+    tops = {1: STANDING_TOP[1], -1: STANDING_TOP[-1] - deeper}
+    yaw = standing_servo("yaw", yaw_face, yaw_end, tops[yaw_face])
+    pitch = standing_servo("pitch", -yaw_face, -yaw_end, tops[-yaw_face])
+    return yaw, pitch, min(yaw.bottom, pitch.bottom) - P.CLEARANCE
+
+
+def bearings_for(joint: str, wrap: float) -> int:
+    """MF63ZZ a sheave needs to carry a rope at its servo's stall, turned through `wrap` radians, inside the
+    bearing's static rating: the rope presses the sheave with 2 T sin(wrap / 2)."""
+    return max(1, math.ceil(2 * STALL_N[joint] * math.sin(wrap / 2) / P.MF63ZZ_STATIC_N - 1e-9))
+
+
+def sheave(name: str, centre, axis, joint: str, wrap: float) -> dict[str, trimesh.Trimesh]:
+    """An idler sheave as two discs: the grooved rim, and the hub that holds its bearings side by side."""
+    n = bearings_for(joint, wrap)
+    hub_w = n * P.PIVOT_BEARING_W + min(n, 2) * P.BEARING_FLANGE_W
+    return {f"sheave_{name}_rim": disc(centre, axis, SHEAVE_RIM_R, SHEAVE_RIM_W), f"sheave_{name}_hub": disc(centre, axis, P.WRIST_SHEAVE_HUB_D / 2, hub_w)}
+
+
+def quarter_turn(name: str, servo: Standing, level: int, a: tuple[float, float], start, sense: int) -> dict[str, trimesh.Trimesh] | None:
+    """A rope that comes straight from `start` at the wrist to a sheave over point a, turns a quarter turn on it
+    and runs level to its spool, pulling the spool the way `sense` says. None if no such run exists."""
+    z = servo.levels[level]
+    run = [t for t in tangents(a, servo.centre, servo.radius) if t[2] == sense]
+    if not run:
+        return None
+    t, u, _ = run[0]
+    u3 = np.array([u[0], u[1], 0.0])
+    centre = np.array([a[0], a[1], z + SHEAVE_PITCH_R]) + SHEAVE_PITCH_R * u3
+    arc = [centre - SHEAVE_PITCH_R * (math.cos(w) * u3 + math.sin(w) * np.array([0, 0, 1.0])) for w in np.linspace(0, math.pi / 2, 7)]
+    top = np.asarray(start, float)
+    along = lambda zz: top + (arc[0] - top) * ((top[2] - zz) / (top[2] - arc[0][2]))  # noqa: E731  the straight run, at height zz
+    z_bay = LAST_ROW_Z - P.SPOOL_FLANGE_D / 2
+    out = sheave(name, centre, (-u[1], u[0], 0.0), f"wrist_{servo.name}", math.pi / 2)
+    out[f"lean_{name}"] = tube([along(W.BASE_Z0 - P.WRIST_BASE_T), along(z_bay)])  # beside the MG90S rows, from under the wrist base
+    out[f"rope_{name}"] = tube([along(z_bay), *arc, np.array([t[0], t[1], z])])
+    return out
+
+
+@dataclass(frozen=True)
+class Result:
+    margin: float  # the worst gap's
+    growth: float  # how much longer the forearm's shells become
+    what: dict
+    worst: tuple[Gap, ...]
+
+
+POST_TURNS = (0.0, 25.0, -25.0)  # the hub's posts where they are, and turned either way clear of the spine's edge
+YAW_POINTS = [(P.WRIST_YAW_EYELET_X, 0.0)] + [(x, y) for x in (26.5, 27.5, 28.5, 29.5) for y in (-13.0, -15.0, -17.0, -18.5, -20.0)]  # straight down the spine's edge, or leaning into the palmar edge strip
+
+
+def standing_stage_a() -> list[Result]:
+    """Servos and spools alone, for each face and shaft end and each turn of the hub's posts."""
+    out = []
+    for face, end, turn in itertools.product((1, -1), (1, -1), POST_TURNS):
+        yaw, pitch, z_end = standing_bay(face, end)
+        gaps = measure({**yaw.solids, **pitch.solids}, {}, z_end, turn)
+        out.append(Result(gaps[0].margin, F.Z_END - z_end, dict(yaw_face=face, yaw_end=end, post_turn=turn), tuple(gaps[:3])))
+    return sorted(out, key=lambda r: -r.margin)
+
+
+def standing_stage_b(deeper: tuple[float, ...] = (0.0, 3.5, 7.0, 10.5)) -> list[Result]:
+    """Stage A plus the two yaw ropes and their sheaves. For each discrete choice each rope takes the point,
+    of YAW_POINTS, that suits it best alone; the pair is then measured together."""
+    out = []
+    for face, end, deep, turn in itertools.product((1, -1), (1, -1), deeper, POST_TURNS[1:]):
+        yaw, pitch, z_end = standing_bay(face, end, deep)
+        base = {**yaw.solids, **pitch.solids}
+        for sense, levels in itertools.product((1, -1), ((0, 1), (1, 0))):
+            pair, points = {}, {}
+            for rope, sx, sn, level in (("Y+", 1, sense, levels[0]), ("Y-", -1, -sense, levels[1])):
+                best = None
+                for x, y in YAW_POINTS:
+                    solids = quarter_turn(rope, yaw, level, (sx * x, y), EYELET[rope], sn)
+                    if solids is None:
+                        continue
+                    margin = measure({**base, **solids}, {rope: "yaw"}, z_end, turn)[0].margin
+                    if best is None or margin > best[0]:
+                        best = (margin, solids, (sx * x, y))
+                if best is None:
+                    break
+                pair.update(best[1])
+                points[rope] = best[2]
+            else:
+                gaps = measure({**base, **pair}, {"Y+": "yaw", "Y-": "yaw"}, z_end, turn)
+                what = dict(yaw_face=face, yaw_end=end, deeper=deep, post_turn=turn, sense=sense, levels=levels, points=points)
+                out.append(Result(gaps[0].margin, F.Z_END - z_end, what, tuple(gaps[:3])))
+    return sorted(out, key=lambda r: (-r.margin, r.growth))
+
+
+# --- Lying family ------------------------------------------------------------------
+def yaw_lean(face: int, points: list[tuple[float, float]] | None = None, z_end: float | None = None) -> tuple[float, float, tuple[float, float], str]:
+    """A yaw rope leaning straight from its eyelet into the edge strip of one face, beside the MG90S rows:
+    (best clearance to everything but the spine, the same with the spine as it is, the end point, what is
+    nearest). The spine's notch can be cut to suit, which is why it is taken out of the first figure."""
+    z_end = LAST_ROW_Z - P.SPOOL_FLANGE_D / 2 - 1.5 if z_end is None else z_end
+    points = points or [(x, y) for x in (28.0, 28.5, 29.0, 29.5, 30.0) for y in (16.0, 16.5, 17.0, 17.5, 18.0, 19.0, 19.5)]
+    eye = np.array(EYELET["Y+"])
+    best = (-math.inf, -math.inf, (0.0, 0.0), "")
+    for x, y in points:
+        end = np.array([x, face * y, z_end])
+        if math.hypot(x, y) > R_IN - P.ROUTE_CLEARANCE - ROPE:
+            continue
+        d = (end - eye) / np.linalg.norm(end - eye)
+        run = tube([eye + d * ((W.BASE_Z0 - P.WRIST_BASE_T) / d[2]), end])
+        gap, other = field(spine=False).min_distance_single(run, return_name=True)
+        if gap > best[0]:
+            best = (gap, field().min_distance_single(run), (x, face * y), other)
+    return best
+
+
+def lying_yaw_servo(flip: int, z: float) -> tuple[dict[str, trimesh.Trimesh], tuple[float, float]]:
+    """The yaw MG996R hung from the palmar face, the present mount mirrored in the spine's plane, with its
+    spool; and its spool's axis as (x, z)."""
+    body = cq_mesh(F.wrist_servo_envelope(flip, z))
+    body.vertices[:, 1] *= -1
+    body.faces = body.faces[:, ::-1]
+    ax, ay, _ = F.wrist_spool_axis(flip, z)
+    spool = cylinder(F.wrist_spool_r("wrist_yaw"), (ax, -ay - SPOOL_H, z), (ax, -ay, z))
+    return {"yaw_body": body, "yaw_spool": spool}, (ax, z)
+
+
+LYING_GROOVE_Y = tuple(-(F.wrist_spool_axis(1, 0.0)[1] + g) for g in F.wrist_spool_groove_z())  # the mirrored spool's groove planes
+
+
+def lean_and_turn(name: str, corner, centre: tuple[float, float], sense: int) -> tuple[dict[str, trimesh.Trimesh], float] | None:
+    """A yaw rope that leans straight from its eyelet to a sheave and runs on, in the plane of its groove, to
+    the spool at `centre`. corner: where the two straight runs would meet, in the groove's plane. The sheave
+    lies in the plane of the two runs, so the rope leaves neither groove's plane. Returns the solids and the
+    wrap in radians, or None if no such run exists."""
+    eye, q = np.array(EYELET[name]), np.asarray(corner, float)
+    d1 = (q - eye) / np.linalg.norm(q - eye)
+    run = [t for t in tangents((q[0], q[2]), centre, P.WRIST_SPOOL_PCD["wrist_yaw"] / 2) if t[2] == sense]
+    if not run:
+        return None
+    t2, u2, _ = run[0]
+    t, d2 = np.array([t2[0], q[1], t2[1]]), np.array([u2[0], 0.0, u2[1]])
+    wrap = math.acos(float(np.clip(d1 @ d2, -1.0, 1.0)))
+    if not 1e-3 < wrap < math.radians(150.0):
+        return None
+    inward = (d2 - d1) / np.linalg.norm(d2 - d1)
+    centre3 = q + SHEAVE_PITCH_R / math.cos(wrap / 2) * inward
+    on, off = q - SHEAVE_PITCH_R * math.tan(wrap / 2) * d1, q + SHEAVE_PITCH_R * math.tan(wrap / 2) * d2
+    if (t - off) @ d2 < P.ROUTE_CLEARANCE:  # the sheave would sit on the spool
+        return None
+    out = sheave(name, centre3, np.cross(d1, d2), "wrist_yaw", wrap)
+    out[f"lean_{name}"] = tube([eye + d1 * ((W.BASE_Z0 - P.WRIST_BASE_T) / d1[2]), on])
+    out[f"rope_{name}"] = tube([off, t])
+    return out, wrap
+
+
+def lying_stage_b(lower: tuple[float, ...] = (0.0, 5.0, 10.0, 15.0, 20.0)) -> list[Result]:
+    """The yaw pair on a palmar-hung yaw servo, with the pitch servo and its spool as built. Each rope takes the
+    corner point that suits it best; the result is the worse of the pair."""
+    (_, pitch_flip, pitch_z), (_, _, yaw_z) = F.wrist_servos()
+    scene = forearm_scene()
+    pitch = {"pitch_body": cq_mesh(F.wrist_servo_envelope(pitch_flip, pitch_z)), "pitch_spool": scene[WRIST_SPOOLS[0]]}
+    out = []
+    for down, flip in itertools.product(lower, (1, -1)):
+        yaw, centre = lying_yaw_servo(flip, yaw_z - down)
+        z_end = F.Z_END - down
+        best: dict[tuple[str, int], tuple] = {}
+        for (rope, sx), sense in itertools.product((("Y+", 1), ("Y-", -1)), (1, -1)):
+            found = (-math.inf, None, None)
+            for gy, x in itertools.product(LYING_GROOVE_Y, (22.0, 24.0, 26.0)):
+                if math.hypot(x, gy) > R_IN - P.ROUTE_CLEARANCE - ROPE:
+                    continue
+                for z in np.arange(LAST_ROW_Z - P.SPOOL_FLANGE_D / 2 - 1.5, centre[1] + 2.0, -4.0):
+                    made = lean_and_turn(rope, (sx * x, gy, z), centre, sense)
+                    if made is None:
+                        continue
+                    gaps = measure({**pitch, **yaw, **made[0]}, {rope: "yaw"}, z_end)
+                    if gaps[0].margin > found[0]:
+                        found = (gaps[0].margin, gaps[0], dict(corner=(sx * x, round(gy, 2), float(z)), wrap_deg=round(math.degrees(made[1]), 1), bearings=bearings_for("wrist_yaw", made[1])))
+            best[rope, sense] = found
+        for sense in (1, -1):
+            a, b = best["Y+", sense], best["Y-", -sense]
+            if a[1] is None or b[1] is None:
+                continue
+            what = dict(lower=down, shaft_side=flip, sense=sense, **{"Y+": a[2], "Y-": b[2]})
+            out.append(Result(min(a[0], b[0]), down, what, tuple(sorted((a[1], b[1]), key=lambda g: g.margin))))
+    return sorted(out, key=lambda r: (-r.margin, r.growth))
+
+
+# --- What no layout changes --------------------------------------------------------
+def pair_spans() -> dict[str, tuple[float, float]]:
+    """joint -> (how far apart its two ropes leave the wrist base, its spool's pitch diameter). One straight
+    run each, on opposite sides of one spool, needs the two to be equal."""
+    (px, py), _ = W.pitch_anchor_xy()
+    return {"wrist_pitch": (2 * py, P.WRIST_SPOOL_PCD["wrist_pitch"]), "wrist_yaw": (2 * P.WRIST_YAW_EYELET_X, P.WRIST_SPOOL_PCD["wrist_yaw"])}
+
+
+def edge_gap() -> tuple[float, float]:
+    """(the room between the end of an MG90S tab and the shell, where a rope beside the spine's face would
+    run; the room that rope needs): why a yaw rope cannot run beside the rows parallel to the forearm."""
+    tab_end = P.SERVO_COLUMN_X + P.MG90S.tab_span / 2
+    y = P.SPINE_THICKNESS / 2 + P.ROUTE_CLEARANCE + ROPE  # the rope's centre, clear of the spine's face
+    return math.sqrt(R_IN**2 - y**2) - tab_end, 2 * (P.ROUTE_CLEARANCE + ROPE)
+
+
+def with_sheaves(joint: str, n: int) -> tuple[float, float]:
+    """(stall, continuous) safety factor of a wrist joint with n sheaves in each rope, each taking the larger
+    of the two friction figures read."""
+    w = L.wrist_load(joint)
+    keep = (1.0 - max(P.SHEAVE_FRICTION)) ** n
+    return w.sf_stall * keep, w.sf_cont * keep
+
+
+def bearing_static_factor(joint: str, wrap: float) -> float:
+    """Static rating of the bearings a sheave gets over the load on them at servo stall."""
+    return bearings_for(joint, wrap) * P.MF63ZZ_STATIC_N / (2 * STALL_N[joint] * math.sin(wrap / 2))
+
+
+def report() -> str:
+    lines = ["Wrist ropes: what a fix has to pass (decisions M22)", ""]
+    for joint, (apart, spool) in pair_spans().items():
+        lines.append(f"{joint}: its two ropes leave the wrist {apart:.1f} mm apart, and its spool is {spool:.1f} mm across")
+    have, need = edge_gap()
+    lines.append(f"beside the rows, between an MG90S tab's end and the shell: {have:.2f} mm, a rope needs {need:.2f} mm")
+    for face, word in ((-1, "palmar"), (1, "dorsal")):
+        free, as_is, point, other = yaw_lean(face)
+        lines.append(f"a yaw rope leaning into the {word} edge strip, to ({point[0]:.1f}, {point[1]:.1f}): {free:.2f} mm from {other}; {as_is:.2f} mm with the spine's notch as it is")
+    lines.append("")
+    a = standing_stage_a()
+    lines.append(f"standing, stage A (servos and spools): best margin {a[0].margin:+.2f} mm at +{a[0].growth:.2f} mm, {a[0].what}")
+    lines.append(f"    with the hub's posts where they are: {max(r.margin for r in a if r.what['post_turn'] == 0.0):+.2f} mm")
+    b = standing_stage_b()
+    lines.append(f"standing, stage B (+ the yaw ropes and sheaves): best margin {b[0].margin:+.2f} mm at +{b[0].growth:.2f} mm, {b[0].what}")
+    for g in b[0].worst:
+        lines.append(f"    {g.a} to {g.b}: {g.gap:.2f} mm, needs {g.need:.1f}")
+    for deep in sorted({r.what["deeper"] for r in b}):
+        lines.append(f"    palmar servo {deep:.1f} mm deeper: best {max(r.margin for r in b if r.what['deeper'] == deep):+.2f} mm")
+    lying = lying_stage_b()
+    lines.append(f"lying, stage B (leaning yaw ropes, one sheave each): best margin {lying[0].margin:+.2f} mm at +{lying[0].growth:.0f} mm, {lying[0].what}")
+    for g in lying[0].worst:
+        lines.append(f"    {g.a} to {g.b}: {g.gap:.2f} mm, needs {g.need:.1f}")
+    for down in sorted({r.growth for r in lying}):
+        lines.append(f"    yaw servo {down:.0f} mm nearer the hub: best {max(r.margin for r in lying if r.growth == down):+.2f} mm")
+    lines.append("")
+    for joint in P.WRIST_SERVO_JOINTS:
+        row = ", ".join(f"{n} sheave{'s' if n > 1 else ''}: {with_sheaves(joint, n)[0]:.2f} / {with_sheaves(joint, n)[1]:.2f}" for n in (1, 2))
+        lines.append(f"{joint} safety factor, stall / continuous, at {max(P.SHEAVE_FRICTION):.0%} a sheave: {row}")
+        lines.append(f"    a quarter turn presses its sheave with {2 * STALL_N[joint] * math.sin(math.pi / 4):.0f} N: {bearings_for(joint, math.pi / 2)} MF63ZZ, static factor {bearing_static_factor(joint, math.pi / 2):.2f}")
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    print(report())

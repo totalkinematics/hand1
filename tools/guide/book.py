@@ -926,7 +926,8 @@ def _tendons() -> list[Step]:
              f"from an outer seat goes in the other groove, round the spool's outer side. Through the shell's windows, wind each {turns} turns "
              "and seat its second crimp tube in the spool's seat. Leave that crimp loose until calibration. The four wrist ropes and "
              f"their #2 crimp tubes wait. The design has no route for them from the wrist base to the {P.JOINT_BY_NAME['wrist_pitch'].code} and {P.JOINT_BY_NAME['wrist_yaw'].code} spools "
-             "yet (see Still open in the design, on the last page): leave them unwound and do not power the wrist.",
+             f"yet (see Still open in the design, on the last page): leave them unwound, unplug the {P.JOINT_BY_NAME['wrist_pitch'].code} and "
+             f"{P.JOINT_BY_NAME['wrist_yaw'].code} leads and do not power the wrist.",
              "assembly 9.5, 11, decisions M4, M21",
              hw=[("crimp1", D.N_FINGER_TENDONS), ("crimp2", D.N_WRIST_TENDONS)], tools=["crimper"],
              fig=s6, more=[s6b, s5], full=True),
@@ -1032,7 +1033,7 @@ def _calibration() -> list[Step]:
     cover = S.parts(S.PALM_SIDE) + S.hw(S.palm_inserts_m2())
     s_cover = build("s-cal-cover", cover, [(new(["palm_cover"], (0, 22, 0)), (0, 22, 0)), *each(S.cover_screws(), (0, 18, 0), start=(0, 40, 0))],
                     V_DORSAL, fit=HALF)  # fmt: skip
-    wrist_margin = fmt(P.WRIST_SERVO_END_MARGIN_DEG)
+    unrouted = " and ".join(P.JOINT_BY_NAME[n].code for n in P.UNROUTED_JOINTS)
     return [
         Step(8, "Connect", "Find the Pico's serial port and start the app on it. The app reads the firmware's joint limits and refuses to "
              "start if they differ from <code>cad/parameters.py</code>. For the steps below, start <code>uv run python -i</code> from the "
@@ -1040,14 +1041,15 @@ def _calibration() -> list[Step]:
              checks=[Check(f"You should see the app's window with {len(P.JOINTS)} sliders and the hand's status. The firmware turns the outputs "
                            f"off {P.COMMAND_TIMEOUT_MS} ms after the last command, so a terminal typed by hand cannot hold a pose.")]),
         Step(8, "Centre the servos", f"Command every joint to mid-range. Each servo moves to its centre, {D.SERVO_CENTRE_US} µs, and stays "
-             "there with the power off.", "calibration 2", tools=["computer"], code=code_blocks("calibration.md", "## 2. Centre the servos")[0]),
-        Step(8, "Set each tendon pair", f"Power off. Set the joint to its mid-range angle with the gauge, pull both tendons of the pair taut "
-             "by hand without moving the joint, and close the second crimp against the spool's seat. Each joint must then hold its angle "
-             f"with less than {play}° of play.", "calibration 3", tools=["gauge", "crimper"]),
+             f"there with the power off. Then unplug the {unrouted} leads.", "calibration 1, 2",
+             tools=["computer"], code=code_blocks("calibration.md", "## 2. Centre the servos")[0]),
+        Step(8, "Set each tendon pair", f"Power off. For each joint but {unrouted}: set it to its mid-range angle with the gauge, pull "
+             "both tendons of the pair taut by hand without moving the joint, and close the second crimp against the spool's seat. Each "
+             f"joint must then hold its angle with less than {play}° of play.", "calibration 1, 3", tools=["gauge", "crimper"]),
         Step(8, "Trim each joint", f"Hold mid-range, measure the joint, and set its trim to minus the error times the joint's ratio, within "
-             f"±{fmt(P.CAL_TRIM_LIMIT_DEG)} servo degrees (±{wrist_margin}° for a wrist servo). Repeat until every joint is within {within}°, then "
-             "save the trims.", "calibration 4", tools=["gauge", "computer"], code=trim[0] + "\n" + trim[1]),
-        Step(8, "Check the range and the scale", f"Command each joint to its low and high limit and measure it. If a joint is more than "
+             f"±{fmt(P.CAL_TRIM_LIMIT_DEG)} servo degrees. Repeat until every fitted joint is within {within}°, then save the trims. {unrouted} "
+             "get no trim until their ropes are routed.", "calibration 4", tools=["gauge", "computer"], code=trim[0] + "\n" + trim[1]),
+        Step(8, "Check the range and the scale", f"Command each fitted joint to its low and high limit and measure it. If a joint is more than "
              f"{short}° short of or past a limit at both ends, correct its ratio in <code>cad/parameters.py</code>, regenerate "
              "<code>firmware/config.h</code> and reflash.", "calibration 5", tools=["gauge", "computer"], code=rng,
              checks=[Check(f"If a servo hums at a limit without moving, lower the command. A stalled MG90S draws about {fmt(P.MG90S_STALL_A)} A, "

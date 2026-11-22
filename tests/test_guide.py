@@ -213,7 +213,8 @@ def test_quoted_numbers_match_their_sources(committed):
     assert f"its {P.SUPPLY_FUSE_A:.0f} A fuse" in plain and f"{P.SUPPLY_FUSE_A:.0f} A blade fuse" in plain
     assert "115/230 V input switch" in plain
     for j in P.JOINTS:  # ratio, mid-range and servo travel of every joint
-        row = f"{j.code}{j.name}{(j.lo + j.hi) / 2:g}°{j.ratio:.4f}{j.ratio * (j.hi - j.lo):.1f}°"
+        mid = "noropesyet" if j.name in P.UNROUTED_JOINTS else f"{(j.lo + j.hi) / 2:g}°"  # decisions M22: not set until the wrist is routed
+        row = f"{j.code}{j.name}{mid}{j.ratio:.4f}{j.ratio * (j.hi - j.lo):.1f}°"
         assert row in plain.replace(" ", "").replace("\n", ""), j.code
     for servo, table in L.STALL_KGCM.items():  # stall torque at the bus voltage
         kgcm = L.interp(table, P.SERVO_BUS_V)
@@ -430,3 +431,23 @@ def test_closed_yoke_bores_are_flagged_to_the_builder(steps):
     assert bool(closed) == bool(flagged)
     if closed:
         assert f"{len(closed)} of them" in flagged[0].text and f"{max(closed):.1f}".rstrip("0").rstrip(".") in flagged[0].text
+
+
+def test_tools_page_states_the_bed_the_prints_need(committed):
+    """The printer line gives the bed the prints need in the orientation the docs print them in: the longest
+    print that lies square along the bed, the one that lies on the diagonal, and the tallest."""
+    need = pages.bed_need()
+    shells = [p for p in data.PRINTED.values() if p.part.startswith("forearm_shell")]
+    spine = data.PRINTED["forearm_spine"]
+    assert {max(p.bbox) for p in shells} == {P.FOREARM_SHELL_LENGTH}
+    assert f"at least {P.FOREARM_SHELL_LENGTH:g} mm long" in need and "forearm_shell" in need
+    assert f"leaves {(P.PRINT_BED[0] - P.FOREARM_SHELL_LENGTH) / 2:.2f} mm at each end" in need
+    a, b = pages.footprint(spine)
+    assert a == max(spine.bbox) > P.PRINT_BED[0] - 2 * pages.PLATE_GAP and pages.is_diagonal(spine) and not any(pages.is_diagonal(p) for p in shells)
+    assert f"<code>forearm_spine</code> at {a:g} mm, lies along the diagonal" in need and f"a square of {(a + b) / 2**0.5:.1f} mm" in need
+    assert f"Everything fits {' × '.join(f'{v:g}' for v in P.PRINT_BED)} mm" in need
+    assert P.FOREARM_SHELL_LENGTH <= P.PRINT_BED[0] and (a + b) / 2**0.5 <= P.PRINT_BED[0]
+    page = committed[committed.index("<h1>Tools and equipment</h1>") :]
+    page = page[: page.index("</div></div>")]
+    flat = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", page)))
+    assert re.sub(r"<[^>]+>", "", need) in flat, "the committed guide's tools page does not carry the bed line"

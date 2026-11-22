@@ -223,6 +223,32 @@ WRIST_YAW_EYELET_FLARE = 2.75  # the eyelet opens to this radius at the lug top,
 WRIST_YAW_EAR_HALF_Y, WRIST_YAW_EAR_REACH = 6.0, 3.5  # ear on the hand mount; reach past the anchor
 WRIST_YAW_NOTCH_W, WRIST_YAW_NOTCH_DEPTH = 4.0, 12.0  # spine notch that lets the yaw liner reach its base hole
 WRIST_LINER_TAIL = 15.0  # each wrist liner is a guide glued in its base hole; it ends this far below the base's flange, past the notch
+# Wrist ropes: what a fix must meet (decisions M22).
+# The four wrist ropes have no route from the wrist base to their spools (docs/assembly.md section 11). Until
+# they do, these joints' servos stay unplugged, and no step of the docs or the build guide poses, trims or
+# range-checks them (tests/test_docs.py).
+UNROUTED_JOINTS = ("wrist_pitch", "wrist_yaw")
+# What an idler sheave for the 0.8 mm rope may be, for tools/wrist_gate.py. Its root is the least Sava's page
+# allows (ROPE_7X7_SHEAVE_RATIO_FLOOR, 16 times the rope): the smallest sheave is the one a full bay has most room
+# for. Chosen, not bought: the flange above the rope's centreline, the wall each side of the groove, and the hub
+# round its MF63ZZ.
+WRIST_SHEAVE_ROOT_D = ROPE_7X7_SHEAVE_RATIO_FLOOR * WRIST_TENDON_WIRE_DIAMETER  # 12.8
+WRIST_SHEAVE_FLANGE, WRIST_SHEAVE_RIM_WALL, WRIST_SHEAVE_HUB_D = 1.0, 0.8, 10.0
+WRIST_GATE_STANDOFF = 0.5  # a candidate wrist servo's body ends this far from the last MG90S row (chosen)
+# MF63ZZ basic load ratings, N: NSK, "MF63ZZ", nsk.com/engineering/mf63zzmc5-apn.html, read 2026-11-22:
+# "Cr 230 N Basic dynamic load rating", "C0r 74 N Basic static load rating". NSK's part has a cage of 8 balls; the
+# BOM buys a full-complement bearing whose seller gives no rating, so NSK's figure stands in for it.
+MF63ZZ_DYNAMIC_N, MF63ZZ_STATIC_N = 230.0, 74.0
+# Rope friction at a sheave, as a fraction of the rope's load: NSW Government, "Dogging and rigging guide", part 1,
+# "Mechanical advantage" (nsw.gov.au/employment/dogging-and-rigging/guide/part-1-general-rigging-principles/
+# lifting-equipment/winches-sheaves-and-purchases-flexible-steel-wire-rope/mechanical-advantage), read 2026-11-22:
+# "Friction is between around 3% and 5% per sheave." The page is about crane sheaves and does not tell bushed
+# sheaves from ones on ball bearings; no maker's figure for a small sheave on ball bearings was read.
+SHEAVE_FRICTION = (0.03, 0.05)
+# Most a rope may lean out of a groove's plane, degrees: the same guide, "Fleet angles", read 2026-11-22: "The
+# maximum fleet angle is 5° for a grooved drum is and 3° for an ungrooved drum." Ingersoll Rand's page, said to
+# give 1.5 and 2 degrees, refused the read (HTTP 429), so those two are not used.
+FLEET_ANGLE_MAX_DEG = {"grooved": 5.0, "ungrooved": 3.0}
 FOREARM_WALL = 2.4
 FOREARM_SPLIT = 2  # shell printed as two half-shells (dorsal, palmar)
 FOREARM_START_Z = -WRIST_TO_PALM  # distal end of the forearm envelope

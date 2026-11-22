@@ -340,3 +340,88 @@ def test_print_plan_says_once_how_the_long_prints_lie():
     assert note.count("forearm_spine") == note.count("forearm_shell_dorsal") == note.count("forearm_shell_palmar") == 1
     assert note.count("without a skirt or a brim") == 1 and "diagonal" in note
     assert f"{(P.PRINT_BED[0] - P.FOREARM_SHELL_LENGTH) / 2:.2f} mm of bed left at each end" in note
+
+
+class _RecordingHand:
+    """Stands in for app.client.HandClient: keeps every joint a doc's code names in a command."""
+
+    def __init__(self, *_):
+        self.poses: list[dict[str, float]] = []
+        self.named: list[str] = []
+
+    def set_pose(self, pose):
+        self.poses.append(dict(pose))
+        return 0
+
+    def set_joint(self, name, deg):
+        self.named.append(name)
+        return "OK"
+
+    def set_trim(self, name, deg):
+        self.named.append(name)
+
+    def trims(self):
+        return {}
+
+    def __getattr__(self, _name):  # enable, stop, heartbeat, save_trims, reset_trims
+        return lambda *a, **k: None
+
+
+def _run_doc_python(monkeypatch) -> _RecordingHand:
+    """Run every Python block of the calibration guide, in order, and the assembly guide's arrival test, against
+    a recording hand, with the clock and the prompts stubbed so nothing waits."""
+    import builtins
+    import time
+
+    from app import client
+
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(builtins, "input", lambda *_: "")
+    monkeypatch.setattr(client, "HandClient", _RecordingHand)
+    monkeypatch.setattr(client, "SerialLink", lambda *_: None)
+    blocks = re.findall(r"```python\n(.*?)```", (DOCS / "calibration.md").read_text(), re.S)
+    blocks += re.findall(r"```python\n(.*?)```", (DOCS / "assembly.md").read_text(), re.S)
+    assert len(blocks) >= 6
+    scope: dict = {}
+    for block in blocks:
+        exec(block, scope)  # noqa: S102  the docs' own code
+    return scope["hc"]
+
+
+def test_no_step_commands_a_joint_whose_tendons_are_not_fitted(monkeypatch):
+    """Decisions M22: the wrist has no ropes, so nothing in the calibration guide, the assembly guide or the
+    build guide's calibration steps may pose, trim or range-check J16 or J17. Every other joint is still taken
+    to both of its limits."""
+    from tools.guide import book
+
+    waiting = set(P.UNROUTED_JOINTS)
+    assert waiting, "the wrist is routed: put J16 and J17 back into calibration and drop this skip"
+    hand = _run_doc_python(monkeypatch)
+    posed = {name for pose in hand.poses for name in pose}
+    assert posed and not posed & waiting, f"a pose names {sorted(posed & waiting)}"
+    assert not set(hand.named) & waiting, f"a command names {sorted(set(hand.named) & waiting)}"
+    fitted = [j for j in P.JOINTS if j.name not in waiting]
+    assert posed == {j.name for j in fitted}
+    for j in fitted:  # the range check still reaches every fitted joint's two limits
+        seen = {pose[j.name] for pose in hand.poses}
+        assert {j.lo, j.hi} <= seen, j.name
+    text = (DOCS / "calibration.md").read_text()
+    codes = [P.JOINT_BY_NAME[n].code for n in P.UNROUTED_JOINTS]
+    assert "unplug the J16 and J17 leads" in text and "FITTED = [j for j in P.JOINTS if j.name not in P.UNROUTED_JOINTS]" in text
+    assert "for j in P.JOINTS:" not in text and "for j in P.JOINTS}" not in text and "for j in FITTED:" in text
+    cal = [s for s in book.steps() if s.stage == 8]
+    by_title = {s.title: s for s in cal}
+    for title in ("Centre the servos", "Set each tendon pair", "Trim each joint"):
+        assert all(code in by_title[title].text for code in codes), f"step '{title}' does not say the wrist waits"
+    assert "each fitted joint" in by_title["Check the range and the scale"].text
+    for step in cal:  # the guide prints the docs' code: the same skip, not a copy that could drift
+        for line in (step.code or "").splitlines():
+            assert "P.JOINTS" not in line or "UNROUTED_JOINTS" in line, f"step {step.n}: {line}"
+    spools = next(s for s in book.steps() if s.title == "Onto the spools")
+    assert all(code in spools.text for code in codes) and "unplug" in spools.text and "do not power the wrist" in spools.text
+    from tools.guide import pages
+
+    table = pages.calibration_tables()
+    assert table.count("no ropes yet") == len(codes) and "are not set, trimmed or checked until their ropes have a route" in table

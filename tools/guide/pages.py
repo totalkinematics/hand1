@@ -383,17 +383,31 @@ def overview(doc: Doc) -> None:
     doc.page("0", B.STAGES[0], body)
 
 
+def bed_need() -> str:
+    """The bed the prints need, from their footprints in the docs' orientation: the longest print that must lie
+    square along the bed sets its length, and the longest of all lies along the diagonal."""
+    along = max((p for p in D.PRINTED.values() if not is_diagonal(p)), key=lambda p: footprint(p)[0])
+    across = max((p for p in D.PRINTED.values() if is_diagonal(p)), key=lambda p: footprint(p)[0], default=None)
+    tall = max(D.PRINTED.values(), key=lambda p: p.bbox[orientation(p)[1]] if orientation(p)[1] is not None else 0.0)
+    need = footprint(along)[0]
+    text = (f"The bed must be at least {fmt(need)} mm long: <code>{along.part}</code> is {fmt(need)} mm and lies square along it, so a "
+            f"{fmt(P.PRINT_BED[0])} mm bed leaves {fmt((P.PRINT_BED[0] - need) / 2, 2)} mm at each end.")
+    if across is not None:
+        a, b = footprint(across)
+        text += (f" The longest print, <code>{across.part}</code> at {fmt(a)} mm, lies along the diagonal, which takes a square of "
+                 f"{fmt((a + b) / math.sqrt(2))} mm.")
+    height = tall.bbox[orientation(tall)[1]]
+    return text + f" The tallest print, <code>{tall.part}</code>, stands {fmt(height)} mm. Everything fits {' × '.join(fmt(b) for b in P.PRINT_BED)} mm."
+
+
 def tools_page(doc: Doc, steps: list[B.Step]) -> None:
     uses: dict[str, list[int]] = {}
     for s in steps:
         for t in s.tools:
             uses.setdefault(t, []).append(s.n)
     settings = D.md_table("assembly.md", "## 2. Printing", 0)
-    biggest = max(D.PRINTED.values(), key=lambda p: max(p.bbox))
-    bed = " × ".join(fmt(b) for b in P.PRINT_BED)
     printer = (
-        f"<p>Bed at least {bed} mm: the largest part, <code>{biggest.part}</code>, is "
-        f"{' × '.join(fmt(b, 0) for b in biggest.bbox)} mm. Material and settings as the docs give them:</p>{table(settings)}"
+        f"<p>{bed_need()} Material and settings as the docs give them:</p>{table(settings)}"
         f"<p style='margin-top:2mm'><b>The fingertip pads are {P.PAD_MATERIAL}, and TPU needs a direct-drive extruder.</b> A Bowden printer may not "
         f"feed it. Without one, cut the pads from {fmt(P.FINGER_PAD_THICKNESS)} mm rubber sheet (the option in the BOM's TPU line).</p>"
     )
@@ -875,11 +889,14 @@ def lst(items: list[str], kind: str = "ul") -> str:
 def calibration_tables() -> str:
     mid = [["Joint", "Name", "Mid-range", "Ratio", "Servo travel"]]
     for j in P.JOINTS:
-        mid.append([j.code, j.name, f"{fmt((j.lo + j.hi) / 2)}°", f"{j.ratio:.4f}", f"{j.ratio * (j.hi - j.lo):.1f}°"])
+        waits = j.name in P.UNROUTED_JOINTS
+        mid.append([j.code, j.name, "no ropes yet" if waits else f"{fmt((j.lo + j.hi) / 2)}°", f"{j.ratio:.4f}", f"{j.ratio * (j.hi - j.lo):.1f}°"])
+    unrouted = " and ".join(P.JOINT_BY_NAME[n].code for n in P.UNROUTED_JOINTS)
     return (
         "<h2>Mid-range, ratio and servo travel for every joint</h2>"
         "<p>Mid-range is the angle to set by hand in the tendon step. The ratio is servo degrees per joint degree. These ratios are "
-        "computed from the CAD; none has been measured on a built hand.</p>"
+        f"computed from the CAD; none has been measured on a built hand. {unrouted} are not set, trimmed or checked until their ropes "
+        "have a route.</p>"
         f"<div style='columns:2;column-gap:8mm'>{table(mid, right=(2, 3, 4))}</div>"
     )
 
