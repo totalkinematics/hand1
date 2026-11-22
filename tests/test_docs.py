@@ -133,3 +133,22 @@ def test_decisions_l2_is_applied_with_the_model_numbers():
         assert f"uses {w.travel_deg:.1f}°" in row and f"leaves {w.margin_deg:.1f}° at each end" in row, joint
         assert f"{j.ratio:.3f} servo degrees per joint degree" in row, joint
     assert f"peak stall {L.peak_stall_a():.1f} A" in row and f"supply limit {L.supply_limit_a():.1f} A" in row
+
+
+def test_calibration_lists_every_joint_ratio():
+    """Decisions L3: calibration section 5 shows the ratios the firmware is given."""
+    text = (DOCS / "calibration.md").read_text()
+    section = text[text.index("## 5. Check the range and the scale") : text.index("## 6. Finish")]
+    rows = re.findall(r"^\| (J\d\d) \| (\w+) \| ([\d.]+) \| ([\d.]+)° \|$", section, re.M)
+    assert [(c, n) for c, n, _, _ in rows] == [(j.code, j.name) for j in P.JOINTS]
+    for (_, _, ratio, travel), j in zip(rows, P.JOINTS):
+        assert float(ratio) == j.ratio, j.code
+        assert float(travel) == pytest.approx(j.ratio * (j.hi - j.lo), abs=0.051), j.code
+    assert "1.0 for every other joint" not in text and "one joint degree per servo degree" not in text
+
+
+def test_decisions_l3_is_applied_with_every_ratio():
+    row = next(ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| L3 |"))
+    assert "**applied 2026-11-21**" in row and "not applied" not in row
+    for j in P.JOINTS:
+        assert f"{j.code} {j.ratio:.4f}" in row, j.code

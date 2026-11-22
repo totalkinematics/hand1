@@ -14,6 +14,7 @@ import pytest
 
 from cad import parameters as P
 from cad import wrist as W
+from cad.palm import abd_anchor_x
 from tools import loads as L
 
 
@@ -136,3 +137,28 @@ def test_supply_covers_the_wrist_servos():
     assert L.supply_limit_a() == pytest.approx(min(P.PSU_RATED_A, P.PSU_RATED_W / P.SERVO_BUS_V))
     assert L.peak_stall_a() == pytest.approx(P.SPEC_PEAK_STALL_A + 2 * (P.MG996R_STALL_A - P.MG90S_STALL_A))
     assert L.continuous_bus_a() < L.peak_stall_a() <= L.supply_limit_a()
+
+
+# --- Joint scale (decisions L3) --------------------------------------------------------
+@pytest.mark.parametrize("joint", P.JOINTS, ids=lambda j: f"{j.code}_{j.name}")
+def test_joint_ratio_is_the_models_arm_over_spool(joint):
+    """Every Joint.ratio the firmware is given equals the load model's tendon moment arm
+    over the spool radius, to the four decimals typed in cad/parameters.py."""
+    assert joint.ratio == pytest.approx(L.joint_ratio(joint.name), abs=5e-5)
+
+
+def test_joint_ratio_model_reads_the_cad_arms():
+    spool = P.SERVO_SPOOL_PCD / 2
+    for f in P.FINGER_NAMES:
+        c = L.chain_load(f)
+        assert L.joint_ratio(f"{f}_mcp_abd") == pytest.approx(abd_anchor_x(f) / spool)
+        assert L.joint_ratio(f"{f}_mcp_flex") == pytest.approx(c.arm_mcp / spool)
+        assert L.joint_ratio(f"{f}_pip_flex") == pytest.approx(c.arm_pip / spool)
+    thumb = L.chain_load("thumb")
+    assert L.joint_ratio("thumb_cmc_abd") == pytest.approx(thumb.arm_mcp / spool)
+    assert L.joint_ratio("thumb_mcp_flex") == pytest.approx(thumb.arm_pip / spool)
+    assert L.joint_ratio("thumb_cmc_rot") == pytest.approx(P.THUMB_DRIVEN_TEETH / P.THUMB_PINION_TEETH)
+    assert L.joint_ratio("forearm_roll") == 1.0
+    for joint in L.WRIST_JOINTS:
+        assert L.joint_ratio(joint) == pytest.approx(L.wrist_tendon_mm(joint)[0] / (P.WRIST_SPOOL_PCD[joint] / 2))
+    assert not any(j.ratio == 1.0 for j in P.JOINTS if j.name != "forearm_roll")  # no tendon joint is left unscaled

@@ -240,15 +240,27 @@ class Joint:
     home: float
     board: int  # PCA9685 index: 0 -> 0x40, 1 -> 0x41 (decisions E1)
     channel: int
-    ratio: float = 1.0  # servo degrees per joint degree (thumb gear: 1.5)
+    ratio: float = 1.0  # servo degrees per joint degree: tendon moment arm / spool radius (decisions L3)
+
+
+# Joint scale (decisions L3): each ratio is the load model's tendon moment arm over the spool
+# radius, tools/loads.py joint_ratio(). The model reads the CAD, so these are typed here and
+# tests/test_loads.py fails if one drifts from it. (MCP abduction, MCP flex, PIP flex) per finger.
+FINGER_RATIOS = {
+    "index": (0.9000, 0.6803, 0.6230),
+    "middle": (0.9357, 0.7138, 0.6524),
+    "ring": (0.9000, 0.6817, 0.6237),
+    "pinky": (0.7571, 0.5859, 0.5352),
+}
 
 
 def _finger(code0: int, name: str, abd: float) -> list[Joint]:
     ch = code0 - 1
+    r_abd, r_mcp, r_pip = FINGER_RATIOS[name]
     return [
-        Joint(f"J{code0:02d}", f"{name}_mcp_abd", "MG90S", -abd, abd, 0.0, 0, ch),
-        Joint(f"J{code0 + 1:02d}", f"{name}_mcp_flex", "MG90S", 0.0, 90.0, 0.0, 0, ch + 1),
-        Joint(f"J{code0 + 2:02d}", f"{name}_pip_flex", "MG90S", 0.0, 100.0, 0.0, 0, ch + 2),
+        Joint(f"J{code0:02d}", f"{name}_mcp_abd", "MG90S", -abd, abd, 0.0, 0, ch, r_abd),
+        Joint(f"J{code0 + 1:02d}", f"{name}_mcp_flex", "MG90S", 0.0, 90.0, 0.0, 0, ch + 1, r_mcp),
+        Joint(f"J{code0 + 2:02d}", f"{name}_pip_flex", "MG90S", 0.0, 100.0, 0.0, 0, ch + 2, r_pip),
     ]
 
 
@@ -258,11 +270,11 @@ JOINTS: list[Joint] = [
     *_finger(7, "ring", 15.0),
     *_finger(10, "pinky", 20.0),
     Joint("J13", "thumb_cmc_rot", "MG90S", 0.0, 90.0, 0.0, 0, 12, THUMB_GEAR_RATIO),
-    Joint("J14", "thumb_cmc_abd", "MG90S", 0.0, 60.0, 0.0, 0, 13),
-    Joint("J15", "thumb_mcp_flex", "MG90S", 0.0, 80.0, 0.0, 0, 14),
-    Joint("J16", "wrist_pitch", "MG996R", -45.0, 45.0, 0.0, 0, 15, 1.775),  # decisions L2
-    Joint("J17", "wrist_yaw", "MG996R", -25.0, 25.0, 0.0, 1, 0, 3.197),
-    Joint("J18", "forearm_roll", "MG996R", -90.0, 90.0, 0.0, 1, 1),
+    Joint("J14", "thumb_cmc_abd", "MG90S", 0.0, 60.0, 0.0, 0, 13, 0.8340),
+    Joint("J15", "thumb_mcp_flex", "MG90S", 0.0, 80.0, 0.0, 0, 14, 0.7569),
+    Joint("J16", "wrist_pitch", "MG996R", -45.0, 45.0, 0.0, 0, 15, 1.7750),  # decisions L2
+    Joint("J17", "wrist_yaw", "MG996R", -25.0, 25.0, 0.0, 1, 0, 3.1970),
+    Joint("J18", "forearm_roll", "MG996R", -90.0, 90.0, 0.0, 1, 1, 1.0),  # direct drive
 ]
 JOINT_BY_NAME = {j.name: j for j in JOINTS}
 THUMB_IP_RATIO = 70.0 / 80.0  # thumb IP coupled to MCP: 80 deg MCP gives 70 deg IP
