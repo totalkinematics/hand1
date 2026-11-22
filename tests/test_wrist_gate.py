@@ -194,7 +194,7 @@ def test_each_wrist_spool_turns_clockwise_seen_from_its_horn_as_its_angle_rises(
     assert all(j.ratio > 0 for j in P.JOINTS) and "c.ratio * (clamp_joint(j, joint_deg) - mid)" in (ROOT / "firmware" / "src" / "kinematics.cpp").read_text()
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
     assert "flexion (+J16) and radial deviation (+J17) each need their spool to turn clockwise, seen from its horn" in opened
-    assert "Which way an MG996R turns for a longer pulse was not read" in opened
+    assert "Which way an MG90S or an MG996R turns for a longer pulse was not read" in opened
 
 
 def test_wrist_bay_parts_are_single_solids_with_their_dowels_bolts_and_slot():

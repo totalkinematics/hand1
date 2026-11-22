@@ -658,3 +658,34 @@ def test_printed_parts_fit_the_bed_the_way_they_are_printed():
         bb = parts[name].val().BoundingBox()
         assert max(bb.xlen, bb.ylen, bb.zlen) <= 30.0, name
 
+
+# --- Which way a spool turns (assembly 11) -------------------------------------------------
+def test_the_two_spools_of_a_row_wind_opposite_ways_and_the_firmware_has_no_sign_for_a_joint():
+    """A seat's rope meets its spool on the seat's own side, so the two spools of a row are mirror images: winding
+    the flexor on turns one clockwise and the other counter-clockwise, seen from the horn. The firmware turns every
+    servo the same way, so assembly 11 lists it as open. Measured here so the docs' list is not typed from memory."""
+    seats = [s for s in F.row_seats() if s.joint != "spare"]
+    for seat in seats:
+        _, wrap = routes._spool_end(seat)  # the turns the guide draws: the way the rope carries on round the spool
+        c = np.array([seat.centre[0], seat.y, seat.centre[1]])
+        spin = np.cross(wrap[0] - c, wrap[1] - wrap[0])[1]  # about +Y; the horn is on the face the servo hangs on
+        assert seat.winds == (1 if spin * seat.side > 0 else -1), (seat.joint, seat.kind)
+    for joint in {s.joint for s in seats}:
+        inner, outer = F.joint_seats(joint)
+        assert inner.winds == -outer.winds, "a pair turns its spool both ways"
+    rows = {}
+    for seat in seats:
+        if seat.kind == "outer":
+            rows.setdefault((seat.side, round(seat.centre[1], 3)), {})[seat.col] = seat.winds
+    assert all(r[1] == -r[-1] for r in rows.values() if len(r) == 2) and sum(len(r) == 2 for r in rows.values()) >= 7
+    turns = F.flexor_turns()
+    assert set(turns) == {j.name for j in P.JOINTS if j.name.endswith("_flex")} and routes.tendon_names("index_pip_flex")[1] == "flexor"
+    code = lambda way: [j.code for j in P.JOINTS if turns.get(j.name) == way]  # noqa: E731
+    assert (code(-1), code(1)) == (["J02", "J03", "J06", "J11", "J15"], ["J05", "J08", "J09", "J12"])
+    opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
+    said = "a clockwise turn at J02, J03, J06, J11 and J15 and a counter-clockwise one at J05, J08, J09 and J12"
+    assert said in opened and "has no sign for a joint" in opened and "some joints run backwards until the firmware has a sign for each joint" in opened
+    config = (ROOT / "firmware" / "config.h").read_text()
+    fields = config.split("struct JointConfig {")[1].split("};")[0]
+    assert "ratio" in fields and not any(word in fields for word in ("sign", "dir", "invert", "reverse")), "when the firmware gets a sign, close the item in assembly 11"
+    assert "no trim or ratio corrects it" in (ROOT / "docs" / "calibration.md").read_text()

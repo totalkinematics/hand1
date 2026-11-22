@@ -494,3 +494,17 @@ def test_wrist_bay_pictures_tag_each_spool_and_servo_on_its_own_face(steps):
     for at in wrist_bay.sheaves():
         assert f"{at.dowel_length:g}" in html_text
     assert "2× fork sheaves" in html_text and "2× yaw sheaves" in html_text
+
+
+def test_bench_test_asks_which_way_the_horn_turns(steps):
+    """The firmware has no sign for a joint and the spools do not all ask for the same turn (assembly 11): the bench
+    test, where a servo first moves, tells the builder to note the turn, and the range check says what a joint
+    that runs backwards means. The joints are the CAD's, not typed."""
+    by_title = {s.title: s for s in steps}
+    cw, ccw = data.spool_turns()
+    assert {"J16", "J17"} <= set(cw) and len(cw) + len(ccw) == 11 and ccw
+    bench = " ".join(c.text for c in by_title["Bench-test every servo"].checks)
+    assert "Note which way each kind's horn turns" in bench and "no sign for a joint" in bench
+    assert f"{', '.join(cw[:-1])} and {cw[-1]} need a clockwise turn" in bench and f"{', '.join(ccw[:-1])} and {ccw[-1]} a counter-clockwise one" in bench
+    rng = " ".join(c.text for c in by_title["Check the range and the scale"].checks)
+    assert "moves the opposite way to its command" in rng and f"step {by_title['Bench-test every servo'].n}" in rng

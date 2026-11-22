@@ -128,6 +128,8 @@ J13 is the thumb's 1:1.5 gear and J18 is driven directly. The finger and thumb r
 
 A trim shifts a joint but cannot change how far it travels. If a joint travels more than 5° short of or past a limit at both ends, its real moment arm differs from the model's. Multiply its ratio in `cad/parameters.py` by commanded travel / measured travel, note the measured value beside it (the ratio test will then fail until the model is corrected too), regenerate `firmware/config.h` and reflash. These ratios are computed. None has been measured on a built hand yet.
 
+If a joint moves the opposite way to its command, no trim or ratio corrects it: the firmware has no sign for a joint (`docs/assembly.md` section 11, which way the servos turn). Stop and leave that joint's tendons loose.
+
 If a servo hums at a limit without moving, the joint is at a hard stop. Lower the command, or check the tendon routing. Don't leave it there: a stalled MG90S draws about 1 A, a stalled wrist MG996R 1.4 A, and both heat up within seconds.
 
 ## 6. Finish

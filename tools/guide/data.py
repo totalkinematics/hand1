@@ -185,6 +185,14 @@ def stall_kgcm(servo: str) -> float:
     return L.interp(L.STALL_KGCM[servo], P.SERVO_BUS_V)
 
 
+def spool_turns() -> tuple[list[str], list[str]]:
+    """(clockwise, counter-clockwise): the joints whose spool has to turn that way, seen from its horn, as the
+    angle rises. The finger and thumb flexion joints from their seats, the two wrist joints from their ropes."""
+    turns = {**F.flexor_turns(), **{j: wrist_bay.spool_turn(j) for j in ("wrist_pitch", "wrist_yaw")}}
+    codes = lambda way: [j.code for j in P.JOINTS if turns.get(j.name) == way]  # noqa: E731
+    return codes(-1), codes(1)
+
+
 @lru_cache(maxsize=None)
 def tight_spots() -> dict[str, float]:
     """The three smallest clearances at the wrist (decisions L4), measured on the committed

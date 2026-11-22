@@ -69,6 +69,10 @@ class Step:
         return out
 
 
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
 # --- Callout registries ------------------------------------------------------------
 def _screw_label(key: str) -> str:
     return f"{D.screw_name(key).replace(' x ', ' × ')} screw"
@@ -268,7 +272,10 @@ def _stage0() -> list[Step]:
              f"into board B channel {P.JOINT_BY_NAME['forearm_roll'].channel} and sweep it. Keep a servo that moves smoothly, holds without "
              f"buzzing, travels close to {fmt(P.SERVO_RANGE_DEG)}° and weighs {good} g. Return one that keeps turning, or weighs near {fake} g.",
              "assembly 1", hw=[], tools=["scale", "computer", "meter"], code=sweep, key="bench",
-             checks=[Check("This step needs the wiring and the seven meter checks done on the bench, before anything is built.")]),
+             checks=[Check("This step needs the wiring and the seven meter checks done on the bench, before anything is built."),
+                     Check(f"Note which way each kind's horn turns as the angle rises, seen from the horn. The firmware has no sign for a joint, "
+                           f"and {_and(D.spool_turns()[0])} need a clockwise turn for a rising angle, {_and(D.spool_turns()[1])} a counter-clockwise one. "
+                           "So some joints will run backwards until it has one: a design gap, not a fault in your servos.")]),
         Step(0, "Check the rope, crimp tubes, Pico and inserts", "", "assembly 1", tools=["magnifier", "calipers"],
              table="<table class='t'><tr><th>Part</th><th>Check</th><th>If not</th></tr>"
              f"<tr><td>Both ropes, {fmt(P.TENDON_WIRE_DIAMETER)} mm and {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm</td><td>7 strands, each twisted from "
@@ -1160,7 +1167,8 @@ def _calibration() -> list[Step]:
              f"{short}° short of or past a limit at both ends, correct its ratio in <code>cad/parameters.py</code>, regenerate "
              "<code>firmware/config.h</code> and reflash.", "calibration 5", tools=["gauge", "computer"], code=rng,
              checks=[Check(f"If a servo hums at a limit without moving, lower the command. A stalled MG90S draws about {fmt(P.MG90S_STALL_A)} A, "
-                           f"a stalled MG996R {fmt(P.MG996R_STALL_A)} A, and both heat up within seconds.")]),
+                           f"a stalled MG996R {fmt(P.MG996R_STALL_A)} A, and both heat up within seconds. If a joint moves the opposite way to its "
+                           "command, no trim or ratio corrects it: the firmware has no sign for a joint ([[bench]]). Stop and leave its tendons loose.")]),
         Step(8, "Cover on, trims written down", f"Run each gesture in the app{' but ' + ' and '.join(skip) if skip else ''} and look for rubbing. Fit the palm cover with four "
              f"{_screw_label('cover')}s. Write down <code>hc.trims()</code> with the date.", "calibration 6", printed=["palm_cover"],
              hw=[("screw_cover", len(P.PALM_COVER_SCREWS))], tools=["hex", "computer"], fig=s_cover),
