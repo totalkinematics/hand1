@@ -637,8 +637,8 @@ def _forearm() -> list[Step]:
     attic_marks += [
         label((0.0, 0.0, F.THROAT_Z[1]), "throat", 8, -4),
         label((0.0, RT._lane(F.row_seats()[1], 0)[1], (F.Z_TOP + RT.attic_floor()) / 2), "attic", 8, -2),
-        label((0.0, F.comb_base_y(1), z_comb[1]), "first comb,\n+Y face", 12, 10),
-        label((0.0, -F.comb_base_y(1), F.row_comb_z(F.comb_rows()[1][1])[1]), "first comb,\n-Y face", -12, 10),
+        label((0.0, F.comb_base_y(1), z_comb[1]), "first comb,\n+Y face", 22, 12),
+        label((0.0, -F.comb_base_y(1), F.row_comb_z(F.comb_rows()[1][1])[1]), "first comb,\n-Y face", -22, 12),
     ]
     near = [(m, T) for (m, T), (_, (_, _, _, z)) in zip(S.mg90s(), S.MG90S_SLOTS) if z >= z_cut]
     attic = Fig("s-forearm-attic", [S.sliced("forearm_spine", (0.0, 0.0, z_cut), (0.0, 0.0, 1.0))] + S.hw(near, "ghost"), V(0, 0), HALF, attic_marks,
@@ -924,13 +924,12 @@ def _tendons() -> list[Step]:
         Step(6, "Onto the spools", "Push each rope down its liner until it comes out of the liner's seat beside its spool. The rope from an "
              "inner seat goes in the groove nearer the servo, round the side of the spool that faces the middle of the forearm; the rope "
              f"from an outer seat goes in the other groove, round the spool's outer side. Through the shell's windows, wind each {turns} turns "
-             "and seat its second crimp tube in the spool's seat. Leave that crimp loose until calibration. Below the wrist base each yaw "
-             "liner passes a notch in a top corner of the spine.", "assembly 9.5, decisions M4, M21",
+             "and seat its second crimp tube in the spool's seat. Leave that crimp loose until calibration. The four wrist ropes and "
+             f"their #2 crimp tubes wait. The design has no route for them from the wrist base to the {P.JOINT_BY_NAME['wrist_pitch'].code} and {P.JOINT_BY_NAME['wrist_yaw'].code} spools "
+             "yet (see Still open in the design, on the last page): leave them unwound and do not power the wrist.",
+             "assembly 9.5, 11, decisions M4, M21",
              hw=[("crimp1", D.N_FINGER_TENDONS), ("crimp2", D.N_WRIST_TENDONS)], tools=["crimper"],
-             fig=s6, more=[s6b, s5], full=True,
-             checks=[Check("The four wrist ropes run bare from their liners, just under the wrist base, to the two wrist spools, and that run is "
-                           "not modelled. Find each one's way past the liners and spools, and add a guide where it rubs. Do not power the "
-                           "wrist until all four run free.", "docs/assembly.md section 11 lists this as still open")]),
+             fig=s6, more=[s6b, s5], full=True),
         Step(6, "Backlash springs", f"Fit one {P.SPRING_PART} spring, {fmt(P.SPRING_OD, 2)} mm across and {fmt(P.SPRING_FREE_LENGTH)} mm long, "
              "in series with each finger's MCP extensor, in the palm, on the straight run between the liner comb and the knuckle block. Cut "
              "the tendon there, pass each end through one of the spring's end loops and back, and close each rope loop with a #2 crimp "

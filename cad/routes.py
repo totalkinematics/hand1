@@ -142,7 +142,7 @@ def _drum_end(k: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 # --- Across the wrist --------------------------------------------------------------
-TUNNEL_FILL = 0.65  # a finger liner sits in the tunnel where its seat in the palm's comb is, drawn in by this factor
+TUNNEL_FILL = P.WRIST_TUNNEL_FILL  # a finger liner sits in the tunnel where its seat in the palm's comb is, drawn in by this factor
 
 
 def hermite(p0, t0, p1, t1, n: int) -> np.ndarray:

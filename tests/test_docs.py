@@ -285,7 +285,8 @@ def test_assembly_section_11_lists_only_what_is_open():
         assert closed not in section
     for closed in ("Thumb rotation tendons (J13)", "Rope paths inside the forearm", "has to be found on the built hand"):  # decisions M20, M21
         assert closed not in section, closed
-    for still_open in ("four wrist ropes", "0.77 mm", "bend radius", "Liners inside the palm", "Joint sensors", "pull test", "8.0 N"):
+    for still_open in ("four wrist ropes have no route", "0.77 mm", "Do not wind or power the wrist", "bend radius", "liner as a strut",
+                       "Liners inside the palm", "Joint sensors", "pull test", "8.0 N"):
         assert still_open in section, still_open
     for where in ("palm's liner comb", "row comb above its spool", "the throat", "thumb rotor", "thenar port", "15 mm below the base's flange"):
         assert where in text, f"the guide does not say where a liner ends: {where}"
@@ -309,8 +310,12 @@ def test_guide_check_boxes_are_only_what_hardware_must_settle():
     joined = " ".join(boxes) + " ".join(s.table for s in steps)
     for kept in ("295 N", "No seller rates what a crimp tube holds", "MG996R's fit in the cutout", "MG996R's tab holes", "horn's fit in the spool pocket",
                  "round horn in the spool pocket", "round horn in the hub's pocket", "wrong switch setting", "Never fit a fuse larger", "7 strands",
-                 "is no more than 2.2 mm across", "Bend an offcut round a 21 mm former", "The four wrist ropes run bare"):
+                 "is no more than 2.2 mm across", "Bend an offcut round a 21 mm former"):
         assert kept in joined, f"a hardware check is missing: {kept}"
+    # The wrist ropes' missing route is a design gap, not a check on hardware: the step says so in its text, and no box hands it to the builder.
+    assert not any("wrist ropes" in b for b in boxes)
+    spools = next(s for s in steps if s.title == "Onto the spools")
+    assert "The four wrist ropes and their #2 crimp tubes wait" in spools.text and "do not power the wrist" in spools.text
 
 
 def test_liners_go_in_before_the_shells_close():
@@ -323,3 +328,15 @@ def test_liners_go_in_before_the_shells_close():
     assert forearm.index("Fit the 30 liners") < forearm.index("Close the two shells")
     titles = [s.title for s in book.steps()]
     assert titles.index("Liners into the row combs") < titles.index("Up through the attic and the throat") < titles.index("Close the shells")
+    by_title = {s.title: s for s in book.steps()}
+    assert f"(step {by_title['Liners into the row combs'].n})" in by_title["Liners into the hand"].text  # where the liners were seated, not where they were cut
+
+
+def test_print_plan_says_once_how_the_long_prints_lie():
+    """Three prints are longer than the bed less its margins (decisions M21). The plan names each one once."""
+    from tools.guide import pages
+
+    note = pages._long_prints_note()
+    assert note.count("forearm_spine") == note.count("forearm_shell_dorsal") == note.count("forearm_shell_palmar") == 1
+    assert note.count("without a skirt or a brim") == 1 and "diagonal" in note
+    assert f"{(P.PRINT_BED[0] - P.FOREARM_SHELL_LENGTH) / 2:.2f} mm of bed left at each end" in note

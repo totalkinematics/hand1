@@ -161,6 +161,7 @@ LINER_BEND_RADIUS = ROPE_7X7_SHEAVE_RATIO * TENDON_WIRE_DIAMETER / 2 + PTFE_TUBE
 ROUTE_CLEARANCE = 1.0  # a rope's or a liner's surface to any part it does not run in: one rope travel error cannot close it
 LINER_SLACK = 10.0  # a liner is cut this much longer than its seat-to-seat path with the wrist straight (assembly section 9)
 LINER_TRIM = 20.0  # and this much longer again, to trim at the hand end once the wrist is on (chosen)
+WRIST_TUNNEL_FILL = 0.65  # estimate: where a liner sits in the wrist tunnel, as a fraction of its seat's offset in the palm's comb
 THUMB_FLEX_LINER_PALM_RUN = 120.0  # estimate: a J14 or J15 liner from the wrist tunnel's exit past the comb, down the thenar port and once round the turret to its seat in the rotor; that run is not modelled
 # Thumb rotation (J13) liner seats in the palm (decisions M20): x at which each rope's axis crosses the top of
 # the cavity floor, and the side of the drum it leaves (+1: pulling it turns the drum counter-clockwise seen
