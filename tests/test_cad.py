@@ -134,7 +134,7 @@ def test_key_dimensions_match_parameters():
     assert ring[1] == pytest.approx(P.WRIST_GIMBAL_OD, abs=0.1)
     for side in ("dorsal", "palmar"):
         shell = extents(f"forearm/forearm_shell_{side}.stl")
-        assert shell[2] == pytest.approx(P.FOREARM_LENGTH + P.FOREARM_WRIST_BAY, abs=0.1)  # decisions L2
+        assert shell[2] == pytest.approx(P.FOREARM_LENGTH + P.FOREARM_WRIST_BAY + P.FOREARM_ATTIC, abs=0.1) and shell[2] == pytest.approx(215.5, abs=0.1)  # decisions L2, M21
         assert shell[1] == pytest.approx(P.FOREARM_DIAMETER / 2 - P.SPINE_THICKNESS / 2, abs=0.1)
     base = extents("forearm/roll_base.stl")
     assert base[0] == pytest.approx(P.FOREARM_BASE_DIAMETER, abs=0.1)

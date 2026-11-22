@@ -160,6 +160,8 @@ ROPE_7X7_SHEAVE_RATIO, ROPE_7X7_SHEAVE_RATIO_FLOOR = 40.0, 16.0
 LINER_BEND_RADIUS = ROPE_7X7_SHEAVE_RATIO * TENDON_WIRE_DIAMETER / 2 + PTFE_TUBE_ID / 2  # 10.5
 ROUTE_CLEARANCE = 1.0  # a rope's or a liner's surface to any part it does not run in: one rope travel error cannot close it
 LINER_SLACK = 10.0  # a liner is cut this much longer than its seat-to-seat path with the wrist straight (assembly section 9)
+LINER_TRIM = 20.0  # and this much longer again, to trim at the hand end once the wrist is on (chosen)
+THUMB_FLEX_LINER_PALM_RUN = 120.0  # estimate: a J14 or J15 liner from the wrist tunnel's exit past the comb, down the thenar port and once round the turret to its seat in the rotor; that run is not modelled
 # Thumb rotation (J13) liner seats in the palm (decisions M20): x at which each rope's axis crosses the top of
 # the cavity floor, and the side of the drum it leaves (+1: pulling it turns the drum counter-clockwise seen
 # from +Z), for the drum's proximal and distal groove. Each rope runs straight from the drum, in its groove's
@@ -226,11 +228,14 @@ FOREARM_START_Z = -WRIST_TO_PALM  # distal end of the forearm envelope
 SPINE_THICKNESS = 4.0  # central servo spine plate, in the XZ plane
 SERVO_TIERS, SERVO_LAYERS_PER_SIDE = 4, 2  # 4 x 2 x 2 = 16 MG90S slots (decisions M3)
 SERVO_TIER_PITCH = 34.0
-SERVO_TOP_MARGIN = 2.5  # forearm's distal end to the first tier
+# Forearm's distal end to the first tier. The liners fan out in this attic, from the throat at the wrist to the
+# row combs and their lanes (decisions M21). It was 2.5 mm; cad.routes.attic_need() gives the least that works.
+SERVO_TOP_MARGIN = 28.0
+FOREARM_ATTIC = SERVO_TOP_MARGIN - 2.5  # what the attic adds to the shell's length
 # Wrist servo bay (decisions L2): two MG996R hang through the spine from its +Y face, below the MG90S
 # tiers, lying across the forearm with their shafts on opposite sides of the axis.
 FOREARM_WRIST_BAY = 15.0  # the shell runs this far past the spec's 175 mm envelope to hold them
-FOREARM_SHELL_LENGTH = FOREARM_LENGTH + FOREARM_WRIST_BAY
+FOREARM_SHELL_LENGTH = FOREARM_LENGTH + FOREARM_WRIST_BAY + FOREARM_ATTIC
 WRIST_SERVO_JOINTS = ("wrist_pitch", "wrist_yaw")  # in bay order from the wrist end
 WRIST_SERVO_GAP = 20.0  # last MG90S row centre to the first wrist servo centre, along Z
 WRIST_SERVO_PITCH = 23.0  # between the two wrist servo centres, along Z
@@ -253,13 +258,51 @@ MG90S_HORN_HUB_D, MG90S_HORN_HUB_H = 7.0, 4.0  # stock single-arm horn (nominal,
 MG90S_HORN_ARM_W, MG90S_HORN_ARM_T, MG90S_HORN_ARM_LEN = 5.5, 2.0, 4.5  # arm trimmed to 4.5 mm from the centre
 HORN_SCREW_CLEAR, HORN_SCREW_HEAD_D, HORN_SCREW_HEAD_H = 2.4, 4.4, 1.0
 SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat in each spool groove
-SHELL_EAR_Z = (-32.0, -90.0, -148.0, -210.0)  # clamshell ears: M3 bolt through shell, spine, shell
+SHELL_EAR_Z = (-32.0, -99.0, -166.0, -233.5)  # clamshell ears: M3 bolt through shell, spine, shell
 SHELL_EAR_REACH, SHELL_EAR_T, SHELL_EAR_LEN, SHELL_EAR_BOLT_X = 8.0, 4.0, 10.0, 42.0
 M3_NUT_AF, M3_NUT_T = 5.5, 2.4
 M4_NUT_T = 3.2  # ISO 4032
 BENCH_BOARD_T = 12.0  # the roll base is bolted through a board this thick (chosen; change it for your bench)
 M3_HEAD_D, M3_HEAD_H = 6.0, 3.0  # counterbores for M3 socket heads
 SHELL_BOSS_R, SHELL_BOSS_LEN = 4.0, 6.0  # end bosses for the wrist-base and roll-hub M3 inserts
+# Liner throat and row combs (decisions M21). The liners cross the gimbal as one bundle and pass the throat, a
+# frame on the spine's wrist end that stands in the wrist base's bore, on the ulnar side of the pitch sectors.
+# Each liner then ends in a seat in the row comb above its spool: a wall on the spine's web between two rows of
+# servo cutouts, with four seats in the two planes of that row's spool grooves. A rope runs bare only from its
+# seat to its spool, in its groove's plane and tangent to it.
+THROAT_WALL = 3 * NOZZLE  # the throat's frame round its windows
+THROAT_FIT = 0.15  # each side of a liner in its row of the throat
+# Rows of the throat on each face, nearest the spine first: (x of the row's first liner, how many it holds).
+# The liners in a row are LINER_LANE_PITCH apart and each row sits in the hollows of the one before. The rows
+# shorten away from the spine because the ring's edge comes down over them at full wrist pitch, and none
+# reaches further towards +X because the pitch sectors sweep there (tests/test_routes.py measures every place).
+THROAT_ROWS = ((2.1, 8), (1.05, 7), (-4.2, 2))
+ATTIC_STEP = PTFE_TUBE_OD + 0.2  # a liner that turns under another runs straight on this far below the throat first
+# Where each liner passes the throat, per face (+1: +Y), found by tools/attic.py and typed here like the coupler's
+# pivots: liner -> (its place, counted along THROAT_ROWS from the first row's +X end; how far it runs straight on
+# below the throat before it turns). A liner's name is its row on its face from the wrist, its spool's column
+# (r: +X, u: -X) and its seat (i: inner, o: outer). tests/test_routes.py holds the table to the tool.
+THROAT_PLAN = {
+    1: {'0ri': (10, 0.0), '0ro': (1, 2.2), '0ui': (12, 1.1), '0uo': (6, 2.2), '1ri': (15, 0.0), '1ro': (0, 0.0), '1ui': (11, 1.1), '1uo': (7, 0.0), '2ri': (16, 0.0), '2ro': (8, 0.0), '2ui': (2, 1.1), '2uo': (14, 0.0), '3ri': (5, 2.2), '3ro': (9, 1.1), '3ui': (4, 2.2), '3uo': (13, 1.1)},
+    -1: {'0ri': (2, 2.2), '0ro': (1, 2.2), '0ui': (10, 1.1), '0uo': (6, 2.2), '1ri': (15, 0.0), '1ro': (0, 0.0), '1ui': (12, 1.1), '1uo': (7, 0.0), '2ri': (16, 1.1), '2ro': (8, 0.0), '2ui': (4, 2.2), '2uo': (13, 0.0), '3ri': (5, 2.2), '3ro': (9, 1.1)},
+}  # fmt: skip
+ROW_COMB_GAP = 0.5  # between a row comb and the servo cutout on each side of it
+ROW_COMB_WALL = 2 * NOZZLE  # round a seat in a row comb
+ROW_COMB_INNER_X, ROW_COMB_OUTER_X = 2.8, 19.5  # where a row's inner and outer ropes leave its comb, from the forearm's axis
+ROW_COMB_SPOOL_GAP = 0.6  # the comb's wall stops this far under the spools' horn face
+ROW_COMB_GATE = (5.1, 11.9)  # the gate through the wall on the forearm's axis, from the spine's mid-plane: three liners pass it
+LINER_LANE_PITCH = PTFE_TUBE_OD + 0.1  # between two liners that run side by side
+# Lanes: where a liner runs past the rows before its own. y is from the spine's mid-plane, on the liner's face.
+# A row's inner liners pass each comb on the forearm's axis: the one for the -X spool through the comb's gate
+# (LANE_INNER_LOW_Y), the one for the +X spool over the comb and the spools (LANE_INNER_HIGH_XY, a row towards
+# -X, where the throat is). Each steps to the next slot of its list one row on, so the first slot is the one
+# nearest its seat. A row's outer liner keeps one lane all the way, outside the spools and over the servo
+# bodies of the other face: LANE_OUTER_XY for a face's second, third and fourth row, x counted from the axis.
+# The outer lanes are set across the liners' line of travel over the attic, so that they arrive side by side.
+LANE_INNER_LOW_Y = (10.6, 8.5, 6.4)
+LANE_INNER_SPLIT = 1.3  # a row's two inner liners pass between the spools of the row before one over the other, this far either side of their groove's plane
+LANE_INNER_HIGH_XY = ((0.0, 21.5), (-2.1, 21.5), (-4.2, 21.5))
+LANE_OUTER_XY = ((26.9, 18.0), (24.8, 23.0), (22.0, 24.6))
 # Roll base (decisions M14): the MG996R turns the hub, which carries the forearm
 ROLL_HUB_T, ROLL_CLEAR = 8.0, 0.3  # hub thickness; radial running clearance in the base bore
 ROLL_BASE_WALL, ROLL_BASE_FLOOR = 2.4, 3.0
@@ -278,7 +321,7 @@ RIBBON_SLOT_W, RIBBON_SLOT_T, RIBBON_SLOT_R = 12.0, 2.0, 34.0  # clock-spring ri
 PCB_T, BOARD_SLOT_W, BOARD_SLOT_DEPTH, BOARD_RAIL_H = 1.6, 1.8, 4.0, 5.0
 PCA_BOARD_Y, PCA_BOARD_XC = 13.0, -4.0  # the two PCA9685 stand on edge at y = +/-13
 PICO_BOARD_X = 29.0  # the Pico stands on edge at x = 29
-BASE_CABLE_HOLE_D, BASE_CABLE_HOLE_Z = 10.0, -260.0  # 6 V and USB enter through the -Y wall
+BASE_CABLE_HOLE_D, BASE_CABLE_HOLE_Z = 10.0, FOREARM_END_Z - 44.0  # 6 V and USB enter through the -Y wall
 BASE_MOUNT_R, BASE_MOUNT_D, BASE_MOUNT_ANGLES = 36.0, 4.4, (60.0, 120.0, 240.0, 300.0)  # M4 to the bench
 # Bench supply (decisions E6): Mean Well LRS-200-5, L x W x H from LRS-200-SPEC (2025-09-12, case 207,
 # tolerance +/-1 mm), read 2026-11-21. It lies flat on the bench on the cable-hole (-Y) side of the

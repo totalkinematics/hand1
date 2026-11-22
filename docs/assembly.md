@@ -54,8 +54,8 @@ hc.stop()
 | Fingertip pads (TPU) | Outer face down |
 | Palm | Palmar face down; support under the thenar pocket and under the arch |
 | Palm cover | Flat |
-| Spine | +Y face down; support under the liner comb at its wrist end |
-| Forearm shells | Split face down, no supports |
+| Spine | On its long -X edge, so the plate, the throat and the row combs on both faces print upright; support under the plate's edge between the ears it stands on. It is 219.5 mm long: lay it along the bed's diagonal if your printer does not reach its full 220 mm |
+| Forearm shells | Split face down, no supports. Each is 215.5 mm long: lay it along the bed and print it without a skirt or a brim |
 | Thumb base | Proximal face down, so the gear plate's bearing pockets are vertical; support under the gear plate |
 | Thumb pinion and rotor | Gear face down; the rotor's yoke arm needs support |
 | Wrist ring, base, hand mount | Flat face down |
@@ -63,7 +63,7 @@ hc.stop()
 | Roll hub | Horn pocket down, posts up; support in the horn pocket |
 | Servo spools | Horn pocket down |
 
-All parts fit a 220 × 220 × 250 mm bed (checked by `cad/build_all.py`).
+All parts fit a 220 × 220 × 250 mm bed (checked by `cad/build_all.py`). The two forearm shells leave 2.2 mm of it at each end, and the spine fits only on its edge along the diagonal (decisions M21).
 
 ## 3. Fits and hardware
 
@@ -82,7 +82,7 @@ All parts fit a 220 × 220 × 250 mm bed (checked by `cad/build_all.py`).
 | Ferrule seats | 2.0 × 3 mm | Seat | Beadalon #1 crimp tube (0.8 mm hole, 1.3 mm OD) |
 | Wrist crimp slots: ring lugs, hand-mount ears, wrist spools | 3.0 × 2.2 mm | Seat | Beadalon #2 crimp tube (1.3 mm hole, 2.0 mm OD), squeezed flat (decisions L4) |
 | Wrist liner holes: wrist base, eyelet lugs | 3.2 mm | Seat | 2 × 3 mm PTFE liner |
-| Liner seats: palm comb, palm floor (J13), spine comb, thumb rotor | 2.2 × 3 mm | Seat | 1 × 2 mm PTFE liner, pushed in to the shoulder (decisions M16, M20) |
+| Liner seats: palm comb, palm floor (J13), row combs, thumb rotor | 2.2 × 3 mm | Seat | 1 × 2 mm PTFE liner, pushed in to the shoulder (decisions M16, M20, M21) |
 | Fingertip pad recesses | 1.6 mm deep | Glue | TPU pad |
 | Magnet pockets in the first two phalanges of each finger and the thumb | 4.1 × 2.1 mm | Left empty | 4 × 2 mm diametric magnet, in a later phase (decisions M15) |
 
@@ -157,8 +157,14 @@ The rib across the cavity floor just past the wrist tunnel is the liner comb: 24
 3. Drop each servo through its spine cutout from its face and fix it by its tabs with two M2 self-tapping screws from the servo bag. The slot order from the wrist end is in `cad/forearm.py` (`slots()`); J01 takes the first slot. One slot stays empty as a spare.
 4. Trim each single-arm horn to 4.5 mm from its centre, fit it in a spool's horn pocket, and fix the spool to the servo with the horn screw.
 5. Wrist servos (decisions L2): drop J16 and J17 through the two large cutouts at the proximal end of the spine from the +Y face, J16 nearer the wrist with its shaft on the +X side and J17 with its shaft on the -X side. Fix each by its tabs with four M3 × 10 screws through the spine and four M3 nuts on the -Y face. Fix a round horn in the pocket of each wrist spool with four screws from the servo bag: `wrist_pitch_spool` (26.5 mm across) goes on J16 and `wrist_yaw_spool` (24.8 mm) on J17. Fit each spool on its centred servo with the M3 horn screw.
-6. Fit an M3 insert in each of the two bosses at the wrist end of each shell: four in all. The other end of the shells has no inserts: it is held by the roll hub's posts (section 10). Close the two shells over the spine, fit the eight M3 × 12 bolts through the ears, and tighten them into the nuts in the palmar shell's nut traps.
-7. Bolt the wrist base to the distal end of the shells with four M3 × 8 screws.
+6. Fit the 30 liners of the finger and thumb tendons into the forearm now, while it is open (decisions M21). Both ends of a liner's run in the forearm are inside the shells, so this cannot be done later. Each liner is a 1 × 2 mm PTFE tube that ends in a seat in the row comb above its spool, the 3.2 mm wall across the spine just towards the wrist from each row of spools. A comb has four seats: the two on the middle tower are the inner seats of its two spools, and the one on each outer tower is that spool's outer seat.
+   - Cut each liner to the length the build guide's table gives for its joint and seat, which includes the run to the hand and 10 mm of slack.
+   - Push one end into its seat until it meets the shoulder, 3 mm in, and fix it with a drop of CA glue.
+   - Lay an outer liner outside the spools of the rows nearer the wrist, over the servo bodies that come through from the other face. Lay an inner liner along the middle of the spine: the one for the -X spool through the gates in the combs nearer the wrist, the one for the +X spool over those combs and over the spools.
+   - Bring every liner up through the attic, the clear length between the first row and the wrist, and through the throat, the frame on the spine's wrist end. The outer liners take the row nearest the spine. No bend may be tighter than 10.5 mm in radius: a liner must not be pulled round a corner.
+   - Label the free end of each liner with its joint and seat.
+7. Fit an M3 insert in each of the two bosses at the wrist end of each shell: four in all. The other end of the shells has no inserts: it is held by the roll hub's posts (section 10). Close the two shells over the spine, fit the eight M3 × 12 bolts through the ears, and tighten them into the nuts in the palmar shell's nut traps.
+8. Lead the liners' free ends through the wrist base's bore and bolt the wrist base to the distal end of the shells with four M3 × 8 screws. The throat stands inside the bore.
 
 Each shell has a window over every row of spools, and the dorsal shell one more over the two wrist spools (decisions M17). The tendons are wound and their crimps closed through these windows, so the shells stay closed from here on.
 
@@ -168,13 +174,13 @@ There are 34 tendons: six per finger (abduction, MCP flex and PIP flex, each a p
 
 1. Cut each tendon from the 0.5 mm 7 × 7 wire with 150 mm to spare. The four wrist tendons are cut from the 0.8 mm rope (below).
 2. Thread a Beadalon #1 crimp tube (0.8 mm hole) onto one end, squeeze it flat with crimping pliers about 3 mm from the end, and seat it in the joint's ferrule seat.
-3. Route the wire back through its channel and across the palm to its liner. Every finger and thumb tendon crosses the wrist inside one 1 × 2 mm PTFE liner, and each liner has a seat at both ends (decisions M16):
-   - **Finger liners** run from the palm's liner comb (section 5) through the wrist tunnel to the liner comb at the wrist end of the spine. In the spine's comb each joint has one column of two seats on the face its spool is on: the +X column's joints at +X, the first tier nearest the middle.
-   - **Thumb liners for J14 and J15** start in the seats where the four bores leave the thumb rotor, loop once beside the turret so the rotor can turn 90°, come up through the thenar port, pass beside the palm's comb and end in the spine's comb.
-   - **Thumb liners for J13** start in the two seats in the boss on the palm's floor, beside the comb. The one nearer the comb stands almost upright and the other leans towards the comb. Each makes one quarter turn towards the wrist, no tighter than 10.5 mm in radius (a 21 mm circle), and goes down the wrist tunnel with the finger liners. They do not use the thenar port.
-   - Cut each liner to reach from seat to seat with the wrist straight, plus 10 mm. Push each end into its seat until it meets the shoulder, 3 mm in, and fix it with a drop of CA glue.
+3. Route the wire back through its channel and across the palm to its liner. Every finger and thumb tendon runs in one 1 × 2 mm PTFE liner from the hand to its spool, and each liner has a seat at both ends (decisions M16, M21). The forearm ends are already seated (section 8, step 6). Lead the liners' free ends from the throat up through the gimbal's ring and the wrist tunnel into the palm:
+   - **Finger liners** end in the palm's liner comb (section 5).
+   - **Thumb liners for J14 and J15** go beside the palm's comb, down through the thenar port, loop once beside the turret so the rotor can turn 90°, and end in the seats where the four bores leave the thumb rotor.
+   - **Thumb liners for J13** end in the two seats in the boss on the palm's floor, beside the comb. The one nearer the comb stands almost upright and the other leans towards the comb. Each comes up the wrist tunnel with the finger liners and makes one quarter turn into its seat, no tighter than 10.5 mm in radius (a 21 mm circle). They do not use the thenar port.
+   - Trim each liner at this end so that it reaches its seat with the wrist straight, plus 10 mm. Push the end into its seat until it meets the shoulder, 3 mm in, and fix it with a drop of CA glue. Move the wrist through its whole range: no liner may pull tight or catch on the ring.
 4. Wind the J13 pair on the pinion's drum, under the palm: thread each rope down through its seat's bore from the cavity, so it comes out of the palmar face beside the drum. The rope from the upright seat goes in the drum's groove nearer the wrist and round the drum's ulnar side; the rope from the leaning seat goes in the other groove and over the drum's dorsal side. Each must run straight from the palm to the drum.
-5. Through the shell's window, wind it two turns round its spool groove and seat its second crimp tube in the spool's seat. Leave the second crimp loose until calibration.
+5. Push the wire down its liner until it comes out of the liner's seat in the row comb, beside its spool. The wire from an inner seat goes in the spool's groove nearer the servo and round the side of the spool that faces the middle of the forearm. The wire from an outer seat goes in the other groove and round the spool's outer side. Each must run straight from the comb to the spool. Through the shell's window, wind it two turns round its spool groove and seat its second crimp tube in the spool's seat. Leave the second crimp loose until calibration.
 6. Fit one backlash spring (Century Spring 5406: 3.18 mm across, 12.7 mm long) in series with each finger's MCP extensor tendon, in the palm cavity, on the straight run between the liner comb and the knuckle block. Cut the tendon there, pass each cut end through one of the spring's end loops and back, and close each rope loop with a #2 crimp tube, which takes two passes of the 0.5 mm rope. The spring stretches about 5 mm under a firm pull by hand. It takes up backlash; it does not hold the finger, and it must never be stretched more than 10.67 mm (decisions M19).
 
 The wrist tendons differ (decisions L2, L4, M13):
@@ -183,7 +189,7 @@ The wrist tendons differ (decisions L2, L4, M13):
 - **Pull test first:** no seller rates what a crimp tube holds. Before you fit the wrist tendons, crimp one #2 tube on an offcut of the 0.8 mm rope, seat it in a wrist spool's slot, and hang 30 kg (295 N, three times the yaw stall tension) from the rope. If the crimp slips or the slot cracks, do not power the wrist: the crimp or the seat needs changing first (decisions L4).
 - **Pitch (J16):** push each tendon through the bore in its sector's anchor lug from the open end, so the crimp seats in the lug, lay the wire in the sector's groove, and take it down through the ring's slot into the liner hole in the wrist base at (7, ±20.9) mm.
 - **Yaw (J17):** seat each crimp in the pocket on top of a hand-mount ear, before the palm goes on. Take the wire down through the ear and through the eyelet lug on the pitch cheek below it. Its liner comes up through the base hole at (±34, 0) mm and ends inside the lug.
-- **Where the wrist liners end:** each of the four is a short guide glued into its hole in the wrist base, ending 15 mm below the base's flange. Each yaw liner passes the notch in that top corner of the spine on the way, and the -Y pitch liner crosses the spine through a notch as well. Below the liner the rope runs bare to its spool.
+- **Where the wrist liners end:** each of the four is a short guide glued into its hole in the wrist base, ending 15 mm below the base's flange. Each yaw liner passes the notch in that top corner of the spine on the way. Below the liner the rope runs bare to its spool, and that run is not modelled (section 11).
 
 Tension and the final crimps are done with the servos powered, in `docs/calibration.md` section 4.
 
@@ -200,10 +206,11 @@ Everything on the roll joint is fastened from above or from outside (decisions M
 
 ## 11. What is still open
 
-The CAD now has the coupler links, the fingertip pads, the magnet pockets and the liner seats. These points are still open:
+The CAD now has the coupler links, the fingertip pads, the magnet pockets, the liner seats and every finger and thumb rope's route from the wrist tunnel to its spool. These points are still open:
 
-- **Thumb rotation tendons (J13), past the wrist tunnel.** The pair's seats in the palm and its liners as far as the wrist tunnel's exit are in the CAD (decisions M20). From there to the spine's comb and on to the spool the pair is not modelled, like the other ropes below the comb.
-- **Rope paths inside the forearm.** Below the spine's liner comb each rope runs bare to its spool. Those paths are not modelled, and some pass close to other spools. Check each one on the built forearm, and add a liner or a guide where a rope rubs.
+- **The four wrist ropes below their liners.** Each runs bare from the end of its liner, 15 mm under the wrist base, to a wrist spool at the far end of the forearm, and that run is not modelled. The +Y pitch rope has its spool on its own face, but a straight run to it passes 0.77 mm over the first +X spool, less than the 1.0 mm every other rope keeps. The -Y pitch rope has to cross the spine, and the two yaw ropes come down at the spine's edges. Find these four routes on the built forearm and add a guide where a rope rubs. Do not power the wrist until all four run free.
+- **The liner's bend radius.** Every bend drawn for a liner is 10.5 mm in radius or more, which is what the rope needs (decisions M20). No maker's figure was read for how tightly a 1 × 2 mm PTFE tube bends. Bend an offcut round a 21 mm former first: if it kinks, stop.
+- **Liners inside the palm.** A finger liner's run from the palm's comb to the wrist tunnel's mouth is not modelled. The comb's corner seats are 9.3 mm from the tunnel's axis and the tunnel is 8 mm in radius, 8 mm away, so those liners bend more tightly there than 10.5 mm. The J14 and J15 liners' loop beside the turret is not modelled either. Check that every rope slides freely in its liner before you wind it.
 - **Joint sensors.** The magnet pockets are in the CAD (two per finger and two in the thumb), but no sensor board or mount is designed, and the abduction joints and the coupled last joints have no pocket. The firmware estimates joint angles open loop until then.
 - **Backlash springs under load.** The spring is in series with the MCP extensor, so that tendon cannot pull harder than the spring's 8.0 N limit without overstretching it. Extension against a load has not been tried on hardware.
 - **The pinky's coupler.** Its slot leaves 0.73 mm of dorsal skin and its link's smallest moment arm is 0.73 mm with the finger straight. Print the pinky first and check that the link moves the tip both ways.

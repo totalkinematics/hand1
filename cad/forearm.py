@@ -20,11 +20,12 @@ clash check.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import cadquery as cq
 
 from cad import parameters as P
-from cad.palm import _box, seat_cutter
+from cad.palm import _box, _hull
 from cad.thumb import _zcyl
 from cad.wrist import _overlap, wrist_base
 
@@ -40,6 +41,11 @@ HUB_Z0 = Z_END - P.ROLL_HUB_T
 MG996R_TOP = HUB_Z0 - P.HORN_GAP
 MG996R_X = -(P.MG996R.length / 2 - P.MG996R.shaft_offset)  # body centre; shaft on the roll axis
 MG996R_TAB_Z = MG996R_TOP - P.MG996R.height + P.MG996R.tab_height
+SPOOL_GROOVE_Z = (P.SPOOL_HEIGHT / 3, 2 * P.SPOOL_HEIGHT / 3)  # a servo spool's two grooves, above its horn face
+SEAT_LEN = P.LINER_SEAT_DEPTH + P.LINER_SEAT_FLOOR  # a liner seat along its axis: the hole and its flared floor
+SEAT_W = P.PTFE_BORE / 2 + P.ROW_COMB_WALL  # half width of the sleeve of comb round a seat
+F_REACH = P.FOREARM_DIAMETER  # further than anything in the forearm
+ROW_COMB_T = P.SERVO_TIER_PITCH / 2 - (P.MG90S.width + 2 * P.CLEARANCE) - 2 * P.ROW_COMB_GAP  # the web between two rows of cutouts, less the gaps
 
 
 # --- Shared placement (the kinematics and clash test reuse these) -----------------
@@ -164,26 +170,213 @@ def shell_windows(side: int) -> list[tuple[float, float, float]]:
     return out
 
 
-def liner_seats() -> dict[str, list[tuple[float, float]]]:
-    """Joint name -> (x, y) of the two liner seats of its tendon pair in the spine's comb
-    (decisions M16). A joint's seats are on the face its spool is on, in one column: the
-    radial column's joints at +X, the first tier nearest the middle. 'spare' is the empty slot's."""
-    pitch = P.LINER_SEAT_PITCH
-    y0 = T2 + P.PTFE_BORE / 2 + (pitch - P.PTFE_BORE) / 2 + 0.1
-    names = [j.name for j in P.JOINTS if j.servo == "MG90S"] + ["spare"]
-    out = {}
-    for name, (tier, side, col, _) in zip(names, slots()):
-        x = col * (tier + 0.5) * pitch
-        out[name] = [(x, side * (y0 + row * pitch)) for row in (0, 1)]
+# --- Row combs and the liner throat (decisions M21) ---------------------------------
+def slot_joints() -> list[str]:
+    """Joint name of the servo in each slot of slots(), 'spare' for the empty one."""
+    return [j.name for j in P.JOINTS if j.servo == "MG90S"] + ["spare"]
+
+
+def row_comb_z(z_row: float) -> tuple[float, float]:
+    """z of the two faces of the row comb above the row of servos centred on z_row."""
+    z0 = z_row + P.MG90S.width / 2 + P.CLEARANCE + P.ROW_COMB_GAP
+    return z0, z0 + ROW_COMB_T
+
+
+def groove_y(side: int, groove: int) -> float:
+    """The plane of a servo spool's groove on a face: 0 is the groove nearer the servo."""
+    return spool_axis(side, 1, 0.0)[1] + side * SPOOL_GROOVE_Z[groove]
+
+
+@dataclass(frozen=True)
+class RowSeat:
+    """One rope's seat in a row comb and its straight run to the spool, in the plane y of its
+    groove. Points are (x, z); d is the rope's unit direction from the seat to the spool."""
+
+    joint: str  # the spool's joint, or 'spare'
+    kind: str  # 'inner': the groove nearer the servo, from the forearm's axis. 'outer': the other groove, from outside the spool
+    side: int
+    col: int
+    y: float
+    centre: tuple[float, float]  # the spool's axis
+    tangent: tuple[float, float]  # where the rope meets the spool's pitch circle
+    d: tuple[float, float]
+    mouth: tuple[float, float]  # where the rope leaves the seat's flared floor
+    shoulder: tuple[float, float]  # the liner's end
+    opening: tuple[float, float]  # where the liner enters the comb
+
+    def at(self, xz: tuple[float, float]) -> tuple[float, float, float]:
+        return (xz[0], self.y, xz[1])
+
+    @property
+    def d3(self) -> tuple[float, float, float]:
+        return (self.d[0], 0.0, self.d[1])
+
+    @property
+    def tilt_deg(self) -> float:
+        """The seat's angle from the forearm's axis."""
+        return math.degrees(math.atan2(abs(self.d[0]), -self.d[1]))
+
+
+def _row_seat(joint: str, kind: str, side: int, col: int, z_row: float) -> RowSeat:
+    ax, _, az = spool_axis(side, col, z_row)
+    r = P.SERVO_SPOOL_PCD / 2
+    z0, z1 = row_comb_z(z_row)
+    inner = kind == "inner"
+    x = col * (P.ROW_COMB_INNER_X if inner else P.ROW_COMB_OUTER_X)
+
+    def run(zm: float) -> tuple[tuple[float, float], tuple[float, float]]:
+        """Tangent point and direction of the rope from a mouth at (x, zm): the tangent on the mouth's own side of the spool."""
+        vx, vz = x - ax, zm - az
+        base, swing = math.atan2(vz, vx), math.acos(r / math.hypot(vx, vz))
+        pts = [(ax + r * math.cos(base + sg * swing), az + r * math.sin(base + sg * swing)) for sg in (1, -1)]
+        t = min(pts, key=lambda q: abs(q[0])) if inner else max(pts, key=lambda q: abs(q[0]))
+        n = math.hypot(t[0] - x, t[1] - zm)
+        return t, ((t[0] - x) / n, (t[1] - zm) / n)
+
+    # An inner seat's mouth is on the comb's face towards the spool. An outer seat's is ROW_COMB_GAP clear of
+    # the path its own row's servo drops in by, so its sleeve stands past the comb's other face (row_comb).
+    zm = z0 if inner else z_row + P.MG90S.width / 2 + P.ROW_COMB_GAP
+    t, d = run(zm)
+    back = lambda dist: (x - dist * d[0], zm - dist * d[1])  # noqa: E731
+    return RowSeat(joint, kind, side, col, groove_y(side, 0 if inner else 1), (ax, az), t, d, (x, zm), back(P.LINER_SEAT_FLOOR), back(SEAT_LEN))
+
+
+def row_seats() -> list[RowSeat]:
+    """Every seat of every row comb: for each servo slot its inner seat, then its outer one."""
+    return [_row_seat(joint, kind, side, col, z) for joint, (_, side, col, z) in zip(slot_joints(), slots()) for kind in ("inner", "outer")]
+
+
+def joint_seats(joint: str) -> list[RowSeat]:
+    """A joint's two seats: [inner, outer]. Its first tendon (the extensor of a flex pair) takes the inner one."""
+    return [s for s in row_seats() if s.joint == joint]
+
+
+def comb_rows() -> list[tuple[int, float]]:
+    """(side, z of the servo row) of every row comb, from the wrist end."""
+    return sorted({(side, z) for _, side, _, z in slots()}, key=lambda r: -r[1])
+
+
+
+
+def _xz_prism(points: list[tuple[float, float]], y0: float, y1: float) -> cq.Workplane:
+    """Prism on an outline in the XZ plane, from y0 to y1."""
+    lo, hi = min(y0, y1), max(y0, y1)
+    plane = cq.Plane(origin=(0, lo, 0), xDir=(1, 0, 0), normal=(0, 1, 0))  # local (u, v) = (x, -z)
+    return cq.Workplane(plane).polyline([(x, -z) for x, z in points]).close().extrude(hi - lo)
+
+
+def _sleeve(seat: RowSeat) -> cq.Workplane:
+    """The comb round one seat: SEAT_W either side of its axis, from its mouth to its opening."""
+    nx, nz = -seat.d[1], seat.d[0]
+    pts = [(p[0] + sg * SEAT_W * nx, p[1] + sg * SEAT_W * nz) for p in (seat.mouth, seat.opening) for sg in (1, -1)]
+    return _xz_prism(_hull(pts), seat.y - SEAT_W, seat.y + SEAT_W)
+
+
+def comb_base_y(side: int) -> float:
+    """Top of a row comb's wall between its towers: just under the spools."""
+    return spool_axis(side, 1, 0.0)[1] - side * P.ROW_COMB_SPOOL_GAP
+
+
+def row_comb(side: int, z_row: float) -> cq.Workplane:
+    """The row comb above the row of servos at z_row on one face, in the hand frame: a wall
+    across the spine on the web between two rows of cutouts, a tower on the axis with the two
+    inner seats, a tower outside each spool with an outer seat, and a gate on the axis for the
+    inner liners of the rows further down."""
+    z0, z1 = row_comb_z(z_row)
+    seats = [s for s in row_seats() if s.side == side and s.centre[1] == z_row]
+    xs = [p[0] + sg * SEAT_W for s in seats for p in (s.mouth, s.opening) for sg in (1, -1)]
+    half = max(abs(x) for x in xs)
+    y_base = comb_base_y(side)
+
+    def slab(x0: float, x1: float, y_top: float) -> cq.Workplane:
+        lo, hi = sorted((side * (T2 - 0.5), y_top))
+        return _box(x0, x1, lo, hi, z0, z1)
+
+    part = slab(-half, half, y_base)
+    for kind in ("inner", "outer"):
+        group = [s for s in seats if s.kind == kind]
+        top = group[0].y + side * SEAT_W
+        if kind == "inner":
+            reach = P.ROW_COMB_INNER_X + SEAT_W - P.NOZZLE  # the sleeves stand a little proud of it; a square corner there would come too near the spools
+            part = part.union(slab(-reach, reach, top))
+        for s in group:
+            if kind == "outer":
+                x0, x1 = sorted(p[0] + sg * SEAT_W for p in (s.mouth, s.opening) for sg in (1, -1))[:: 3]
+                part = part.union(slab(x0, x1, top))
+            part = part.union(_sleeve(s))
+    g0, g1 = sorted(side * g for g in P.ROW_COMB_GATE)
+    gate = P.LINER_LANE_PITCH / 2 + P.THROAT_FIT + 0.1
+    part = part.cut(_box(-gate, gate, g0, g1, z0 - 1.0, z1 + 1.0))
+    # The other face's servos come through the spine just past the comb, towards the wrist. Whatever of an
+    # outer seat's sleeve would stand within ROW_COMB_GAP of one is cut away: the seat is open on that side
+    # for its last millimetre.
+    s, c, gap = P.MG90S, P.CLEARANCE, P.ROW_COMB_GAP
+    body_z = z_row + P.SERVO_TIER_PITCH / 2 - s.width / 2 - gap
+    y0, y1 = sorted((-side * F_REACH, side * (s.tab_height - T2 + gap)))  # that servo's body ends tab_height - T2 above this face
+    for col in (1, -1):
+        x0, x1 = sorted((col * (P.SERVO_COLUMN_X - s.length / 2 - gap), col * (P.SERVO_COLUMN_X + s.length / 2 + gap)))
+        part = part.cut(_box(x0, x1, y0, y1, body_z, body_z + s.width))
+    for s in seats:
+        part = part.cut(_seat_cutter(s))
+    return part
+
+
+def _seat_cutter(seat: RowSeat) -> cq.Workplane:
+    """A liner seat on a row seat's axis: the flared bare-wire floor from the mouth, then the PTFE_BORE hole to the opening."""
+
+    def plane(xz: tuple[float, float]) -> cq.Workplane:
+        return cq.Workplane(cq.Plane(origin=seat.at(xz), xDir=(0, 1, 0), normal=tuple(-v for v in seat.d3)))
+
+    flare = plane(seat.mouth).circle(P.LINER_FLARE_D / 2).workplane(offset=P.LINER_SEAT_FLOOR + 0.01).circle(P.TENDON_BORE / 2).loft()
+    hole = plane(seat.shoulder).circle(P.PTFE_BORE / 2).extrude(P.LINER_SEAT_DEPTH + 2.0)  # on past the opening: nothing of the comb is in the liner's way
+    lip = plane(seat.mouth).circle(P.LINER_FLARE_D / 2).extrude(-0.5)
+    return flare.union(hole).union(lip)
+
+
+THROAT_Z = (Z_TOP, Z_TOP + P.WRIST_BASE_T)  # the throat stands in the wrist base's bore
+
+
+def throat_slots(side: int) -> list[tuple[float, float]]:
+    """(x, y) of each liner's place in the throat on one face, row by row from the spine."""
+    pitch = P.LINER_LANE_PITCH
+    out = []
+    for row, (x0, n) in enumerate(P.THROAT_ROWS):
+        out += [(x0 - k * pitch, side * _throat_row_y(row)) for k in range(n)]
     return out
 
 
-def comb_block() -> tuple[float, float, float]:
-    """(half x, half y, length along Z) of the liner comb at the spine's wrist end."""
-    half = P.PTFE_BORE / 2 + (P.LINER_SEAT_PITCH - P.PTFE_BORE)
-    xs = [abs(x) for seats in liner_seats().values() for x, _ in seats]
-    ys = [abs(y) for seats in liner_seats().values() for _, y in seats]
-    return max(xs) + half, max(ys) + half, P.LINER_SEAT_DEPTH + P.LINER_SEAT_FLOOR
+def _throat_row_y(row: int) -> float:
+    """Distance of a row of the throat from the spine's mid-plane: the first lies CLEARANCE off the
+    spine's face, and each next one sits in the hollows of the row before."""
+    return T2 + P.CLEARANCE + P.PTFE_TUBE_OD / 2 + row * P.LINER_LANE_PITCH * math.sqrt(3) / 2
+
+
+def _throat_windows(side: int, grow: float = 0.0) -> cq.Workplane:
+    """The throat's opening on one face: one slot per row of liners, the rows open to each other
+    and the first open to the spine's face. With `grow`, the same outline that much larger."""
+    half = P.PTFE_TUBE_OD / 2 + P.THROAT_FIT + grow
+    out = None
+    for row, (x0, n) in enumerate(P.THROAT_ROWS):
+        yc = _throat_row_y(row)
+        y_in = T2 if row == 0 else _throat_row_y(row - 1)  # down to the spine's face, or into the row before
+        y0, y1 = sorted((side * y_in, side * (yc + half)))
+        box = _box(x0 - (n - 1) * P.LINER_LANE_PITCH - half, x0 + half, y0, y1, THROAT_Z[0], THROAT_Z[1])
+        out = box if out is None else out.union(box)
+    return out
+
+
+def throat() -> cq.Workplane:
+    """Frame on the spine's wrist end with one stepped window per face. Every finger and thumb
+    liner passes it on its way from the gimbal into the forearm. It stands in the wrist base's bore."""
+    part = None
+    for side in (1, -1):
+        frame = _throat_windows(side, grow=P.THROAT_WALL)
+        part = frame if part is None else part.union(frame)
+    bb = part.val().BoundingBox()
+    part = part.union(_box(bb.xmin, bb.xmax, -T2, T2, THROAT_Z[0], THROAT_Z[1]))  # the spine carries on between the two windows
+    for side in (1, -1):
+        part = part.cut(_throat_windows(side).translate((0, 0, 0.0)).union(_throat_windows(side).translate((0, 0, 1.0))).union(_throat_windows(side).translate((0, 0, -0.5))))
+    return part.intersect(_box(bb.xmin - 1, bb.xmax + 1, bb.ymin - 1, bb.ymax + 1, THROAT_Z[0], THROAT_Z[1]))
 
 
 def psu_envelope() -> cq.Workplane:
@@ -265,9 +458,10 @@ def forearm_spine() -> cq.Workplane:
     for sx in (1, -1):
         x0, x1 = sorted((sx * (P.WRIST_YAW_EYELET_X - nw), sx * (P.WRIST_YAW_EYELET_X + nw)))
         part = part.cut(_box(x0, x1, -T2 - 1.0, T2 + 1.0, Z_TOP - P.WRIST_YAW_NOTCH_DEPTH, Z_TOP + 1.0))
-    hx, hy, length = comb_block()  # liner comb: a seat for the forearm end of every finger and thumb liner
-    part = part.union(_box(-hx, hx, -hy, hy, Z_TOP - length, Z_TOP))
-    return part.cut(seat_cutter([xy for seats in liner_seats().values() for xy in seats], Z_TOP, -1))
+    part = part.union(throat())  # where the liners enter the forearm
+    for side, z_row in comb_rows():  # and a comb above each row of spools, where they end (decisions M21)
+        part = part.union(row_comb(side, z_row))
+    return part
 
 
 def wrist_spool_groove_z() -> tuple[float, float]:
@@ -313,7 +507,7 @@ def servo_spool() -> cq.Workplane:
     part = _zcyl(r, 0.0, h)
     r_groove = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2
     gw = P.SERVO_SPOOL_GROOVE_W
-    for k, zc in enumerate((h / 3, 2 * h / 3)):
+    for k, zc in enumerate(SPOOL_GROOVE_Z):
         part = part.cut(_zcyl(r + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw)))
         seat = (
             cq.Workplane("YZ", origin=(r_groove - P.SPOOL_SEAT_DEPTH, 0, zc))

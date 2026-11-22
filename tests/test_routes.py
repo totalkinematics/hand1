@@ -1,4 +1,4 @@
-"""Tendon routes (cad/routes.py; decisions M20).
+"""Tendon routes (cad/routes.py; decisions M20, M21).
 
 A route is a polyline through the CAD. These tests hold each one to the parts it runs in
 (a seat takes its liner, a bore passes its rope), keep it clear of every other part over
@@ -7,7 +7,8 @@ cable maker gives for 7x7 rope.
 
 Clearances are measured on the committed STLs, posed by cad/kinematics.py, with trimesh's
 FCL collision manager: a rope or a liner is a tube of its own radius. tests/test_cad.py
-holds the STLs to the CAD. The seats themselves are probed on CAD solids built fresh here.
+holds the STLs to the CAD. The servos are not printed, so their nominal envelopes come
+from cad/forearm.py. The seats themselves are probed on CAD solids built fresh here.
 """
 
 from __future__ import annotations
@@ -21,10 +22,13 @@ import numpy as np
 import pytest
 import trimesh
 
+from cad import forearm as F
 from cad import kinematics as K
 from cad import palm, routes, thumb
 from cad import parameters as P
 from cad import wrist as W
+from tools import attic
+from tools import loads as L
 
 ROOT = Path(__file__).resolve().parents[1]
 HT = P.PALM_THICKNESS / 2
@@ -45,21 +49,35 @@ def arc_length(pts: np.ndarray) -> np.ndarray:
     return np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
 
 
-class Scene:
-    """Every printed part at a pose, less the parts a route is allowed to touch."""
+def cq_mesh(wp: cq.Workplane) -> trimesh.Trimesh:
+    """A CAD solid as a mesh, for the collision manager."""
+    verts, tris = wp.val().tessellate(0.05, 0.2)
+    return trimesh.Trimesh([(v.x, v.y, v.z) for v in verts], tris)
 
-    def __init__(self, meshes: dict[str, trimesh.Trimesh], skip: tuple[str, ...] = ()):
+
+class Scene:
+    """Every printed part at a pose, less the parts a route is allowed to touch, plus any
+    bought part given as (name, mesh, the link it is fixed to)."""
+
+    def __init__(self, meshes: dict[str, trimesh.Trimesh], skip: tuple[str, ...] = (), extras: tuple = ()):
         self.mgr = trimesh.collision.CollisionManager()
         self.names = [i.name for i in K.INSTANCES if i.name not in skip]
+        self.extras = [(name, link) for name, _, link in extras if name not in skip]
         for i in K.INSTANCES:
             if i.name not in skip:
                 self.mgr.add_object(i.name, meshes[i.stl], np.eye(4))
+        for name, mesh, _ in extras:
+            if name not in skip:
+                self.mgr.add_object(name, mesh, np.eye(4))
 
     def gap(self, q: dict[str, float] | None, body: trimesh.Trimesh) -> tuple[float, str]:
         """Smallest distance from the body to any part at pose q, and that part's name."""
         T = K.instance_transforms(q)
         for name in self.names:
             self.mgr.set_transform(name, T[name])
+        links = K.link_transforms(q)
+        for name, link in self.extras:
+            self.mgr.set_transform(name, links[link])
         return self.mgr.min_distance_single(body, return_name=True)
 
 
@@ -106,7 +124,7 @@ def test_j13_ropes_leave_the_drum_on_opposite_tangents_in_their_groove_planes():
         flange = math.sqrt((P.SPOOL_FLANGE_D / 2) ** 2 - (P.SERVO_SPOOL_PCD / 2) ** 2)  # tangent run still between the flanges
         assert math.dist(seat.tangent, seat.face) >= flange + P.CLEARANCE, "the palm would meet the drum's flange"
     for route in routes.thumb_rot_routes():  # the bare run is one straight line: no fleet angle, no guide to rub on
-        v = np.diff(route.bare, axis=0)
+        v = np.diff(route.bares[0], axis=0)
         assert np.allclose(np.cross(v[0], v[1:]), 0.0, atol=1e-9) and np.all(v @ v[0] >= 0) and v[0] @ v[0] > 0
 
 
@@ -183,7 +201,7 @@ def test_j13_bare_ropes_clear_every_other_part_over_the_thumbs_range(meshes):
     worst = (math.inf, "", {})
     for q in thumb_poses():
         for route in routes.thumb_rot_routes(q):
-            gap, name = scene.gap(q, tube(route.bare[:2], ROPE))
+            gap, name = scene.gap(q, tube(route.bares[0][:2], ROPE))
             worst = min(worst, (gap, name, q), key=lambda w: w[0])
     assert worst[0] >= P.ROUTE_CLEARANCE, f"{worst[1]} is {worst[0]:.2f} mm from a J13 rope at {worst[2]}"
     assert worst[0] == pytest.approx(3.35, abs=0.05) and worst[1] == "thumb_rotor"  # the figure decisions M20 quotes
@@ -208,8 +226,10 @@ def test_j13_liners_turn_into_the_wrist_tunnel(meshes):
     home = Scene(meshes, skip=tuple(i.name for i in K.INSTANCES if i.name not in ("palm", "wrist_hand_mount")))
     rest = Scene(meshes, skip=("palm", "wrist_hand_mount"))
     for q in (None, {J13.name: J13.hi}, {J13.name: J13.hi, J14.name: J14.hi, J15.name: J15.hi}):
-        for k, route in enumerate(routes.thumb_rot_routes(q)):
-            free = route.liner[arc_length(route.liner) >= P.LINER_SEAT_DEPTH + 1.0]
+        hand = K.link_transforms(q)["hand"]
+        for k in range(2):
+            liner = routes.apply(hand, routes.thumb_rot_palm_liner(k))
+            free = liner[arc_length(liner) >= P.LINER_SEAT_DEPTH + 1.0]
             gap, name = home.gap(q, tube(free, LINER))
             assert gap >= P.CLEARANCE, f"J13 liner {k} is {gap:.2f} mm from the {name}"
             gap, name = rest.gap(q, tube(free, LINER))
@@ -221,11 +241,341 @@ def test_wraps_and_bends_meet_the_cable_makers_ratios():
     The new bends meet 40. The drum, like the spec's spools, sits between the two."""
     assert (P.ROPE_7X7_SHEAVE_RATIO, P.ROPE_7X7_SHEAVE_RATIO_FLOOR) == (40.0, 16.0)  # the page's figures
     assert P.LINER_BEND_RADIUS == pytest.approx(P.ROPE_7X7_SHEAVE_RATIO * P.TENDON_WIRE_DIAMETER / 2 + P.PTFE_TUBE_ID / 2) == 10.5
-    for route in routes.thumb_rot_routes():
+    everything = routes.routes()
+    assert len(everything) == 30 == 2 * len(K.MG90S_JOINTS)
+    for route in everything:
         assert routes.liner_bend_ratio(route.bend_radius) >= P.ROPE_7X7_SHEAVE_RATIO - 1e-6, route.name
-        drum = routes.sheave_ratio(route.root_radius)
-        assert drum >= P.ROPE_7X7_SHEAVE_RATIO_FLOOR, route.name
-        assert drum == pytest.approx(27.0) == routes.sheave_ratio(P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2)
-        assert np.allclose(np.linalg.norm(route.wrap[:, :2] - np.array(thumb.pinion_origin()[:2]), axis=1), P.SERVO_SPOOL_PCD / 2)
+        assert len(route.wraps) == len(route.root_radii) == len(route.bares) == (2 if route.joint == "thumb_cmc_rot" else 1)
+        for root in route.root_radii:  # the drum and every spool: over the floor, and under the figure for a long life
+            assert routes.sheave_ratio(root) >= P.ROPE_7X7_SHEAVE_RATIO_FLOOR, route.name
+            assert routes.sheave_ratio(root) == pytest.approx(27.0) == routes.sheave_ratio(P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2)
+    for route in routes.thumb_rot_routes():
+        assert np.allclose(np.linalg.norm(route.wraps[0][:, :2] - np.array(thumb.pinion_origin()[:2]), axis=1), P.SERVO_SPOOL_PCD / 2)
     row = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| M20 |"))
     assert "27 times" in row and "40 times" in row and "sixteen" in row, "decisions M20 must say the drum and spools are under Sava's 40"
+
+
+# --- Row combs and the throat (decisions M21): the seats ----------------------------------
+SEATS = F.row_seats()
+
+
+@pytest.fixture(scope="module")
+def spine_cad() -> cq.Workplane:
+    return F.forearm_spine()
+
+
+OUTER_GRIP = 2.0  # mm of an outer seat's depth that the comb closes all round
+
+
+def xz_rod(seat: F.RowSeat, a: tuple[float, float], b: tuple[float, float], radius: float, bore: float = 0.0) -> cq.Workplane:
+    """Cylinder (a ring, with a bore) on a row seat's axis between two (x, z) points on it."""
+    return rod(seat, seat.at(a), seat.at(b), radius, bore)
+
+
+def back(seat: F.RowSeat, xz: tuple[float, float], s: float) -> tuple[float, float]:
+    """The point s mm from xz along a row seat's axis, away from the spool."""
+    return (xz[0] - s * seat.d[0], xz[1] - s * seat.d[1])
+
+
+def test_every_rope_meets_its_spool_in_its_grooves_plane_on_a_tangent():
+    """No fleet angle and no guide to rub on: each rope's bare run is one straight line in the
+    plane of its groove, tangent to the spool's pitch circle, and a spool's two ropes leave it on
+    opposite sides so that one servo pulls either."""
+    assert len(SEATS) == 32 and [s.joint for s in SEATS[::2]] == F.slot_joints() and sum(s.joint == "spare" for s in SEATS) == 2
+    r = P.SERVO_SPOOL_PCD / 2
+    for (_, side, col, z), inner, outer in zip(F.slots(), SEATS[::2], SEATS[1::2]):
+        ax, ay, az = F.spool_axis(side, col, z)
+        assert (inner.kind, outer.kind) == ("inner", "outer") and inner.centre == outer.centre == (ax, az)
+        assert inner.y == pytest.approx(ay + side * P.SPOOL_HEIGHT / 3) and outer.y == pytest.approx(ay + side * 2 * P.SPOOL_HEIGHT / 3)
+        turns = []
+        for seat in (inner, outer):
+            tx, tz = seat.tangent[0] - ax, seat.tangent[1] - az
+            assert math.hypot(tx, tz) == pytest.approx(r), "the rope does not meet the pitch circle"
+            assert tx * seat.d[0] + tz * seat.d[1] == pytest.approx(0.0, abs=1e-9), "the rope is not tangent to its spool"
+            assert math.hypot(*seat.d) == pytest.approx(1.0) and seat.d[1] < 0 and seat.tilt_deg <= 25.0
+            assert math.dist(seat.mouth, seat.shoulder) == pytest.approx(P.LINER_SEAT_FLOOR)
+            assert math.dist(seat.shoulder, seat.opening) == pytest.approx(P.LINER_SEAT_DEPTH)
+            assert math.dist(seat.mouth, (ax, az)) >= P.SPOOL_FLANGE_D / 2 + P.CLEARANCE, "the comb would meet the spool's flange"
+            turns.append(tx * seat.d[1] - tz * seat.d[0] > 0)
+        assert turns[0] != turns[1], "the pair must turn the spool both ways"
+        assert abs(inner.tangent[0]) < abs(ax) < abs(outer.tangent[0])  # one inside the spool, one outside it
+    for route in routes.routes():
+        bare = route.bares[-1]
+        v = np.diff(bare, axis=0)
+        assert np.allclose(np.cross(v[0], v[1:]), 0.0, atol=1e-9) and np.all(v @ v[0] > 0), f"{route.name}: the bare run bends"
+        assert np.ptp(bare[:, 1]) == pytest.approx(0.0, abs=1e-9), f"{route.name}: the rope leaves its groove's plane"
+
+
+def test_row_combs_seat_every_liner_and_pass_every_rope(spine_cad):
+    assert F.ROW_COMB_T == pytest.approx(3.2) and len(F.comb_rows()) == 8
+    liners = together([xz_rod(s, back(s, s.shoulder, 0.05), back(s, s.opening, 4.0), LINER) for s in SEATS])
+    assert overlap(spine_cad, liners) == pytest.approx(0.0, abs=1e-6), "a liner does not enter its seat"
+    rings = together([xz_rod(s, back(s, s.shoulder, -0.6), back(s, s.shoulder, -0.1), LINER, bore=P.TENDON_BORE / 2 + 0.25) for s in SEATS])
+    assert overlap(spine_cad, rings) == pytest.approx(volume(rings), rel=0.02), "a seat has no shoulder"
+    ropes = together([xz_rod(s, back(s, s.mouth, -4.0), back(s, s.opening, 4.0), ROPE) for s in SEATS])
+    assert overlap(spine_cad, ropes) == pytest.approx(0.0, abs=1e-6), "a rope does not pass its seat"
+    # The comb closes a seat all round with two perimeters: an inner seat for its whole depth, an outer one
+    # for OUTER_GRIP from its shoulder, past which it is cut back from the other face's servo.
+    grip = lambda s: P.LINER_SEAT_DEPTH - 0.1 if s.kind == "inner" else OUTER_GRIP  # noqa: E731
+    grips = together(
+        [xz_rod(s, back(s, s.shoulder, 0.1), back(s, s.shoulder, grip(s)), P.PTFE_BORE / 2 + P.ROW_COMB_WALL - 0.05, bore=P.PTFE_BORE / 2 + 0.05) for s in SEATS]
+    )
+    assert overlap(spine_cad, grips) == pytest.approx(volume(grips), rel=0.01), "a seat is open on one side"
+    # The liners of the rows further down pass each comb on the forearm's axis: through its gate, or over it.
+    passing = []
+    for side, z_row in F.comb_rows():
+        z0, z1 = F.row_comb_z(z_row)
+        passing += [zcyl(LINER, z0 - 2.0, z1 + F.SEAT_LEN, 0.0, side * y) for y in P.LANE_INNER_LOW_Y]
+        passing += [zcyl(LINER, z0 - 2.0, z1 + F.SEAT_LEN, x, side * y) for x, y in P.LANE_INNER_HIGH_XY]
+    assert overlap(spine_cad, together(passing)) == pytest.approx(0.0, abs=1e-6), "a comb stands in a lane"
+    g0, g1 = P.ROW_COMB_GATE
+    assert min(P.LANE_INNER_LOW_Y) - LINER - g0 >= P.CLEARANCE - 1e-9 and g1 - max(P.LANE_INNER_LOW_Y) - LINER >= P.CLEARANCE - 1e-9
+    for a, b in itertools.combinations(SEATS, 2):  # two perimeters between any two seats
+        if a.side == b.side and a.centre[1] == b.centre[1]:
+            pa = np.array([a.at(back(a, a.mouth, t)) for t in np.linspace(0.0, F.SEAT_LEN, 12)])
+            pb = np.array([b.at(back(b, b.mouth, t)) for t in np.linspace(0.0, F.SEAT_LEN, 12)])
+            assert float(np.min(np.linalg.norm(pa[:, None] - pb[None], axis=2))) >= P.PTFE_BORE + 2 * P.NOZZLE
+
+
+def together(solids: list[cq.Workplane]) -> cq.Workplane:
+    out = solids[0]
+    for s in solids[1:]:
+        out = out.union(s)
+    return out
+
+
+def volume(wp: cq.Workplane) -> float:
+    return sum(s.Volume() for s in wp.solids().vals())
+
+
+def test_row_combs_stand_clear_of_the_servos_and_let_them_drop_in(spine_cad):
+    """Each comb keeps ROW_COMB_GAP from the cutout on each side, and at least that from every servo
+    body and spool. A servo still drops into its cutout from its own face: its body and tabs,
+    swept out along that face's normal, meet nothing of the spine."""
+    servos = [(side, F.mg90s_envelope(side, col, z)) for _, side, col, z in F.slots()]
+    spool = F.servo_spool()
+    spools = [F.place_spool(spool, side, col, z) for _, side, col, z in F.slots()]
+    for side, z_row in F.comb_rows():
+        comb = F.row_comb(side, z_row).val()
+        z0, z1 = F.row_comb_z(z_row)
+        assert z0 - (z_row + P.MG90S.width / 2 + P.CLEARANCE) == pytest.approx(P.ROW_COMB_GAP)
+        gap = min(comb.distance(body.val()) for _, body in servos)
+        assert gap >= P.ROW_COMB_GAP - 1e-6, f"the comb above z = {z_row} is {gap:.2f} mm from a servo"
+        gap = min(comb.distance(sp.val()) for sp in spools)
+        assert gap >= P.ROW_COMB_GAP - 1e-6, f"the comb above z = {z_row} is {gap:.2f} mm from a spool"
+    reach = P.FOREARM_DIAMETER
+    s = P.MG90S
+    for side, body in servos:
+        bb = body.val().BoundingBox()
+        y0, y1 = (F.T2 + 0.01, reach) if side > 0 else (-reach, -F.T2 - 0.01)
+        path = palm._box(bb.xmin, bb.xmax, y0, y1, bb.zmin, bb.zmax)  # the tabs' outline, from the spine's face outwards
+        assert overlap(spine_cad, path) == pytest.approx(0.0, abs=1e-6), "a row comb is in a servo's way into its cutout"
+    for name, flip, z in F.wrist_servos():
+        bb = F.wrist_servo_envelope(flip, z).val().BoundingBox()
+        assert overlap(spine_cad, palm._box(bb.xmin, bb.xmax, F.T2 + 0.01, reach, bb.zmin, bb.zmax)) == pytest.approx(0.0, abs=1e-6), name
+    assert s.width + 2 * P.CLEARANCE + 2 * P.ROW_COMB_GAP + F.ROW_COMB_T == pytest.approx(P.SERVO_TIER_PITCH / 2)
+
+
+def test_throat_holds_every_liner_inside_the_wrist_bases_bore(spine_cad):
+    places = {side: F.throat_slots(side) for side in (1, -1)}
+    assert all(len(v) == sum(n for _, n in P.THROAT_ROWS) for v in places.values())
+    assert F.THROAT_Z == (F.Z_TOP, F.Z_TOP + P.WRIST_BASE_T)
+    for side in (1, -1):
+        xy = places[side]
+        for a, b in itertools.combinations(xy, 2):
+            assert math.dist(a, b) >= P.LINER_LANE_PITCH - 1e-9
+        assert min(abs(y) for _, y in xy) - LINER - F.T2 == pytest.approx(P.CLEARANCE)  # the first row lies off the spine's face
+        liners = together([zcyl(LINER, F.Z_TOP - 3.0, F.THROAT_Z[1] + 3.0, x, y) for x, y in xy[:: 2]])
+        liners = liners.union(together([zcyl(LINER, F.Z_TOP - 3.0, F.THROAT_Z[1] + 3.0, x, y) for x, y in xy[1::2]]))
+        assert overlap(spine_cad, liners) == pytest.approx(0.0, abs=1e-6), "a liner does not pass the throat"
+        used = {place for place, _ in P.THROAT_PLAN[side].values()}
+        want = {routes.plan_key(s) for s in SEATS if s.side == side and s.joint != "spare"}
+        assert set(P.THROAT_PLAN[side]) == want and len(used) == len(want) and used <= set(range(len(xy))), "THROAT_PLAN is not one place per liner"
+        assert all(0.0 <= delay <= P.ATTIC_STEP for _, delay in P.THROAT_PLAN[side].values())
+    assert overlap(spine_cad, F.throat()) == pytest.approx(volume(F.throat()), rel=1e-3), "the throat is not on the spine"
+    frame = F.throat().val()
+    bb = frame.BoundingBox()
+    corner = max(math.hypot(x, y) for x in (bb.xmin, bb.xmax) for y in (bb.ymin, bb.ymax))
+    assert corner <= P.WRIST_BASE_BORE / 2 - P.ROUTE_CLEARANCE, f"the throat's corner is {corner:.2f} mm from the axis in a {P.WRIST_BASE_BORE / 2} mm bore"
+    assert frame.distance(W.wrist_base().val()) >= P.ROUTE_CLEARANCE
+    band = P.WRIST_PITCH_ANCHOR_X - P.WRIST_SECTOR_W / 2  # the pitch sectors sweep past the base's bore from here towards +X
+    assert max(x for xy in places.values() for x, _ in xy) + LINER + P.ROUTE_CLEARANCE <= band, "a place in the throat is under the pitch sectors"
+
+
+zcyl = thumb._zcyl
+
+
+# --- The attic (decisions M21) ---------------------------------------------------------------
+def test_attic_is_as_short_as_the_liners_bends_allow():
+    """SERVO_TOP_MARGIN is the least, to half a millimetre, at which every liner's S-bend across
+    the attic fits at LINER_BEND_RADIUS. It was 2.5 mm, which no liner can be routed in: see the
+    next test for why that does not rest on the bend radius chosen here."""
+    need = routes.attic_need()
+    assert need <= P.SERVO_TOP_MARGIN < need + 0.5, f"SERVO_TOP_MARGIN is {P.SERVO_TOP_MARGIN}, the liners need {need:.2f}"
+    assert routes.attic_span() >= 2 * P.LINER_BEND_RADIUS  # the outer liners move further sideways than two bend radii
+    assert P.FOREARM_ATTIC == P.SERVO_TOP_MARGIN - 2.5 and P.FOREARM_SHELL_LENGTH == P.FOREARM_LENGTH + P.FOREARM_WRIST_BAY + P.FOREARM_ATTIC
+    for seat in SEATS:  # and each liner's run across it is built with that bend and no tighter
+        if seat.joint != "spare":
+            place, delay = routes.throat_plan()[(seat.joint, seat.kind)]
+            run = routes.attic_run(seat, place, delay)
+            assert routes.radius_of_curvature(run) >= P.LINER_BEND_RADIUS - 1e-6
+            assert np.allclose(run[-1], routes.attic_exit(seat))
+
+
+def test_first_row_of_servos_could_not_stay_under_the_wrist():
+    """Why the servos moved (the brief allows it only if a path cannot be routed otherwise). With the
+    first row 2.5 mm under the wrist base, as it was, its spools' outer tangents are outside the
+    base's bore, where no liner can come down, and the comb's floor to the first servo's tabs
+    left half a millimetre to move a liner sideways. Turning the rope round under the row
+    instead does not fit either: the gap between two rows' spools is narrower than a U-turn on
+    the spools' own radius, the tightest bend already in the design."""
+    r = P.SERVO_SPOOL_PCD / 2
+    ax, ay, _ = F.spool_axis(1, 1, 0.0)
+    outer = math.hypot(ax + r, ay + 2 * P.SPOOL_HEIGHT / 3)
+    assert outer == pytest.approx(25.22, abs=0.01) and outer > P.WRIST_BASE_BORE / 2 + LINER
+    gap = P.SERVO_TIER_PITCH - P.SPOOL_FLANGE_D  # between the flanges of two rows on one face
+    assert gap == pytest.approx(16.0) and gap < 2 * r + P.PTFE_TUBE_OD + 2 * P.ROUTE_CLEARANCE
+    old_margin = 2.5
+    assert old_margin + P.SERVO_SIDE_OFFSET[0] * P.SERVO_TIER_PITCH - P.MG90S.width / 2 - (P.LINER_SEAT_DEPTH + P.LINER_SEAT_FLOOR) == pytest.approx(0.5)
+
+
+def test_throat_plan_is_what_the_search_finds():
+    """THROAT_PLAN is typed from tools/attic.py. The same search must give the same table."""
+    for side in (1, -1):
+        score, plan = attic.best_plan(side, seeds=12, rounds=40000)
+        assert plan == P.THROAT_PLAN[side], f"rerun tools/attic.py: side {side} now gives {plan}"
+        assert score >= P.PTFE_TUBE_OD - 1e-6
+
+
+# --- Down the forearm (decisions M21): the routes -------------------------------------------
+@pytest.fixture(scope="module")
+def all_routes() -> list[routes.Route]:
+    return routes.routes()
+
+
+def forearm_part(route: routes.Route) -> np.ndarray:
+    """A route's liner from the throat's top to its end on its seat's shoulder."""
+    return route.liner[route.forearm_from :]
+
+
+def tag(tier: int, side: int, col: int) -> str:
+    return f"t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"
+
+
+@pytest.fixture(scope="module")
+def bought() -> tuple:
+    """The parts in and under the forearm that are bought, not printed: (name, mesh, link). Every
+    MG90S slot is filled, the spare one too. The wrist liners' tails are the 15 mm of 2 x 3 mm
+    liner glued in each of the wrist base's four holes."""
+    out = [(f"mg90s_{tag(t, s, c)}", cq_mesh(F.mg90s_envelope(s, c, z)), "forearm") for t, s, c, z in F.slots()]
+    out += [(f"mg996r_{name}", cq_mesh(F.wrist_servo_envelope(flip, z)), "forearm") for name, flip, z in F.wrist_servos()]
+    out += [("mg996r_roll", cq_mesh(F.mg996r_envelope()), "base"), ("supply", cq_mesh(F.psu_envelope()), "base")]
+    tail = W.BASE_Z1 - P.WRIST_LINER_TAIL - P.WRIST_BASE_T
+    for k, (x, y) in enumerate(W.pitch_anchor_xy() + W.yaw_eyelet_xy()):
+        out.append((f"wrist_liner_{k}", cq_mesh(zcyl(P.WRIST_PTFE_TUBE_OD / 2, tail, W.BASE_Z1, x, y)), "forearm"))
+    return tuple(out)
+
+
+ROLL = P.JOINT_BY_NAME["forearm_roll"]
+
+
+def test_forearm_ropes_clear_every_spool_servo_and_shell_over_the_roll_range(meshes, bought, all_routes):
+    """Each rope, from the throat to its spool, keeps ROUTE_CLEARANCE from every spool but its own,
+    every servo body, both shells, the hub, the wrist base, the wrist liners' tails, and the fixed
+    roll base, roll servo and supply at roll -90, 0 and +90 degrees. Inside its liner the rope is
+    the liner's centreline. The liner itself touches nothing but its seat and the throat."""
+    spool_of = {j.name: f"spool_{j.code}" for j in K.MG90S_JOINTS}
+    scenes: dict[str, Scene] = {}
+    worst_rope, worst_liner, worst_bare = (math.inf, "", ""), (math.inf, "", ""), (math.inf, "", "")
+    assert P.ROUTE_CLEARANCE >= 1.0  # the brief's floor
+    for route in all_routes:
+        own = spool_of[route.joint]
+        if own not in scenes:
+            scenes[own] = Scene(meshes, skip=("forearm_spine", own), extras=bought)
+        lower = forearm_part(route)
+        along = arc_length(lower)
+        lined = lower[(along >= P.WRIST_BASE_T) & (along <= along[-1] - P.LINER_SEAT_DEPTH)]
+        bare = route.bares[-1][1:]  # from the seat's mouth to the spool
+        start = bare[0] + (bare[1] - bare[0]) / np.linalg.norm(bare[1] - bare[0]) * (P.ROUTE_CLEARANCE + ROPE)  # once it is out of its comb
+        for roll in (ROLL.lo, 0.0, ROLL.hi):
+            q = {ROLL.name: roll}
+            turn = K.link_transforms(q)["forearm"]
+            rope = scenes[own].gap(q, tube(routes.apply(turn, lined), ROPE))
+            worst_rope = min(worst_rope, (*rope, route.name), key=lambda w: w[0])
+            out = scenes[own].gap(q, tube(routes.apply(turn, np.array([start, bare[1]])), ROPE))
+            worst_bare = min(worst_bare, (*out, route.name), key=lambda w: w[0])
+    assert worst_rope[0] >= P.ROUTE_CLEARANCE, f"{worst_rope[2]} passes {worst_rope[0]:.2f} mm from {worst_rope[1]}"
+    assert worst_bare[0] >= P.ROUTE_CLEARANCE, f"{worst_bare[2]} runs bare {worst_bare[0]:.2f} mm from {worst_bare[1]}"
+    # The liners: nothing but their seats and the throat, the spine included.
+    everything = Scene(meshes, extras=bought)
+    for route in all_routes:
+        lower = forearm_part(route)
+        along = arc_length(lower)
+        free = lower[(along >= P.WRIST_BASE_T + 0.5) & (along <= along[-1] - P.LINER_SEAT_DEPTH - 1.0)]
+        gap, name = everything.gap(None, tube(free, LINER))
+        worst_liner = min(worst_liner, (gap, name, route.name), key=lambda w: w[0])
+        out = route.bares[-1][1:]
+        start = out[0] + (out[1] - out[0]) / np.linalg.norm(out[1] - out[0]) * (P.ROUTE_CLEARANCE + ROPE)
+        spine = Scene(meshes, skip=tuple(n for n in everything.names if n != "forearm_spine"))
+        gap, _ = spine.gap(None, tube(np.array([start, out[1]]), ROPE))
+        assert gap >= P.ROUTE_CLEARANCE, f"{route.name} runs bare {gap:.2f} mm from the spine"
+    assert worst_liner[0] >= P.CLEARANCE - 1e-3, f"the liner of {worst_liner[2]} is {worst_liner[0]:.2f} mm from {worst_liner[1]}"
+    # the figures decisions M21 quotes
+    assert worst_rope[0] == pytest.approx(1.25, abs=0.03) and worst_bare[0] == pytest.approx(2.76, abs=0.05) and worst_liner[0] == pytest.approx(0.3, abs=0.03)
+
+
+def test_no_two_liners_share_space_in_the_forearm(all_routes):
+    def dense(pts: np.ndarray) -> np.ndarray:
+        return np.array([a + (b - a) * t for a, b in zip(pts[:-1], pts[1:]) for t in np.linspace(0.0, 1.0, max(int(np.linalg.norm(b - a) / 0.25), 1), endpoint=False)] + [pts[-1]])
+
+    runs = {r.name: dense(forearm_part(r)) for r in all_routes}
+    worst = (math.inf, "", "")
+    for a, b in itertools.combinations(runs, 2):
+        if abs(np.sign(runs[a][-1][1]) - np.sign(runs[b][-1][1])) > 0:  # the spine is between the two faces' liners
+            continue
+        d = float(np.sqrt(((runs[a][:, None, :] - runs[b][None, :, :]) ** 2).sum(axis=2).min()))
+        worst = min(worst, (d, a, b), key=lambda w: w[0])
+    assert worst[0] >= P.PTFE_TUBE_OD - 1e-6, f"{worst[1]} and {worst[2]} are {worst[0]:.2f} mm apart, centre to centre"
+
+
+def wrist_grid() -> list[dict[str, float]]:
+    return [{J16.name: float(p), J17.name: float(y)} for p, y in itertools.product(np.linspace(J16.lo, J16.hi, 9), np.linspace(J17.lo, J17.hi, 5))]
+
+
+def test_liners_cross_the_gimbal_clear_and_never_run_out_of_slack(meshes):
+    """Over the wrist's pitch and yaw, at 45 poses: every liner's span from the wrist tunnel to the
+    throat keeps ROUTE_CLEARANCE from the ring with its pitch sectors, the wrist base and the hand
+    mount; no bend falls under LINER_BEND_RADIUS; and no liner's path grows past the LINER_SLACK
+    it is cut with. A rope's bare runs do not change at all, which is what the load model assumes."""
+    gimbal = Scene(meshes, skip=tuple(i.name for i in K.INSTANCES if i.name not in ("wrist_ring", "wrist_base", "wrist_hand_mount")))
+    home = {r.name: r for r in routes.routes()}
+    worst, grow, bend = (math.inf, "", "", {}), (0.0, ""), (math.inf, "")
+    for q in wrist_grid():
+        for r in routes.routes(q):
+            span = r.liner[r.gimbal_from : r.forearm_from + 1]  # from the wrist tunnel's exit to the top of the throat
+            gap, name = gimbal.gap(q, tube(span[arc_length(span) >= 3.0], LINER))  # once it is out of the hand mount's hole
+            worst = min(worst, (gap, name, r.name, q), key=lambda w: w[0])
+            grow = max(grow, (r.liner_length - home[r.name].liner_length, r.name), key=lambda w: w[0])
+            bend = min(bend, (r.bend_radius, r.name), key=lambda w: w[0])
+            assert r.bare_length == pytest.approx(home[r.name].bare_length, abs=1e-9), f"{r.name}: a bare run changes with the wrist"
+    assert worst[0] >= P.ROUTE_CLEARANCE, f"the liner of {worst[2]} passes {worst[0]:.2f} mm from {worst[1]} at {worst[3]}"
+    assert bend[0] >= P.LINER_BEND_RADIUS - 1e-6, f"{bend[1]} bends at {bend[0]:.2f} mm"
+    assert grow[0] <= P.LINER_SLACK, f"{grow[1]} grows {grow[0]:.2f} mm, more than its slack"
+    assert worst[0] == pytest.approx(1.28, abs=0.05) and grow[0] == pytest.approx(3.65, abs=0.1)  # the figures decisions M21 quotes
+    for j in K.MG90S_JOINTS:  # the load model's side of it
+        assert L.lined_tendon_wrist_travel_mm(j.name) == 0.0
+    with pytest.raises(ValueError):
+        L.lined_tendon_wrist_travel_mm("wrist_yaw")
+
+
+def test_printed_parts_fit_the_bed_the_way_they_are_printed():
+    """The shells lie on their split face and the spine stands on its long edge (docs/assembly.md
+    section 2): the longer forearm must still fit a 220 mm bed that way, not just in some way."""
+    parts = F.all_parts()
+    bed_x, bed_y, bed_z = P.PRINT_BED
+    for name in ("forearm_shell_dorsal", "forearm_shell_palmar"):
+        bb = parts[name].val().BoundingBox()
+        assert bb.zlen == pytest.approx(P.FOREARM_SHELL_LENGTH) and bb.zlen <= bed_y and bb.xlen <= bed_x and bb.ylen <= bed_z, name
+    bb = parts["forearm_spine"].val().BoundingBox()  # on edge: its length and its thickness on the bed, its width upwards
+    assert bb.zlen == pytest.approx(P.FOREARM_SHELL_LENGTH + P.WRIST_BASE_T) and bb.zlen <= bed_y and bb.ylen <= bed_x and bb.xlen <= bed_z
+

@@ -271,9 +271,11 @@ def test_assembly_section_11_lists_only_what_is_open():
     section = text[text.index("## 11. What is still open") :]
     for closed in ("coupler link is not modelled", "Not modelled yet", "no part has the pockets", "the DIP turns freely"):
         assert closed not in section
-    for still_open in ("J13", "inside the forearm", "Joint sensors", "pull test", "8.0 N"):
+    for closed in ("Thumb rotation tendons (J13)", "Rope paths inside the forearm", "has to be found on the built hand"):  # decisions M20, M21
+        assert closed not in section, closed
+    for still_open in ("four wrist ropes", "0.77 mm", "bend radius", "Liners inside the palm", "Joint sensors", "pull test", "8.0 N"):
         assert still_open in section, still_open
-    for where in ("palm's liner comb", "wrist end of the spine", "thumb rotor", "thenar port", "15 mm below the base's flange"):
+    for where in ("palm's liner comb", "row comb above its spool", "the throat", "thumb rotor", "thenar port", "15 mm below the base's flange"):
         assert where in text, f"the guide does not say where a liner ends: {where}"
     assert P.WRIST_LINER_TAIL == 15.0 > P.WRIST_YAW_NOTCH_DEPTH
 
@@ -286,7 +288,8 @@ def test_guide_check_boxes_are_only_what_hardware_must_settle():
     steps = book.steps()
     boxes = [c.text for s in steps for c in s.checks]
     for gone in ("not in the CAD", "Order changed from the docs", "no tightening torque", "cannot be fitted", "No printed part has",
-                 "Each post has one insert", "not in the CAD. Check it clears", "stop", "Check you can reach every spool"):
+                 "Each post has one insert", "not in the CAD. Check it clears", "stop", "Check you can reach every spool",
+                 "Find its route on the built hand", "From the wrist tunnel on"):
         if gone == "stop":
             continue
         assert not any(gone in b for b in boxes), gone
@@ -294,5 +297,17 @@ def test_guide_check_boxes_are_only_what_hardware_must_settle():
     joined = " ".join(boxes) + " ".join(s.table for s in steps)
     for kept in ("295 N", "No seller rates what a crimp tube holds", "MG996R's fit in the cutout", "MG996R's tab holes", "horn's fit in the spool pocket",
                  "round horn in the spool pocket", "round horn in the hub's pocket", "wrong switch setting", "Never fit a fuse larger", "7 strands",
-                 "is no more than 2.2 mm across"):
+                 "is no more than 2.2 mm across", "Bend an offcut round a 21 mm former", "The four wrist ropes run bare"):
         assert kept in joined, f"a hardware check is missing: {kept}"
+
+
+def test_liners_go_in_before_the_shells_close():
+    """Both ends of a liner's run in the forearm are inside the shells (decisions M21), so the docs
+    and the build guide fit the liners before the shells are closed."""
+    from tools.guide import book
+
+    text = (DOCS / "assembly.md").read_text()
+    forearm = text[text.index("## 8. Forearm") : text.index("## 9. Tendons")]
+    assert forearm.index("Fit the 30 liners") < forearm.index("Close the two shells")
+    titles = [s.title for s in book.steps()]
+    assert titles.index("Liners into the row combs") < titles.index("Up through the attic and the throat") < titles.index("Close the shells")

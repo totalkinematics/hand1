@@ -399,8 +399,14 @@ def test_tendon_routes_run_inside_real_channels():
             assert clear(f"knuckle_{f}", pts[0], pts[1]), f"{f}: abduction pair"
             checked += 1
     for r in S.thumb_rot_routes():  # J13: from under the palm, through the floor and its seat, into the cavity
-        u = (r.bare[-1] - r.bare[0]) / np.linalg.norm(r.bare[-1] - r.bare[0])
-        assert clear("palm", r.bare[1] - 2.0 * u, r.liner[1] + 2.0 * u), f"{r.name} leaves its bore in the palm"
+        drum_end = r.bares[0]
+        u = (drum_end[-1] - drum_end[0]) / np.linalg.norm(drum_end[-1] - drum_end[0])
+        assert clear("palm", drum_end[1] - 2.0 * u, r.liner[1] + 2.0 * u), f"{r.name} leaves its bore in the palm"
+        checked += 1
+    for r in S.all_routes():  # every rope leaves its liner's seat in a row comb by a real bore, towards its spool
+        seat_end, mouth, tangent = r.bares[-1]
+        u = (tangent - seat_end) / np.linalg.norm(tangent - seat_end)
+        assert clear("forearm_spine", r.liner[-2] - 2.0 * u, tangent - 0.5 * u), f"{r.name} leaves its bore in the row comb"
         checked += 1
     for pts in S.yoke_bores():  # open along their length; a closed end is the builder's check, below
         assert clear("thumb_rotor", pts[0], pts[0] + 0.98 * (pts[1] - pts[0])), "thumb yoke bore"
@@ -408,7 +414,7 @@ def test_tendon_routes_run_inside_real_channels():
         assert clear("wrist_hand_mount", pts[0], pts[1]) and clear("wrist_base", pts[2], pts[4]), "yaw tendon"
     for pts in S.pitch_tendons():
         assert clear("wrist_base", pts[-2], pts[-1]), "pitch tendon through its liner hole"
-    assert checked == 30 and K.INSTANCES
+    assert checked == 60 and K.INSTANCES
 
 
 def test_closed_yoke_bores_are_flagged_to_the_builder(steps):

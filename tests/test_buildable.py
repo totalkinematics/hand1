@@ -184,28 +184,7 @@ def test_palm_comb_seats_every_finger_liner(palm_cad):
     assert 4 * math.pi * LINER**2 <= 0.6 * math.pi * (P.THENAR_PORT_D / 2) ** 2  # the four J14 and J15 liners pass it loosely; J13's do not use it (decisions M20)
 
 
-def test_spine_comb_seats_every_liner_on_its_spools_face(forearm_cad):
-    spine = forearm_cad["forearm_spine"]
-    seats = forearm.liner_seats()
-    joints = [j.name for j in P.JOINTS if j.servo == "MG90S"]
-    assert list(seats) == joints + ["spare"]
-    for name, (_, side, col, _) in zip(seats, forearm.slots()):
-        for x, y in seats[name]:
-            assert y * side > forearm.T2 and x * col > 0.0, f"{name}: seat on the wrong side of the spine"
-    flat = [xy for pair in seats.values() for xy in pair]
-    assert len(set(flat)) == 32
-    top, d = forearm.Z_TOP, P.LINER_SEAT_DEPTH
-    liners = together([zcyl(LINER, top - d + 0.05, top + 3.0, x, y) for x, y in flat])
-    assert overlap(spine, liners) == pytest.approx(0.0, abs=1e-6), "a liner does not enter its seat"
-    ring = [zcyl(LINER, top - d - 0.6, top - d - 0.1, x, y).cut(zcyl(P.TENDON_BORE / 2 + 0.25, top - d - 1.0, top - d, x, y)) for x, y in flat]
-    shoulders = together(ring)
-    assert overlap(spine, shoulders) == pytest.approx(volume(shoulders), rel=0.02), "a seat has no shoulder"
-    ropes = together([zcyl(ROPE, top - 12.0, top + 3.0, x, y) for x, y in flat])
-    assert overlap(spine, ropes) == pytest.approx(0.0, abs=1e-6), "a rope does not pass its seat"
-    hx, hy, length = forearm.comb_block()
-    first_servo_top = max(z for _, s, _, z in forearm.slots() if s > 0) + P.MG90S.width / 2
-    assert top - length >= first_servo_top + P.CLEARANCE  # the comb ends above the first servo's tabs
-    assert math.hypot(hx, hy) <= P.WRIST_BASE_BORE / 2 + 1.0  # and sits under the wrist base's bore
+# The forearm ends of the liners are in the row combs and the throat (decisions M21): tests/test_routes.py.
 
 
 # --- Thumb rotor (decisions M16) ---------------------------------------------------------

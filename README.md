@@ -28,7 +28,7 @@ The design is specified in `docs/spec.md`. Every choice the spec left open, and 
 
 ## Bill of materials
 
-The BOM totals **$428.26 USD** at prices checked on 2026-11-18 and 2026-11-21, mostly Amazon Prime under the owner's sourcing rule (decisions D10), within the $600 ceiling (decisions D9). $134.24 of that is estimates, plus the second MG996R pack's $14.99, marked in the BOM's Note column. Run:
+The BOM totals **$435.85 USD** at prices checked on 2026-11-18 and 2026-11-21, mostly Amazon Prime under the owner's sourcing rule (decisions D10), within the $600 ceiling (decisions D9). $134.24 of that is estimates, plus the second MG996R pack's $14.99, marked in the BOM's Note column. Run:
 
 ```sh
 uv run python bom/total.py
@@ -122,5 +122,5 @@ The spec called for PyBullet for the simulation and the clash test. PyBullet has
 - **Wrist drive is computed, not built (decisions L2).** J16 and J17 run on MG996R servos. `tools/loads.py` gives safety factors of 2.68 / 1.34 (pitch, stall / continuous) and 4.46 / 2.23 (yaw) with 200 g at the fingertips, with 10° of servo travel spare at each end. Not checked on hardware: the MG996R's fit in the spine and its tab holes, the round horn in the spool, measured torque, and the wrist tendons at their 86–98 N stall tension: the 0.8 mm rope is rated 578 N by a maker's table (safety factor 5.88 or more, decisions L4), but the crimp tubes, the liners and the printed seats carry no rating, so pull-test a crimped tendon end to 295 N first. The forearm shell is 190 mm, 15 mm longer than the spec's 175 mm.
 - **Joint scale is computed, not measured (decisions L3).** Each joint's servo-degrees-per-joint-degree ratio is the load model's tendon moment arm over the spool radius (0.54–0.94 for the fingers and thumb, 1.775 for wrist pitch, 3.197 for wrist yaw). `docs/calibration.md` section 5 says how to correct a ratio from a measurement.
 - **Loads are computed, not measured.** Fingertip forces (about 1.5–1.8 N at stall) and the 185 g payload are from the model in spec section 4.5. The tendon wire's breaking strength could not be read from the supplier page.
-- **Still open in the CAD:** the route of the thumb rotation tendons (J13) from the pinion's drum to the wrist, the bare rope paths inside the forearm, and the joint sensors that the magnet pockets are for. The coupler links, fingertip pads, magnet pockets and liner seats are now in the CAD (decisions M5, M15, M16). See `docs/assembly.md` section 11.
+- **Still open in the CAD:** the four wrist ropes' bare runs from their liners to the wrist spools, the finger liners' run inside the palm, and the joint sensors that the magnet pockets are for. The coupler links, fingertip pads, magnet pockets, liner seats, the thumb rotation tendons' route and every finger and thumb rope's route down the forearm are now in the CAD (decisions M5, M15, M16, M20, M21); the forearm is 25.5 mm longer for it. See `docs/assembly.md` section 11.
 - **Webcam tracking** is tested on synthetic landmarks only. MediaPipe and a camera are not part of the test suite.

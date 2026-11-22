@@ -154,6 +154,17 @@ def test_crimp_tubes_fit_their_rope_and_their_seat():
     assert pieces(wrist) >= 2 * 2 * len(P.WRIST_SERVO_JOINTS)  # two tendons a joint, two ends each
 
 
+def test_bom_buys_enough_liner_for_every_route():
+    """The 30 finger and thumb liners, cut to cad/routes.py's lengths, come out of the 1 x 2 mm tube the BOM buys."""
+    from cad import routes
+
+    line = one(r"PTFE tube 1 mm ID")
+    bought_mm = line.qty * number(r"OD ([\d.]+) m$", line.part) * 1000.0
+    need_mm = sum(routes.liner_cut(r) for r in routes.routes())
+    assert need_mm <= bought_mm, f"the liners need {need_mm / 1000:.2f} m and the BOM buys {bought_mm / 1000:.1f} m"
+    assert f"cut to {need_mm / 1000:.1f} m in all" in line.note and f"{bought_mm / 1000:.0f} m:" in line.note
+
+
 def test_ptfe_liners_are_the_two_cad_sizes():
     sizes = {(number(r"([\d.]+) mm ID", ln.part), number(r"x ([\d.]+) mm OD", ln.part)) for ln in find(r"PTFE tube")}
     assert sizes == {(P.PTFE_TUBE_ID, P.PTFE_TUBE_OD), (P.WRIST_PTFE_TUBE_ID, P.WRIST_PTFE_TUBE_OD)}

@@ -480,7 +480,7 @@ def shopping(doc: Doc) -> None:
 
 
 # Which CAD axis points up on the bed, for each row of the docs' orientation table (assembly section 2).
-# cad/fingers.py puts every joint bore on X; the palm, cover, spine and shells are thin along Y; gears,
+# cad/fingers.py puts every joint bore on X; the palm, cover and shells are thin along Y; the spine stands on its X edge; gears,
 # wrist parts, roll parts and spools have their flat face normal to Z.
 PHALANGES = ("thumb_metacarpal", "thumb_proximal", "thumb_distal")
 ORIENT = {  # the docs' row for a part group: (CAD axis that points up, which parts it covers)
@@ -489,7 +489,7 @@ ORIENT = {  # the docs' row for a part group: (CAD axis that points up, which pa
     "Phalanges and knuckle blocks": (0, lambda p: p.group in P.FINGER_NAMES or p.part in PHALANGES),
     "Palm": (1, lambda p: p.part == "palm"),
     "Palm cover": (1, lambda p: p.part == "palm_cover"),
-    "Spine": (1, lambda p: p.part == "forearm_spine"),
+    "Spine": (0, lambda p: p.part == "forearm_spine"),
     "Forearm shells": (1, lambda p: p.part.startswith("forearm_shell")),
     "Thumb base": (2, lambda p: p.part == "thumb_base"),
     "Thumb pinion and rotor": (2, lambda p: p.part in ("thumb_pinion", "thumb_rotor")),
@@ -509,27 +509,61 @@ def orientation(p: D.Printed) -> tuple[str, int | None]:
     return "", None
 
 
+def footprint(p: D.Printed) -> tuple[float, float]:
+    """A print's footprint on the bed in the docs' orientation, longer side first."""
+    _, axis = orientation(p)
+    dims = sorted((d for k, d in enumerate(p.bbox) if k != axis), reverse=True) if axis is not None else sorted(p.bbox, reverse=True)[:2]
+    return dims[0], dims[1]
+
+
+PLATE_GAP = 5.0
+
+
+def is_diagonal(p: D.Printed) -> bool:
+    """Whether a print is too long to lie square on the bed with PLATE_GAP at each end, and is laid along the diagonal instead."""
+    a, b = footprint(p)
+    return a > P.PRINT_BED[0] - 2 * PLATE_GAP and (a + b) / math.sqrt(2) <= P.PRINT_BED[0] - 2 * PLATE_GAP
+
+
 def plates() -> list[list[tuple[D.Printed, float, float, float, float]]]:
-    """Print batches: every print's footprint, in the docs' orientation, shelf-packed onto beds."""
-    gap = 5.0
+    """Print batches: every print's footprint, in the docs' orientation, shelf-packed onto beds.
+    Each entry is (print, x, y, width, height) of the box it takes on the bed. A print longer than
+    the bed less PLATE_GAP at each end lies along the diagonal if that fits, and takes the square
+    round it; if not, it lies centred along the bed and takes a shelf of its own."""
+    gap = PLATE_GAP
     bed_x, bed_y = P.PRINT_BED[0] - 2 * gap, P.PRINT_BED[1] - 2 * gap
     todo = []
     for p in D.PRINTED.values():
-        _, axis = orientation(p)
-        dims = sorted((d for k, d in enumerate(p.bbox) if k != axis), reverse=True) if axis is not None else sorted(p.bbox, reverse=True)[:2]
-        todo += [(p, dims[0], dims[1])] * p.qty
+        a, b = footprint(p)
+        if is_diagonal(p):
+            a = b = (a + b) / math.sqrt(2)
+        todo += [(p, a, b)] * p.qty
     out, shelf_y, shelf_h, x = [[]], 0.0, 0.0, 0.0
     for p, a, b in todo:  # manifest order keeps each subassembly together
-        w, h = (a, b) if a <= bed_x else (b, a)
-        if x + w > bed_x:
+        w, h = (a, b) if a <= bed_x or a > P.PRINT_BED[1] - 2 * gap else (b, a)
+        long = w > bed_x  # centred along the bed, with what margin is left
+        if x + w > bed_x or (long and x > 0):
             shelf_y, x, shelf_h = shelf_y + shelf_h + gap, 0.0, 0.0
         if shelf_y + h > bed_y:
             out.append([])
             shelf_y, x, shelf_h = 0.0, 0.0, 0.0
-        out[-1].append((p, gap + x, gap + shelf_y, w, h))
+        out[-1].append((p, (P.PRINT_BED[0] - w) / 2 if long else gap + x, gap + shelf_y, w, h))
         x += w + gap
         shelf_h = max(shelf_h, h)
     return out
+
+
+def _long_prints_note() -> str:
+    """What the print plan says about the prints that do not fit the bed with the usual margin."""
+    out = []
+    for p in D.PRINTED.values():
+        a, b = footprint(p)
+        if is_diagonal(p):
+            out.append(f"<code>{p.part}</code> is {fmt(a)} mm long and lies along the bed's diagonal.")
+        elif a > P.PRINT_BED[0] - 2 * PLATE_GAP:
+            out.append(f"<code>{p.part}</code> is {fmt(a)} mm long: it lies centred, with {fmt((P.PRINT_BED[0] - a) / 2, 2)} mm of bed left at each end, "
+                       "so print it without a skirt or a brim.")  # fmt: skip
+    return " ".join(out)
 
 
 def print_plan(doc: Doc) -> None:
@@ -551,10 +585,18 @@ def print_plan(doc: Doc) -> None:
     bx, by = P.PRINT_BED[0], P.PRINT_BED[1]
     svgs = []
     for n, batch in enumerate(batches, start=1):
-        rects = "".join(
-            f'<rect x="{x * k:.2f}" y="{(by - y - h) * k:.2f}" width="{w * k:.2f}" height="{h * k:.2f}" fill="#E2E2DE" stroke="{INK}" stroke-width=".15"/>'
-            for _, x, y, w, h in batch
-        )
+        rects = ""
+        for p, x, y, w, h in batch:
+            if is_diagonal(p):  # drawn as it lies, along the diagonal of the square it takes
+                a, b = footprint(p)
+                cx, cy = (x + w / 2) * k, (by - y - h / 2) * k
+                rects += (
+                    f'<rect x="{cx - a * k / 2:.2f}" y="{cy - b * k / 2:.2f}" width="{a * k:.2f}" height="{b * k:.2f}" fill="#E2E2DE" stroke="{INK}" '
+                    f'stroke-width=".15" transform="rotate(-45 {cx:.2f} {cy:.2f})"/>'
+                )
+            else:
+                rects += f'<rect x="{x * k:.2f}" y="{(by - y - h) * k:.2f}" width="{w * k:.2f}" height="{h * k:.2f}" fill="#E2E2DE" stroke="{INK}" stroke-width=".15"/>'
+
         svgs.append(
             f'<div><svg width="{bx * k}mm" height="{by * k}mm" viewBox="0 0 {bx * k} {by * k}"><rect width="{bx * k}" height="{by * k}" fill="#fff" '
             f'stroke="{INK}" stroke-width=".3"/>{rects}</svg><div style="font-size:6.6pt"><b>Plate {n}</b> · {len(batch)} prints</div></div>'
@@ -574,7 +616,8 @@ def print_plan(doc: Doc) -> None:
         if i + per_page >= len(cells):
             tail = (
                 f"<h2>Batches on a {fmt(bx)} × {fmt(by)} mm bed</h2><p>Footprints in the orientation above, {fmt(5)} mm apart, drawn at 1:5. "
-                "The batches keep each subassembly together; your slicer may fit more per plate.</p>"
+                "The batches keep each subassembly together; your slicer may fit more per plate. "
+                + _long_prints_note() + "</p>"
                 f"<div style='display:flex;gap:4mm;flex-wrap:wrap'>{''.join(svgs)}</div>"
             )
         doc.page("0", B.STAGES[0], f"<h1>{title}</h1>{intro}<div class=grid5>{''.join(cells[i : i + per_page])}</div>{tail}", anchor="print" if i == 0 else "")
@@ -915,13 +958,13 @@ def back_page(doc: Doc, steps: list[B.Step]) -> None:
     body = (
         "<h1>Not verified on hardware</h1><p class=lead>No hand has been built from these files yet. This page is the repo's own list of "
         "what that leaves open.</p>"
-        f"<div class=cols2 style='font-size:7.2pt;line-height:1.3'><ul class=list>{items}</ul>"
+        f"<div class=cols2 style='font-size:7.2pt;line-height:1.3'><div><ul class=list>{items}</ul>"
+        f"<h2>Source files</h2>{table(sources)}</div>"
         f"<div><h2 style='margin-top:0'>Still open in the design</h2><ul class=list>{cad}</ul>"
         f"<h2>Checks before you continue</h2><p>Steps {', '.join(str(s.n) for s in steps if s.checks)} carry a check box: a hardware fit that "
         "no file can settle, or something to do before the next step covers it.</p>"
-        f"<h2>Source files</h2>{table(sources)}"
         f"<p style='margin-top:3mm'>Generated from totalkinematics/hand1 at <b>{sha}</b> ({date}). Pictures are rendered from the STL files "
-        "and from hardware solids built from the parameters. Numbers in the text are read from the files above when the guide is built.</p>"
+        "and from hardware solids built from the parameters. Numbers in the text are read from the source files when the guide is built.</p>"
         "</div></div>"
     )
     doc.page("R", "Reference", body, anchor="back")

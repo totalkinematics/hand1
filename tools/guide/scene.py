@@ -300,6 +300,41 @@ def thumb_rot_routes() -> list[routes.Route]:
     return routes.thumb_rot_routes()
 
 
+_ROUTES: list[routes.Route] = []
+
+
+def all_routes() -> list[routes.Route]:
+    """Every finger and thumb rope at home, from cad/routes.py."""
+    if not _ROUTES:
+        _ROUTES.extend(routes.routes())
+    return _ROUTES
+
+
+def is_inner(r: routes.Route) -> bool:
+    """Whether the rope takes its spool's inner seat: a joint's first tendon does."""
+    return r.name.split(" ", 1)[1] == routes.tendon_names(r.joint)[0]
+
+
+def route_side(r: routes.Route) -> int:
+    """The spine face a rope's spool is on: +1 is +Y."""
+    return 1 if r.liner[-1][1] > 0 else -1
+
+
+def forearm_run(r: routes.Route) -> np.ndarray:
+    """A rope's liner from the top of the throat to its seat."""
+    return r.liner[r.forearm_from :]
+
+
+def gimbal_span(r: routes.Route) -> np.ndarray:
+    """A rope's liner from the wrist tunnel's exit to the top of the throat."""
+    return r.liner[r.gimbal_from : r.forearm_from + 1]
+
+
+def palm_run(r: routes.Route) -> np.ndarray:
+    """A J13 liner from its seat in the palm to the wrist tunnel's exit."""
+    return r.liner[: r.gimbal_from + 1]
+
+
 def pitch_tendons() -> list[np.ndarray]:
     """J16 pair on the ring at home: crimp seat in the lug, along the sector's groove, then
     straight down to the liner hole in the wrist base."""

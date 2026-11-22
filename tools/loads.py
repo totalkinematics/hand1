@@ -23,6 +23,8 @@ Model (docs/decisions.md L1):
   so its arm is constant. The yaw tendon is a straight line from eyelet to anchor.
 - Joint scale (decisions L3): servo degrees per joint degree = tendon travel per radian of
   joint travel / spool radius. joint_ratio() gives it for every joint.
+- Wrist coupling (decisions M21): none for a finger or thumb tendon, J13 included, because each
+  runs in one liner seated at both ends. lined_tendon_wrist_travel_mm() states the assumption.
 - Supply (decisions E6): the supply's limit at the bus voltage must exceed every servo stalled at
   once by SUPPLY_MARGIN_MIN.
 - Tendon rope (decisions L4): tension at servo stall against the rope's rated minimum breaking
@@ -417,6 +419,22 @@ def spring_fit(finger: str) -> SpringFit:
     travel = chain_load(finger).arm_mcp * math.radians(j.hi - j.lo)
     need = P.SPRING_FREE_LENGTH + P.SPRING_MAX_DEFLECTION + 2 * P.SPRING_LOOP + travel
     return SpringFit(finger, start, end, float(np.linalg.norm(end - start)), need, travel, P.SPRING_INITIAL_N + P.SPRING_RATE * travel)
+
+
+# --- Wrist coupling ----------------------------------------------------------------
+def lined_tendon_wrist_travel_mm(joint: str) -> float:
+    """Rope travel at the spool that wrist pitch or yaw causes in a finger or thumb tendon: none.
+    The model takes every such joint's ratio from its own moment arm alone (joint_ratio), so it
+    assumes this. It holds because each of these ropes is in one liner seated at both ends, one
+    in the hand and one in the forearm: the rope's bare runs lie inside the hand and inside the
+    forearm, and the rope inside a liner is as long as the liner, however the liner bends. It
+    stops holding if a liner is pulled straight, so a liner is cut LINER_SLACK longer than its
+    path with the wrist straight. tests/test_routes.py checks on cad/routes.py that no bare run
+    changes with the wrist and that no liner's path grows by more than that slack."""
+    j = P.JOINT_BY_NAME[joint]
+    if j.servo != "MG90S":
+        raise ValueError(f"{joint} has no liner across the wrist")
+    return 0.0
 
 
 # --- Joint scale -------------------------------------------------------------------
