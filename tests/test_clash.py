@@ -114,6 +114,29 @@ def test_forearm_holds_every_servo_and_spool_over_the_roll_range(forearm_cad):
     assert forearm.clash_check(parts) == pytest.approx(0.0, abs=1e-3)
 
 
+def test_supply_fits_its_bench_station(forearm_cad):
+    """Decisions E6: the supply is not printed or carried. It lies flat on the bench the roll
+    base is bolted to, on the cable-hole side, PSU_BENCH_GAP from the base. Its box is the
+    datasheet's, it touches nothing fixed, and nothing that turns with J18 comes nearer to
+    it than the base does. (clash_check, above, also counts it at every roll angle.)"""
+    forearm, parts, items = forearm_cad
+    assert set(forearm.fixed_items(parts)) == {"roll_base", "mg996r", "psu"}  # what clash_check holds still
+    psu = forearm.fixed_items(parts)["psu"].val()
+    bb = psu.BoundingBox()
+    assert (bb.xlen, bb.ylen, bb.zlen) == pytest.approx(P.PSU_SIZE)
+    assert P.PSU_SIZE == (215.0, 115.0, 30.0)  # LRS-200-SPEC, case 207
+    assert bb.zmin == pytest.approx(forearm.BASE_Z0)  # on the bench plane, under nothing
+    assert bb.ymax < -P.FOREARM_BASE_DIAMETER / 2 and bb.xmin < 0.0 < bb.xmax  # on the cable-hole (-Y) side
+    assert P.PSU_BENCH_GAP >= 2 * P.BASE_CABLE_HOLE_D  # the leads leave the 10 mm hole and bend
+    assert psu.distance(parts["roll_base"].val()) == pytest.approx(P.PSU_BENCH_GAP, abs=0.01)
+    assert forearm._overlap(forearm.psu_envelope(), parts["roll_base"]) == pytest.approx(0.0, abs=1e-6)
+    j18 = P.JOINT_BY_NAME["forearm_roll"]
+    for roll in (j18.lo, 0.0, j18.hi):
+        for name, wp in items.items():
+            gap = psu.distance(wp.rotate((0, 0, 0), (0, 0, 1), roll).val())
+            assert gap >= P.PSU_BENCH_GAP, f"{name} at roll {roll:+.0f}: {gap:.1f} mm from the supply"
+
+
 def test_wrist_servos_fit_their_slots(forearm_cad):
     """Each wrist MG996R drops through its spine cutout with the sliding clearance, its
     four tab holes line up with through holes in the spine, and it keeps 1 mm from the

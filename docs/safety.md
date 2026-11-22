@@ -1,17 +1,20 @@
 # hand1 safety guide
 
-hand1 runs from a mains power supply and moves 18 geared servos with up to 16.3 A of peak current. Read this guide before the first power-up, and go through the checklist in section 6 before every session.
+hand1 runs from a mains power supply and moves 18 geared servos that draw up to 19.2 A when every one of them is stalled. Read this guide before the first power-up, and go through the checklist in section 6 before every session.
 
 ## 1. Mains and the power supply
 
-- The Mean Well LRS-100-5 has exposed screw terminals for 100–240 V AC. Wire its L, N and earth terminals with the power cord unplugged, fit the terminal cover, and connect the earth terminal to the cord's earth conductor.
-- Never adjust the V.ADJ trimmer or touch the terminals with the cord plugged in. Set the output to 5.5 V once (`docs/wiring.md`, check 2), then leave it.
-- Mount the supply on the bench, not on the arm, with its vents clear.
-- The LRS-100-5 shuts its output down on overload (above about 105 % of its rating) and on short circuit. That protects the supply. It does not protect thin wiring, so use 16 AWG for every servo power run as the BOM specifies.
+- The Mean Well LRS-200-5 has exposed screw terminals for mains voltage. Wire its L, N and earth terminals with the power cord unplugged, fit the terminal cover, and connect the earth terminal to the cord's earth conductor.
+- Set the 115/230 V input switch on the supply to your mains voltage before you plug it in for the first time: 115 for 90–132 V AC, 230 for 180–264 V AC. The wrong setting can destroy the supply.
+- Never adjust the +V ADJ. trimmer or touch the terminals with the cord plugged in. Set the output to 5.5 V once (`docs/wiring.md`, check 2), then leave it.
+- Lay the supply flat on the bench, not on the arm, 30 mm from the roll base on the cable-hole side, with its vents clear. It is 215 x 115 x 30 mm and weighs 0.66 kg.
+- The LRS-200-5 cuts its output on overload, between 110% and 140% of its 200 W rating, and on short circuit, and comes back by itself when the fault is gone. At 5.5 V that is 40–51 A. That protects the supply. It does not protect the wiring, which should not carry 40 A.
+- A 25 A blade fuse in the +V lead, within 100 mm of the supply's terminal, protects the wiring (`docs/wiring.md` section 3). It carries the 19.2 A of every servo stalled at once and blows on a short. Never fit a larger fuse and never bridge the holder. Use 16 AWG for every servo power run as the BOM specifies.
 
 ## 2. Servo power and stalls
 
 - A stalled MG90S draws about 1 A and a stalled MG996R 1.4 A. A full grasp held against an object draws 8.5–10 A (spec section 4.3), and about 0.4 A more with the wrist holding a load (`docs/wiring.md` section 3.1). Hold a grasp for a few seconds at a time, not minutes, and stop if a servo case feels hot.
+- The supply now covers all 18 servos stalled at once (19.2 A), so it does not cut out when the hand jams. A jammed hand keeps pulling at full current until you stop it (section 4).
 - The 5.5 V servo rail must never reach the Pico's 3.3 V logic. `docs/wiring.md` check 7 confirms this.
 - Disconnect the XT60 before working on the wiring, the servos or the tendons.
 
@@ -50,7 +53,7 @@ These checks run on the firmware's logic, compiled for the host computer. They h
 ## 6. Before every session
 
 1. The roll base is bolted down, and the work area is clear.
-2. The supply's terminal cover is on and the cord is undamaged.
+2. The supply's terminal cover is on, its input switch matches your mains, the 25 A fuse is fitted, and the cord is undamaged.
 3. No loose tendon ends, screws or wire offcuts are in the forearm or the roll base.
 4. Start the app first, then connect the XT60. Press Enable only after the app shows the hand's status.
 5. Try a slow move (one slider) before running a gesture.

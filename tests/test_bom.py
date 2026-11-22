@@ -1,7 +1,7 @@
 """Acceptance check 7.3 (docs/spec.md): BOM links, quantities, fits and budget.
 
-No network access: the prices were read on 2026-11-18 (decisions D10) and the Note
-column marks every estimate. These tests check the file itself, the totals script, that
+No network access: the prices were read on 2026-11-18 (decisions D10) or 2026-11-21 (E6)
+and the Note column marks every estimate. These tests check the file itself, the totals script, that
 the BOM covers what the CAD and joint map need, and that the bought parts fit the CAD.
 """
 
@@ -61,9 +61,12 @@ def test_every_line_has_link_quantity_and_price():
         assert line.supplier and line.category, line.part
 
 
+READ_DATES = ("2026-11-18", "2026-11-21")  # decisions D10; the supply, rope and servo pages of E6, L4, E8
+
+
 def test_every_price_is_dated_or_marked_as_an_estimate():
     for line in LINES:
-        assert "2026-11-18" in line.note or "estimate" in line.note.lower(), line.part
+        assert any(d in line.note for d in READ_DATES) or "estimate" in line.note.lower(), line.part
 
 
 def test_total_is_within_the_ceiling():
@@ -117,9 +120,15 @@ def test_bearing_packs_cover_the_cad():
     assert sum(pieces(line) for line in find("MF63ZZ")) >= need
 
 
-def test_power_supply_is_a_real_model():
-    assert not find(r"LRS-100-6"), "Mean Well makes no LRS-100-6 (decisions E6)"
-    assert find(r"LRS-100-5")
+def test_power_supply_is_the_model_the_load_model_rates():
+    """Decisions E6: one supply, the model whose ratings cad/parameters.py carries, with its
+    fuse. Mean Well makes no LRS-100-6 and no LRS-150-5, and the LRS-100-5 is too small."""
+    supply = one(r"\bLRS-")
+    assert P.PSU_MODEL in supply.part and P.PSU_MODEL == "LRS-200-5"
+    assert f"{P.SERVO_BUS_V} V" in supply.part
+    for wrong in (r"LRS-100-6", r"LRS-150-5", r"LRS-100-5 enclosed"):
+        assert not find(wrong), wrong
+    assert number(r"with ([\d.]+) A fuse", one(r"fuse holder").part) == P.SUPPLY_FUSE_A
 
 
 def test_tendon_wire_is_bare_7x7_at_the_spec_diameter():

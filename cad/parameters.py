@@ -198,6 +198,11 @@ PCA_BOARD_Y, PCA_BOARD_XC = 13.0, -4.0  # the two PCA9685 stand on edge at y = +
 PICO_BOARD_X = 29.0  # the Pico stands on edge at x = 29
 BASE_CABLE_HOLE_D, BASE_CABLE_HOLE_Z = 10.0, -260.0  # 6 V and USB enter through the -Y wall
 BASE_MOUNT_R, BASE_MOUNT_D, BASE_MOUNT_ANGLES = 36.0, 4.4, (60.0, 120.0, 240.0, 300.0)  # M4 to the bench
+# Bench supply (decisions E6): Mean Well LRS-200-5, L x W x H from LRS-200-SPEC (2025-09-12, case 207,
+# tolerance +/-1 mm), read 2026-11-21. It lies flat on the bench on the cable-hole (-Y) side of the
+# roll base, long side across X, this far from the base wall so the leads can leave the hole and bend.
+PSU_SIZE = (215.0, 115.0, 30.0)
+PSU_BENCH_GAP = 30.0
 
 # --- Servos (decisions M2; nominal, measure yours) ----------------------------------
 
@@ -297,7 +302,7 @@ CAL_TRIM_LIMIT_DEG = 20.0  # largest calibration trim per servo
 LINE_MAX_LEN, REPLY_MAX_LEN = 256, 1536  # serial command and reply buffers (bytes)
 
 # --- Load model inputs (tools/loads.py, decisions L1) ---------------------------------
-SERVO_BUS_V = 5.5  # LRS-100-5 trimmed to 5.5 V (decisions E6)
+SERVO_BUS_V = 5.5  # LRS-200-5 trimmed to 5.5 V (decisions E6)
 # Stall torque (volts, kg*cm), TowerPro datasheets, towerpro.com.tw, read 2026-11-18.
 MG90S_STALL_KGCM = ((4.8, 1.8), (6.6, 2.2))
 MG996R_STALL_KGCM = ((4.8, 9.4), (6.0, 11.0))
@@ -319,7 +324,13 @@ SERVO_SPEED_DEG_PER_S = {model: _speed_at_bus(table) for model, table in SERVO_S
 MG90S_STALL_A = 1.0  # about 1 A per micro servo (spec section 2.1)
 MG996R_STALL_A = 1.4  # TowerPro MG996R page, "Stall current draw 1400mA", voltage not stated, read 2026-11-21
 SPEC_PEAK_STALL_A = 15.5  # peak dynamic stall with 17 MG90S and one MG996R (spec section 4.3)
-PSU_RATED_A, PSU_RATED_W = 18.0, 90.0  # Mean Well LRS-100-5 (decisions E6)
+# Mean Well LRS-200-5 (decisions E6), LRS-200-SPEC 2025-09-12, read 2026-11-21: rated current and power,
+# output adjustment range (volts), mass, and the band of rated power where overload protection trips.
+PSU_MODEL = "LRS-200-5"
+PSU_RATED_A, PSU_RATED_W = 40.0, 200.0
+PSU_ADJUST_V, PSU_MASS_G, PSU_OVERLOAD = (4.5, 5.5), 660.0, (1.10, 1.40)
+SUPPLY_MARGIN_MIN = 0.10  # the supply covers every servo stalled at once with at least this much to spare
+SUPPLY_FUSE_A = 25.0  # blade fuse in the +V lead: the supply's own overload trip is above what 16 AWG should carry
 SPEC_CONTINUOUS_BUS_A = 8.5  # continuous five-finger grasp, low end of spec section 4.3 (8.5-10 A)
 PETG_DENSITY, STEEL_DENSITY, BRASS_DENSITY = 1.27, 7.85, 8.5  # g/cm^3; printed parts counted as solid
 WRIST_PAYLOAD_G = 200.0  # object held at the fingertips for the wrist check

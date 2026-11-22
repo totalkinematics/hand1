@@ -116,10 +116,37 @@ def test_wiring_supply_current_matches_the_load_model():
 
     text = (DOCS / "wiring.md").read_text()
     assert f"| MG996R (3, J16–J18) | {P.MG996R_STALL_A} A |" in text
+    assert f"| MG90S (15, J01–J15) | about {P.MG90S_STALL_A} A |" in text
+    assert f"| Every servo stalled at once | {L.all_stalled_a():.1f} A:" in text
     assert f"| Peak stall, under 500 ms | {L.peak_stall_a():.1f} A:" in text
     assert f"| Continuous grasp, low end | {L.continuous_bus_a():.1f} A:" in text
-    assert text.count(f"| {L.supply_limit_a():.1f} A supply limit |") == 2
-    assert L.peak_stall_a() <= L.supply_limit_a()
+    assert text.count(f"| {L.supply_limit_a():.1f} A supply limit |") == 3
+    assert f"| Mean Well {P.PSU_MODEL} |" in text and f"| {P.PSU_MODEL} +V |" in text
+    assert f"{P.SUPPLY_FUSE_A:.0f} A blade fuse" in text
+    assert f"{L.supply_margin():.0%} more" in text
+    assert "| LRS-100-5" not in text and "| Mean Well LRS-100-5" not in text  # no row still wires the old supply
+
+
+def test_safety_guide_names_the_supply_its_fuse_and_its_input_switch():
+    from tools import loads as L
+
+    text = (DOCS / "safety.md").read_text()
+    assert f"Mean Well {P.PSU_MODEL}" in text and "LRS-100-5" not in text
+    assert "115/230 V" in text  # the LRS-200 has a mains selector switch; the LRS-100 did not
+    assert f"{P.SUPPLY_FUSE_A:.0f} A" in text and f"{L.all_stalled_a():.1f} A" in text
+    low, high = (k * P.PSU_RATED_W / P.SERVO_BUS_V for k in P.PSU_OVERLOAD)
+    assert f"{low:.0f}–{high:.0f} A" in text  # where the supply's own overload protection acts
+
+
+def test_decisions_e6_records_the_supply_with_the_model_numbers():
+    from tools import loads as L
+
+    row = next(ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| E6 |"))
+    assert f"Mean Well {P.PSU_MODEL}" in row
+    assert f"{P.PSU_RATED_A:.0f} A" in row and f"{P.PSU_RATED_W:.0f} W" in row
+    assert f"{L.supply_limit_a():.1f} A" in row and f"{L.all_stalled_a():.1f} A" in row
+    assert f"{L.supply_margin():.0%}" in row and f"{P.SUPPLY_FUSE_A:.0f} A" in row
+    assert "x".join(f"{d:.0f}" for d in P.PSU_SIZE) + " mm" in row and f"{P.PSU_MASS_G / 1000:.2f} kg" in row
 
 
 def test_decisions_l2_is_applied_with_the_model_numbers():
@@ -132,7 +159,8 @@ def test_decisions_l2_is_applied_with_the_model_numbers():
         assert f"{w.sf_stall:.2f} stall / {w.sf_cont:.2f} continuous" in row, joint
         assert f"uses {w.travel_deg:.1f}°" in row and f"leaves {w.margin_deg:.1f}° at each end" in row, joint
         assert f"{j.ratio:.3f} servo degrees per joint degree" in row, joint
-    assert f"peak stall {L.peak_stall_a():.1f} A" in row and f"supply limit {L.supply_limit_a():.1f} A" in row
+    assert f"peak stall {L.peak_stall_a():.1f} A" in row and f"every servo stalled {L.all_stalled_a():.1f} A" in row
+    assert f"supply limit {L.supply_limit_a():.1f} A" in row
 
 
 def test_calibration_lists_every_joint_ratio():

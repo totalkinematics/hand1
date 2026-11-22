@@ -8,7 +8,8 @@ Read `docs/safety.md` before you connect mains power.
 
 | Part | Where it sits | Notes |
 |---|---|---|
-| Mean Well LRS-100-5 | Bench, beside the roll base | Output trimmed to 5.5 V (decisions E6) |
+| Mean Well LRS-200-5 | Flat on the bench, 30 mm from the roll base on the cable-hole side | Output trimmed to 5.5 V, and the 115/230 V input switch set to your mains (decisions E6) |
+| Inline blade fuse holder | In the supply's +V lead, within 100 mm of the terminal | 25 A blade fuse (decisions E6) |
 | Raspberry Pi Pico | Rails in the roll base, at x = 29 mm | Powered from USB |
 | PCA9685 board A, 0x40 | Rails in the roll base, at y = +13 mm | J01–J16 |
 | PCA9685 board B, 0x41 | Rails in the roll base, at y = -13 mm | J17, J18 and 14 spare channels |
@@ -53,13 +54,14 @@ Each servo plug fits the 3-pin header with the signal wire (orange or yellow) to
 
 | From | To | Wire | Notes |
 |---|---|---|---|
-| LRS-100-5 +V | XT60 socket on the PSU lead | 16 AWG red | |
-| LRS-100-5 -V | XT60 socket, and the star ground point | 16 AWG black | The -V terminal is the star point |
+| LRS-200-5 +V | Inline fuse holder with the 25 A blade fuse | The holder's 12 AWG lead | Within 100 mm of the terminal, so the fuse protects the whole run |
+| Fuse holder | XT60 socket on the PSU lead | 16 AWG red | |
+| LRS-200-5 -V | XT60 socket, and the star ground point | 16 AWG black | The -V terminal is the star point |
 | XT60 plug on the base lead | Board A terminal block V+ and GND | 16 AWG | |
 | Board A terminal block | Board B terminal block | 16 AWG | Short run, inside the base |
 | Board A V+ and GND rows | Ribbon clock spring | Paralleled ribbon conductors | Servo power for the 17 forearm servos |
 
-Remove 5 mm of insulation from each 16 AWG end, tin it, and clamp it in the terminal block. Every ground in the system meets at one point, the PSU -V terminal: the servo bus ground, both PCA9685 grounds and, through the logic header, the Pico ground (spec section 4.3). Do not add a second ground path from the forearm back to the base.
+The LRS-200-5 has three +V and three -V screw terminals. Each set is one node inside the supply, so use one of each. Remove 5 mm of insulation from each 16 AWG end, tin it, and clamp it in the terminal block. Every ground in the system meets at one point, the PSU -V terminal: the servo bus ground, both PCA9685 grounds and, through the logic header, the Pico ground (spec section 4.3). Do not add a second ground path from the forearm back to the base.
 
 ### Ribbon clock spring (decisions E7)
 
@@ -71,11 +73,11 @@ Cut the 1 m, 40-conductor ribbon into two 50 cm lengths. Peel 6 conductors off o
 | 18–43 | 5.5 V servo supply, paralleled (26 conductors) |
 | 44–68 | Servo ground, paralleled (25 conductors) |
 
-At the 16.3 A peak stall (section 3.1), each supply conductor carries about 0.63 A, and only for under 500 ms. Wind the band 1.25 turns at 34 mm radius in the roll base, with about 115 mm of lead at each end. At the forearm end, a small strip of perfboard joins the band to the servo leads.
+At the 16.3 A peak stall (section 3.1), each supply conductor carries about 0.63 A, and only for under 500 ms. With all 17 forearm servos stalled, 17.8 A, it is about 0.68 A. Wind the band 1.25 turns at 34 mm radius in the roll base, with about 115 mm of lead at each end. At the forearm end, a small strip of perfboard joins the band to the servo leads.
 
 ### 3.1 Supply current (decisions E6, L2)
 
-J16 and J17 are MG996R servos, which draw more than the MG90S they replaced. `tools/loads.py` computes the figures below from `cad/parameters.py`, and `tests/test_loads.py` fails if the supply no longer covers them.
+The supply must cover every servo stalled at once with at least 10% to spare (decisions E6). `tools/loads.py` computes the figures below from `cad/parameters.py`, and `tests/test_loads.py` fails if the supply no longer covers them.
 
 | Servo at the 5.5 V bus | Stall | Running, no load | Idle | Source |
 |---|---|---|---|---|
@@ -84,10 +86,15 @@ J16 and J17 are MG996R servos, which draw more than the MG90S they replaced. `to
 
 | Case | Current | Against |
 |---|---|---|
-| Peak stall, under 500 ms | 16.3 A: the spec's 15.5 A plus 0.4 A for each wrist servo | 16.4 A supply limit |
-| Continuous grasp, low end | 8.9 A: the spec's 8.5 A plus 0.2 A for each wrist servo held at half its stall current | 16.4 A supply limit |
+| Every servo stalled at once | 19.2 A: 15 MG90S at 1.0 A and 3 MG996R at 1.4 A | 36.4 A supply limit |
+| Peak stall, under 500 ms | 16.3 A: the spec's 15.5 A plus 0.4 A for each wrist servo | 36.4 A supply limit |
+| Continuous grasp, low end | 8.9 A: the spec's 8.5 A plus 0.2 A for each wrist servo held at half its stall current | 36.4 A supply limit |
 
-The LRS-100-5 is rated 18 A at 5 V, which is 90 W. Trimmed to 5.5 V, the 90 W rating allows 16.4 A, so the peak stall leaves 0.1 A. The peak is the spec's own figure, not every servo stalled at once: all 18 stalled would draw 19.2 A and trip the supply's overload protection, which is safe but stops the hand. Each MG996R plugs into a PCA9685 header like any other servo: 1.4 A is within a 0.1 inch header pin's rating.
+The LRS-200-5 is rated 40 A at 5 V, which is 200 W. Trimmed to 5.5 V, the 200 W rating allows 36.4 A, which is 89% more than every servo stalled at once. The LRS-100-5 it replaces allowed 16.4 A, so all 18 servos stalled would have tripped it.
+
+The supply's own overload protection acts between 110% and 140% of its rated power, which is 40–51 A at 5.5 V. That is more than the 16 AWG leads and the PCA9685 terminal blocks should carry, so a 25 A blade fuse sits in the +V lead. It holds the 19.2 A of every servo stalled at once and blows well before the supply would cut out. The ratings of the 16 AWG wire and of the terminal blocks have not been read from their makers.
+
+Each MG996R plugs into a PCA9685 header like any other servo: 1.4 A is within a 0.1 inch header pin's rating.
 
 ## 4. Meter checks before the first power-up
 
@@ -95,8 +102,8 @@ Do these with the meter on DC volts and resistance, and with no servos connected
 
 | # | Setup | Measure | Expect | If not |
 |---|---|---|---|---|
-| 1 | Everything off | Resistance, PSU +V to -V through the base lead | Above 1 kΩ | Find the short before going on |
-| 2 | PSU on, nothing connected | PSU +V to -V | 5.50 V ± 0.05 V | Turn the V.ADJ trimmer on the PSU |
+| 1 | Everything off, fuse fitted | Resistance, PSU +V to -V through the base lead | Above 1 kΩ | Find the short before going on |
+| 2 | Input switch set to your mains, PSU on, nothing connected | PSU +V to -V | 5.50 V ± 0.05 V | Turn the +V ADJ. trimmer on the PSU |
 | 3 | Pico on USB, **GP6 lead disconnected**, both boards on the logic header | OE line to GND | At least 2.6 V (about 2.75 V expected) | The boards' own pull-downs are winning. Check the 1 kΩ pull-up. Above 2.31 V the PCA9685 reads OE as high, so the outputs stay off |
 | 4 | GP6 reconnected, firmware running, before any `E` | OE line to GND | Above 2.6 V | Firmware not running, or GP6 on the wrong pin |
 | 5 | After `E` from the app | OE line to GND | Below 0.3 V | GP6 not driving the line |

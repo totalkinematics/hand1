@@ -13,7 +13,8 @@ The PCA9685 boards and the Pico stand in rails in the base, which does not turn.
 
 Every part is built in the hand frame at the home pose, except the spool, which is
 built in its own frame: axis on Z, z = 0 at the horn face. Every dimension comes from
-cad/parameters.py. The servo envelopes are nominal boxes used only by the clash check.
+cad/parameters.py. The servo and bench-supply envelopes are nominal boxes used only by the
+clash check.
 """
 
 from __future__ import annotations
@@ -122,6 +123,14 @@ def mg996r_envelope() -> cq.Workplane:
         MG996R_X - s.tab_span / 2, MG996R_X + s.tab_span / 2, -hw, hw, MG996R_TAB_Z, MG996R_TAB_Z + s.tab_thickness
     )
     return body.union(tabs)
+
+
+def psu_envelope() -> cq.Workplane:
+    """Nominal box of the bench supply at its station (decisions E6): flat on the bench the roll
+    base is bolted to, on the cable-hole (-Y) side, long side across X, PSU_BENCH_GAP from the base."""
+    length, width, height = P.PSU_SIZE
+    y1 = -(BASE_R + P.PSU_BENCH_GAP)
+    return _box(-length / 2, length / 2, y1 - width, y1, BASE_Z0, BASE_Z0 + height)
 
 
 # --- Helpers -----------------------------------------------------------------------
@@ -349,12 +358,18 @@ def forearm_items(parts: dict[str, cq.Workplane] | None = None) -> dict[str, cq.
     return items
 
 
+def fixed_items(parts: dict[str, cq.Workplane] | None = None) -> dict[str, cq.Workplane]:
+    """Everything that stays still while J18 turns: the roll base, its servo and the bench supply."""
+    parts = parts or all_parts()
+    return {"roll_base": parts["roll_base"], "mg996r": mg996r_envelope(), "psu": psu_envelope()}
+
+
 def clash_check(parts: dict[str, cq.Workplane] | None = None) -> float:
     """Worst pairwise overlap volume (mm^3): every forearm item against every other,
-    then each against the fixed base and MG996R at J18 = lo, 0 and hi."""
+    then each against the fixed base, MG996R and bench supply at J18 = lo, 0 and hi."""
     parts = parts or all_parts()
     moving = forearm_items(parts)
-    fixed = {"roll_base": parts["roll_base"], "mg996r": mg996r_envelope()}
+    fixed = fixed_items(parts)
     worst = 0.0
 
     def test(na: str, a: cq.Workplane, nb: str, b: cq.Workplane, tag: str) -> None:
@@ -370,7 +385,10 @@ def clash_check(parts: dict[str, cq.Workplane] | None = None) -> float:
     for i, na in enumerate(names):
         for nb in names[i + 1 :]:
             test(na, moving[na], nb, moving[nb], "static")
-    test("roll_base", fixed["roll_base"], "mg996r", fixed["mg996r"], "static")
+    still = list(fixed)
+    for i, na in enumerate(still):
+        for nb in still[i + 1 :]:
+            test(na, fixed[na], nb, fixed[nb], "static")
     j18 = P.JOINT_BY_NAME["forearm_roll"]
     for roll in (j18.lo, 0.0, j18.hi):
         for na, a in moving.items():

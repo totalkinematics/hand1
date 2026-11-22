@@ -27,7 +27,7 @@ The design is specified in `docs/spec.md`. Every choice the spec left open, and 
 
 ## Bill of materials
 
-The BOM totals **$317.23 USD** at prices checked on 2026-11-18 (the second MG996R pack, added 2026-11-21, at the first pack's price), mostly Amazon Prime under the owner's sourcing rule (decisions D10), within the $600 ceiling (decisions D9). $51.98 of that is estimates, plus the second MG996R pack's $14.99, marked in the BOM's Note column. Run:
+The BOM totals **$348.98 USD** at prices checked on 2026-11-18 and 2026-11-21, mostly Amazon Prime under the owner's sourcing rule (decisions D10), within the $600 ceiling (decisions D9). $71.97 of that is estimates, plus the second MG996R pack's $14.99, marked in the BOM's Note column. Run:
 
 ```sh
 uv run python bom/total.py
@@ -107,7 +107,7 @@ uv run pytest
 | No parts clash across each joint's range | `tests/test_clash.py` | Runs |
 | App runs against the simulated hand | `tests/test_app.py` | Runs (the GUI test needs a display for Tk) |
 | Guides, pin map and project name | `tests/test_docs.py` | Runs |
-| Load model: fingertip forces, payload, wrist safety factor >= 1.0, wrist servo end margin, supply current | `tests/test_loads.py` | Runs |
+| Load model: fingertip forces, payload, wrist safety factor >= 1.0, wrist servo end margin, supply against every servo stalled at once | `tests/test_loads.py` | Runs |
 
 On a machine without arduino-cli, the RP2040 core, a C++ compiler or a display, the affected test is **skipped with its reason**, never passed. Install the missing tool and rerun.
 
@@ -116,8 +116,8 @@ The spec called for PyBullet for the simulation and the clash test. PyBullet has
 ## Known gaps and unverified items
 
 - **No hand has been built yet.** Every check runs on CAD, simulation and firmware logic compiled for the host. The meter checks in `docs/wiring.md` and the steps in `docs/calibration.md` are untested on hardware.
-- **Power supply.** The spec's Mean Well LRS-100-6 does not exist. hand1 uses an LRS-100-5 trimmed to 5.5 V (decisions E6): $20.99 on Amazon (live 2026-11-18, 4 left). The seller's Mean Well authorisation is not verified, and the BOM note lists alternates.
-- **Estimated BOM prices.** The TPU spool, silicone wire, XT60 pairs, ribbon cable and Adafruit shipping ($51.98 together) are estimates, not live prices. Several Amazon picks are low on stock, and the Note column lists alternates. Check the servos and the tendon wire's strand count on arrival (`docs/assembly.md` section 1).
+- **Power supply.** The spec's Mean Well LRS-100-6 does not exist. hand1 uses an LRS-200-5 trimmed to 5.5 V (decisions E6): 36.4 A against 19.2 A with every servo stalled, $32.75 at TRC Electronics (page read 2026-11-21) plus shipping. Its 115/230 V input switch must be set to your mains, and a 25 A fuse in its +V lead protects the wiring (`docs/safety.md`). The stall currents behind the 19.2 A are page figures, not measurements.
+- **Estimated BOM prices.** The TPU spool, silicone wire, XT60 pairs, ribbon cable, Adafruit shipping, TRC shipping and fuse holder ($71.97 together) are estimates, not live prices. Several Amazon picks are low on stock, and the Note column lists alternates. Check the servos and the tendon wire's strand count on arrival (`docs/assembly.md` section 1).
 - **Wrist drive is computed, not built (decisions L2).** J16 and J17 run on MG996R servos. `tools/loads.py` gives safety factors of 2.67 / 1.33 (pitch, stall / continuous) and 4.43 / 2.21 (yaw) with 200 g at the fingertips, with 10° of servo travel spare at each end. Not checked on hardware: the MG996R's fit in the spine and its tab holes, the round horn in the spool, measured torque, and the 0.5 mm rope, crimps and liners at the wrist's 86–98 N stall tension. The forearm shell is 190 mm, 15 mm longer than the spec's 175 mm.
 - **Joint scale is computed, not measured (decisions L3).** Each joint's servo-degrees-per-joint-degree ratio is the load model's tendon moment arm over the spool radius (0.54–0.94 for the fingers and thumb, 1.775 for wrist pitch, 3.197 for wrist yaw). `docs/calibration.md` section 5 says how to correct a ratio from a measurement.
 - **Loads are computed, not measured.** Fingertip forces (about 1.5–1.8 N at stall) and the 185 g payload are from the model in spec section 4.5. The tendon wire's breaking strength could not be read from the supplier page.

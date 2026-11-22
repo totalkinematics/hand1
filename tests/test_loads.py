@@ -2,7 +2,8 @@
 
 The numbers come from cad/parameters.py and the STL meshes. A safety factor below 1.0
 fails here on purpose: a weak wrist is reported, never hidden (decisions L2). The wrist
-servos, their spools, their end margin and the supply current are checked here too.
+servos, their spools, their end margin and the supply against every servo stalled at
+once (decisions E6) are checked here too.
 """
 
 from __future__ import annotations
@@ -132,11 +133,32 @@ def test_wrist_servo_keeps_its_end_margin(joint: str):
     assert j.ratio == pytest.approx(L.joint_ratio(joint), abs=5e-4)
 
 
-def test_supply_covers_the_wrist_servos():
-    """Decisions L2, E6: at 5.5 V the supply's 90 W, not its 18 A, is the limit."""
+def test_supply_covers_every_servo_stalled_at_once():
+    """Decisions E6: the supply's limit at the bus voltage (its watts, not its amps, above 5 V)
+    exceeds every servo stalled at once by at least 10 %. The spec's peak figure is lower
+    than that worst case, so covering the peak alone is not enough."""
+    stalled = sum({"MG90S": P.MG90S_STALL_A, "MG996R": P.MG996R_STALL_A}[j.servo] for j in P.JOINTS)
+    assert stalled == pytest.approx(15 * 1.0 + 3 * 1.4)
+    assert L.all_stalled_a() == pytest.approx(stalled)
     assert L.supply_limit_a() == pytest.approx(min(P.PSU_RATED_A, P.PSU_RATED_W / P.SERVO_BUS_V))
+    assert P.SUPPLY_MARGIN_MIN >= 0.10
+    assert L.supply_limit_a() >= (1.0 + P.SUPPLY_MARGIN_MIN) * stalled, (
+        f"supply {L.supply_limit_a():.1f} A, every servo stalled {stalled:.1f} A: see docs/decisions.md E6"
+    )
+    assert L.supply_margin() == pytest.approx(L.supply_limit_a() / stalled - 1.0)
     assert L.peak_stall_a() == pytest.approx(P.SPEC_PEAK_STALL_A + 2 * (P.MG996R_STALL_A - P.MG90S_STALL_A))
-    assert L.continuous_bus_a() < L.peak_stall_a() <= L.supply_limit_a()
+    assert L.continuous_bus_a() < L.peak_stall_a() < stalled
+    assert P.PSU_ADJUST_V[0] <= P.SERVO_BUS_V <= P.PSU_ADJUST_V[1]  # the trimmer reaches the bus voltage
+    report = L.render()  # the generator of spec section 4.5 states the same worst case
+    assert f"Every servo stalled at once draws {stalled:.1f} A" in report
+    assert f"The {P.PSU_MODEL} delivers {P.PSU_RATED_W / P.SERVO_BUS_V:.1f} A" in report
+
+
+def test_supply_fuse_sits_between_the_load_and_the_supply():
+    """Decisions E6: the fuse holds with every servo stalled, and blows below both the
+    supply's limit and the lowest current at which the supply's own overload trip may act."""
+    assert (1.0 + P.SUPPLY_MARGIN_MIN) * L.all_stalled_a() <= P.SUPPLY_FUSE_A <= L.supply_limit_a()
+    assert P.SUPPLY_FUSE_A < P.PSU_OVERLOAD[0] * P.PSU_RATED_W / P.SERVO_BUS_V
 
 
 # --- Joint scale (decisions L3) --------------------------------------------------------
