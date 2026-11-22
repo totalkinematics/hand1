@@ -535,7 +535,7 @@ def _wrist() -> list[Step]:
              "end is flush with the cheek.", "assembly 7.2", printed=["wrist_base"],
              hw=[("dowel3", 2, f"cut to {fmt(S.WRIST_DOWEL_LEN)} mm")], tools=["rotary", "punch", "press", "eyes"], fig=s2,
              checks=[Check(f"Handle the wrist base gently: the wall between each pitch liner hole and the {fmt(P.WRIST_BASE_BORE)} mm bore is "
-                           f"{fmt(ts['liner_wall'], 2)} mm, one nozzle width. Check both walls printed whole.")]),
+                           f"{fmt(ts['liner_wall'], 2)} mm at its thinnest. Check both walls printed whole.")]),
         Step(4, "Pull-test one wrist crimp", f"Crimp one #2 tube flat on an offcut of the {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm rope, seat it "
              f"in a wrist spool's slot and hang {fmt(D.PULL_TEST_KG, 0)} kg ({fmt(D.PULL_TEST_N, 0)} N) from the rope.", "assembly 9",
              extra=[("rope08", "offcut"), ("crimp2_test", "1")], tools=["crimper", "weight", "cutters", "eyes"], fig=s3, key="pull",
@@ -565,9 +565,11 @@ def _slot_marks(side: int) -> list[tuple]:
     _, _, col, z = F.slots()[-1]
     if side < 0:
         marks.append(tag((col * P.SERVO_COLUMN_X, side * S.T2, z), "spare"))
-    if side > 0:
+    if side > 0:  # both wrist servos go in from this face: the pitch one across the spine, the yaw one along it (decisions M22)
         for name, flip, z in F.wrist_servos():
             marks.append(tag((-flip * P.WRIST_SERVO_X, S.T2, z), P.JOINT_BY_NAME[name].code))
+        yaw = WB.yaw_servo()
+        marks.append(tag((yaw.x, S.T2, sum(yaw.body_z) / 2), P.JOINT_BY_NAME["wrist_yaw"].code))
     return marks
 
 

@@ -447,6 +447,14 @@ def bay_scene() -> tuple[dict[str, trimesh.Trimesh], dict[str, str], float]:
     for sx in (1, -1):
         for k, q in enumerate(B.yaw_bracket_screws(sx)):
             out[f"spine_screw_head{'r' if sx > 0 else 'u'}{k}"] = cylinder(P.M3_HEAD_D / 2, (q[0], F.T2, q[2]), (q[0], F.T2 + P.M3_HEAD_H, q[2]))
+    # And what holds the two servos: four M3 heads on each one's tabs and four nuts on the spine's palmar face.
+    sv = P.MG996R
+    xc = -flip * P.WRIST_SERVO_X
+    holes = {"pitch": [(xc + d * sv.hole_spacing / 2, pz + e * P.MG996R_HOLE_PITCH_W / 2) for d in (1, -1) for e in (1, -1)], "yaw": B.yaw_servo().holes}
+    for servo, points in holes.items():
+        for k, (x, z) in enumerate(points):
+            out[f"{servo}_head{k}"] = cylinder(P.M3_HEAD_D / 2, (x, F.T2 + sv.tab_thickness, z), (x, F.T2 + sv.tab_thickness + P.M3_HEAD_H, z))
+            out[f"{servo}_nut{k}"] = cylinder(P.M3_NUT_AF / math.sqrt(3), (x, -F.T2 - P.M3_NUT_T, z), (x, -F.T2, z))
     z0 = W.BASE_Z0 - P.WRIST_BASE_T
     for name, r in B.ropes().items():
         (a, b), pts = r.runs()[0], r.points()
@@ -462,7 +470,12 @@ def bay_gaps() -> list[Gap]:
     field. A servo is not held clear of the spine its tabs lie on. The spine above the bay stands among the
     MG90S rows, so of it only the wrist ropes' gaps are taken: each yaw rope must pass its recut corner."""
     solids, spool_of, z_end = bay_scene()
-    out = [g for g in measure(solids, spool_of, z_end, spine=False) if (g.a, g.b) not in MOUNTED and (g.b, g.a) not in MOUNTED]
+
+    def mounted(a: str, b: str) -> bool:
+        """What is bolted or stood together: a servo on the spine, the spine on the hub, a servo's nut on the spine's face."""
+        return (a, b) in MOUNTED or (b, a) in MOUNTED or ("spine_plate" in (a, b) and (a + b).replace("spine_plate", "").startswith(("pitch_nut", "yaw_nut")))
+
+    out = [g for g in measure(solids, spool_of, z_end, spine=False) if not mounted(g.a, g.b)]
     above = CollisionManager()
     above.add_object("spine above the bay", cq_mesh(bay_spine()[0]))
     for name, mesh in solids.items():

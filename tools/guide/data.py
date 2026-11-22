@@ -188,7 +188,7 @@ def stall_kgcm(servo: str) -> float:
 @lru_cache(maxsize=None)
 def tight_spots() -> dict[str, float]:
     """The three smallest clearances at the wrist (decisions L4), measured on the committed
-    STLs over the corner poses of J16 and J17, plus the liner-hole wall from the parameters."""
+    STLs over the corner poses of J16 and J17, plus the thinner of the two liner-hole walls."""
     from tools.guide.render import stl
 
     j16, j17 = P.JOINT_BY_NAME["wrist_pitch"], P.JOINT_BY_NAME["wrist_yaw"]
@@ -200,7 +200,7 @@ def tight_spots() -> dict[str, float]:
         mgr.add_object("m", stl(files["wrist_hand_mount"]), T["wrist_hand_mount"])
         ring_mount = min(ring_mount, mgr.min_distance_single(stl(files["wrist_ring"]), T["wrist_ring"]))
         base_mount = min(base_mount, mgr.min_distance_single(stl(files["wrist_base"]), T["wrist_base"]))
-    wall = P.WRIST_TENDON_R - P.WRIST_PTFE_BORE / 2 - P.WRIST_BASE_BORE / 2
+    wall = min(wrist_bay.pitch_hole_wall(rope) for rope in ("P+", "P-"))  # each hole leans along its rope (decisions M22)
     return {"ring_mount": ring_mount, "base_mount": base_mount, "liner_wall": wall}
 
 

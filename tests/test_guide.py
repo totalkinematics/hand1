@@ -121,7 +121,13 @@ def test_shopping_list_dates_each_price_or_marks_it_an_estimate(committed):
 
 # --- Printed parts -----------------------------------------------------------------
 def test_every_stl_is_in_the_print_plan_once(committed):
-    cells = re.findall(r"<div class=cell>.*?<b>([\w]+)</b>(\d+)× ([\w ]+?) · plate ([\d, ]+)<br>(.*?)</div>", committed, re.S)
+    # A name may wrap at an underscore and nowhere else: forearm_shell_dorsal_wrist is wider than its card.
+    assert "break-all" not in re.search(r"\.cell b \{[^}]*\}", committed).group(0)
+    cells = re.findall(
+        r"<div class=cell>.*?<b>([\w]+)</b>(\d+)× ([\w ]+?) · plate ([\d, ]+)<br>(.*?)</div>",
+        committed.replace("_<wbr>", "_"), re.S,
+    )
+    assert committed.count("_<wbr>") >= sum(name.count("_") for name in data.PRINTED)
     assert Counter(c[0] for c in cells) == Counter(list(data.PRINTED)), "print plan and stl/manifest.csv differ"
     table = dict(r for r in data.md_table("assembly.md", "## 2. Printing", 1)[1:])
     for part, qty, material, _, how in cells:
@@ -237,10 +243,11 @@ def test_tight_spots_are_measured_and_agree_with_decisions_l4(committed):
     spots = data.tight_spots()
     row = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| L4 |"))
     assert f"at {spots['ring_mount']:.2f} mm at full yaw" in row and f"is {spots['liner_wall']:.2f} mm" in row
-    assert (f"{spots['ring_mount']:.2f}", f"{spots['base_mount']:.2f}", f"{spots['liner_wall']:.2f}") == ("0.74", "0.52", "0.40")  # decisions M13 opened the second from 0.11
+    assert (f"{spots['ring_mount']:.2f}", f"{spots['base_mount']:.2f}", f"{spots['liner_wall']:.2f}") == ("0.74", "0.52", "1.02")  # decisions M13 opened the second from 0.11; M22 leaned the liner holes, which thickened the third from 0.40
+    assert "one nozzle width. Check both walls" not in plain and f"is {spots['liner_wall']:.2f} mm at its thinnest" in plain
     assert f"at {spots['ring_mount']:.2f} mm at full yaw" in plain
     assert f"at {spots['base_mount']:.2f} mm with both joints at their limits" in plain
-    assert f"is {data.fmt(spots['liner_wall'], 2)} mm, one nozzle width" in plain
+    assert f"is {data.fmt(spots['liner_wall'], 2)} mm at its thinnest" in plain
 
 
 PROBE = """
@@ -459,3 +466,31 @@ def test_tools_page_states_the_bed_the_prints_need(committed):
     page = page[: page.index("</div></div>")]
     flat = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", page)))
     assert re.sub(r"<[^>]+>", "", need) in flat, "the committed guide's tools page does not carry the bed line"
+
+
+def test_wrist_bay_pictures_tag_each_spool_and_servo_on_its_own_face(steps):
+    """Decisions M22 moved the yaw servo and put its spool on the palmar face. The slot map tags both wrist servos
+    on the face they go in from; the spool pictures tag J16 on the dorsal face and J17 on the palmar one; and the
+    1:1 page has the sheaves' dowels."""
+    from cad import wrist_bay
+
+    by_title = {s.title: s for s in steps}
+
+    def tags(fig) -> list[str]:
+        return [m[2] for m in fig.marks if m[0] == "tag"]
+
+    label_step = by_title["Label the servos"]
+    assert {"J16", "J17"} <= set(tags(label_step.fig)) and not {"J16", "J17"} & set(tags(label_step.more[0])), "both wrist servos go in from the +Y face"
+    yaw = wrist_bay.yaw_servo()
+    j17 = next(m for m in label_step.fig.marks if m[0] == "tag" and m[2] == "J17")
+    assert yaw.body_z[0] < j17[1][2] < yaw.body_z[1] and abs(j17[1][0] - yaw.x) < 1e-6
+    spools = by_title["Onto the spools"]
+    dorsal, palmar = spools.fig, spools.more[0]
+    assert "J16" in tags(dorsal) and "J17" not in tags(dorsal) and "J17" in tags(palmar) and "J16" not in tags(palmar)
+    ropes = by_title["Wrist ropes round the sheaves"]
+    assert "J16" in tags(ropes.fig) and "J17" in tags(ropes.more[0])
+    assert sum(1 for m in ropes.fig.marks if m[0] == "route") == 4 == sum(1 for m in ropes.more[0].marks if m[0] == "route")
+    html_text = text_of(G.HTML.read_text())
+    for at in wrist_bay.sheaves():
+        assert f"{at.dowel_length:g}" in html_text
+    assert "2× fork sheaves" in html_text and "2× yaw sheaves" in html_text

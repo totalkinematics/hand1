@@ -170,7 +170,7 @@ def test_readme_and_decisions_give_the_shell_length_the_cad_has():
     assert f"The forearm shell is {length:g} mm, {over:g} mm longer than the spec's {P.FOREARM_LENGTH:g} mm" in readme
     rows = {ln.split("|")[1].strip(): ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| ")}
     assert f"the shell is {length:g} mm long, {over:g} mm more than the spec's envelope" in rows["M3"]
-    assert f"{length:g} mm since M22" in rows["L2"] and length == 246.0 and over == 71.0
+    assert f"{length:g} mm since M22" in rows["L2"] and length == 247.0 and over == 72.0
     for text in (readme, rows["L2"], rows["M3"], rows["M14"]):
         assert "shell is 190 mm" not in text and "longer (190 mm) and" not in text and "shell is 215.5 mm" not in text and "215.5 mm long, see" not in text
 

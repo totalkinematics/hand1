@@ -54,8 +54,8 @@ hc.stop()
 | Fingertip pads (TPU) | Outer face down |
 | Palm | Palmar face down; support under the thenar pocket and under the arch |
 | Palm cover | Flat |
-| Spine | On its long -X edge, so the plate, the throat and the row combs on both faces print upright; support under the plate's edge between the ears it stands on. It is 250 mm long, longer than the bed: turn it 45° on the bed, where it needs a square of 204.4 mm |
-| Forearm shells | Each shell is two lengths, 106 to 143 mm long (decisions M22). Split face down, no supports, along the bed |
+| Spine | On its long -X edge, so the plate, the throat and the row combs on both faces print upright; support under the plate's edge between the ears it stands on. It is 251 mm long, longer than the bed: turn it 45° on the bed, where it needs a square of 205.2 mm |
+| Forearm shells | Each shell is two lengths, 106 to 144 mm long (decisions M22). Split face down, no supports, along the bed |
 | Thumb base | Proximal face down, so the gear plate's bearing pockets are vertical; support under the gear plate |
 | Thumb pinion and rotor | Gear face down; the rotor's yoke arm needs support |
 | Wrist ring, base, hand mount | Flat face down |
@@ -65,7 +65,7 @@ hc.stop()
 | Wrist forks and yaw brackets | Foot down, the face that sits on the spine. The forks need no supports; a yaw bracket needs support under its outer cheek |
 | Wrist sheaves | Flat, bearing pocket up |
 
-All parts fit a 220 × 220 × 250 mm bed (checked by `cad/build_all.py`). A forearm shell is 246 mm long, so each is printed in two lengths that meet in a half lap, and the spine fits only on its edge, turned on the bed's diagonal (decisions M22).
+All parts fit a 220 × 220 × 250 mm bed (checked by `cad/build_all.py`). A forearm shell is 247 mm long, so each is printed in two lengths that meet in a half lap, and the spine fits only on its edge, turned on the bed's diagonal (decisions M22).
 
 ## 3. Fits and hardware
 
@@ -226,6 +226,7 @@ The CAD now has the coupler links, the fingertip pads, the magnet pockets, the l
 - **The wrist bay's small gaps.** On nominal servo sizes (decisions M22) a yaw sheave's rim is 0.33 mm from the shell, a yaw bracket 0.37 mm under the pitch servo's body, and the yaw servo 0.38 mm from a fork's foot and 0.39 mm from the dorsal shell. Each meets the 0.3 mm rule by 0.09 mm or less, and clone servos vary by about ±0.3 mm. Measure your MG996R first (section 1), and fit both wrist servos, the forks and the brackets dry before you thread a rope.
 - **The wrist sheaves.** They are printed PETG, 12.8 mm at the root, 16 times the rope, where Sava's page calls rope life relatively low. The 5 % lost at each is a crane guide's figure, and the bearings' load factors (1.18 to 1.99) rest on NSK's rating for a bearing bought without one. The dorsal pitch rope leaves its sector 3.7° out of the groove's plane, inside the 5° allowed, and bears on the groove's wall over its first 6 mm. Check each sheave for wear after the first hour.
 - **Threading the wrist ropes.** They are led round the sheaves with the forearm open and the hand hanging on them (section 8, step 8): an order that follows from the CAD and has not been tried.
+- **Which way the wrist servos turn.** The firmware turns a servo one way for a rising joint angle and has no direction flag. As the ropes lie, flexion (+J16) and radial deviation (+J17) each need their spool to turn clockwise, seen from its horn. Which way an MG996R turns for a longer pulse was not read. Check it on the bench test (section 1): if it is the other way, both wrist joints run backwards until the firmware has a sign for them.
 - **The liner's bend radius.** Every bend drawn for a liner is 10.5 mm in radius or more, which is what the rope needs (decisions M20). No maker's figure was read for how tightly a 1 × 2 mm PTFE tube bends. Bend an offcut round a 21 mm former first: if it kinks, stop.
 - **The liner as a strut.** A liner held at both ends carries its rope's pull in compression, and that is not in the load model. At an MG90S's stall, 27.4 N, a 1 × 2 mm liner's wall is pressed with 11.6 MPa. The wrist ropes pull three times as hard and run on sheaves, not in liners, for that reason. No maker's figure for the tube's stiffness or strength was read, so how far a liner shortens under load, and how much joint angle that costs, has to be measured on the built hand.
 - **Liners inside the palm.** A finger liner's run from the palm's comb to the wrist tunnel's mouth is not modelled. The comb's corner seats are 9.3 mm from the tunnel's axis and the tunnel is 8 mm in radius, 8 mm away, so those liners bend more tightly there than 10.5 mm. The J14 and J15 liners' loop beside the turret is not modelled either. Check that every rope slides freely in its liner before you wind it.

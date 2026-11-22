@@ -285,7 +285,7 @@ WRIST_YAW_FOOT = 12.5  # a yaw bracket's pedestal runs this far past its dowel, 
 WRIST_YAW_PEDESTAL = 4.7  # half the pedestal's width: an insert, MIN_WALL round it, and the millimetre the pedestal leans over the insert's depth
 WRIST_YAW_FOOT_SCREW = 7.5  # that screw, from the dowel
 WRIST_ROPE_SLOT_R = 1.5  # a slot for a wrist rope through a part it does not run in: the rope and ROUTE_CLEARANCE, and 0.1 mm
-# What that bay asks of the shells (decisions M22). They are 246 mm long (FOREARM_WRIST_BAY), longer than the bed,
+# What that bay asks of the shells (decisions M22). They are 247 mm long (FOREARM_WRIST_BAY), longer than the bed,
 # so each is printed in two lengths: where each face's shell is divided (dorsal, palmar: each in the 6 mm bridge
 # between two spool windows), how far the two lengths overlap in a half lap, and the gap left in that lap.
 FOREARM_SHELL_SPLIT_Z, FOREARM_SHELL_LAP, FOREARM_SHELL_LAP_FIT = (-147.5, -130.5), 3.0, 0.2
@@ -301,8 +301,9 @@ SERVO_TOP_MARGIN = 28.0
 FOREARM_ATTIC = SERVO_TOP_MARGIN - 2.5  # what the attic adds to the shell's length
 # Wrist servo bay (decisions L2, M22). The pitch MG996R hangs through the spine from its +Y face, below the MG90S
 # tiers, lying across the forearm. Since M22 the yaw MG996R lies along the forearm below it, with the four
-# sheaves round them (cad/wrist_bay.py). L2's bay, both servos across, was 15 mm.
-FOREARM_WRIST_BAY = 45.5  # the shell runs this far past the spec's 175 mm envelope to hold them
+# sheaves round them (cad/wrist_bay.py), and the bay ends 1.65 mm below its tabs, which is what the nuts of its
+# hub-end screws need to clear the roll hub. L2's bay, both servos across, was 15 mm.
+FOREARM_WRIST_BAY = 46.5  # the shell runs this far past the spec's 175 mm envelope to hold them
 FOREARM_SHELL_LENGTH = FOREARM_LENGTH + FOREARM_WRIST_BAY + FOREARM_ATTIC
 WRIST_SERVO_JOINTS = ("wrist_pitch", "wrist_yaw")  # in bay order from the wrist end
 WRIST_SERVO_GAP = 20.0  # last MG90S row centre to the first wrist servo centre, along Z
@@ -316,7 +317,7 @@ FOREARM_BASE_LENGTH = 60.0  # MG996R roll housing below the forearm envelope
 FOREARM_BASE_DIAMETER = 86.0
 RIBBON_SPRING_TURNS = 1.25  # flat ribbon clock spring through the roll joint (decisions E7)
 # Forearm layout (decisions M14)
-FOREARM_END_Z = FOREARM_START_Z - FOREARM_SHELL_LENGTH  # proximal end of the shell, z = -272
+FOREARM_END_Z = FOREARM_START_Z - FOREARM_SHELL_LENGTH  # proximal end of the shell, z = -273
 SERVO_COLUMN_X = 16.5  # MG90S body centres at x = +/- this on each spine face
 SERVO_SIDE_OFFSET = (0.25, 0.75)  # +Y and -Y slot centres, as a fraction of the tier from its distal end
 SERVO_SCREW_PILOT = 1.6  # M2 self-tapping screws from the servo bag

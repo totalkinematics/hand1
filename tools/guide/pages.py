@@ -104,7 +104,7 @@ pre {{ background: #f2f2f0; border-radius: 1mm; padding: 1.4mm 1.8mm; margin: 1.
 .grid5 {{ display: grid; grid-template-columns: repeat(5, 1fr); gap: 2mm 2mm }}
 .cell {{ border: .2mm solid #bbb; border-radius: 1.4mm; padding: 1.2mm 1.4mm; font-size: 6.6pt; line-height: 1.25; min-height: 39mm }}
 .cell .th {{ height: 22mm; display: flex; align-items: center; justify-content: center }}
-.cell b {{ font-size: 7.2pt; display: block; word-break: break-all }}
+.cell b {{ font-size: 7.2pt; display: block; overflow-wrap: anywhere }}
 .bag {{ border-top: .25mm solid {INK}; padding: 1.4mm 0 1.6mm; display: grid; grid-template-columns: 30mm 1fr; column-gap: 4mm }}
 .bag .n {{ font-size: 15pt; font-weight: 700; line-height: 1 }}
 .bag .items {{ display: grid; grid-template-columns: repeat(3, 1fr); column-gap: 3mm; row-gap: 0 }}
@@ -604,7 +604,7 @@ def print_plan(doc: Doc) -> None:
         how = esc(words) if words else "<span class=nb>orientation not in the docs</span>"
         ns = sorted(set(where[p.part]))
         cells.append(
-            f"<div class=cell><div class=th>{doc.img(part_thumb(p.part, (32.0, 21.0), 'pp'))}</div><b>{p.part}</b>"
+            f"<div class=cell><div class=th>{doc.img(part_thumb(p.part, (32.0, 21.0), 'pp'))}</div><b>{p.part.replace('_', '_<wbr>')}</b>"
             f"{p.qty}× {p.material} · plate {', '.join(map(str, ns))}<br>{how}</div>"
         )
     k = 0.2  # plates drawn at 1:5
@@ -744,6 +744,8 @@ def one_to_one(doc: Doc) -> None:
     cuts: list[tuple[float, float, str]] = [
         (d3, S.AXLE_LEN, "uncut · 2× gear axles"),
         (d3, S.WRIST_DOWEL_LEN, "4× wrist pivots"),
+        *((d3, length, f"{sum(1 for s in S.WB.sheaves() if s.dowel_length == length)}× {'fork' if length > 10.5 else 'yaw'} sheaves")
+          for length in sorted({s.dowel_length for s in S.WB.sheaves()}, reverse=True)),
         (d3, S.STUB_LEN, f"{2 * len(P.FINGER_NAMES)}× abduction stubs"),
     ]
     names = {"index": "index", "middle": "middle", "ring": "ring", "pinky": "pinky", "thumb": "thumb"}
@@ -989,19 +991,23 @@ def back_page(doc: Doc, steps: list[B.Step]) -> None:
     ]
     items = "".join(f"<li>{md(g)}</li>" for g in gaps)
     cad = "".join(f"<li>{md(g)}</li>" for g in cad_gaps)
-    body = (
-        "<h1>Not verified on hardware</h1><p class=lead>No hand has been built from these files yet. This page is the repo's own list of "
-        "what that leaves open.</p>"
-        f"<div class=cols2 style='font-size:7.2pt;line-height:1.3'><div><ul class=list>{items}</ul>"
-        f"<h2>Source files</h2>{table(sources)}</div>"
-        f"<div><h2 style='margin-top:0'>Still open in the design</h2><ul class=list>{cad}</ul>"
+    two = "columns:2;column-gap:8mm;font-size:7.8pt;line-height:1.32"
+    keep = "<style>.keep li { break-inside: avoid }</style>"
+    first = (
+        "<h1>Not verified on hardware</h1><p class=lead>No hand has been built from these files yet. This page and the next are the repo's own "
+        f"list of what that leaves open.</p>{keep}<ul class='list keep' style='{two}'>{items}</ul>"
+        f"<h2>Source files</h2>{table(sources)}"
+    )
+    doc.page("R", "Reference", first, anchor="back")
+    second = (
+        "<h1>Still open in the design</h1><p class=lead>What the CAD and the docs have not settled (<code>docs/assembly.md</code>, section 11).</p>"
+        f"<ul class='list keep' style='{two}'>{cad}</ul>"
         f"<h2>Checks before you continue</h2><p>Steps {', '.join(str(s.n) for s in steps if s.checks)} carry a check box: a hardware fit that "
         "no file can settle, or something to do before the next step covers it.</p>"
         f"<p style='margin-top:3mm'>Generated from totalkinematics/hand1 at <b>{sha}</b> ({date}). Pictures are rendered from the STL files "
         "and from hardware solids built from the parameters. Numbers in the text are read from the source files when the guide is built.</p>"
-        "</div></div>"
     )
-    doc.page("R", "Reference", body, anchor="back")
+    doc.page("R", "Reference", second)
 
 
 # --- The document ------------------------------------------------------------------

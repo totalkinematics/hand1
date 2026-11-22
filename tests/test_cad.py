@@ -132,7 +132,7 @@ def test_key_dimensions_match_parameters():
     ring = extents("wrist/wrist_ring.stl")
     assert ring[0] == pytest.approx(P.WRIST_GIMBAL_OD, abs=0.1)
     assert ring[1] == pytest.approx(P.WRIST_GIMBAL_OD, abs=0.1)
-    assert P.FOREARM_SHELL_LENGTH == pytest.approx(P.FOREARM_LENGTH + P.FOREARM_WRIST_BAY + P.FOREARM_ATTIC) == pytest.approx(246.0)  # decisions L2, M21, M22
+    assert P.FOREARM_SHELL_LENGTH == pytest.approx(P.FOREARM_LENGTH + P.FOREARM_WRIST_BAY + P.FOREARM_ATTIC) == pytest.approx(247.0)  # decisions L2, M21, M22
     for side in ("dorsal", "palmar"):  # each shell in two lengths, which overlap in a half lap
         wrist, hub = (extents(f"forearm/forearm_shell_{side}_{end}.stl") for end in ("wrist", "hub"))
         assert wrist[2] + hub[2] == pytest.approx(P.FOREARM_SHELL_LENGTH + P.FOREARM_SHELL_LAP - 2 * P.FOREARM_SHELL_LAP_FIT, abs=0.1)

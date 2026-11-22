@@ -247,6 +247,27 @@ def ropes() -> dict[str, Rope]:
     return _ropes(_key())
 
 
+def pulls(joint: str) -> str:
+    """The rope its spool winds on as the joint's angle rises: the one whose hand end that turn brings towards the
+    forearm. A pitch rope's hand end is on its sector; a yaw rope's is its anchor under the hand mount's ear."""
+    axis = np.array([1.0, 0.0, 0.0]) if joint == "wrist_pitch" else np.array([0.0, 1.0, 0.0])  # as cad.wrist.pose_hand turns it
+    ends = {n: r.start for n, r in ropes().items() if r.joint == joint}
+    if joint == "wrist_yaw":
+        ends = {n: np.array([math.copysign(P.WRIST_YAW_ANCHOR_X, e[0]), 0.0, W.MOUNT_Z0]) for n, e in ends.items()}
+    (name,) = [n for n, e in ends.items() if np.cross(axis, e)[2] < 0]
+    return name
+
+
+def spool_turn(joint: str) -> int:
+    """Which way the joint's spool turns as its angle rises, seen from its horn: +1 counter-clockwise, -1
+    clockwise. The firmware has no direction flag, so this is what each wrist servo has to do (assembly 11)."""
+    centre, _, grooves = pitch_spool() if joint == "wrist_pitch" else yaw_spool()
+    a, b = ropes()[pulls(joint)].runs()[-1]
+    spin = float(np.cross(b - centre, _unit(b - a))[1])  # about +Y, as the rope winds on
+    horn = math.copysign(1.0, grooves[0] - centre[1])  # the side of the servo its horn is on
+    return int(math.copysign(1.0, spin * horn))
+
+
 @dataclass(frozen=True)
 class SheaveAt:
     name: str  # 'P-1', 'P-2', 'Y+', 'Y-'
@@ -307,9 +328,12 @@ def base_holes() -> dict[str, tuple[np.ndarray, float]]:
 
 
 def pitch_hole_wall(name: str) -> float:
-    """What is left between a pitch rope's liner hole and the wrist base's bore, at the flange's mid-plane."""
-    p, _ = base_holes()[name]
-    return float(np.hypot(p[0], p[1])) - P.WRIST_PTFE_BORE / 2 - P.WRIST_BASE_BORE / 2
+    """The least that is left between a pitch rope's liner hole and the wrist base's bore: the hole leans, so it
+    is nearest the bore at one face of the flange."""
+    a, b = ropes()[name].runs()[0]
+    d = _unit(b - a)
+    near = min(float(np.hypot(*(a + d * ((z - a[2]) / d[2]))[:2])) for z in (W.BASE_Z0, W.BASE_Z1))
+    return near - P.WRIST_PTFE_BORE / 2 - P.WRIST_BASE_BORE / 2
 
 
 # --- Parts -------------------------------------------------------------------------

@@ -23,6 +23,7 @@ from tools import wrist_gate as G
 
 ROOT = Path(__file__).resolve().parents[1]
 ROW = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| M22 |"))
+BEFORE = "e24b38c"  # the commit the wrist bay was built on: what M22's "where it was" figures are read from
 
 
 def test_gate_holds_a_rope_and_a_part_to_their_own_rules():
@@ -170,6 +171,32 @@ def test_wrist_rope_turns_are_tangent_and_each_rope_meets_its_spool_on_its_pitch
     assert lo < P.WRIST_YAW_TURN[1] < hi and (lo, hi) == pytest.approx((-20.0, -17.3))
 
 
+def test_each_wrist_spool_turns_clockwise_seen_from_its_horn_as_its_angle_rises():
+    """The firmware turns a servo one way for a rising joint angle (servo = 90 + ratio * (joint - mid) + trim, every
+    ratio positive), so the way the ropes lie fixes which way each wrist servo has to turn. Assembly 11 states it as
+    open, because which way an MG996R turns for a longer pulse was not read."""
+    from cad import wrist as W
+
+    def lowered(point, axis: str, deg: float) -> float:
+        """How far a turn of the hand about that axis, as cad.wrist.pose_hand makes it, brings the point down the forearm."""
+        x, y, z = point
+        t = math.radians(deg)
+        return z - (y * math.sin(t) + z * math.cos(t) if axis == "x" else -x * math.sin(t) + z * math.cos(t))
+
+    ropes = B.ropes()
+    assert lowered(ropes["P-"].start, "x", 5.0) > 0 > lowered(ropes["P+"].start, "x", 5.0)  # flexion takes in the palmar rope
+    anchor = lambda sx: (sx * P.WRIST_YAW_ANCHOR_X, 0.0, W.MOUNT_Z0)  # noqa: E731
+    assert lowered(anchor(1), "y", 5.0) > 0 > lowered(anchor(-1), "y", 5.0) and W.yaw_tendon(5.0)[0] < W.yaw_tendon(0.0)[0]
+    assert (B.pulls("wrist_pitch"), B.pulls("wrist_yaw")) == ("P-", "Y+")
+    assert (B.spool_turn("wrist_pitch"), B.spool_turn("wrist_yaw")) == (-1, -1), "both clockwise, seen from the horn"
+    # The pitch spool's horn is on the dorsal side and the yaw spool's on the palmar one, so the two shafts turn opposite ways in the hand's frame.
+    assert B.pitch_spool()[2][0] > B.pitch_spool()[0][1] and B.yaw_spool()[2][0] < B.yaw_spool()[0][1]
+    assert all(j.ratio > 0 for j in P.JOINTS) and "c.ratio * (clamp_joint(j, joint_deg) - mid)" in (ROOT / "firmware" / "src" / "kinematics.cpp").read_text()
+    opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
+    assert "flexion (+J16) and radial deviation (+J17) each need their spool to turn clockwise, seen from its horn" in opened
+    assert "Which way an MG996R turns for a longer pulse was not read" in opened
+
+
 def test_wrist_bay_parts_are_single_solids_with_their_dowels_bolts_and_slot():
     parts = B.parts()
     assert set(parts) == {"wrist_fork_palmar", "wrist_fork_dorsal", "wrist_yaw_bracket_radial", "wrist_yaw_bracket_ulnar", *(f"wrist_sheave_{place}" for place in B.SHEAVE_PLACE.values())}
@@ -218,11 +245,17 @@ def test_wrist_bay_clears_every_part_and_rope_by_its_rule(bay):
     head and nut, and all four ropes, against each other, the forearm as built, the shells and the hub."""
     solids, spool_of, z_end = G.bay_scene()
     assert {n for n in solids if n.startswith(("lean_", "rope_"))} == {"lean_P+", "lean_P-", "lean_Y+", "lean_Y-", "rope_P-", "rope_Y+", "rope_Y-"}
-    assert len([n for n in solids if n.startswith("sheave_")]) == 4 and len([n for n in solids if "head" in n or "nut" in n]) == 8
+    assert len([n for n in solids if n.startswith("sheave_")]) == 4
+    fixings = [n for n in solids if "head" in n or "nut" in n]  # the forks' two bolts and nuts, the brackets' four screws, and each servo's four screws and nuts
+    assert len(fixings) == 8 + 16 and sum(1 for n in fixings if n.startswith(("pitch_", "yaw_"))) == 16
+    hub_end = min(z for _, z in B.yaw_servo().holes)
+    nut = _gap(bay, "yaw_nut2", "hub")
+    assert nut.gap == pytest.approx(hub_end - P.M3_NUT_AF / math.sqrt(3) - F.Z_END, abs=0.02) and nut.gap >= P.CLEARANCE > nut.gap - 1.0, "the yaw servo's hub-end nuts set the bay's depth"
+    assert "with the shells 1 mm shorter, the nuts of the yaw servo's hub-end screws stand 0.28 mm into the roll hub" in ROW and round(1.0 - nut.gap, 2) == 0.28
     assert {"pitch_body", "pitch_spool", "yaw_body", "yaw_spool", "spine_plate", "spine_fork_palmar", "spine_fork_dorsal", "spine_bracket_radial", "spine_bracket_ulnar"} <= set(solids)
-    assert spool_of == {"P+": "pitch", "P-": "pitch", "Y+": "yaw", "Y-": "yaw"} and z_end == F.Z_END == pytest.approx(-272.0)
+    assert spool_of == {"P+": "pitch", "P-": "pitch", "Y+": "yaw", "Y-": "yaw"} and z_end == F.Z_END == pytest.approx(-273.0)
     assert G.MOUNTED == {("pitch_body", "spine_plate"), ("yaw_body", "spine_plate"), ("spine_plate", "hub")}, "only what is bolted or stood together is let touch"
-    assert len(bay) == 458 and f"Of {len(bay)} gaps" in ROW
+    assert len(bay) == 1042 and f"Of {len(bay)} gaps" in ROW
     assert all(g.margin >= 0.0 for g in bay), [(g.a, g.b, round(g.gap, 2)) for g in bay if g.margin < 0][:5]
     assert all(g.need == (P.ROUTE_CLEARANCE if G._is_rope(g.a) or G._is_rope(g.b) else P.CLEARANCE) for g in bay)
     # every rope is held to the recut spine above the bay, to the shells and to the forearm as built
@@ -260,7 +293,8 @@ def test_wrist_sheaves_meet_the_rules_m22_set_for_a_rope_on_a_sheave():
     assert "2.42 / 1.21 in pitch and 4.23 / 2.12 in yaw" in ROW
     walls = (B.pitch_hole_wall("P+"), B.pitch_hole_wall("P-"))
     as_built = P.WRIST_TENDON_R - P.WRIST_PTFE_BORE / 2 - P.WRIST_BASE_BORE / 2
-    assert walls == pytest.approx((1.37, 1.07), abs=0.005) and min(walls) > as_built == pytest.approx(0.40) and "leave 1.37 and 1.07 mm of wall to its bore (0.40 mm as built)" in ROW
+    assert walls == pytest.approx((1.28, 1.02), abs=0.005) and min(walls) > as_built and as_built == pytest.approx(0.40)
+    assert "leave 1.28 and 1.02 mm of wall to its bore at their thinnest (0.40 mm as built)" in ROW
     assert all(G.bay_sheave_rules().values()), G.bay_sheave_rules()
     ys = B.yaw_servo()
     assert f"{-ys.x:.1f} mm to the ulnar side" in ROW and f"{P.WRIST_YAW_DRUM_RISE} mm higher" in ROW and "17.30 and 20.00 mm from the spine's mid-plane" in ROW
@@ -272,19 +306,19 @@ def test_option_b_fails_on_the_bed_alone_and_option_c_passes_every_rule(bay):
     assert [k for k, v in b.items() if not v] == ["shells fit the bed in one piece"], b
     assert all(c.values()) and len(c) == 11, c
     bed = min(P.PRINT_BED[:2])
-    assert B.shell_length() == P.FOREARM_SHELL_LENGTH == pytest.approx(246.0) and B.shell_length() > bed == 220.0 and f"so the shells are {B.shell_length():.1f} mm long" in ROW
+    assert B.shell_length() == P.FOREARM_SHELL_LENGTH == pytest.approx(247.0) and B.shell_length() > bed == 220.0 and f"so the shells are {B.shell_length():.1f} mm long" in ROW
     l2_bay = 15.0  # both servos across the forearm (decisions L2)
     assert f"the bay is {P.FOREARM_WRIST_BAY} mm deep where L2's was {l2_bay:.0f}" in ROW
     assert B.yaw_servo().tab_z[0] - F.Z_END >= P.CLEARANCE, "the shells end above the yaw servo's tabs"
-    assert P.FOREARM_WRIST_BAY - l2_bay == pytest.approx(30.5) and "measured, it is 30.5 mm" in ROW and "The forearm is 30.5 mm longer" in ROW
+    assert P.FOREARM_WRIST_BAY - l2_bay == pytest.approx(31.5) and "measured, it is 31.5 mm" in ROW and "The forearm is 31.5 mm longer" in ROW
     pieces = G.shell_pieces()
     lengths = [round(z1 - z0, 1) for z0, z1 in pieces.values()]
-    assert lengths == [123.0, 126.0, 106.0, 143.0] and max(lengths) <= bed and "lengths of 123.0, 126.0, 106.0 and 143.0 mm" in ROW
+    assert lengths == [123.0, 127.0, 106.0, 144.0] and max(lengths) <= bed and "lengths of 123.0, 127.0, 106.0 and 144.0 mm" in ROW
     assert f"divided at z = {P.FOREARM_SHELL_SPLIT_Z[0]} mm and the palmar one at {P.FOREARM_SHELL_SPLIT_Z[1]} mm" in ROW and f"{P.FOREARM_SHELL_LAP:.0f} mm half lap" in ROW
     assert "z = -32, -115, -180 and -262 mm" in ROW and P.SHELL_EAR_Z == (-32.0, -115.0, -180.0, -262.0)
     length, thick, square, height = G.spine_bed()
-    assert (length, round(thick, 1), round(square, 1), height) == (250.0, 39.1, 204.4, 92.0) and square <= bed < length and height <= P.PRINT_BED[2]
-    assert "250.0 mm long and 39.1 mm thick over its combs" in ROW and "a square of 204.4 mm" in ROW
+    assert (length, round(thick, 1), round(square, 1), height) == (251.0, 39.1, 205.2, 92.0) and square <= bed < length and height <= P.PRINT_BED[2]
+    assert "251.0 mm long and 39.1 mm thick over its combs" in ROW and "a square of 205.2 mm" in ROW
     assert "passes the gate" in ROW and "no other layout was searched" in ROW and "fails" not in ROW.split("**(C) The same bay")[1].split("**Not tried")[0]
 
 
@@ -320,9 +354,11 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
         assert names[part] == qty and f"`{part}`" in ROW, part
     assert {n for n in names if n.startswith("forearm_shell")} == set(F.shell_pieces_names())
     petg = sum(float(r["volume_mm3"]) * int(r["qty"]) for r in rows if r["material"] == "PETG") * P.PETG_DENSITY / 1000.0
-    was = subprocess.run(["git", "show", "main:stl/manifest.csv"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    was = subprocess.run(["git", "show", f"{BEFORE}:stl/manifest.csv"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
     before = sum(float(r["volume_mm3"]) * int(r["qty"]) for r in csv.DictReader(was.splitlines()) if r["material"] == "PETG") * P.PETG_DENSITY / 1000.0
     assert f"{petg:.1f} g where it was {before:.1f}" in ROW and before == pytest.approx(620.4, abs=0.05) and 40.0 < petg - before < 50.0
+    old = {r["part"] for r in csv.DictReader(was.splitlines())}
+    assert len(old) == 45 and {n for n in names if n not in old} == {*F.shell_pieces_names(), *B.printed()}
     bearings = sum(s.bearings for s in B.sheaves())
     assert bearings == 6 and "six more MF63ZZ (34 where 28)" in ROW
     lengths = sorted({round(s.dowel_length, 1) for s in B.sheaves()})
@@ -332,8 +368,8 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
         assert (round(float(w.sf_stall), 2), round(float(w.sf_cont), 2)) == now and (round(float(bare.sf_stall), 2), round(float(bare.sf_cont), 2)) == was
     assert "fall to 2.42 / 1.21 and 4.23 / 2.12" in ROW
     assert [P.JOINT_BY_NAME[n].ratio for n in P.WRIST_SERVO_JOINTS] == [1.775, 3.197] and "the ratios of L3 and `firmware/config.h` are as they were" in ROW
-    main = subprocess.run(["git", "show", "main:firmware/config.h"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
-    assert main == (ROOT / "firmware" / "config.h").read_text(), "the wrist's ratios did not change, so neither did the firmware's table"
+    before = subprocess.run(["git", "show", f"{BEFORE}:firmware/config.h"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    assert before == (ROOT / "firmware" / "config.h").read_text(), "the wrist's ratios did not change, so neither did the firmware's table"
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
     assert "four wrist ropes have no route" not in opened and "every rope's route to its spool, the four wrist ropes included" in opened
     for figure in ("0.33 mm from the shell", "0.37 mm under the pitch servo's body", "0.38 mm from a fork's foot", "0.39 mm from the dorsal shell", "3.7° out of the groove's plane", "1.18 to 1.99"):

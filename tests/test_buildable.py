@@ -346,8 +346,24 @@ def test_wrist_base_clears_the_hand_mount_by_half_a_millimetre(wrist_cad):
     assert min(gaps) >= 0.5, f"wrist base to hand mount: {min(gaps):.2f} mm"
     assert min(gaps) == pytest.approx(0.52, abs=0.01)  # the figure the docs quote
     assert min(lugs) == pytest.approx(0.74, abs=0.01) and min(lugs) >= P.NOZZLE  # the ring's lug, unchanged since L4
-    wall = P.WRIST_TENDON_R - P.WRIST_PTFE_BORE / 2 - P.WRIST_BASE_BORE / 2
-    assert wall == pytest.approx(0.40) and wall >= P.NOZZLE - 1e-9  # the liner-hole wall, one nozzle width
+    # The wall between each pitch liner hole and the base's bore. The holes lean along the ropes since M22, so the
+    # wall is measured where it is thinnest and probed on the solid: a ball that fills it is all plastic, a larger one is not.
+    from cad import wrist_bay
+
+    square = P.WRIST_TENDON_R - P.WRIST_PTFE_BORE / 2 - P.WRIST_BASE_BORE / 2
+    assert square == pytest.approx(0.40)  # what it was with the holes square to the flange
+    for rope, figure in (("P+", 1.28), ("P-", 1.02)):
+        wall = wrist_bay.pitch_hole_wall(rope)
+        assert wall == pytest.approx(figure, abs=0.005) and wall > square and wall >= P.NOZZLE
+        a, b = wrist_bay.ropes()[rope].runs()[0]
+        d = (b - a) / np.linalg.norm(b - a)
+        at = min((a + d * ((z - a[2]) / d[2]) for z in (W.BASE_Z0 + 0.6, W.BASE_Z1 - 0.6)), key=lambda q: math.hypot(q[0], q[1]))  # just inside the nearer face
+        out = np.array([at[0], at[1], 0.0]) / math.hypot(at[0], at[1])
+        mid = np.array([*(out[:2] * (P.WRIST_BASE_BORE / 2 + wall / 2)), at[2]])
+        ball = lambda r: cq.Workplane("XY").sphere(r).translate(tuple(float(v) for v in mid))  # noqa: E731
+        inside = wrist_cad["wrist_base"]
+        assert overlap(inside, ball(wall / 2 - 0.1)) == pytest.approx(ball(wall / 2 - 0.1).val().Volume(), rel=1e-3), f"{rope}: the wall is thinner than {wall:.2f} mm"
+        assert overlap(inside, ball(wall / 2 + 0.15)) < ball(wall / 2 + 0.15).val().Volume() * 0.999, f"{rope}: the wall is thicker than {wall:.2f} mm"
     assert P.WRIST_YAW_CHEEK_CHAMFER < P.WRIST_CHEEK_T and P.WRIST_CHEEK_R - P.WRIST_YAW_CHEEK_CHAMFER > P.BEARING_AXLE_D / 2 + P.MIN_WALL
 
 
