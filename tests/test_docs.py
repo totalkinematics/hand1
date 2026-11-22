@@ -108,3 +108,28 @@ def test_old_name_only_in_folder_path_and_rename_record():
             if OLD in low.replace(FOLDER, ""):
                 bad.append(f"{rel}:{n}: {line.strip()[:100]}")
     assert not bad, bad
+
+
+def test_wiring_supply_current_matches_the_load_model():
+    """Decisions L2, E6: the wiring guide quotes the currents tools/loads.py computes."""
+    from tools import loads as L
+
+    text = (DOCS / "wiring.md").read_text()
+    assert f"| MG996R (3, J16–J18) | {P.MG996R_STALL_A} A |" in text
+    assert f"| Peak stall, under 500 ms | {L.peak_stall_a():.1f} A:" in text
+    assert f"| Continuous grasp, low end | {L.continuous_bus_a():.1f} A:" in text
+    assert text.count(f"| {L.supply_limit_a():.1f} A supply limit |") == 2
+    assert L.peak_stall_a() <= L.supply_limit_a()
+
+
+def test_decisions_l2_is_applied_with_the_model_numbers():
+    from tools import loads as L
+
+    row = next(ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| L2 |"))
+    assert "**applied 2026-11-21**" in row and "not applied" not in row
+    for joint in L.WRIST_JOINTS:
+        w, j = L.wrist_load(joint), P.JOINT_BY_NAME[joint]
+        assert f"{w.sf_stall:.2f} stall / {w.sf_cont:.2f} continuous" in row, joint
+        assert f"uses {w.travel_deg:.1f}°" in row and f"leaves {w.margin_deg:.1f}° at each end" in row, joint
+        assert f"{j.ratio:.3f} servo degrees per joint degree" in row, joint
+    assert f"peak stall {L.peak_stall_a():.1f} A" in row and f"supply limit {L.supply_limit_a():.1f} A" in row

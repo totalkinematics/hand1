@@ -101,7 +101,8 @@ def test_loader_rejects_bad_rows(tmp_path: Path, row: str, message: str):
 
 def test_servo_counts_cover_the_joint_map():
     """Every servo the joint map needs, plus three MG90S spares for duds found by the
-    arrival test (decisions D10)."""
+    arrival test (decisions D10). The wrist joints need two MG996R of their own (L2)."""
+    assert sum(1 for j in P.JOINTS if j.servo == "MG996R") == 3
     for model, spares in (("MG90S", 3), ("MG996R", 0)):
         need = sum(1 for j in P.JOINTS if j.servo == model)
         assert sum(pieces(line) for line in find(model)) >= need + spares, model

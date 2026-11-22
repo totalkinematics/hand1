@@ -134,19 +134,44 @@ WRIST_SPOT_FACE = 0.4  # flat seat for the bearing flange on the ring's outer fa
 WRIST_MOUNT_T, WRIST_MOUNT_HALF_X = 4.0, 24.0  # hand-mount plate under the palm's proximal face
 WRIST_BASE_T, WRIST_BASE_BORE = 4.0, 40.0  # forearm-base flange at FOREARM_START_Z, central bore
 WRIST_BASE_BOLT_R, WRIST_BASE_BOLT_N = 33.0, 4  # M3 bolts into the forearm at 45 deg + k * 90 deg
-WRIST_TENDON_R, WRIST_PITCH_ANCHOR_X = 22.0, 7.0  # pitch tendons anchor on the ring at (7, +/-20.9)
-WRIST_YAW_ANCHOR_X = 12.0  # yaw tendons anchor on the hand mount at (+/-12, 0), on the pitch axis line
+WRIST_TENDON_R, WRIST_PITCH_ANCHOR_X = 22.0, 7.0  # pitch tendons meet the ring at (7, +/-20.9)
+# Pitch sectors (decisions L2): arcs about the pitch axis on the ring, so each pitch tendon wraps at a
+# constant 20.9 mm arm. Angles run from +/-Y towards +Z: arc start, anchor bore start, arc end.
+WRIST_SECTOR_W, WRIST_SECTOR_T, WRIST_SECTOR_RIM = 4.0, 3.5, 0.8  # width in X, depth under the tendon, groove wall
+WRIST_SECTOR_DEG = (-48.0, 46.0, 56.0)
+WRIST_SECTOR_LUG = 1.2  # anchor lug stands this far above the groove wall
+# Yaw crank (decisions L2): each yaw tendon leaves an eyelet lug on the base's pitch cheek, on the pitch
+# axis, and anchors under an ear of the hand mount. The anchor sits inboard of the eyelet so the
+# pair never tightens over the yaw range.
+WRIST_YAW_EYELET_X, WRIST_YAW_ANCHOR_X = 34.0, 31.0
+WRIST_YAW_LUG_R, WRIST_YAW_LUG_REACH = 3.5, 3.0  # lug radius about the pitch axis; reach past the tendon
+WRIST_YAW_EYELET_FLARE = 2.6  # the eyelet opens to this radius at the lug top, so the tendon pivots on the axis
+WRIST_YAW_EAR_HALF_Y, WRIST_YAW_EAR_REACH = 6.0, 3.5  # ear on the hand mount; reach past the anchor
+WRIST_YAW_NOTCH_W, WRIST_YAW_NOTCH_DEPTH = 3.0, 12.0  # spine notch that lets the yaw liner reach its base hole
 FOREARM_WALL = 2.4
 FOREARM_SPLIT = 2  # shell printed as two half-shells (dorsal, palmar)
 FOREARM_START_Z = -WRIST_TO_PALM  # distal end of the forearm envelope
 SPINE_THICKNESS = 4.0  # central servo spine plate, in the XZ plane
-SERVO_TIERS, SERVO_LAYERS_PER_SIDE = 5, 2  # 5 x 2 x 2 = 20 slots (decisions M3)
+SERVO_TIERS, SERVO_LAYERS_PER_SIDE = 4, 2  # 4 x 2 x 2 = 16 MG90S slots (decisions M3)
 SERVO_TIER_PITCH = 34.0
+SERVO_TOP_MARGIN = 2.5  # forearm's distal end to the first tier
+# Wrist servo bay (decisions L2): two MG996R hang through the spine from its +Y face, below the MG90S
+# tiers, lying across the forearm with their shafts on opposite sides of the axis.
+FOREARM_WRIST_BAY = 15.0  # the shell runs this far past the spec's 175 mm envelope to hold them
+FOREARM_SHELL_LENGTH = FOREARM_LENGTH + FOREARM_WRIST_BAY
+WRIST_SERVO_JOINTS = ("wrist_pitch", "wrist_yaw")  # in bay order from the wrist end
+WRIST_SERVO_GAP = 20.0  # last MG90S row centre to the first wrist servo centre, along Z
+WRIST_SERVO_PITCH = 23.0  # between the two wrist servo centres, along Z
+WRIST_SERVO_X = 2.25  # body centre offset from the forearm axis, away from the shaft
+MG996R_HOLE_PITCH_W = 10.0  # the two holes in each MG996R tab, across the body width (nominal, measure yours)
+WRIST_SPOOL_PCD = {"wrist_pitch": 23.5, "wrist_yaw": 20.6}  # tendon pitch circle of each wrist spool
+WRIST_SPOOL_FLANGE, WRIST_SPOOL_WEB = 1.5, 1.2  # flange above the pitch radius; pocket roof, rib and top flange
+WRIST_SERVO_END_MARGIN_DEG = 10.0  # servo travel each wrist servo keeps unused at both ends
 FOREARM_BASE_LENGTH = 60.0  # MG996R roll housing below the forearm envelope
 FOREARM_BASE_DIAMETER = 86.0
 RIBBON_SPRING_TURNS = 1.25  # flat ribbon clock spring through the roll joint (decisions E7)
 # Forearm layout (decisions M14)
-FOREARM_END_Z = FOREARM_START_Z - FOREARM_LENGTH  # proximal end of the envelope, z = -201
+FOREARM_END_Z = FOREARM_START_Z - FOREARM_SHELL_LENGTH  # proximal end of the shell, z = -216
 SERVO_COLUMN_X = 16.5  # MG90S body centres at x = +/- this on each spine face
 SERVO_SIDE_OFFSET = (0.25, 0.75)  # +Y and -Y slot centres, as a fraction of the tier from its distal end
 SERVO_SCREW_PILOT = 1.6  # M2 self-tapping screws from the servo bag
@@ -156,7 +181,7 @@ MG90S_HORN_HUB_D, MG90S_HORN_HUB_H = 7.0, 4.0  # stock single-arm horn (nominal,
 MG90S_HORN_ARM_W, MG90S_HORN_ARM_T, MG90S_HORN_ARM_LEN = 5.5, 2.0, 4.5  # arm trimmed to 4.5 mm from the centre
 HORN_SCREW_CLEAR, HORN_SCREW_HEAD_D, HORN_SCREW_HEAD_H = 2.4, 4.4, 1.0
 SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat in each spool groove
-SHELL_EAR_Z = (-32.0, -90.0, -148.0, -195.0)  # clamshell ears: M3 bolt through shell, spine, shell
+SHELL_EAR_Z = (-32.0, -90.0, -148.0, -210.0)  # clamshell ears: M3 bolt through shell, spine, shell
 SHELL_EAR_REACH, SHELL_EAR_T, SHELL_EAR_LEN, SHELL_EAR_BOLT_X = 8.0, 4.0, 10.0, 42.0
 M3_NUT_AF, M3_NUT_T = 5.5, 2.4
 M3_HEAD_D, M3_HEAD_H = 6.0, 3.0  # counterbores for M3 socket heads
@@ -171,7 +196,7 @@ RIBBON_SLOT_W, RIBBON_SLOT_T, RIBBON_SLOT_R = 12.0, 2.0, 34.0  # clock-spring ri
 PCB_T, BOARD_SLOT_W, BOARD_SLOT_DEPTH, BOARD_RAIL_H = 1.6, 1.8, 4.0, 5.0
 PCA_BOARD_Y, PCA_BOARD_XC = 13.0, -4.0  # the two PCA9685 stand on edge at y = +/-13
 PICO_BOARD_X = 29.0  # the Pico stands on edge at x = 29
-BASE_CABLE_HOLE_D, BASE_CABLE_HOLE_Z = 10.0, -245.0  # 6 V and USB enter through the -Y wall
+BASE_CABLE_HOLE_D, BASE_CABLE_HOLE_Z = 10.0, -260.0  # 6 V and USB enter through the -Y wall
 BASE_MOUNT_R, BASE_MOUNT_D, BASE_MOUNT_ANGLES = 36.0, 4.4, (60.0, 120.0, 240.0, 300.0)  # M4 to the bench
 
 # --- Servos (decisions M2; nominal, measure yours) ----------------------------------
@@ -235,8 +260,8 @@ JOINTS: list[Joint] = [
     Joint("J13", "thumb_cmc_rot", "MG90S", 0.0, 90.0, 0.0, 0, 12, THUMB_GEAR_RATIO),
     Joint("J14", "thumb_cmc_abd", "MG90S", 0.0, 60.0, 0.0, 0, 13),
     Joint("J15", "thumb_mcp_flex", "MG90S", 0.0, 80.0, 0.0, 0, 14),
-    Joint("J16", "wrist_pitch", "MG90S", -45.0, 45.0, 0.0, 0, 15),
-    Joint("J17", "wrist_yaw", "MG90S", -25.0, 25.0, 0.0, 1, 0),
+    Joint("J16", "wrist_pitch", "MG996R", -45.0, 45.0, 0.0, 0, 15, 1.775),  # decisions L2
+    Joint("J17", "wrist_yaw", "MG996R", -25.0, 25.0, 0.0, 1, 0, 3.197),
     Joint("J18", "forearm_roll", "MG996R", -90.0, 90.0, 0.0, 1, 1),
 ]
 JOINT_BY_NAME = {j.name: j for j in JOINTS}
@@ -264,8 +289,11 @@ LINE_MAX_LEN, REPLY_MAX_LEN = 256, 1536  # serial command and reply buffers (byt
 SERVO_BUS_V = 5.5  # LRS-100-5 trimmed to 5.5 V (decisions E6)
 # Stall torque (volts, kg*cm), TowerPro datasheets, towerpro.com.tw, read 2026-11-18.
 MG90S_STALL_KGCM = ((4.8, 1.8), (6.6, 2.2))
-MG996R_STALL_KGCM = ((4.8, 9.4), (6.0, 11.0))  # stall current 1.4 A
+MG996R_STALL_KGCM = ((4.8, 9.4), (6.0, 11.0))
 MG90S_STALL_A = 1.0  # about 1 A per micro servo (spec section 2.1)
+MG996R_STALL_A = 1.4  # TowerPro MG996R page, "Stall current draw 1400mA", voltage not stated, read 2026-11-21
+SPEC_PEAK_STALL_A = 15.5  # peak dynamic stall with 17 MG90S and one MG996R (spec section 4.3)
+PSU_RATED_A, PSU_RATED_W = 18.0, 90.0  # Mean Well LRS-100-5 (decisions E6)
 SPEC_CONTINUOUS_BUS_A = 8.5  # continuous five-finger grasp, low end of spec section 4.3 (8.5-10 A)
 PETG_DENSITY, STEEL_DENSITY, BRASS_DENSITY = 1.27, 7.85, 8.5  # g/cm^3; printed parts counted as solid
 WRIST_PAYLOAD_G = 200.0  # object held at the fingertips for the wrist check

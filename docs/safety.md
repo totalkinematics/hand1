@@ -1,6 +1,6 @@
 # hand1 safety guide
 
-hand1 runs from a mains power supply and moves 18 geared servos with up to 15.5 A of peak current. Read this guide before the first power-up, and go through the checklist in section 6 before every session.
+hand1 runs from a mains power supply and moves 18 geared servos with up to 16.3 A of peak current. Read this guide before the first power-up, and go through the checklist in section 6 before every session.
 
 ## 1. Mains and the power supply
 
@@ -11,13 +11,13 @@ hand1 runs from a mains power supply and moves 18 geared servos with up to 15.5 
 
 ## 2. Servo power and stalls
 
-- A stalled MG90S draws about 1 A, and the MG996R draws more. A full grasp held against an object draws 8.5–10 A (spec section 4.3). Hold a grasp for a few seconds at a time, not minutes, and stop if a servo case feels hot.
+- A stalled MG90S draws about 1 A and a stalled MG996R 1.4 A. A full grasp held against an object draws 8.5–10 A (spec section 4.3), and about 0.4 A more with the wrist holding a load (`docs/wiring.md` section 3.1). Hold a grasp for a few seconds at a time, not minutes, and stop if a servo case feels hot.
 - The 5.5 V servo rail must never reach the Pico's 3.3 V logic. `docs/wiring.md` check 7 confirms this.
 - Disconnect the XT60 before working on the wiring, the servos or the tendons.
 
 ## 3. Moving parts
 
-- Keep your own hands, hair and loose clothing clear of the joints, the thumb gear stage and the roll hub while the outputs are on. The thumb gears and the forearm roll can trap a finger.
+- Keep your own hands, hair and loose clothing clear of the joints, the thumb gear stage, the wrist gimbal and the roll hub while the outputs are on. The thumb gears, the wrist and the forearm roll can trap a finger. The wrist is driven by two MG996R: its tendons pull with up to 86 N and 98 N at stall, about three times a finger tendon (decisions L2).
 - Bolt the roll base to the bench (`docs/assembly.md` section 10). The forearm roll swings the whole arm through ±90°.
 - Keep the work area clear of objects the hand could knock over within its reach, which is about 230 mm from the wrist gimbal.
 

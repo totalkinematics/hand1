@@ -4,8 +4,11 @@ Layout (docs/decisions.md M3, M14). The forearm runs from FOREARM_START_Z down t
 FOREARM_END_Z. Dorsal and palmar half-tubes clamp the spine plate between them with
 bolted ears. Each MG90S drops through a spine cutout and hangs on its tabs. The +Y and
 -Y rows are staggered half a tier, so each body passes between the opposite face's
-spools. Each servo drives one two-groove spool. The MG996R stands in the roll base with
-its shaft on the forearm axis and turns the roll hub, which carries the shells (J18).
+spools. Each servo drives one two-groove spool. Below the MG90S tiers, the two wrist
+MG996R (J16, J17) hang through the spine from its +Y face, lying across the forearm with
+their shafts on opposite sides of the axis, each under its own spool (decisions L2). The
+roll MG996R stands in the roll base with its shaft on the forearm axis and turns the
+roll hub, which carries the shells (J18).
 The PCA9685 boards and the Pico stand in rails in the base, which does not turn.
 
 Every part is built in the hand frame at the home pose, except the spool, which is
@@ -49,10 +52,9 @@ def end_boss_xy() -> list[tuple[float, float]]:
 def slots() -> list[tuple[int, int, int, float]]:
     """(tier, side, column, z) of every MG90S slot. Side +1 hangs on the +Y face,
     column +1 is on the radial (+X) side, z is the body centre."""
-    margin = (P.FOREARM_LENGTH - P.SERVO_TIERS * P.SERVO_TIER_PITCH) / 2
     out = []
     for tier in range(P.SERVO_TIERS):
-        top = Z_TOP - margin - tier * P.SERVO_TIER_PITCH
+        top = Z_TOP - P.SERVO_TOP_MARGIN - tier * P.SERVO_TIER_PITCH
         for side, frac in zip((1, -1), P.SERVO_SIDE_OFFSET):
             for col in (1, -1):
                 out.append((tier, side, col, top - frac * P.SERVO_TIER_PITCH))
@@ -82,6 +84,34 @@ def mg90s_envelope(side: int, col: int, z: float) -> cq.Workplane:
     zb, zt = z - s.width / 2, z + s.width / 2
     body = _box(xc - s.length / 2, xc + s.length / 2, yb, yt, zb, zt)
     return body.union(_box(xc - s.tab_span / 2, xc + s.tab_span / 2, ya, yc, zb, zt))
+
+
+def wrist_servos() -> list[tuple[str, int, float]]:
+    """(joint name, flip, z) of the two wrist MG996R, in bay order from the wrist end.
+    flip is the side of the forearm axis the shaft sits on, z is the body centre."""
+    z0 = min(z for *_, z in slots()) - P.WRIST_SERVO_GAP
+    return [(name, flip, z0 - k * P.WRIST_SERVO_PITCH) for k, (name, flip) in enumerate(zip(P.WRIST_SERVO_JOINTS, (1, -1)))]
+
+
+def wrist_spool_axis(flip: int, z: float) -> tuple[float, float, float]:
+    """Centre of a wrist spool's horn face in the hand frame, on the +Y side."""
+    s = P.MG996R
+    x = flip * (s.length / 2 - s.shaft_offset - P.WRIST_SERVO_X)
+    return (x, T2 - s.tab_height + s.height + P.HORN_GAP, z)
+
+
+def place_wrist_spool(wp: cq.Workplane, flip: int, z: float) -> cq.Workplane:
+    return wp.rotate((0, 0, 0), (1, 0, 0), -90.0).translate(wrist_spool_axis(flip, z))
+
+
+def wrist_servo_envelope(flip: int, z: float) -> cq.Workplane:
+    """Nominal MG996R body plus tabs, hanging on the +Y spine face, body along X."""
+    s = P.MG996R
+    xc = -flip * P.WRIST_SERVO_X
+    y0 = T2 - s.tab_height
+    zb, zt = z - s.width / 2, z + s.width / 2
+    body = _box(xc - s.length / 2, xc + s.length / 2, y0, y0 + s.height, zb, zt)
+    return body.union(_box(xc - s.tab_span / 2, xc + s.tab_span / 2, T2, T2 + s.tab_thickness, zb, zt))
 
 
 def mg996r_envelope() -> cq.Workplane:
@@ -147,7 +177,52 @@ def forearm_spine() -> cq.Workplane:
     part = part.cut(cut)
     holes = [(x + d * s.hole_spacing / 2, z) for x, z in pts for d in (1, -1)]
     pilots = cq.Workplane("XZ").pushPoints(holes).circle(P.SERVO_SCREW_PILOT / 2).extrude(T2 + 1.0, both=True)
-    return part.cut(pilots).cut(_ear_holes())
+    part = part.cut(pilots).cut(_ear_holes())
+    w = P.MG996R  # wrist servo bay: body cutouts and M3 through holes for bolts and nuts
+    pts = [(-flip * P.WRIST_SERVO_X, z) for _, flip, z in wrist_servos()]
+    part = part.cut(
+        cq.Workplane("XZ").pushPoints(pts).rect(w.length + 2 * c, w.width + 2 * c).extrude(T2 + 1.0, both=True)
+    )
+    holes = [
+        (x + d * w.hole_spacing / 2, z + e * P.MG996R_HOLE_PITCH_W / 2) for x, z in pts for d in (1, -1) for e in (1, -1)
+    ]
+    part = part.cut(cq.Workplane("XZ").pushPoints(holes).circle(P.M3_CLEAR / 2).extrude(T2 + 1.0, both=True))
+    nw = P.WRIST_YAW_NOTCH_W / 2  # the yaw liners cross the spine here to reach their base holes
+    for sx in (1, -1):
+        x0, x1 = sorted((sx * (P.WRIST_YAW_EYELET_X - nw), sx * (P.WRIST_YAW_EYELET_X + nw)))
+        part = part.cut(_box(x0, x1, -T2 - 1.0, T2 + 1.0, Z_TOP - P.WRIST_YAW_NOTCH_DEPTH, Z_TOP + 1.0))
+    return part
+
+
+def wrist_spool(joint: str) -> cq.Workplane:
+    """Two-groove antagonistic spool for a wrist MG996R: the stock round horn sits in a
+    pocket in the base disc, and the drum above it carries the joint's pitch circle."""
+    r = P.WRIST_SPOOL_PCD[joint] / 2
+    web, gw, hc = P.WRIST_SPOOL_WEB, P.SERVO_SPOOL_GROOVE_W, P.HORN_CLEAR
+    pocket = P.MG996R_HORN_T + hc
+    z_drum = pocket + web
+    h = z_drum + 2 * (gw + web)
+    r_flange = r + P.WRIST_SPOOL_FLANGE
+    r_base = max(r_flange, P.MG996R_HORN_D / 2 + hc + web)
+    part = _zcyl(r_base, 0.0, z_drum).union(_zcyl(r_flange, z_drum, h))
+    r_groove = r - P.TENDON_WIRE_DIAMETER / 2
+    for k in range(2):
+        zc = z_drum + gw / 2 + k * (gw + web)
+        part = part.cut(_zcyl(r_base + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw)))
+        seat = (
+            cq.Workplane("YZ", origin=(r_groove - P.SPOOL_SEAT_DEPTH, 0, zc))
+            .circle(P.FERRULE_POCKET_D / 2)
+            .extrude(P.SPOOL_SEAT_DEPTH + 0.5)
+            .rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)
+        )
+        part = part.cut(seat)
+    part = part.cut(_zcyl(P.MG996R_HORN_D / 2 + hc, -1.0, pocket))
+    part = part.cut(_zcyl(P.M3_CLEAR / 2, -1.0, h + 1.0)).cut(_zcyl(P.M3_HEAD_D / 2, h - P.M3_HEAD_H, h + 1.0))
+    for k in range(4):  # horn screws, turned 45 degrees away from the ferrule seats
+        a = math.radians(45.0 + 90.0 * k)
+        x, y = P.MG996R_HORN_SCREW_PCD / 2 * math.cos(a), P.MG996R_HORN_SCREW_PCD / 2 * math.sin(a)
+        part = part.cut(_zcyl(P.MG996R_HORN_SCREW_PILOT / 2, -1.0, h + 1.0, x, y))
+    return part
 
 
 def servo_spool() -> cq.Workplane:
@@ -240,6 +315,7 @@ def all_parts() -> dict[str, cq.Workplane]:
         "forearm_shell_palmar": forearm_shell(-1),
         "forearm_spine": forearm_spine(),
         "servo_spool": servo_spool(),
+        **{f"{name}_spool": wrist_spool(name) for name in P.WRIST_SERVO_JOINTS},
         "roll_hub": roll_hub(),
         "roll_base": roll_base(),
     }
@@ -259,7 +335,7 @@ def _bbox_hit(a: cq.Workplane, b: cq.Workplane, tol: float = 0.01) -> bool:
 
 
 def forearm_items(parts: dict[str, cq.Workplane] | None = None) -> dict[str, cq.Workplane]:
-    """Everything that turns with J18, with all 20 servo slots filled."""
+    """Everything that turns with J18, with all 16 MG90S slots and both wrist servos in."""
     parts = parts or all_parts()
     items = {k: parts[k] for k in ("forearm_shell_dorsal", "forearm_shell_palmar", "forearm_spine", "roll_hub")}
     items["wrist_base"] = wrist_base()
@@ -267,6 +343,9 @@ def forearm_items(parts: dict[str, cq.Workplane] | None = None) -> dict[str, cq.
         tag = f"t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"
         items[f"mg90s_{tag}"] = mg90s_envelope(side, col, z)
         items[f"spool_{tag}"] = place_spool(parts["servo_spool"], side, col, z)
+    for name, flip, z in wrist_servos():
+        items[f"mg996r_{name}"] = wrist_servo_envelope(flip, z)
+        items[f"spool_{name}"] = place_wrist_spool(parts[f"{name}_spool"], flip, z)
     return items
 
 

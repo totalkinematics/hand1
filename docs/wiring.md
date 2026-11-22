@@ -43,8 +43,8 @@ Solder the 1 kΩ pull-up between the OE line and 3V3 once, near the Pico, not on
 | J13 | thumb opposition rotation (1:1.5 gear) | A | 12 |
 | J14 | thumb CMC abduction | A | 13 |
 | J15 | thumb MCP/IP flex | A | 14 |
-| J16 | wrist pitch | A | 15 |
-| J17 | wrist yaw | B | 0 |
+| J16 | wrist pitch (MG996R) | A | 15 |
+| J17 | wrist yaw (MG996R) | B | 0 |
 | J18 | forearm roll (MG996R) | B | 1 |
 
 Each servo plug fits the 3-pin header with the signal wire (orange or yellow) towards the board's PWM row, red in the middle and brown or black on the ground row. Label every servo lead with its joint code before it goes into the forearm.
@@ -71,7 +71,23 @@ Cut the 1 m, 40-conductor ribbon into two 50 cm lengths. Peel 6 conductors off o
 | 18–43 | 5.5 V servo supply, paralleled (26 conductors) |
 | 44–68 | Servo ground, paralleled (25 conductors) |
 
-At the 15.5 A peak stall (spec section 4.3), each supply conductor carries about 0.6 A, and only for under 500 ms. Wind the band 1.25 turns at 34 mm radius in the roll base, with about 115 mm of lead at each end. At the forearm end, a small strip of perfboard joins the band to the servo leads.
+At the 16.3 A peak stall (section 3.1), each supply conductor carries about 0.63 A, and only for under 500 ms. Wind the band 1.25 turns at 34 mm radius in the roll base, with about 115 mm of lead at each end. At the forearm end, a small strip of perfboard joins the band to the servo leads.
+
+### 3.1 Supply current (decisions E6, L2)
+
+J16 and J17 are MG996R servos, which draw more than the MG90S they replaced. `tools/loads.py` computes the figures below from `cad/parameters.py`, and `tests/test_loads.py` fails if the supply no longer covers them.
+
+| Servo at the 5.5 V bus | Stall | Running, no load | Idle | Source |
+|---|---|---|---|---|
+| MG90S (15, J01–J15) | about 1.0 A | not stated | not stated | spec section 2.1 |
+| MG996R (3, J16–J18) | 1.4 A | 0.17 A | 0.01 A | TowerPro MG996R page, read 2026-11-21. The page gives no voltage for these currents |
+
+| Case | Current | Against |
+|---|---|---|
+| Peak stall, under 500 ms | 16.3 A: the spec's 15.5 A plus 0.4 A for each wrist servo | 16.4 A supply limit |
+| Continuous grasp, low end | 8.9 A: the spec's 8.5 A plus 0.2 A for each wrist servo held at half its stall current | 16.4 A supply limit |
+
+The LRS-100-5 is rated 18 A at 5 V, which is 90 W. Trimmed to 5.5 V, the 90 W rating allows 16.4 A, so the peak stall leaves 0.1 A. The peak is the spec's own figure, not every servo stalled at once: all 18 stalled would draw 19.2 A and trip the supply's overload protection, which is safe but stops the hand. Each MG996R plugs into a PCA9685 header like any other servo: 1.4 A is within a 0.1 inch header pin's rating.
 
 ## 4. Meter checks before the first power-up
 

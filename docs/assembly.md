@@ -4,7 +4,7 @@ This guide takes the printed parts in `stl/` and the parts in `bom/bom.csv` to a
 
 ## 1. Before you print
 
-Servo bodies vary by about ±0.3 mm between batches. Measure two of your MG90S and the MG996R, compare them with `MG90S` and `MG996R` in `cad/parameters.py` (decisions M2), edit them if they differ, and regenerate:
+Servo bodies vary by about ±0.3 mm between batches. Measure two of your MG90S and an MG996R (body, tabs and the four tab holes: 49.5 mm by 10 mm is nominal), compare them with `MG90S` and `MG996R` in `cad/parameters.py` (decisions M2), edit them if they differ, and regenerate:
 
 ```sh
 uv run python cad/build_all.py
@@ -15,7 +15,7 @@ Print one finger joint first (an intermediate and a distal phalanx) and check th
 
 ### Check the parts on arrival
 
-The MG90S order has three spares, and returns are easy, so test every servo before it goes into the forearm and send back any that fail (decisions D10).
+The MG90S order has five spares and the MG996R order one, and returns are easy, so test every servo before it goes into the forearm and send back any that fail (decisions D10).
 
 1. Wire the supply, the Pico and PCA9685 board B as in `docs/wiring.md` and do its meter checks.
 2. Connect one servo at a time to board B channel 1, the J18 output. J18's range of -90° to +90° drives the servo through its full travel.
@@ -36,7 +36,7 @@ hc.stop()
 
 ## 2. Printing
 
-`stl/manifest.csv` lists every file with its quantity: 33 files, 49 prints, including 17 servo spools.
+`stl/manifest.csv` lists every file with its quantity: 35 files, 49 prints, including 15 servo spools and the two wrist spools. Print the wrist ring flat with supports: its two pitch sectors stand 14 mm above and 11 mm below the ring.
 
 | Setting | Value |
 |---|---|
@@ -106,18 +106,19 @@ Each joint should turn under its own weight with no side play. If one binds, rea
 ## 7. Wrist gimbal
 
 1. Press one MF63ZZ into each of the four ring bosses, flange on the spot face.
-2. Fit the ring between the wrist base's pitch cheeks (at ±X) and press a 14 mm dowel through each cheek into the ring bearings (J16).
+2. Fit the ring between the wrist base's pitch cheeks (at ±X), with its sector anchor lugs towards the hand, and press a 14 mm dowel through each eyelet lug and cheek into the ring bearings (J16), using a 3 mm punch, until the dowel's outer end is flush with the cheek's outer face. The eyelet's tendon hole must stay clear.
 3. Fit the hand mount's yaw cheeks (at ±Y) over the ring and press in the other two dowels (J17).
 4. Bolt the hand mount to the palm's proximal face with four M3 screws.
 
 ## 8. Forearm
 
-1. Label each MG90S with its joint code (J01–J17) before mounting it.
+1. Label each MG90S with its joint code (J01–J15) before mounting it, and the two wrist MG996R J16 and J17.
 2. Set every servo to its centre (1500 µs) with the app, as in `docs/calibration.md` section 2, before fitting a spool.
-3. Drop each servo through its spine cutout from its face and fix it by its tabs with two M2 self-tapping screws from the servo bag. The slot order from the wrist end is in `cad/forearm.py` (`slots()`); J01 takes the first slot. Three slots stay empty as spares.
+3. Drop each servo through its spine cutout from its face and fix it by its tabs with two M2 self-tapping screws from the servo bag. The slot order from the wrist end is in `cad/forearm.py` (`slots()`); J01 takes the first slot. One slot stays empty as a spare.
 4. Trim each single-arm horn to 4.5 mm from its centre, fit it in a spool's horn pocket, and fix the spool to the servo with the horn screw.
-5. Fit the M3 inserts in both ends of each shell. Close the two shells over the spine, fit the eight M3 bolts through the ears, and tighten them into the nuts in the palmar shell's nut traps.
-6. Bolt the wrist base to the distal end of the shells with four M3 screws.
+5. Wrist servos (decisions L2): drop J16 and J17 through the two large cutouts at the proximal end of the spine from the +Y face, J16 nearer the wrist with its shaft on the +X side and J17 with its shaft on the -X side. Fix each by its tabs with four M3 screws through the spine and four M3 nuts on the -Y face. Fix a round horn in the pocket of each wrist spool with four screws from the servo bag: `wrist_pitch_spool` (26.5 mm across) goes on J16 and `wrist_yaw_spool` (24.8 mm) on J17. Fit each spool on its centred servo with the M3 horn screw.
+6. Fit the M3 inserts in both ends of each shell. Close the two shells over the spine, fit the eight M3 bolts through the ears, and tighten them into the nuts in the palmar shell's nut traps.
+7. Bolt the wrist base to the distal end of the shells with four M3 screws.
 
 ## 9. Tendons
 
@@ -128,6 +129,12 @@ There are 34 tendons: six per finger (abduction, MCP flex and PIP flex, each a p
 3. Route the wire back through its channel. Where it crosses the wrist or the thumb turret, run it inside a PTFE liner. Cut each liner so it spans the joint with about 10 mm to spare on each side, and fix both ends in their bores with a drop of CA glue.
 4. Wind it two turns round its spool groove and seat its second crimp tube in the spool's seat. Leave the second crimp loose until calibration.
 5. Fit one light extension spring from the assortment in series with each finger's MCP extensor tendon, at the forearm end. Pick a spring that stretches about 5 mm under a firm pull by hand. It takes up backlash; it does not hold the finger.
+
+The wrist tendons differ (decisions L2, M13):
+
+- **Pitch (J16):** push each tendon through the bore in its sector's anchor lug from the open end, so the crimp seats in the lug, lay the wire in the sector's groove, and take it down through the ring's slot into the liner hole in the wrist base at (7, ±20.9) mm.
+- **Yaw (J17):** seat each crimp in the pocket on top of a hand-mount ear, before the palm goes on. Take the wire down through the ear and through the eyelet lug on the pitch cheek below it. Its liner comes up through the base hole at (±34, 0) mm and ends inside the lug.
+- Below the wrist base, each yaw liner reaches its hole through the notch in that top corner of the spine. The -Y pitch tendon's liner crosses the spine through a notch as well.
 
 Tension and the final crimps are done with the servos powered, in `docs/calibration.md` section 4.
 

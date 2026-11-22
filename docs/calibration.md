@@ -54,7 +54,7 @@ The mid-range angles each joint must be set to by hand in section 3:
 | Thumb opposition rotation (J13) | 45° (the servo turns 67.5° through the 1:1.5 gear) |
 | Thumb CMC abduction (J14) | 30° |
 | Thumb MCP flex (J15) | 40° |
-| Wrist pitch (J16), wrist yaw (J17), forearm roll (J18) | 0° |
+| Wrist pitch (J16), wrist yaw (J17), forearm roll (J18) | 0° (the wrist servos sit at their centre and use 80° either way, which leaves 10° at each end) |
 
 ## 3. Set the tendons
 
@@ -100,7 +100,7 @@ hc.stop()
 
 The firmware assumes one joint degree per servo degree (1.5 for J13). That holds when the tendon's lever arm at the joint equals the spool radius (7 mm, half of `SERVO_SPOOL_PCD`). A trim shifts a joint but cannot change how far it travels. If a joint travels more than 5° short of or past a limit at both ends, record it: its ratio in `cad/parameters.py` needs changing, and the firmware has to be regenerated and reflashed. This scale has not been measured on a built hand yet.
 
-If a servo hums at a limit without moving, the joint is at a hard stop. Lower the command, or check the tendon routing. Don't leave it there: a stalled MG90S draws about 1 A and heats up within seconds.
+If a servo hums at a limit without moving, the joint is at a hard stop. Lower the command, or check the tendon routing. Don't leave it there: a stalled MG90S draws about 1 A, a stalled wrist MG996R 1.4 A, and both heat up within seconds.
 
 ## 6. Finish
 

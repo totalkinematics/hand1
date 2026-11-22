@@ -92,3 +92,83 @@ def test_fingers_together_keep_margin(meshes):
     for a, b in zip(P.FINGER_NAMES, P.FINGER_NAMES[1:]):
         gap = mgrs[a].min_distance_other(mgrs[b])
         assert gap >= FINGER_MARGIN, f"{a}-{b}: {gap:.2f} mm"
+
+
+# --- Servos in the forearm, and the gimbal's corner poses (decisions L2) ---------------
+# These use the CAD solids, because the servo bodies are nominal envelopes, not printed
+# parts, so they are not in stl/.
+@pytest.fixture(scope="module")
+def forearm_cad():
+    from cad import forearm
+
+    parts = forearm.all_parts()
+    return forearm, parts, forearm.forearm_items(parts)
+
+
+def test_forearm_holds_every_servo_and_spool_over_the_roll_range(forearm_cad):
+    """Every MG90S, both wrist MG996R and every spool against each other, the shells and
+    the spine, then against the fixed roll base and roll servo at J18 = lo, 0 and hi."""
+    forearm, parts, items = forearm_cad
+    assert {f"mg996r_{n}" for n in P.WRIST_SERVO_JOINTS} <= set(items)
+    assert {f"spool_{n}" for n in P.WRIST_SERVO_JOINTS} <= set(items)
+    assert forearm.clash_check(parts) == pytest.approx(0.0, abs=1e-3)
+
+
+def test_wrist_servos_fit_their_slots(forearm_cad):
+    """Each wrist MG996R drops through its spine cutout with the sliding clearance, its
+    four tab holes line up with through holes in the spine, and it keeps 1 mm from the
+    shells and its neighbours."""
+    forearm, parts, items = forearm_cad
+    s, c = P.MG996R, P.CLEARANCE
+    spine = parts["forearm_spine"]
+    servos = forearm.wrist_servos()
+    assert [n for n, _, _ in servos] == [j.name for j in P.JOINTS if j.servo == "MG996R" and j.name != "forearm_roll"]
+    assert s.hole_spacing / 2 > s.length / 2 + c + P.M3_CLEAR / 2  # the holes clear the cutout
+    assert s.hole_spacing / 2 + P.M3_CLEAR / 2 < s.tab_span / 2  # and sit inside the tabs
+    for name, flip, z in servos:
+        xc = -flip * P.WRIST_SERVO_X
+        y0 = P.SPINE_THICKNESS / 2 - s.tab_height
+        grown = forearm._box(
+            xc - s.length / 2 - c + 0.01, xc + s.length / 2 + c - 0.01, y0, y0 + s.height,
+            z - s.width / 2 - c + 0.01, z + s.width / 2 + c - 0.01,
+        )  # fmt: skip
+        assert forearm._overlap(grown, spine) == pytest.approx(0.0, abs=1e-6), f"{name}: body does not pass the spine"
+        tight = forearm._box(xc - s.length / 2 - 2 * c, xc + s.length / 2 + 2 * c, -1.0, 1.0, z - 1.0, z + 1.0)
+        assert forearm._overlap(tight, spine) > 0.0, f"{name}: cutout is looser than the sliding clearance"
+        for d in (1, -1):
+            for e in (1, -1):
+                hx, hz = xc + d * s.hole_spacing / 2, z + e * P.MG996R_HOLE_PITCH_W / 2
+                hole = forearm._box(hx - 1.0, hx + 1.0, -1.0, 1.0, hz - 1.0, hz + 1.0)
+                assert forearm._overlap(hole, spine) == pytest.approx(0.0, abs=1e-6), f"{name}: no hole at ({hx}, {hz})"
+        env, spool = items[f"mg996r_{name}"].val(), items[f"spool_{name}"].val()
+        assert env.distance(spool) == pytest.approx(P.HORN_GAP, abs=0.01)
+        for other, wp in items.items():
+            if other in (f"mg996r_{name}", f"spool_{name}", "forearm_spine"):
+                continue
+            floor = P.HORN_GAP if other.startswith("spool_wrist") else 1.0
+            assert env.distance(wp.val()) >= floor - 0.01, f"{name} servo to {other}"
+            if not other.startswith("mg996r_"):
+                assert spool.distance(wp.val()) >= 1.0, f"{name} spool to {other}"
+
+
+def test_wrist_spools_turn_clear_over_the_servo_travel(forearm_cad):
+    forearm, _, items = forearm_cad
+    for name, flip, z in forearm.wrist_servos():
+        j = P.JOINT_BY_NAME[name]
+        half = j.ratio * (j.hi - j.lo) / 2
+        x, y, _ = forearm.wrist_spool_axis(flip, z)
+        for a in np.linspace(-half, half, 5):
+            turned = items[f"spool_{name}"].rotate((x, y, z), (x, y + 1.0, z), float(a))
+            for other, wp in items.items():
+                if other != f"spool_{name}" and forearm._bbox_hit(turned, wp):
+                    assert forearm._overlap(turned, wp) == pytest.approx(0.0, abs=1e-3), f"{name} spool at {a:.0f} x {other}"
+
+
+def test_gimbal_clears_at_every_corner_pose():
+    """Base, ring, hand mount, palm and thumb base at every corner of J16 x J17: covers
+    the pitch sectors, the yaw eyelet lugs and the hand-mount ears with both axes moved."""
+    from cad import wrist
+    from cad.palm import palm
+    from cad.thumb import thumb_base
+
+    assert wrist.pose_check({"palm": palm(), "thumb_base": thumb_base()}) == pytest.approx(0.0, abs=1e-6)

@@ -66,6 +66,11 @@ def _hole_plus_y(x: float, y_face: float, z: float, d: float, depth: float) -> c
 
 
 # --- Knuckle block -----------------------------------------------------------------
+def abd_anchor_x(finger: str) -> float:
+    """Abduction tendon anchor offset from the abduction pivot: the tendon's moment arm."""
+    return knuckle_dims(finger)[0] / 2 - P.MIN_WALL - P.TENDON_BORE / 2
+
+
 def knuckle(finger: str) -> cq.Workplane:
     w, t, z_end = knuckle_dims(finger)
     a = P.KNUCKLE_ABD_TO_FLEX
@@ -80,7 +85,7 @@ def knuckle(finger: str) -> cq.Workplane:
     h = t / 2 - stub0 + 1.0
     for s in (1, -1):
         body = body.cut(_y_cyl(P.ABD_PIN_BORE / 2, h, z=-a).translate((0, s * (stub0 + h / 2), 0)))
-        x = s * (w / 2 - P.MIN_WALL - P.TENDON_BORE / 2)  # abduction tendon anchor
+        x = s * abd_anchor_x(finger)
         body = body.cut(
             cq.Workplane("XY", origin=(x, 0, back)).circle(P.TENDON_BORE / 2).extrude(z_end - back + 1.0)
         )

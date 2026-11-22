@@ -7,6 +7,11 @@ hand mount bolts under the palm's proximal face and carries the yaw cheeks at +/
 ring's |x| and |y| never exceed WRIST_GIMBAL_OD / 2, and every cheek sits KNUCKLE_GAP
 outside it, so the ring keeps the two cheek pairs apart.
 
+Tendons (docs/decisions.md L2). Each pitch tendon wraps a sector on the ring, an arc about
+the pitch axis, so its moment arm is the sector radius at every angle. Each yaw tendon
+runs from an eyelet lug on a pitch cheek, on the pitch axis, to an ear of the hand mount:
+pitch turns the ear about the eyelet, so it does not pull on the yaw tendons.
+
 All three parts are built in the hand frame at the home pose. Every dimension comes
 from cad/parameters.py.
 """
@@ -31,19 +36,34 @@ CHEEK_OUT = CHEEK_IN + P.WRIST_CHEEK_T
 MOUNT_Z0 = P.WRIST_TO_PALM - P.WRIST_MOUNT_T
 BASE_Z0 = P.FOREARM_START_Z
 BASE_Z1 = BASE_Z0 + P.WRIST_BASE_T
+SECTOR_R = math.sqrt(P.WRIST_TENDON_R**2 - P.WRIST_PITCH_ANCHOR_X**2)  # pitch tendon arm
 
 
 # --- Shared placement (the kinematics and clash test reuse these) -----------------
 def pitch_anchor_xy() -> list[tuple[float, float]]:
-    """Pitch tendon anchors on the ring: extensor at +Y, flexor at -Y."""
-    x = P.WRIST_PITCH_ANCHOR_X
-    y = math.sqrt(P.WRIST_TENDON_R**2 - x**2)
-    return [(x, y), (x, -y)]
+    """Where the pitch tendons meet their sectors on the ring: extensor at +Y, flexor at -Y."""
+    return [(P.WRIST_PITCH_ANCHOR_X, SECTOR_R), (P.WRIST_PITCH_ANCHOR_X, -SECTOR_R)]
 
 
 def yaw_anchor_xy() -> list[tuple[float, float]]:
-    """Yaw tendon anchors on the hand mount: radial at +X, ulnar at -X."""
+    """Yaw tendon anchors under the hand-mount ears: radial at +X, ulnar at -X."""
     return [(P.WRIST_YAW_ANCHOR_X, 0.0), (-P.WRIST_YAW_ANCHOR_X, 0.0)]
+
+
+def yaw_eyelet_xy() -> list[tuple[float, float]]:
+    """Yaw tendon eyelets on the base's pitch-cheek lugs, on the pitch axis."""
+    return [(P.WRIST_YAW_EYELET_X, 0.0), (-P.WRIST_YAW_EYELET_X, 0.0)]
+
+
+def yaw_tendon(yaw: float) -> tuple[float, float]:
+    """(free length, moment arm about the yaw axis), mm, of the radial (+X) yaw tendon at
+    J17 = yaw degrees: a straight line from its eyelet to its anchor under the ear.
+    Positive yaw pulls this tendon. The ulnar tendon is its mirror, yaw_tendon(-yaw)."""
+    t = math.radians(yaw)
+    a, h, g = P.WRIST_YAW_ANCHOR_X, MOUNT_Z0, P.WRIST_YAW_EYELET_X
+    dx, dz = a * math.cos(t) + h * math.sin(t) - g, -a * math.sin(t) + h * math.cos(t)
+    length = math.hypot(dx, dz)
+    return length, g * dz / length
 
 
 def pose_ring(wp: cq.Workplane, pitch: float) -> cq.Workplane:
@@ -78,6 +98,45 @@ def _cheek(axis: str, s: int, z_web: float) -> cq.Workplane:
     return cheek.cut(_seg(axis, P.BEARING_AXLE_D / 2, c - t, c + t))
 
 
+def _wedge(a0: float, a1: float, s: int, x0: float, x1: float, reach: float = 60.0) -> cq.Workplane:
+    """Wedge about the X axis from angle a0 to a1 (degrees from s * Y towards +Z), x0 to x1."""
+    pts = [(0.0, 0.0)]
+    pts += [(s * reach * math.cos(math.radians(a)), reach * math.sin(math.radians(a))) for a in (a0, (a0 + a1) / 2, a1)]
+    return cq.Workplane("YZ", origin=(x0, 0, 0)).polyline(pts).close().extrude(x1 - x0)
+
+
+def _sector(s: int) -> cq.Workplane:
+    """Pitch sector on side s of the ring: a rib about the pitch axis whose groove floor
+    carries the tendon at SECTOR_R, ending in the anchor lug."""
+    x0 = P.WRIST_PITCH_ANCHOR_X - P.WRIST_SECTOR_W / 2
+    x1 = x0 + P.WRIST_SECTOR_W
+    a0, a_anchor, a1 = P.WRIST_SECTOR_DEG
+    r_wall, r_in = SECTOR_R + P.WRIST_SECTOR_RIM, SECTOR_R - P.WRIST_SECTOR_T
+    core = _seg("x", r_in, x0 - 1, x1 + 1)
+    rib = _seg("x", r_wall, x0, x1).cut(core).intersect(_wedge(a0, a1, s, x0, x1))
+    lug = _seg("x", r_wall + P.WRIST_SECTOR_LUG, x0, x1).cut(core).intersect(_wedge(a_anchor, a1, s, x0, x1))
+    return rib.union(lug)
+
+
+def _sector_cuts(s: int) -> cq.Workplane:
+    """Tendon groove over the wrap range, then a tangent bore through the lug with the
+    ferrule seat at its far end. The groove also slots the ring wall under the tendon."""
+    xc, gw = P.WRIST_PITCH_ANCHOR_X, P.SERVO_SPOOL_GROOVE_W / 2
+    a0, a_anchor, a1 = P.WRIST_SECTOR_DEG
+    floor = _seg("x", SECTOR_R - P.TENDON_WIRE_DIAMETER / 2, xc - gw - 1, xc + gw + 1)
+    groove = _seg("x", P.WRIST_GIMBAL_OD, xc - gw, xc + gw).cut(floor).intersect(_wedge(a0 - 1, a_anchor, s, xc - gw, xc + gw))
+    t = math.radians(a_anchor)
+    tangent = (0.0, -s * math.sin(t), math.cos(t))
+    end = SECTOR_R * math.tan(math.radians(a1 - a_anchor))  # where the tangent leaves the lug
+
+    def bore(d: float, start: float) -> cq.Workplane:
+        origin = (xc, s * SECTOR_R * math.cos(t) + start * tangent[1], SECTOR_R * math.sin(t) + start * tangent[2])
+        plane = cq.Plane(origin=origin, xDir=(1, 0, 0), normal=tangent)
+        return cq.Workplane(plane).circle(d / 2).extrude(end - start + 1.0)
+
+    return groove.union(bore(P.TENDON_BORE, -0.5)).union(bore(P.FERRULE_POCKET_D, end - P.SPOOL_SEAT_DEPTH))
+
+
 # --- Parts -------------------------------------------------------------------------
 def _ring_cyl(r: float, z0: float, z1: float) -> cq.Workplane:
     """Z cylinder with its seam turned 45 degrees, away from the pivot bosses on X and
@@ -98,14 +157,15 @@ def wrist_ring() -> cq.Workplane:
             part = part.cut(_seg(axis, P.BEARING_FLANGE_OD / 2 + P.CLEARANCE, s * spot, s * (R_OUT + 1)))
             part = part.cut(_seg(axis, P.BEARING_POCKET_D / 2, s * (spot - depth), s * (spot + 0.01)))
         part = part.cut(_seg(axis, P.AXLE_CLEAR_BORE / 2, -R_OUT - 1, R_OUT + 1))
-    for x, y in pitch_anchor_xy():
-        part = part.cut(_zcyl(P.TENDON_BORE / 2, -h - 1, h + 1, x, y))
-        part = part.cut(_zcyl(P.FERRULE_POCKET_D / 2, h - P.FERRULE_POCKET_DEPTH, h + 1, x, y))
+    for s in (1, -1):
+        part = part.union(_sector(s)).cut(_sector_cuts(s))
     return part
 
 
 def wrist_base() -> cq.Workplane:
-    """Forearm cap with the pitch cheeks, bolt holes and pitch-tendon liner holes."""
+    """Forearm cap with the pitch cheeks, bolt holes, tendon liner holes and the yaw
+    eyelet lugs: each lug extends a pitch cheek along the pitch axis and stays open for
+    the pivot dowel."""
     part = _zcyl(P.FOREARM_DIAMETER / 2, BASE_Z0, BASE_Z1)
     part = part.cut(_zcyl(P.WRIST_BASE_BORE / 2, BASE_Z0 - 1, BASE_Z1 + 1))
     for s in (1, -1):
@@ -116,13 +176,25 @@ def wrist_base() -> cq.Workplane:
         part = part.cut(_zcyl(P.M3_CLEAR / 2, BASE_Z0 - 1, BASE_Z1 + 1, x, y))
     for x, y in pitch_anchor_xy():
         part = part.cut(_zcyl(P.PTFE_BORE / 2, BASE_Z0 - 1, BASE_Z1 + 1, x, y))
+    r = P.WRIST_YAW_LUG_R
+    for x, y in yaw_eyelet_xy():
+        s = 1 if x > 0 else -1
+        part = part.union(_seg("x", r, s * CHEEK_MID, x + s * P.WRIST_YAW_LUG_REACH))
+        part = part.cut(_seg("x", P.BEARING_AXLE_D / 2, s * (CHEEK_MID - P.WRIST_CHEEK_T), x + s * (P.WRIST_YAW_LUG_REACH + 1)))
+        part = part.cut(_zcyl(P.PTFE_BORE / 2, BASE_Z0 - 1, BASE_Z1 + 1, x, y))
+        part = part.cut(_zcyl(P.PTFE_BORE / 2, -r - 1, 0.0, x, y))  # the liner ends under the pitch axis
+        flare = cq.Workplane("XY", origin=(x, y, 0)).circle(P.TENDON_BORE / 2).workplane(offset=r + 0.5)
+        part = part.cut(flare.circle(P.WRIST_YAW_EYELET_FLARE).loft())
     return part
 
 
 def wrist_hand_mount() -> cq.Workplane:
-    """Plate under the palm's proximal face with the yaw cheeks and yaw tendon anchors."""
-    hx = P.WRIST_MOUNT_HALF_X
+    """Plate under the palm's proximal face with the yaw cheeks and the two ears that
+    carry the yaw tendon anchors."""
+    hx, ey = P.WRIST_MOUNT_HALF_X, P.WRIST_YAW_EAR_HALF_Y
     part = _box(-hx, hx, -CHEEK_OUT, CHEEK_OUT, MOUNT_Z0, P.WRIST_TO_PALM)
+    ear = P.WRIST_YAW_ANCHOR_X + P.WRIST_YAW_EAR_REACH
+    part = part.union(_box(-ear, ear, -ey, ey, MOUNT_Z0, P.WRIST_TO_PALM))
     for s in (1, -1):
         part = part.union(_cheek("y", s, MOUNT_Z0 + 0.5))
     part = part.cut(_zcyl(P.WRIST_TUNNEL_DIAMETER / 2, MOUNT_Z0 - 1, P.WRIST_TO_PALM + 1))

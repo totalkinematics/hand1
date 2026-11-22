@@ -1,16 +1,19 @@
 """Load model checks (tools/loads.py; docs/decisions.md L1, L2).
 
 The numbers come from cad/parameters.py and the STL meshes. A safety factor below 1.0
-fails here on purpose: a weak wrist is reported, never hidden (decisions L2).
+fails here on purpose: a weak wrist is reported, never hidden (decisions L2). The wrist
+servos, their spools, their end margin and the supply current are checked here too.
 """
 
 from __future__ import annotations
 
 import math
 
+import numpy as np
 import pytest
 
 from cad import parameters as P
+from cad import wrist as W
 from tools import loads as L
 
 
@@ -28,7 +31,8 @@ def test_tension_is_servo_torque_over_spool_radius():
 
 
 def test_continuous_fraction_comes_from_the_spec_currents():
-    n = sum(1 for j in P.JOINTS if j.servo == "MG90S")
+    n = sum(1 for j in P.JOINTS if j.name != "forearm_roll")  # the 17 forearm servos share the grasp current
+    assert n == 17
     assert L.continuous_fraction() == pytest.approx(P.SPEC_CONTINUOUS_BUS_A / (n * P.MG90S_STALL_A))
     assert 0.0 < L.continuous_fraction() <= 1.0
 
@@ -72,3 +76,63 @@ def test_wrist_safety_factor_is_at_least_one(joint: str, case: str):
         f"{joint} {case}: needs {w.need_nm:.3f} N*m, delivers {delivered:.3f} N*m, "
         f"safety factor {sf:.2f}. See docs/decisions.md L2."
     )
+
+
+# --- Wrist drive (decisions L2) ------------------------------------------------------
+@pytest.mark.parametrize("joint", L.WRIST_JOINTS)
+def test_wrist_torque_comes_from_its_mg996r_on_its_own_spool(joint: str):
+    w = L.wrist_load(joint)
+    assert P.JOINT_BY_NAME[joint].servo == "MG996R"
+    spool = P.WRIST_SPOOL_PCD[joint] / 2
+    assert w.spool_mm == pytest.approx(spool)
+    assert w.tension_stall_n == pytest.approx(L.stall_nm(P.MG996R_STALL_KGCM) / (spool / 1000.0))
+    assert w.deliver_stall_nm == pytest.approx(w.tension_stall_n * w.arm_min_mm / 1000.0)
+    assert w.deliver_cont_nm == pytest.approx(w.deliver_stall_nm * L.continuous_fraction())
+    assert 0.0 < w.arm_min_mm <= w.arm_mm
+
+
+def test_pitch_tendon_arm_is_the_sector_radius():
+    """The pitch tendon wraps an arc about the pitch axis, so one arm holds at every angle."""
+    arm, arm_min = L.wrist_tendon_mm("wrist_pitch")
+    assert arm == arm_min == pytest.approx(math.hypot(*W.pitch_anchor_xy()[0][1:]))
+    assert arm == pytest.approx(math.sqrt(P.WRIST_TENDON_R**2 - P.WRIST_PITCH_ANCHOR_X**2))
+
+
+def test_yaw_tendon_arm_and_travel_follow_the_eyelet_and_anchor():
+    j = P.JOINT_BY_NAME["wrist_yaw"]
+    length0, arm0 = W.yaw_tendon(0.0)
+    assert length0 == pytest.approx(math.hypot(P.WRIST_YAW_ANCHOR_X - P.WRIST_YAW_EYELET_X, W.MOUNT_Z0))
+    assert arm0 == pytest.approx(P.WRIST_YAW_EYELET_X * W.MOUNT_Z0 / length0)
+    arm, arm_min = L.wrist_tendon_mm("wrist_yaw")
+    assert arm == pytest.approx((W.yaw_tendon(j.lo)[0] - W.yaw_tendon(j.hi)[0]) / math.radians(j.hi - j.lo))
+    assert arm_min == pytest.approx(min(W.yaw_tendon(a)[1] for a in np.linspace(j.lo, j.hi, 201)))
+    assert arm_min < arm0  # the arm is largest at the centre, so the check uses the ends
+
+
+def test_yaw_tendon_pair_never_tightens():
+    """Both yaw tendons share one spool: what one pays out the other takes up. Over the
+    range their free lengths must add up to no more than at the centre, or the pair
+    binds. Up to 0.5 mm of slack at the ends is accepted."""
+    j = P.JOINT_BY_NAME["wrist_yaw"]
+    centre = 2 * W.yaw_tendon(0.0)[0]
+    for a in np.linspace(j.lo, j.hi, 51):
+        total = W.yaw_tendon(float(a))[0] + W.yaw_tendon(-float(a))[0]
+        assert centre - 0.5 <= total <= centre + 1e-9, f"yaw {a:.1f}: pair length {total:.3f} vs {centre:.3f} mm"
+
+
+@pytest.mark.parametrize("joint", L.WRIST_JOINTS)
+def test_wrist_servo_keeps_its_end_margin(joint: str):
+    """Decisions L2: the joint's full range leaves WRIST_SERVO_END_MARGIN_DEG of servo
+    travel unused at each end, in the model and in the ratio the firmware is given."""
+    j, w = P.JOINT_BY_NAME[joint], L.wrist_load(joint)
+    assert P.WRIST_SERVO_END_MARGIN_DEG >= 10.0
+    assert w.margin_deg >= P.WRIST_SERVO_END_MARGIN_DEG, f"{joint}: {w.margin_deg:.2f} deg"
+    assert (P.SERVO_RANGE_DEG - j.ratio * (j.hi - j.lo)) / 2 >= P.WRIST_SERVO_END_MARGIN_DEG
+    assert j.ratio == pytest.approx(L.joint_ratio(joint), abs=5e-4)
+
+
+def test_supply_covers_the_wrist_servos():
+    """Decisions L2, E6: at 5.5 V the supply's 90 W, not its 18 A, is the limit."""
+    assert L.supply_limit_a() == pytest.approx(min(P.PSU_RATED_A, P.PSU_RATED_W / P.SERVO_BUS_V))
+    assert L.peak_stall_a() == pytest.approx(P.SPEC_PEAK_STALL_A + 2 * (P.MG996R_STALL_A - P.MG90S_STALL_A))
+    assert L.continuous_bus_a() < L.peak_stall_a() <= L.supply_limit_a()

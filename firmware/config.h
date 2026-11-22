@@ -63,7 +63,7 @@ static const JointConfig JOINTS[NUM_JOINTS] = {
     {"J13", "thumb_cmc_rot", 0.0f, 90.0f, 0.0f, 1.5f, 0, 12, 0},
     {"J14", "thumb_cmc_abd", 0.0f, 60.0f, 0.0f, 1.0f, 0, 13, 0},
     {"J15", "thumb_mcp_flex", 0.0f, 80.0f, 0.0f, 1.0f, 0, 14, 2},
-    {"J16", "wrist_pitch", -45.0f, 45.0f, 0.0f, 1.0f, 0, 15, 0},
-    {"J17", "wrist_yaw", -25.0f, 25.0f, 0.0f, 1.0f, 1, 0, 0},
+    {"J16", "wrist_pitch", -45.0f, 45.0f, 0.0f, 1.775f, 0, 15, 0},
+    {"J17", "wrist_yaw", -25.0f, 25.0f, 0.0f, 3.197f, 1, 0, 0},
     {"J18", "forearm_roll", -90.0f, 90.0f, 0.0f, 1.0f, 1, 1, 0},
 };
