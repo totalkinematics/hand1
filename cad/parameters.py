@@ -135,19 +135,31 @@ WRIST_MOUNT_T, WRIST_MOUNT_HALF_X = 4.0, 24.0  # hand-mount plate under the palm
 WRIST_BASE_T, WRIST_BASE_BORE = 4.0, 40.0  # forearm-base flange at FOREARM_START_Z, central bore
 WRIST_BASE_BOLT_R, WRIST_BASE_BOLT_N = 33.0, 4  # M3 bolts into the forearm at 45 deg + k * 90 deg
 WRIST_TENDON_R, WRIST_PITCH_ANCHOR_X = 22.0, 7.0  # pitch tendons meet the ring at (7, +/-20.9)
+# Wrist tendons (decisions L4): 0.8 mm rope, because a wrist MG996R pulls 86 N (pitch) and 98 N (yaw)
+# at stall, which 0.5 mm rope does not carry with a safety factor of 3. The bare-wire bore and the
+# grooves keep the finger tendon's clearance over the rope. The liner is the next PTFE size up. The
+# seat is a slot for a #2 crimp tube (2.0 mm OD) squeezed flat: (width, thickness). The seats on the
+# ring's lugs and the spools are open-ended and SPOOL_SEAT_DEPTH deep. The blind one in the hand
+# mount is WRIST_FERRULE_SEAT_DEPTH deep, which leaves 1.5 mm of the 4 mm plate under the crimp.
+WRIST_TENDON_WIRE_DIAMETER = 0.8
+WRIST_TENDON_BORE = TENDON_BORE + WRIST_TENDON_WIRE_DIAMETER - TENDON_WIRE_DIAMETER  # 1.5
+WRIST_SPOOL_GROOVE_W = SERVO_SPOOL_GROOVE_W + WRIST_TENDON_WIRE_DIAMETER - TENDON_WIRE_DIAMETER  # 1.5
+WRIST_PTFE_TUBE_OD, WRIST_PTFE_TUBE_ID = 3.0, 2.0
+WRIST_PTFE_BORE = WRIST_PTFE_TUBE_OD + 0.2  # printed hole for the wrist liner
+WRIST_FERRULE_SEAT, WRIST_FERRULE_SEAT_DEPTH = (3.0, 2.2), 2.5
 # Pitch sectors (decisions L2): arcs about the pitch axis on the ring, so each pitch tendon wraps at a
 # constant 20.9 mm arm. Angles run from +/-Y towards +Z: arc start, anchor bore start, arc end.
-WRIST_SECTOR_W, WRIST_SECTOR_T, WRIST_SECTOR_RIM = 4.0, 3.5, 0.8  # width in X, depth under the tendon, groove wall
+WRIST_SECTOR_W, WRIST_SECTOR_T, WRIST_SECTOR_RIM = 5.0, 3.5, 0.8  # width in X, depth under the tendon, groove wall
 WRIST_SECTOR_DEG = (-48.0, 46.0, 56.0)
-WRIST_SECTOR_LUG = 1.2  # anchor lug stands this far above the groove wall
+WRIST_SECTOR_LUG = 1.3  # anchor lug stands this far above the groove wall
 # Yaw crank (decisions L2): each yaw tendon leaves an eyelet lug on the base's pitch cheek, on the pitch
 # axis, and anchors under an ear of the hand mount. The anchor sits inboard of the eyelet so the
 # pair never tightens over the yaw range.
 WRIST_YAW_EYELET_X, WRIST_YAW_ANCHOR_X = 34.0, 31.0
-WRIST_YAW_LUG_R, WRIST_YAW_LUG_REACH = 3.5, 3.0  # lug radius about the pitch axis; reach past the tendon
-WRIST_YAW_EYELET_FLARE = 2.6  # the eyelet opens to this radius at the lug top, so the tendon pivots on the axis
+WRIST_YAW_LUG_R, WRIST_YAW_LUG_REACH = 4.0, 3.5  # lug radius about the pitch axis; reach past the tendon
+WRIST_YAW_EYELET_FLARE = 2.75  # the eyelet opens to this radius at the lug top, so the tendon pivots on the axis
 WRIST_YAW_EAR_HALF_Y, WRIST_YAW_EAR_REACH = 6.0, 3.5  # ear on the hand mount; reach past the anchor
-WRIST_YAW_NOTCH_W, WRIST_YAW_NOTCH_DEPTH = 3.0, 12.0  # spine notch that lets the yaw liner reach its base hole
+WRIST_YAW_NOTCH_W, WRIST_YAW_NOTCH_DEPTH = 4.0, 12.0  # spine notch that lets the yaw liner reach its base hole
 FOREARM_WALL = 2.4
 FOREARM_SPLIT = 2  # shell printed as two half-shells (dorsal, palmar)
 FOREARM_START_Z = -WRIST_TO_PALM  # distal end of the forearm envelope
@@ -332,6 +344,11 @@ PSU_ADJUST_V, PSU_MASS_G, PSU_OVERLOAD = (4.5, 5.5), 660.0, (1.10, 1.40)
 SUPPLY_MARGIN_MIN = 0.10  # the supply covers every servo stalled at once with at least this much to spare
 SUPPLY_FUSE_A = 25.0  # blade fuse in the +V lead: the supply's own overload trip is above what 16 AWG should carry
 SPEC_CONTINUOUS_BUS_A = 8.5  # continuous five-finger grasp, low end of spec section 4.3 (8.5-10 A)
+# Tendon rope (decisions L4). Minimum breaking strength of 7x7 302/304 stainless miniature cable,
+# (diameter in inches, pounds): Loos & Co, "Miniature Stainless Steel Cable Properties",
+# loosco.com/cable-properties-2, read 2026-11-21. A rope is rated at the largest row not thicker than it.
+ROPE_7X7_BREAK_LB = ((0.018, 35.0), (0.024, 60.0), (0.027, 90.0), (0.031, 130.0), (0.042, 200.0))
+TENDON_MIN_SAFETY_FACTOR = 3.0  # rated breaking strength over the tendon's tension at servo stall
 PETG_DENSITY, STEEL_DENSITY, BRASS_DENSITY = 1.27, 7.85, 8.5  # g/cm^3; printed parts counted as solid
 WRIST_PAYLOAD_G = 200.0  # object held at the fingertips for the wrist check
 GRIP_FRICTION = 0.5  # PETG or TPU on a dry object, assumed, not measured

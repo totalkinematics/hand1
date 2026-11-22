@@ -120,21 +120,23 @@ def _sector(s: int) -> cq.Workplane:
 
 def _sector_cuts(s: int) -> cq.Workplane:
     """Tendon groove over the wrap range, then a tangent bore through the lug with the
-    ferrule seat at its far end. The groove also slots the ring wall under the tendon."""
-    xc, gw = P.WRIST_PITCH_ANCHOR_X, P.SERVO_SPOOL_GROOVE_W / 2
+    crimp seat at its far end, a slot that is wide across the rib. The groove also slots
+    the ring wall under the tendon."""
+    xc, gw = P.WRIST_PITCH_ANCHOR_X, P.WRIST_SPOOL_GROOVE_W / 2
     a0, a_anchor, a1 = P.WRIST_SECTOR_DEG
-    floor = _seg("x", SECTOR_R - P.TENDON_WIRE_DIAMETER / 2, xc - gw - 1, xc + gw + 1)
+    floor = _seg("x", SECTOR_R - P.WRIST_TENDON_WIRE_DIAMETER / 2, xc - gw - 1, xc + gw + 1)
     groove = _seg("x", P.WRIST_GIMBAL_OD, xc - gw, xc + gw).cut(floor).intersect(_wedge(a0 - 1, a_anchor, s, xc - gw, xc + gw))
     t = math.radians(a_anchor)
     tangent = (0.0, -s * math.sin(t), math.cos(t))
     end = SECTOR_R * math.tan(math.radians(a1 - a_anchor))  # where the tangent leaves the lug
 
-    def bore(d: float, start: float) -> cq.Workplane:
+    def plane(start: float) -> cq.Workplane:
         origin = (xc, s * SECTOR_R * math.cos(t) + start * tangent[1], SECTOR_R * math.sin(t) + start * tangent[2])
-        plane = cq.Plane(origin=origin, xDir=(1, 0, 0), normal=tangent)
-        return cq.Workplane(plane).circle(d / 2).extrude(end - start + 1.0)
+        return cq.Workplane(cq.Plane(origin=origin, xDir=(1, 0, 0), normal=tangent))
 
-    return groove.union(bore(P.TENDON_BORE, -0.5)).union(bore(P.FERRULE_POCKET_D, end - P.SPOOL_SEAT_DEPTH))
+    bore = plane(-0.5).circle(P.WRIST_TENDON_BORE / 2).extrude(end + 1.5)
+    seat = plane(end - P.SPOOL_SEAT_DEPTH).rect(*P.WRIST_FERRULE_SEAT).extrude(P.SPOOL_SEAT_DEPTH + 1.0)
+    return groove.union(bore).union(seat)
 
 
 # --- Parts -------------------------------------------------------------------------
@@ -175,15 +177,15 @@ def wrist_base() -> cq.Workplane:
         x, y = P.WRIST_BASE_BOLT_R * math.cos(a), P.WRIST_BASE_BOLT_R * math.sin(a)
         part = part.cut(_zcyl(P.M3_CLEAR / 2, BASE_Z0 - 1, BASE_Z1 + 1, x, y))
     for x, y in pitch_anchor_xy():
-        part = part.cut(_zcyl(P.PTFE_BORE / 2, BASE_Z0 - 1, BASE_Z1 + 1, x, y))
+        part = part.cut(_zcyl(P.WRIST_PTFE_BORE / 2, BASE_Z0 - 1, BASE_Z1 + 1, x, y))
     r = P.WRIST_YAW_LUG_R
     for x, y in yaw_eyelet_xy():
         s = 1 if x > 0 else -1
         part = part.union(_seg("x", r, s * CHEEK_MID, x + s * P.WRIST_YAW_LUG_REACH))
         part = part.cut(_seg("x", P.BEARING_AXLE_D / 2, s * (CHEEK_MID - P.WRIST_CHEEK_T), x + s * (P.WRIST_YAW_LUG_REACH + 1)))
-        part = part.cut(_zcyl(P.PTFE_BORE / 2, BASE_Z0 - 1, BASE_Z1 + 1, x, y))
-        part = part.cut(_zcyl(P.PTFE_BORE / 2, -r - 1, 0.0, x, y))  # the liner ends under the pitch axis
-        flare = cq.Workplane("XY", origin=(x, y, 0)).circle(P.TENDON_BORE / 2).workplane(offset=r + 0.5)
+        part = part.cut(_zcyl(P.WRIST_PTFE_BORE / 2, BASE_Z0 - 1, BASE_Z1 + 1, x, y))
+        part = part.cut(_zcyl(P.WRIST_PTFE_BORE / 2, -r - 1, 0.0, x, y))  # the liner ends under the pitch axis
+        flare = cq.Workplane("XY", origin=(x, y, 0)).circle(P.WRIST_TENDON_BORE / 2).workplane(offset=r + 0.5)
         part = part.cut(flare.circle(P.WRIST_YAW_EYELET_FLARE).loft())
     return part
 
@@ -201,10 +203,10 @@ def wrist_hand_mount() -> cq.Workplane:
     for x, y in P.WRIST_BOLTS:
         part = part.cut(_zcyl(P.M3_CLEAR / 2, MOUNT_Z0 - 1, P.WRIST_TO_PALM + 1, x, y))
     for x, y in yaw_anchor_xy():
-        part = part.cut(_zcyl(P.TENDON_BORE / 2, MOUNT_Z0 - 1, P.WRIST_TO_PALM + 1, x, y))
-        part = part.cut(
-            _zcyl(P.FERRULE_POCKET_D / 2, P.WRIST_TO_PALM - P.FERRULE_POCKET_DEPTH, P.WRIST_TO_PALM + 1, x, y)
-        )
+        part = part.cut(_zcyl(P.WRIST_TENDON_BORE / 2, MOUNT_Z0 - 1, P.WRIST_TO_PALM + 1, x, y))
+        thick, wide = P.WRIST_FERRULE_SEAT[1] / 2, P.WRIST_FERRULE_SEAT[0] / 2  # the slot runs along Y, across the ear
+        z0 = P.WRIST_TO_PALM - P.WRIST_FERRULE_SEAT_DEPTH
+        part = part.cut(_box(x - thick, x + thick, y - wide, y + wide, z0, P.WRIST_TO_PALM + 1))
     return part
 
 

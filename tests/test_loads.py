@@ -161,6 +161,51 @@ def test_supply_fuse_sits_between_the_load_and_the_supply():
     assert P.SUPPLY_FUSE_A < P.PSU_OVERLOAD[0] * P.PSU_RATED_W / P.SERVO_BUS_V
 
 
+# --- Tendon rope (decisions L4) ----------------------------------------------------------
+TENDON_JOINTS = [j for j in P.JOINTS if j.name != "forearm_roll"]
+
+
+def test_rope_rating_is_the_makers_row_not_thicker_than_the_rope():
+    lb = 4.4482216152605
+    assert (0.018, 35.0) in P.ROPE_7X7_BREAK_LB and (0.031, 130.0) in P.ROPE_7X7_BREAK_LB  # Loos's rows
+    assert L.rope_break_n(0.5) == pytest.approx(35.0 * lb)  # 0.018 in is 0.457 mm
+    assert L.rope_break_n(0.8) == pytest.approx(130.0 * lb)  # 0.031 in is 0.787 mm
+    assert L.rope_break_n(0.6) == L.rope_break_n(0.5)  # 0.024 in is 0.610 mm, thicker than a 0.6 mm rope
+    with pytest.raises(ValueError):
+        L.rope_break_n(0.4)
+
+
+def test_every_tendon_joint_is_in_the_rope_check():
+    loads = L.tendon_loads()
+    assert [t.joint for t in loads] == [j.name for j in TENDON_JOINTS] and len(loads) == 17
+    by = {t.joint: t for t in loads}
+    for joint in L.WRIST_JOINTS:
+        assert by[joint].tension_n == pytest.approx(L.wrist_load(joint).tension_stall_n)
+        assert by[joint].rope_mm == P.WRIST_TENDON_WIRE_DIAMETER
+    report = L.render()  # the generator of spec section 4.5 shows each wrist tendon and the worst finger tendon
+    for t in [min((t for t in loads if t.joint not in L.WRIST_JOINTS), key=lambda t: t.sf), *(by[j] for j in L.WRIST_JOINTS)]:
+        assert f"| {t.servo} | {t.rope_mm} | {t.break_n:.0f} | {t.tension_n:.1f} | {t.sf:.2f} |" in report
+    assert "Tendon check fails" not in report
+
+
+@pytest.mark.parametrize("joint", TENDON_JOINTS, ids=lambda j: f"{j.code}_{j.name}")
+def test_tendon_rope_holds_three_times_its_stall_tension(joint):
+    """Decisions L4: rated breaking strength over the tension at servo stall is at least 3,
+    for every tendon, on the rope and spool that joint really has."""
+    t = next(x for x in L.tendon_loads() if x.joint == joint.name)
+    stall_nm = L.interp(L.STALL_KGCM[joint.servo], P.SERVO_BUS_V) * L.G / 100.0
+    spool_mm = P.WRIST_SPOOL_PCD.get(joint.name, P.SERVO_SPOOL_PCD) / 2
+    rope = P.WRIST_TENDON_WIRE_DIAMETER if joint.name in P.WRIST_SERVO_JOINTS else P.TENDON_WIRE_DIAMETER
+    assert t.tension_n == pytest.approx(stall_nm / (spool_mm / 1000.0))
+    assert t.rope_mm == rope and t.break_n == pytest.approx(L.rope_break_n(rope))
+    assert t.sf == pytest.approx(t.break_n / t.tension_n)
+    assert P.TENDON_MIN_SAFETY_FACTOR >= 3.0
+    assert t.sf >= P.TENDON_MIN_SAFETY_FACTOR, (
+        f"{joint.name}: {t.tension_n:.0f} N at stall on {rope} mm rope rated {t.break_n:.0f} N, "
+        f"safety factor {t.sf:.2f}. See docs/decisions.md L4."
+    )
+
+
 # --- Joint scale (decisions L3) --------------------------------------------------------
 @pytest.mark.parametrize("joint", P.JOINTS, ids=lambda j: f"{j.code}_{j.name}")
 def test_joint_ratio_is_the_models_arm_over_spool(joint):

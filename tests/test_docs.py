@@ -163,6 +163,41 @@ def test_decisions_l2_is_applied_with_the_model_numbers():
     assert f"supply limit {L.supply_limit_a():.1f} A" in row
 
 
+def test_decisions_l4_records_the_tendon_safety_factors():
+    from tools import loads as L
+
+    row = next(ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| L4 |"))
+    loads = {t.joint: t for t in L.tendon_loads()}
+    finger = min((t for t in loads.values() if t.joint not in L.WRIST_JOINTS), key=lambda t: t.sf)
+    assert f"no less than {P.TENDON_MIN_SAFETY_FACTOR:.0f} times" in row
+    assert f"{finger.tension_n:.1f} N at stall on {finger.rope_mm} mm rope, safety factor {finger.sf:.2f}" in row
+    for joint, label in (("wrist_pitch", "pitch"), ("wrist_yaw", "yaw")):
+        t = loads[joint]
+        thin = L.rope_break_n(P.TENDON_WIRE_DIAMETER) / t.tension_n  # what the finger rope would give
+        assert f"{thin:.2f} ({label}, {t.tension_n:.1f} N)" in row and f"{t.sf:.2f} ({label})" in row, joint
+    assert f"move to {P.WRIST_TENDON_WIRE_DIAMETER} mm rope" in row
+    for d_in, lb in P.ROPE_7X7_BREAK_LB[:4]:
+        assert f"{d_in} in {lb:.0f} lb ({lb * L.LB_TO_N:.0f} N)" in row
+    need = P.TENDON_MIN_SAFETY_FACTOR * loads["wrist_yaw"].tension_n
+    assert f"{need:.0f} N" in row
+    wide, thick = P.WRIST_FERRULE_SEAT
+    assert f"crimp slots of {wide} x {thick} mm" in row and f"{P.WRIST_PTFE_BORE} mm holes" in row
+    assert f"bores of {P.WRIST_TENDON_BORE} mm" in row and "**Unchecked:**" in row
+
+
+def test_assembly_guide_fits_the_wrist_rope_crimp_and_liner():
+    """Decisions L4: the builder is told the wrist's own rope, slot, liner hole and pull test."""
+    from tools import loads as L
+
+    text = (DOCS / "assembly.md").read_text()
+    wide, thick = P.WRIST_FERRULE_SEAT
+    assert f"| {wide} × {thick} mm | Seat | Beadalon #2 crimp tube" in text
+    assert f"| {P.WRIST_PTFE_BORE} mm | Seat | {P.WRIST_PTFE_TUBE_ID:.0f} × {P.WRIST_PTFE_TUBE_OD:.0f} mm PTFE liner |" in text
+    assert f"{P.WRIST_TENDON_WIRE_DIAMETER} mm rope" in text
+    yaw = next(t for t in L.tendon_loads() if t.joint == "wrist_yaw")
+    assert f"({P.TENDON_MIN_SAFETY_FACTOR * yaw.tension_n:.0f} N," in text  # the pull test load
+
+
 def test_calibration_lists_every_joint_ratio():
     """Decisions L3: calibration section 5 shows the ratios the firmware is given."""
     text = (DOCS / "calibration.md").read_text()

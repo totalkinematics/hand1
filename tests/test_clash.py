@@ -187,6 +187,94 @@ def test_wrist_spools_turn_clear_over_the_servo_travel(forearm_cad):
                     assert forearm._overlap(turned, wp) == pytest.approx(0.0, abs=1e-3), f"{name} spool at {a:.0f} x {other}"
 
 
+def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
+    """Decisions L4: the wrist tendons are 0.8 mm rope. A probe the size of the rope, of its
+    liner or of its flat crimp must pass every bore, groove and seat on the wrist tendons'
+    way, and a probe one size up must not, so no feature is left at the finger tendon's size."""
+    import math
+
+    from cad import wrist as W
+
+    forearm, parts, _ = forearm_cad
+    wparts = W.all_parts()
+    base, ring, mount = wparts["wrist_base"], wparts["wrist_ring"], wparts["wrist_hand_mount"]
+    rope, liner = P.WRIST_TENDON_WIRE_DIAMETER, P.WRIST_PTFE_TUBE_OD
+    bore = P.WRIST_TENDON_BORE - 0.02  # a rod that just passes the wrist's bare-wire bore, and not the finger's
+    assert bore > P.TENDON_BORE
+    assert rope > P.TENDON_WIRE_DIAMETER and liner > P.PTFE_TUBE_OD
+    assert P.WRIST_TENDON_BORE - rope == pytest.approx(P.TENDON_BORE - P.TENDON_WIRE_DIAMETER)
+    assert P.WRIST_SPOOL_GROOVE_W - rope == pytest.approx(P.SERVO_SPOOL_GROOVE_W - P.TENDON_WIRE_DIAMETER)
+    assert P.WRIST_PTFE_BORE == pytest.approx(liner + P.PTFE_BORE - P.PTFE_TUBE_OD)
+    assert P.WRIST_YAW_NOTCH_W > P.WRIST_PTFE_BORE  # the yaw liner passes the spine notch
+
+    def hit(part, probe) -> float:
+        return W._overlap(part, probe)
+
+    def rod(d: float, x: float, y: float, z0: float, z1: float):
+        return W._zcyl(d / 2, z0, z1, x, y)
+
+    # Wrist base: every liner hole takes the 3 mm liner, and each eyelet takes the rope above it.
+    for x, y in W.pitch_anchor_xy() + W.yaw_eyelet_xy():
+        assert hit(base, rod(liner, x, y, W.BASE_Z0, W.BASE_Z1)) == pytest.approx(0.0, abs=1e-6), f"liner hole at ({x}, {y:.1f})"
+        assert hit(base, rod(P.WRIST_PTFE_BORE + 0.2, x, y, W.BASE_Z0, W.BASE_Z1)) > 0.0
+    for x, y in W.yaw_eyelet_xy():
+        assert hit(base, rod(liner, x, y, -P.WRIST_YAW_LUG_R, 0.0)) == pytest.approx(0.0, abs=1e-6), "liner inside the lug"
+        assert hit(base, rod(bore, x, y, 0.0, P.WRIST_YAW_LUG_R)) == pytest.approx(0.0, abs=1e-6), "eyelet throat"
+
+    # Hand mount: rope through each ear, and the flat crimp in its slot with a floor left under it.
+    wide, thick = P.WRIST_FERRULE_SEAT
+    top, depth = P.WRIST_TO_PALM, P.WRIST_FERRULE_SEAT_DEPTH
+    assert P.WRIST_MOUNT_T - depth >= 1.5
+    for x, y in W.yaw_anchor_xy():
+        assert hit(mount, rod(bore, x, y, W.MOUNT_Z0, top)) == pytest.approx(0.0, abs=1e-6)
+        assert hit(mount, rod(P.WRIST_TENDON_BORE + 0.2, x, y, W.MOUNT_Z0, top - depth)) > 0.0
+        crimp = W._box(x - thick / 2 + 0.01, x + thick / 2 - 0.01, y - wide / 2 + 0.01, y + wide / 2 - 0.01, top - depth + 0.01, top)
+        assert hit(mount, crimp) == pytest.approx(0.0, abs=1e-6), "crimp slot in the ear"
+        assert hit(mount, crimp.translate((0, 0, -0.5))) > 0.0  # the slot is blind
+
+    # Ring: the rope lies in each sector's groove over the whole wrap, and passes the anchor lug.
+    a0, a_anchor, a1 = P.WRIST_SECTOR_DEG
+    xc, r = P.WRIST_PITCH_ANCHOR_X, W.SECTOR_R
+    for s in (1, -1):
+        def band(d: float):
+            outer = W._seg("x", r + d / 2, xc - d / 2 + 0.01, xc + d / 2 - 0.01)
+            inner = W._seg("x", r - d / 2 + 0.01, xc - d, xc + d)
+            return outer.cut(inner).intersect(W._wedge(a0, a_anchor, s, xc - d, xc + d))
+
+        assert hit(ring, band(rope)) == pytest.approx(0.0, abs=1e-6), "rope in the sector groove"
+        assert hit(ring, band(rope + 0.4)) > 0.0  # the floor is at the rope's radius: the arm is the sector's
+        t = math.radians(a_anchor)
+        tangent = (0.0, -s * math.sin(t), math.cos(t))
+        end = r * math.tan(math.radians(a1 - a_anchor))
+        import cadquery as cq
+
+        plane = cq.Plane(origin=(xc, s * r * math.cos(t), r * math.sin(t)), xDir=(1, 0, 0), normal=tangent)
+        assert hit(ring, cq.Workplane(plane).circle(bore / 2).extrude(end)) == pytest.approx(0.0, abs=1e-6)
+        flat = cq.Workplane(plane).workplane(offset=end - P.SPOOL_SEAT_DEPTH + 0.01).rect(wide - 0.02, thick - 0.02)
+        assert hit(ring, flat.extrude(P.SPOOL_SEAT_DEPTH)) == pytest.approx(0.0, abs=1e-6), "crimp slot in the lug"
+
+    # Spools: the rope lies on each groove's pitch circle, and the flat crimp fits its slot.
+    for name in P.WRIST_SERVO_JOINTS:
+        spool, pcr = parts[f"{name}_spool"], P.WRIST_SPOOL_PCD[name] / 2
+        for zc in forearm.wrist_spool_groove_z():
+            def turn(d: float):
+                return W._zcyl(pcr + d / 2 + 2.0, zc - d / 2 + 0.01, zc + d / 2 - 0.01).cut(W._zcyl(pcr - d / 2 + 0.01, zc - d, zc + d))
+
+            assert hit(spool, turn(rope)) == pytest.approx(0.0, abs=1e-6), f"{name}: rope in the spool groove"
+            assert hit(spool, turn(rope + 0.4)) > 0.0
+        for k, zc in enumerate(forearm.wrist_spool_groove_z()):
+            r_groove = pcr - rope / 2
+            flat = W._box(r_groove - P.SPOOL_SEAT_DEPTH + 0.01, r_groove, -wide / 2 + 0.01, wide / 2 - 0.01, zc - thick / 2 + 0.01, zc + thick / 2 - 0.01)
+            assert hit(spool, flat.rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)) == pytest.approx(0.0, abs=1e-6), f"{name}: crimp slot {k}"
+
+    # The wider sector lug still clears the hand mount at every corner of pitch and yaw.
+    j16, j17 = P.JOINT_BY_NAME["wrist_pitch"], P.JOINT_BY_NAME["wrist_yaw"]
+    for pitch in (j16.lo, 0.0, j16.hi):
+        for yaw in (j17.lo, 0.0, j17.hi):
+            gap = W.pose_ring(ring, pitch).val().distance(W.pose_hand(mount, pitch, yaw).val())
+            assert gap >= 2 * P.CLEARANCE, f"ring to hand mount {gap:.2f} mm at pitch {pitch:+.0f} yaw {yaw:+.0f}"
+
+
 def test_gimbal_clears_at_every_corner_pose():
     """Base, ring, hand mount, palm and thumb base at every corner of J16 x J17: covers
     the pitch sectors, the yaw eyelet lugs and the hand-mount ears with both axes moved."""

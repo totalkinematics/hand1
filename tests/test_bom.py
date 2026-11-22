@@ -131,17 +131,34 @@ def test_power_supply_is_the_model_the_load_model_rates():
     assert number(r"with ([\d.]+) A fuse", one(r"fuse holder").part) == P.SUPPLY_FUSE_A
 
 
-def test_tendon_wire_is_bare_7x7_at_the_spec_diameter():
-    line = one(r"wire rope")
-    assert "7x7" in line.part
-    assert number(r"rope ([\d.]+) mm", line.part) == pytest.approx(P.TENDON_WIRE_DIAMETER)
-    assert "coated" not in line.part.lower() and "nylon" not in line.part.lower()
+def test_tendon_wire_is_bare_7x7_at_each_cad_diameter():
+    """One rope for the fingers and thumb, one for the wrist (decisions L4)."""
+    lines = find(r"wire rope")
+    assert sorted(number(r"rope ([\d.]+) mm", line.part) for line in lines) == pytest.approx(
+        sorted((P.TENDON_WIRE_DIAMETER, P.WRIST_TENDON_WIRE_DIAMETER))
+    )
+    for line in lines:
+        assert "7x7" in line.part
+        assert "coated" not in line.part.lower() and "nylon" not in line.part.lower()
 
 
-def test_crimp_tube_fits_the_wire_and_the_ferrule_seat():
-    line = one(r"crimp")
-    assert number(r"([\d.]+) mm hole", line.part) > P.TENDON_WIRE_DIAMETER
-    assert number(r"([\d.]+) mm OD", line.part) < P.FERRULE_POCKET_D
+def test_crimp_tubes_fit_their_rope_and_their_seat():
+    assert len(find(r"crimp")) == 2
+    finger, wrist = one(r"#1 crimp"), one(r"#2 crimp")
+    assert number(r"([\d.]+) mm hole", finger.part) > P.TENDON_WIRE_DIAMETER
+    assert number(r"([\d.]+) mm OD", finger.part) < P.FERRULE_POCKET_D
+    width, thickness = P.WRIST_FERRULE_SEAT  # a slot for the tube squeezed flat (decisions L4)
+    assert number(r"([\d.]+) mm hole", wrist.part) > P.WRIST_TENDON_WIRE_DIAMETER
+    assert number(r"([\d.]+) mm OD", wrist.part) < thickness < width
+    assert width > P.WRIST_TENDON_BORE + 1.0  # the flat crimp cannot follow the rope into its bore
+    assert pieces(wrist) >= 2 * 2 * len(P.WRIST_SERVO_JOINTS)  # two tendons a joint, two ends each
+
+
+def test_ptfe_liners_are_the_two_cad_sizes():
+    sizes = {(number(r"([\d.]+) mm ID", ln.part), number(r"x ([\d.]+) mm OD", ln.part)) for ln in find(r"PTFE tube")}
+    assert sizes == {(P.PTFE_TUBE_ID, P.PTFE_TUBE_OD), (P.WRIST_PTFE_TUBE_ID, P.WRIST_PTFE_TUBE_OD)}
+    assert P.PTFE_TUBE_ID >= 2 * P.TENDON_WIRE_DIAMETER  # the rope runs free in its liner
+    assert P.WRIST_PTFE_TUBE_ID >= 2 * P.WRIST_TENDON_WIRE_DIAMETER
 
 
 @pytest.mark.parametrize(

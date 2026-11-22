@@ -30,7 +30,8 @@ hc.stop()
 ```
 
 4. A good servo moves smoothly to each position and stops there, holds still without buzzing or jitter, travels close to 180°, and weighs 13–14 g. A unit that keeps turning is a continuous-rotation servo. A unit near 9 g is a plastic-gear SG90 sold as an MG90S. Mark each servo that passes. Test the MG996R the same way.
-5. **Tendon wire:** under a magnifier, 7x7 rope shows 7 strands, each twisted from 7 wires. If it is 1x7 (seven single wires), return it and use a fallback from the BOM note.
+5. **Tendon wire:** check both ropes, the 0.5 mm and the wrist's 0.8 mm. Under a magnifier, 7x7 rope shows 7 strands, each twisted from 7 wires. If it is 1x7 (seven single wires), return it and use a fallback from the BOM note.
+6. **Wrist crimp tubes:** measure a #2 tube. It must thread the 0.8 mm rope, and be no more than 2.2 mm across, to enter the 3.0 × 2.2 mm slots.
 6. **Pico:** it must be the bare board, with no header pins, to fit the 1.8 mm rail slot.
 7. **Heat-set inserts:** measure the outside diameter: about 4.6 mm for M3 and 3.6 mm for M2.
 
@@ -72,6 +73,8 @@ All parts fit a 220 × 220 × 250 mm bed (checked by `cad/build_all.py`).
 | M3 heat-set holes | 4.2 × 5 mm | Heat-set | M3 insert, 4.6 mm OD × 4 mm |
 | M2 heat-set holes | 3.2 × 4 mm | Heat-set | M2 insert, 3.6 mm OD × 3 mm |
 | Ferrule seats | 2.0 × 3 mm | Seat | Beadalon #1 crimp tube (0.8 mm hole, 1.3 mm OD) |
+| Wrist crimp slots: ring lugs, hand-mount ears, wrist spools | 3.0 × 2.2 mm | Seat | Beadalon #2 crimp tube (1.3 mm hole, 2.0 mm OD), squeezed flat (decisions L4) |
+| Wrist liner holes: wrist base, eyelet lugs | 3.2 mm | Seat | 2 × 3 mm PTFE liner |
 
 Cut dowels with a rotary tool and a cut-off disc, then file the ends square. Seat the bearings and dowels with a small arbor press or a vice with soft jaws. Do not hammer them, because PETG cracks along the layer lines.
 
@@ -124,14 +127,16 @@ Each joint should turn under its own weight with no side play. If one binds, rea
 
 There are 34 tendons: six per finger (abduction, MCP flex and PIP flex, each a pair), six for the thumb (J13 drum, J14 and J15) and four for the wrist (J16 and J17). Each pair comes from one spool, with the two halves wound in opposite directions (decisions M4).
 
-1. Cut each tendon from the 7 × 7 wire with 150 mm to spare.
+1. Cut each tendon from the 0.5 mm 7 × 7 wire with 150 mm to spare. The four wrist tendons are cut from the 0.8 mm rope (below).
 2. Thread a Beadalon #1 crimp tube (0.8 mm hole) onto one end, squeeze it flat with crimping pliers about 3 mm from the end, and seat it in the joint's ferrule seat.
 3. Route the wire back through its channel. Where it crosses the wrist or the thumb turret, run it inside a PTFE liner. Cut each liner so it spans the joint with about 10 mm to spare on each side, and fix both ends in their bores with a drop of CA glue.
 4. Wind it two turns round its spool groove and seat its second crimp tube in the spool's seat. Leave the second crimp loose until calibration.
 5. Fit one light extension spring from the assortment in series with each finger's MCP extensor tendon, at the forearm end. Pick a spring that stretches about 5 mm under a firm pull by hand. It takes up backlash; it does not hold the finger.
 
-The wrist tendons differ (decisions L2, M13):
+The wrist tendons differ (decisions L2, L4, M13):
 
+- **Rope, crimps and liners:** the wrist servos pull 86 N (pitch) and 98 N (yaw) at stall, three times a finger tendon, so the wrist tendons are 0.8 mm rope in 2 × 3 mm liners with #2 crimp tubes. Squeeze each #2 tube flat and seat it with its flat side across the slot's 3.0 mm width.
+- **Pull test first:** no seller rates what a crimp tube holds. Before you fit the wrist tendons, crimp one #2 tube on an offcut of the 0.8 mm rope, seat it in a wrist spool's slot, and hang 30 kg (295 N, three times the yaw stall tension) from the rope. If the crimp slips or the slot cracks, do not power the wrist: the crimp or the seat needs changing first (decisions L4).
 - **Pitch (J16):** push each tendon through the bore in its sector's anchor lug from the open end, so the crimp seats in the lug, lay the wire in the sector's groove, and take it down through the ring's slot into the liner hole in the wrist base at (7, ±20.9) mm.
 - **Yaw (J17):** seat each crimp in the pocket on top of a hand-mount ear, before the palm goes on. Take the wire down through the ear and through the eyelet lug on the pitch cheek below it. Its liner comes up through the base hole at (±34, 0) mm and ends inside the lug.
 - Below the wrist base, each yaw liner reaches its hole through the notch in that top corner of the spine. The -Y pitch tendon's liner crosses the spine through a notch as well.

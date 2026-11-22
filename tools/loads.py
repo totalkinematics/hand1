@@ -25,7 +25,9 @@ Model (docs/decisions.md L1):
   joint travel / spool radius. joint_ratio() gives it for every joint.
 - Supply (decisions E6): the supply's limit at the bus voltage must exceed every servo stalled at
   once by SUPPLY_MARGIN_MIN.
-Exits 1 if any safety factor is below 1.0.
+- Tendon rope (decisions L4): tension at servo stall against the rope's rated minimum breaking
+  strength, which must be TENDON_MIN_SAFETY_FACTOR times larger for every tendon.
+Exits 1 if any wrist safety factor is below 1.0 or any tendon's is below TENDON_MIN_SAFETY_FACTOR.
 """
 
 from __future__ import annotations
@@ -91,6 +93,47 @@ def continuous_fraction() -> float:
 
 def tension_n(torque_nm: float, spool_mm: float = SPOOL_R_MM) -> float:
     return torque_nm / (spool_mm / 1000.0)
+
+
+# --- Tendon rope (decisions L4) ------------------------------------------------------
+LB_TO_N = 4.4482216152605
+INCH = 25.4
+
+
+def rope_d_mm(joint: str) -> float:
+    """Rope diameter of the joint's tendon pair: the wrist has its own."""
+    return P.WRIST_TENDON_WIRE_DIAMETER if joint in WRIST_JOINTS else P.TENDON_WIRE_DIAMETER
+
+
+def rope_break_n(d_mm: float) -> float:
+    """Rated minimum breaking strength, N: the maker's row for the largest diameter that is
+    not thicker than the rope, so a rope between two rows is rated as the thinner one."""
+    rows = [lb for d_in, lb in P.ROPE_7X7_BREAK_LB if d_in * INCH <= d_mm + 1e-9]
+    if not rows:
+        raise ValueError(f"{d_mm} mm rope is thinner than every row of the maker's table")
+    return max(rows) * LB_TO_N
+
+
+@dataclass(frozen=True)
+class TendonLoad:
+    joint: str
+    servo: str
+    rope_mm: float
+    tension_n: float  # at servo stall, on the joint's spool
+    break_n: float  # the rope's rated minimum breaking strength
+    sf: float
+
+
+def tendon_loads() -> list[TendonLoad]:
+    """Every tendon joint (all but the direct-drive roll): stall tension against its rope."""
+    out = []
+    for j in P.JOINTS:
+        if j.name == "forearm_roll":
+            continue
+        t = tension_n(stall_nm(STALL_KGCM[j.servo]), spool_r_mm(j.name))
+        d = rope_d_mm(j.name)
+        out.append(TendonLoad(j.name, j.servo, d, t, rope_break_n(d), rope_break_n(d) / t))
+    return out
 
 
 # --- Supply current ----------------------------------------------------------------
@@ -426,6 +469,26 @@ def render() -> str:
                 f"- **{w.joint} range:** its full range needs {w.travel_deg:.1f}° of servo travel, which leaves less "
                 f"than {P.WRIST_SERVO_END_MARGIN_DEG:.0f}° at each end of the servo's {P.SERVO_RANGE_DEG:.0f}°."
             )
+    out += [
+        f"- **Tendon rope** (decisions L4): a tendon's rated breaking strength must be at least "
+        f"{P.TENDON_MIN_SAFETY_FACTOR:.0f} times its tension at servo stall. Ratings are Loos & Co's minimum breaking "
+        "strength for 7x7 302/304 stainless cable, taken at the table row not thicker than the rope.",
+        "",
+        "| Tendons | Servo | Rope (mm) | Rated breaking strength (N) | Tension at stall (N) | Safety factor |",
+        "|---|---|---|---|---|---|",
+    ]
+    tl = tendon_loads()
+    groups = [("fingers and thumb, J01–J15", [t for t in tl if t.joint not in WRIST_JOINTS])]
+    groups += [(t.joint, [t]) for t in tl if t.joint in WRIST_JOINTS]
+    for name, ts in groups:
+        worst = min(ts, key=lambda t: t.sf)
+        out.append(
+            f"| {name} | {worst.servo} | {worst.rope_mm} | {worst.break_n:.0f} | {worst.tension_n:.1f} | {worst.sf:.2f} |"
+        )
+    out.append("")
+    weak = [f"{t.joint} {t.sf:.2f}" for t in tl if t.sf < P.TENDON_MIN_SAFETY_FACTOR]
+    if weak:
+        out.append(f"- **Tendon check fails:** safety factor below {P.TENDON_MIN_SAFETY_FACTOR:.0f} for {', '.join(weak)}.")
     out.append(
         f"- **Supply current:** peak stall {peak_stall_a():.1f} A (spec section 4.3's {P.SPEC_PEAK_STALL_A} A with the two "
         f"wrist MG90S at {P.MG90S_STALL_A} A swapped for MG996R at {P.MG996R_STALL_A} A) and {continuous_bus_a():.1f} A in "
@@ -462,6 +525,10 @@ def main(argv: list[str] | None = None) -> int:
     bad = {k: v for k, v in safety_factors().items() if v < 1.0}
     if bad:
         print("\nSAFETY FACTOR BELOW 1.0: " + ", ".join(f"{k} {v:.2f}" for k, v in bad.items()))
+        return 1
+    weak = [t for t in tendon_loads() if t.sf < P.TENDON_MIN_SAFETY_FACTOR]
+    if weak:
+        print(f"\nTENDON SAFETY FACTOR BELOW {P.TENDON_MIN_SAFETY_FACTOR}: " + ", ".join(f"{t.joint} {t.sf:.2f}" for t in weak))
         return 1
     return 0
 

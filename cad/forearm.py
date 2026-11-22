@@ -203,24 +203,30 @@ def forearm_spine() -> cq.Workplane:
     return part
 
 
+def wrist_spool_groove_z() -> tuple[float, float]:
+    """Centre heights of a wrist spool's two tendon grooves, above its horn face."""
+    web, gw = P.WRIST_SPOOL_WEB, P.WRIST_SPOOL_GROOVE_W
+    z_drum = P.MG996R_HORN_T + P.HORN_CLEAR + web
+    return (z_drum + gw / 2, z_drum + gw / 2 + gw + web)
+
+
 def wrist_spool(joint: str) -> cq.Workplane:
     """Two-groove antagonistic spool for a wrist MG996R: the stock round horn sits in a
     pocket in the base disc, and the drum above it carries the joint's pitch circle."""
     r = P.WRIST_SPOOL_PCD[joint] / 2
-    web, gw, hc = P.WRIST_SPOOL_WEB, P.SERVO_SPOOL_GROOVE_W, P.HORN_CLEAR
+    web, gw, hc = P.WRIST_SPOOL_WEB, P.WRIST_SPOOL_GROOVE_W, P.HORN_CLEAR
     pocket = P.MG996R_HORN_T + hc
     z_drum = pocket + web
     h = z_drum + 2 * (gw + web)
     r_flange = r + P.WRIST_SPOOL_FLANGE
     r_base = max(r_flange, P.MG996R_HORN_D / 2 + hc + web)
     part = _zcyl(r_base, 0.0, z_drum).union(_zcyl(r_flange, z_drum, h))
-    r_groove = r - P.TENDON_WIRE_DIAMETER / 2
-    for k in range(2):
-        zc = z_drum + gw / 2 + k * (gw + web)
+    r_groove = r - P.WRIST_TENDON_WIRE_DIAMETER / 2
+    for k, zc in enumerate(wrist_spool_groove_z()):
         part = part.cut(_zcyl(r_base + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw)))
-        seat = (
+        seat = (  # a slot along the groove for the flat crimp (decisions L4)
             cq.Workplane("YZ", origin=(r_groove - P.SPOOL_SEAT_DEPTH, 0, zc))
-            .circle(P.FERRULE_POCKET_D / 2)
+            .rect(*P.WRIST_FERRULE_SEAT)
             .extrude(P.SPOOL_SEAT_DEPTH + 0.5)
             .rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)
         )
