@@ -49,7 +49,8 @@ import trimesh  # noqa: E402
 from cad import kinematics as K  # noqa: E402
 from cad import parameters as P  # noqa: E402
 from cad.fingers import FINGER_JOINTS, PHALANX_NAMES, section  # noqa: E402
-from cad.palm import abd_anchor_x, abd_point  # noqa: E402
+from cad import coupler  # noqa: E402
+from cad.palm import abd_anchor_x, abd_point, comb_z, knuckle_dims, liner_seats, stub_length  # noqa: E402
 from cad.thumb import GEAR_TOP  # noqa: E402
 from cad.wrist import pitch_anchor_xy, yaw_tendon  # noqa: E402
 
@@ -267,9 +268,12 @@ def hardware(T: dict[str, np.ndarray]) -> list[tuple[str, float, np.ndarray]]:
     for link in ("thumb_rotor", "thumb_pinion"):
         p = T[link][:3, 3]
         items += [("hand", 2 * b, p), ("hand", _cyl_g(P.BEARING_AXLE_D, axle, P.STEEL_DENSITY), p)]
-    stub = P.PALM_THICKNESS / 2 - P.NEUTRAL_AXIS_GAP / 2
     for f in P.FINGER_NAMES:
-        items.append(("hand", 2 * _cyl_g(P.ABD_PIN_PRESS, stub, P.STEEL_DENSITY), hp(*abd_point(f))))
+        items.append(("hand", 2 * _cyl_g(P.ABD_PIN_PRESS, stub_length(), P.STEEL_DENSITY), hp(*abd_point(f))))
+    for c in CHAINS:  # the coupler's dowel through each distal phalanx (decisions M5)
+        link = CHAIN_LINKS[c][2]
+        yb, zb = coupler.linkage(c).b0
+        items.append((link, _cyl_g(P.PIVOT_PIN_DIAMETER, coupler.pin_length(c), P.STEEL_DENSITY), K.point(T[link], 0.0, yb, zb)))
     ht = P.PALM_THICKNESS / 2
     for x, y in P.WRIST_BOLTS:
         items.append(("hand", _m3_g(P.WRIST_MOUNT_T + P.M3_INSERT_DEPTH), hp(x, y, P.WRIST_TO_PALM)))
@@ -376,6 +380,43 @@ def wrist_load(joint: str) -> WristLoad:
         travel,
         (P.SERVO_RANGE_DEG - travel) / 2,
     )
+
+
+# --- Backlash spring (decisions M19) --------------------------------------------------
+@dataclass(frozen=True)
+class SpringFit:
+    finger: str
+    start: np.ndarray  # where the MCP extensor leaves its seat in the palm comb, hand frame
+    end: np.ndarray  # where it enters the knuckle block's window
+    span_mm: float
+    need_mm: float  # spring at its largest deflection, its two rope loops, and the tendon's travel
+    travel_mm: float  # MCP extensor travel over the joint's range
+    force_at_travel_n: float  # spring force if the whole travel went into the spring
+
+
+def palm_rope(finger: str, joint: str, tendon: str) -> tuple[np.ndarray, np.ndarray]:
+    """A finger tendon's straight run through the palm cavity at home: from its seat in the
+    liner comb to where it enters the knuckle block (the window for a flex tendon, its own
+    bore for an abduction tendon)."""
+    x, y = liner_seats()[(finger, joint, tendon)]
+    w, _, _ = knuckle_dims(finger)
+    back = -P.KNUCKLE_ABD_TO_FLEX - w / 2 - 1.0
+    if joint == "mcp_abd":
+        bx, by = (1.0 if tendon == "+" else -1.0) * abd_anchor_x(finger), 0.0
+    else:
+        bx = P.TENDON_PAIR_X if joint == "mcp_flex" else -P.TENDON_PAIR_X
+        by = (1.0 if tendon == "extensor" else -1.0) * P.NEUTRAL_AXIS_GAP / 4
+    return np.array([x, y, comb_z()[1]]), K.point(K.link_transforms()[f"{finger}_knuckle"], bx, by, back)
+
+
+def spring_fit(finger: str) -> SpringFit:
+    """The backlash spring sits in series with the finger's MCP extensor, in the palm cavity,
+    on the straight run between the liner comb and the knuckle block."""
+    start, end = palm_rope(finger, "mcp_flex", "extensor")
+    j = P.JOINT_BY_NAME[f"{finger}_mcp_flex"]
+    travel = chain_load(finger).arm_mcp * math.radians(j.hi - j.lo)
+    need = P.SPRING_FREE_LENGTH + P.SPRING_MAX_DEFLECTION + 2 * P.SPRING_LOOP + travel
+    return SpringFit(finger, start, end, float(np.linalg.norm(end - start)), need, travel, P.SPRING_INITIAL_N + P.SPRING_RATE * travel)
 
 
 # --- Joint scale -------------------------------------------------------------------

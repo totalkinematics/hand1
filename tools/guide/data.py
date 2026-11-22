@@ -203,66 +203,12 @@ def tight_spots() -> dict[str, float]:
     return {"ring_mount": ring_mount, "base_mount": base_mount, "liner_wall": wall}
 
 
-# --- Screws ------------------------------------------------------------------------
-# ISO 4762 socket-head cap screws: preferred lengths, and (head diameter, head height) by thread.
-ISO_LENGTHS = (4, 5, 6, 8, 10, 12, 16, 20, 25, 30)
-ISO_HEAD = {2.0: (3.8, 2.0), 3.0: (5.5, 3.0), 4.0: (7.0, 4.0)}
-
-
-def into_insert(grip: float, hole_depth: float) -> int:
-    """Longest preferred length that does not bottom in the insert's hole."""
-    return max(n for n in ISO_LENGTHS if n <= grip + hole_depth)
-
-
-def through_nut(stack: float) -> int:
-    """Shortest preferred length that fills the nut."""
-    return min(n for n in ISO_LENGTHS if n >= stack - 0.05)
-
-
-@dataclass(frozen=True)
-class Screw:
-    key: str
-    thread: float
-    length: int
-    count: int
-    where: str
-    derived: str  # how the length follows from the CAD
-
-
-def screws() -> list[Screw]:
-    ht = P.PALM_THICKNESS / 2
-    d3, d2 = P.M3_INSERT_DEPTH, P.M2_INSERT_DEPTH
-    ear = 2 * P.SHELL_EAR_T + P.SPINE_THICKNESS
-    tab = P.MG996R.tab_thickness + P.SPINE_THICKNESS + P.M3_NUT_T
-    hub = P.ROLL_HUB_T - P.M3_HEAD_H
-    n_ear = 2 * len(P.SHELL_EAR_Z)
-    n_tab = 4 * len(P.WRIST_SERVO_JOINTS)
-    return [
-        Screw("cover", 2.0, into_insert(P.PALM_COVER_T, d2), len(P.PALM_COVER_SCREWS), "palm cover",
-              f"{fmt(P.PALM_COVER_T)} mm cover + {fmt(d2)} mm insert hole"),
-        Screw("mount", 3.0, into_insert(P.WRIST_MOUNT_T, d3), len(P.WRIST_BOLTS), "hand mount to palm",
-              f"{fmt(P.WRIST_MOUNT_T)} mm plate + {fmt(d3)} mm insert hole"),
-        Screw("thumb", 3.0, into_insert(P.THENAR_Y1 + ht, d3), len(P.THUMB_MOUNT_Z), "thumb base to palm",
-              f"{fmt(P.THENAR_Y1 + ht)} mm block + {fmt(d3)} mm insert hole"),
-        Screw("wrist_servo", 3.0, through_nut(tab), n_tab, "wrist servos to spine",
-              f"{fmt(P.MG996R.tab_thickness)} mm tab + {fmt(P.SPINE_THICKNESS)} mm spine + {fmt(P.M3_NUT_T)} mm nut"),
-        Screw("ear", 3.0, through_nut(ear), n_ear, "shell ears",
-              f"two {fmt(P.SHELL_EAR_T)} mm ears + {fmt(P.SPINE_THICKNESS)} mm spine, nut in its trap"),
-        Screw("base", 3.0, into_insert(P.WRIST_BASE_T, d3), P.WRIST_BASE_BOLT_N, "wrist base to shells",
-              f"{fmt(P.WRIST_BASE_T)} mm flange + {fmt(d3)} mm insert hole"),
-        Screw("roll_servo", 3.0, into_insert(P.MG996R.tab_thickness, d3), 2, "roll servo to posts",
-              f"{fmt(P.MG996R.tab_thickness)} mm tab + {fmt(d3)} mm insert hole"),
-        Screw("hub", 3.0, into_insert(hub, d3), len(F.end_boss_xy()), "roll hub to shells",
-              f"{fmt(hub)} mm under the counterbore + {fmt(d3)} mm insert hole"),
-    ]  # fmt: skip
-
-
-SCREWS = {s.key: s for s in screws()}
+# --- Screws (cad/fasteners.py computes every length; decisions M18) ------------------
+from cad.fasteners import INSERT_TORQUE_NM, ISO_HEAD, ISO_LENGTHS, SCREWS, Screw, screws  # noqa: E402, F401
 
 
 def screw_name(key: str) -> str:
-    s = SCREWS[key]
-    return f"M{fmt(s.thread)} x {s.length}"
+    return SCREWS[key].name
 
 
 # --- Hardware totals the CAD needs -------------------------------------------------
@@ -273,15 +219,17 @@ def hardware_totals() -> dict[str, int]:
     bearing_joints = sum(1 for j in FINGER_JOINTS if j.pocket_d)
     pin_joints = len(FINGER_JOINTS) - bearing_joints
     fingers = len(P.FINGER_NAMES)
-    n_m3 = len(P.WRIST_BOLTS) + len(P.THUMB_MOUNT_Z) + 2 * len(F.end_boss_xy()) + 2
+    # palm (wrist face, thenar roof), the shells' wrist end, the hub's posts, the roll base's tab posts
+    n_m3 = len(P.WRIST_BOLTS) + len(P.THUMB_MOUNT_Z) + len(F.end_boss_xy()) + len(F.boss_angles()) + len(F.roll_servo_holes())
     out = {
         "mg90s": N_SERVO["MG90S"],
         "mg996r": N_SERVO["MG996R"],
         "bearing": 2 * bearing_joints * chains + 4 + 4,
         "dowel3": bearing_joints * chains + 2 * fingers + 2 + 4,
-        "dowel2": pin_joints * chains,
+        "dowel2": pin_joints * chains + chains,  # the last joint's pin and the coupler's dowel (decisions M5)
         "crimp1": 2 * N_FINGER_TENDONS,
-        "crimp2": 2 * N_WRIST_TENDONS,
+        "crimp2": 2 * N_WRIST_TENDONS + 2 * fingers,  # and the two rope loops of each backlash spring (M19)
+        "nut_m4": len(P.BASE_MOUNT_ANGLES),
         "spring": fingers,
         "insert_m3": n_m3,
         "insert_m2": len(P.PALM_COVER_SCREWS),
@@ -301,9 +249,9 @@ def hardware_totals() -> dict[str, int]:
 # BOM line that supplies each hardware key (a regular expression on the Part column).
 BOM_FOR = {
     "mg90s": r"MG90S", "mg996r": r"MG996R", "bearing": r"MF63ZZ", "dowel3": r"dowel pin 3 x", "dowel2": r"dowel pin 2 x",
-    "crimp1": r"#1 crimp", "crimp2": r"#2 crimp", "spring": r"spring assortment", "insert_m3": r"insert M3 ",
+    "crimp1": r"#1 crimp", "crimp2": r"#2 crimp", "spring": r"extension spring", "insert_m3": r"insert M3 ",
     "insert_m2": r"insert M2 ", "nut_m3": r"screw kit", "pico": r"^Raspberry Pi Pico", "pca9685": r"PCA9685", "psu": r"LRS-",
-    "fuse": r"fuse holder", "xt60": r"XT60", "ribbon": r"Ribbon cable",
+    "fuse": r"fuse holder", "xt60": r"XT60", "ribbon": r"Ribbon cable", "nut_m4": r"^M4 x",
 }  # fmt: skip
 
 

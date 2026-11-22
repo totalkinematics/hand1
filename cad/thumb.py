@@ -22,7 +22,7 @@ import math
 import cadquery as cq
 
 from cad import parameters as P
-from cad.fingers import BEARING_JOINT, _cheeks, phalanx, section
+from cad.fingers import BEARING_JOINT, _cheeks, finger_parts, section
 from cad.palm import _box, _y_cyl
 
 DRUM_LAYER = P.THUMB_DRUM_H + P.THUMB_STACK_GAP  # gear layer starts here (gear frame)
@@ -164,12 +164,42 @@ def thumb_rotor() -> cq.Workplane:
     yoke = _box(-w / 2, w / 2, -t / 2, t / 2, -2.0, z_end).union(_cheeks(BEARING_JOINT, w, z_axis, z_end, t / 2))
     part = part.union(place_yoke(yoke))
     part = part.cut(_zcyl(P.BEARING_AXLE_D / 2, -1.0, HUB_TOP - 3.0))
-    for x in (-P.TENDON_PAIR_X, P.TENDON_PAIR_X):
-        for s in (1, -1):
-            y = s * (t / 2 - P.MIN_WALL - P.TENDON_BORE / 2)
-            bore = cq.Workplane("XY", origin=(x, y, -6.0)).circle(P.TENDON_BORE / 2).extrude(z_end + 6.5)
-            part = part.cut(place_yoke(bore))
+    solid = part.solids().val()
+    for x, y in yoke_bore_xy():
+        # The bore runs the whole way out of the rotor: two leave by the yoke's back face, two cross the
+        # hub and leave by its far side. Each ends in a liner seat where it leaves (decisions M16).
+        z_exit = _first_inside(solid, x, y)
+        bore = cq.Workplane("XY", origin=(x, y, YOKE_BORE_START)).circle(P.TENDON_BORE / 2).extrude(z_end + 0.5 - YOKE_BORE_START)
+        seat = cq.Workplane("XY", origin=(x, y, YOKE_BORE_START)).circle(P.PTFE_BORE / 2)
+        part = part.cut(place_yoke(bore)).cut(place_yoke(seat.extrude(z_exit + P.LINER_SEAT_DEPTH - YOKE_BORE_START)))
     return part
+
+
+YOKE_BORE_START = -(2.0 + 2 * P.THUMB_HUB_R + 2.0)  # yoke-frame z the bore cutters start from: past the hub's far side
+
+
+def yoke_bore_xy() -> list[tuple[float, float]]:
+    """(x, y) of the four tendon bores in the yoke's frame."""
+    _, t, _, _ = yoke_dims()
+    y = t / 2 - P.MIN_WALL - P.TENDON_BORE / 2
+    return [(sx * P.TENDON_PAIR_X, sy * y) for sx in (1, -1) for sy in (1, -1)]
+
+
+def yoke_point(x: float, y: float, z: float) -> cq.Vector:
+    """A yoke-frame point in the gear frame: place_yoke for a single point."""
+    t = math.radians(P.THUMB_YOKE_DEG)
+    x1, y1 = y, -x  # rotate -90 degrees about Z
+    return cq.Vector(x1 * math.cos(t) + z * math.sin(t), y1, -x1 * math.sin(t) + z * math.cos(t) + HUB_TOP)
+
+
+def _first_inside(solid: cq.Solid, x: float, y: float, step: float = 0.05) -> float:
+    """Yoke-frame z at which a bore's axis, followed from YOKE_BORE_START, enters the rotor."""
+    z = YOKE_BORE_START
+    while z < yoke_dims()[2]:
+        if solid.isInside(yoke_point(x, y, z)):
+            return z
+        z += step
+    raise ValueError("the bore's axis never meets the rotor")
 
 
 # --- Base --------------------------------------------------------------------------
@@ -196,8 +226,7 @@ def thumb_base() -> cq.Workplane:
 
 def all_parts() -> dict[str, cq.Workplane]:
     parts = {"thumb_base": thumb_base(), "thumb_pinion": thumb_pinion(), "thumb_rotor": thumb_rotor()}
-    for i, n in enumerate(("metacarpal", "proximal", "distal")):
-        parts[f"thumb_{n}"] = phalanx("thumb", i)
+    parts.update(finger_parts("thumb"))  # metacarpal, proximal, distal, coupler link and pad
     return parts
 
 

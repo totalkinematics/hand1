@@ -120,7 +120,7 @@ def test_shopping_list_dates_each_price_or_marks_it_an_estimate(committed):
 
 # --- Printed parts -----------------------------------------------------------------
 def test_every_stl_is_in_the_print_plan_once(committed):
-    cells = re.findall(r"<div class=cell>.*?<b>([\w]+)</b>(\d+)× (\w+) · plate ([\d, ]+)<br>(.*?)</div>", committed, re.S)
+    cells = re.findall(r"<div class=cell>.*?<b>([\w]+)</b>(\d+)× ([\w ]+?) · plate ([\d, ]+)<br>(.*?)</div>", committed, re.S)
     assert Counter(c[0] for c in cells) == Counter(list(data.PRINTED)), "print plan and stl/manifest.csv differ"
     table = dict(r for r in data.md_table("assembly.md", "## 2. Printing", 1)[1:])
     for part, qty, material, _, how in cells:
@@ -181,7 +181,9 @@ def test_step_hardware_matches_what_the_bom_and_joint_map_say(steps):
     assert total["bearing"] == needed(r"MF63ZZ") == 2 * 5 * sum(1 for j in FINGER_JOINTS if j.pocket_d) + 4 + 4
     assert total["crimp1"] == needed(r"#1 crimp") and total["crimp2"] == needed(r"#2 crimp")
     tendon_joints = [j for j in P.JOINTS if j.name != "forearm_roll"]
-    assert total["crimp1"] + total["crimp2"] == 2 * 2 * len(tendon_joints)  # two tendons a joint, two ends each
+    # two tendons a joint, two ends each, and the two rope loops of each finger's backlash spring (decisions M19)
+    assert total["crimp1"] + total["crimp2"] == 2 * 2 * len(tendon_joints) + 2 * len(P.FINGER_NAMES)
+    assert total["spring"] == len(P.FINGER_NAMES) and total["dowel2"] == 2 * 5  # a DIP pin and a coupler dowel per chain
     assert total["insert_m2"] == total["screw_cover"] == len(P.PALM_COVER_SCREWS)
     assert total["screw_mount"] == len(P.WRIST_BOLTS) and total["screw_thumb"] == len(P.THUMB_MOUNT_Z)
     assert total["screw_ear"] == 2 * len(P.SHELL_EAR_Z) and total["nut_m3"] == total["screw_ear"] + total["screw_wrist_servo"]
@@ -227,7 +229,7 @@ def test_tight_spots_are_measured_and_agree_with_decisions_l4(committed):
     spots = data.tight_spots()
     row = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| L4 |"))
     assert f"at {spots['ring_mount']:.2f} mm at full yaw" in row and f"is {spots['liner_wall']:.2f} mm" in row
-    assert (f"{spots['ring_mount']:.2f}", f"{spots['base_mount']:.2f}", f"{spots['liner_wall']:.2f}") == ("0.74", "0.11", "0.40")
+    assert (f"{spots['ring_mount']:.2f}", f"{spots['base_mount']:.2f}", f"{spots['liner_wall']:.2f}") == ("0.74", "0.52", "0.40")  # decisions M13 opened the second from 0.11
     assert f"at {spots['ring_mount']:.2f} mm at full yaw" in plain
     assert f"at {spots['base_mount']:.2f} mm with both joints at their limits" in plain
     assert f"is {data.fmt(spots['liner_wall'], 2)} mm, one nozzle width" in plain

@@ -10,10 +10,12 @@ from dataclasses import dataclass, field
 import numpy as np
 import trimesh
 
+from cad import coupler
 from cad import forearm as F
 from cad import kinematics as K
 from cad import parameters as P
 from cad import wrist as W
+from cad.palm import COMB_ROWS, comb_z, liner_seats
 from tools import loads as L
 from tools.guide import data as D
 from tools.guide import scene as S
@@ -88,6 +90,7 @@ HW_LABEL = {
     "fuse": f"fuse holder, {fmt(P.SUPPLY_FUSE_A)} A fuse",
     "xt60": "XT60 pair",
     "ribbon": "ribbon cable",
+    "nut_m4": "M4 nut",
     **{f"screw_{k}": _screw_label(k) for k in D.SCREWS},
 }
 # Items a step uses that are not counted against the BOM: (label, where it comes from).
@@ -103,20 +106,19 @@ EXTRAS = {
     "liner": (f"{fmt(P.PTFE_TUBE_ID)} × {fmt(P.PTFE_TUBE_OD)} mm liner", "BOM"),
     "liner_wrist": (f"{fmt(P.WRIST_PTFE_TUBE_ID)} × {fmt(P.WRIST_PTFE_TUBE_OD)} mm liner", "BOM"),
     "wire16": ("16 AWG wire, red and black", "BOM"),
-    "pad": (f"{fmt(P.FINGER_PAD_THICKNESS)} mm TPU or rubber pad", "not in the BOM"),
-    "m4": ("M4 screw", "not in the BOM"),
-    "resistor": ("1 kΩ resistor", "not in the BOM"),
-    "perfboard": ("perfboard strip", "not in the BOM"),
-    "mains": ("mains cord with earth", "not in the BOM"),
-    "usb": ("USB cable for the Pico", "not in the BOM"),
-    "ca": ("CA glue", "not in the BOM"),
+    "resistor": ("1 kΩ resistor", "BOM"),
+    "perfboard": ("perfboard strip", "BOM"),
+    "mains": ("mains cord with earth", "BOM"),
+    "usb": ("USB cable for the Pico", "BOM"),
+    "ca": ("CA glue", "BOM"),
     "crimp2_test": ("#2 crimp tube, test piece", "BOM"),
-    "solder": ("solder", "not in the BOM"),
+    "solder": ("solder", "BOM"),
     "labels": ("labels or a marker", "not in the BOM"),
 }
+CONSUMABLES = ("resistor", "perfboard", "mains", "usb", "ca", "solder", "labels")  # listed on the tools page with the steps that use them
 # Tools: (name, what the docs use it for). None of them is on the BOM.
 TOOLS = {
-    "printer": ("3D printer", ""),
+    "printer": ("3D printer", "PETG; a direct-drive extruder for the TPU pads"),
     "calipers": ("Calipers", "servo bodies, crimp tubes, insert diameters"),
     "scale": ("Scale reading to 1 g", "telling an MG90S from an SG90"),
     "magnifier": ("Magnifier", "counting the rope's strands"),
@@ -271,14 +273,14 @@ def _stage0() -> list[Step]:
 
 
 def _finger_table() -> str:
-    head = "<tr><th>Finger</th><th>MCP dowel</th><th>PIP dowel</th><th>DIP dowel</th><th>Abduction</th></tr>"
+    head = "<tr><th>Finger</th><th>MCP dowel</th><th>PIP dowel</th><th>DIP dowel</th><th>Coupler dowel</th><th>Abduction</th></tr>"
     rows = ""
     for f in P.FINGER_NAMES:
         w = [D.joint_width(f, i) for i in range(3)]
         abd = P.JOINT_BY_NAME[f"{f}_mcp_abd"].hi
         rows += (
             f"<tr><td>{f}</td><td>{fmt(P.BEARING_AXLE_D)} × {fmt(w[0])} mm</td><td>{fmt(P.BEARING_AXLE_D)} × {fmt(w[1])} mm</td>"
-            f"<td>{fmt(P.PIVOT_PIN_DIAMETER)} × {fmt(w[2])} mm</td><td>±{fmt(abd)}°</td></tr>"
+            f"<td>{fmt(P.PIVOT_PIN_DIAMETER)} × {fmt(w[2])} mm</td><td>{fmt(P.PIVOT_PIN_DIAMETER)} × {coupler.pin_length(f)} mm</td><td>±{fmt(abd)}°</td></tr>"
         )
     return f"<table class='t'>{head}{rows}</table>"
 
@@ -289,11 +291,13 @@ def _fingers() -> list[Step]:
     L0 = P.FINGER_LENGTHS[f][0]
     w = [D.joint_width(f, i) for i in range(3)]
     j_pip, j_mcp = P.JOINT_BY_NAME[f"{f}_pip_flex"], P.JOINT_BY_NAME[f"{f}_mcp_flex"]
-    dip_hi = P.PIP_DIP_RATIO * j_pip.hi
+    k = coupler.linkage(f)
+    dip_hi = k.ratio * j_pip.hi
     side = (26.0, 0.0, -L0)  # the intermediate drawn beside the proximal
     b0, b1 = S.joint_bearings(f, 0), S.joint_bearings(f, 1)
     every = lambda part: [f"{g}_{part}" for g in P.FINGER_NAMES]  # noqa: E731
-    X = (1.0, 0.0, 0.0)
+    link, prox, mid, tip = f"{f}_coupler", f"{f}_proximal", f"{f}_intermediate", f"{f}_distal"
+    tp = lambda pts: trimesh.transform_points(np.atleast_2d(pts), pre)  # noqa: E731
 
     def push(placed, dist, base=(0, 0, 0)):  # each item pushed out along its own axis (local +Z)
         moves = []
@@ -302,52 +306,66 @@ def _fingers() -> list[Step]:
             moves.append((nhw([(mesh, T)], shift=np.asarray(base) + d, pre=pre), d))
         return moves
 
-    s1 = build("s-finger-bearings", new([f"{f}_proximal"], pre=pre) + new([f"{f}_intermediate"], shift=side, pre=pre),
+    s1 = build("s-finger-bearings", new([prox], pre=pre) + new([mid], shift=side, pre=pre),
                push(b0, 9.0) + push(b1, 9.0, side), V_FINGER)  # fmt: skip
-    dist = [f"{f}_distal"]
-    s2 = build("s-finger-dip", S.parts([f"{f}_intermediate"], pre=pre) + S.hw(b1, pre=pre),
-               [(new(dist, (0, 0, 14), pre), (0, 0, 14)), (nhw(S.joint_dowel(f, 2), (w[2] + 6, 0, 0), pre), (w[2] + 6, 0, 0))],
-               V_FINGER, max_scale=2.4)  # fmt: skip
-    mid = [f"{f}_intermediate", f"{f}_distal"]
-    s3 = build("s-finger-pip", S.parts([f"{f}_proximal"], pre=pre) + S.hw(b0, pre=pre),
-               [(new(mid, (0, 0, 16), pre) + nhw(b1 + S.joint_dowel(f, 2), (0, 0, 16), pre), (0, 0, 16)),
+    ear = tp(K.point(S.LINK0[prox], 0.0, k.a0[0], L0 + k.a0[1]))[0]
+    out = (12.0, 0.0, 0.0)
+    s2 = build("s-finger-link", S.parts([prox], pre=pre) + S.hw(b0, pre=pre), [(new([link], out, pre), out)], V_FINGER, max_scale=2.4,
+               marks=[label(ear, "ear, with its\n2 mm journal", -14, -10), label(ear + (12.0, 0.0, k.length / 2), "coupler link", 14, 4)])  # fmt: skip
+    s3 = build("s-finger-pip", S.parts([prox, link], pre=pre) + S.hw(b0, pre=pre),
+               [(new([mid], (0, 0, 16), pre) + nhw(b1, (0, 0, 16), pre), (0, 0, 16)),
                 (nhw(S.joint_dowel(f, 1), (w[1] + 6, 0, 0), pre), (w[1] + 6, 0, 0))], V_FINGER)  # fmt: skip
-    chain = [f"{f}_proximal", *mid]
-    s4 = build("s-finger-mcp", S.parts([f"knuckle_{f}"], pre=pre),
+    old4 = S.parts([prox, link, mid], pre=pre) + S.hw(b0 + b1 + S.joint_dowel(f, 1), pre=pre)
+    s4 = build("s-finger-dip", old4, [(new([tip], (0, 0, 14), pre), (0, 0, 14)),
+               (nhw(S.joint_dowel(f, 2), (w[2] + 6, 0, 0), pre), (w[2] + 6, 0, 0))], V_FINGER)  # fmt: skip
+    old5 = old4 + S.parts([tip], pre=pre) + S.hw(S.joint_dowel(f, 2), pre=pre)
+    pin = tp(K.point(S.LINK0[tip], 0.0, *k.b0))[0]
+    s5 = build("s-finger-coupler-dowel", old5, [(nhw(S.coupler_dowel(f), (w[2] + 8, 0, 0), pre), (w[2] + 8, 0, 0))], V_FINGER,
+               marks=[label(pin, "through the\nlink's eye", -14, 8)])  # fmt: skip
+    chain = [prox, mid, tip, link]
+    s6 = build("s-finger-mcp", S.parts([f"knuckle_{f}"], pre=pre),
                [(new(chain, (0, 0, 16), pre) + nhw(S.chain_hardware(f, (1, 2)) + b0, (0, 0, 16), pre), (0, 0, 16)),
                 (nhw(S.joint_dowel(f, 0), (w[0] + 6, 0, 0), pre), (w[0] + 6, 0, 0))], V_FINGER)  # fmt: skip
     t = S.finger_tendons(f)
     kt = S.knuckle_tendons(f)
-    tp = lambda pts: trimesh.transform_points(pts, pre)  # noqa: E731
     marks = [route(tp(p), "a") for p in t["first"] + t["second"] + kt["abd"]]
     marks += [
         label(tp(t["first"][0])[0], f"MCP pair\nx = +{fmt(P.TENDON_PAIR_X)} mm", 14, -6),
         label(tp(t["second"][0])[0], f"PIP pair\nx = -{fmt(P.TENDON_PAIR_X)} mm", 14, -8),
         label(tp(kt["abd"][0])[0], "abduction pair", 16, 4),
     ]
-    s5 = Fig("s-finger-channels", S.parts(S.FINGER_PARTS[f], "ghost", pre=pre), V(62, 14), HALF, marks)
+    down = (0.0, -14.0, 0.0)
+    s7 = build("s-finger-pad", S.parts([p for p in S.FINGER_PARTS[f] if not p.endswith("_pad")], "ghost", pre=pre),
+               [(new([f"{f}_pad"], down, pre), down)], V(62, 14), marks, fit=HALF)  # fmt: skip
     return [
         Step(1, "Bearings into the tongues", "Press two MF63ZZ into the proximal tongue and two into the intermediate tongue, one from "
              "each side, flanges out.", "assembly 4.1", printed=every("proximal") + every("intermediate"),
-             show=[(f"{f}_proximal", "proximal", 1), (f"{f}_intermediate", "intermediate", 1)], hw=[("bearing", 4)], tools=["press"],
+             show=[(prox, "proximal", 1), (mid, "intermediate", 1)], hw=[("bearing", 4)], tools=["press"],
              fig=s1, repeat=4, table=_finger_table(),
-             checks=[Check(f"Do not hammer bearings or dowels: PETG cracks along the layer lines. Cut every dowel to the width in the table.")]),
-        Step(1, "Distal joint (DIP)", f"Fit the distal tongue between the intermediate cheeks and press a {fmt(P.PIVOT_PIN_DIAMETER)} mm dowel "
-             f"through. It must swing 0–{fmt(dip_hi)}° freely.", "assembly 4.2", printed=every("distal"), show=[(f"{f}_distal", "distal", 1)],
-             hw=[("dowel2", 1, "cut to the DIP width")], tools=["rotary", "press", "drills", "eyes"], fig=s2, repeat=4,
-             checks=[Check("The PIP-to-DIP coupler link is not in the CAD (decisions M5). Until it is, the DIP turns freely and no tendon "
-                           "moves it.")]),
-        Step(1, "Middle joint (PIP)", f"Fit the intermediate tongue between the proximal cheeks and press a {fmt(P.BEARING_AXLE_D)} mm dowel "
-             f"through the cheeks and bearings. Check 0–{fmt(j_pip.hi)}°.", "assembly 4.3", hw=[("dowel3", 1, "cut to the PIP width")],
+             checks=[Check("Do not hammer bearings or dowels: PETG cracks along the layer lines. Cut every dowel to the length in the table.")]),
+        Step(1, "Coupler link onto the ear", f"Hook one eye of the coupler link over the {fmt(P.PIVOT_PIN_DIAMETER)} mm journal on the proximal "
+             "phalanx's ear, with the link flat against the ear. The link drives the fingertip from the middle joint.", "assembly 4.2",
+             printed=every("coupler"), show=[(link, "coupler link", 1)], fig=s2, repeat=4),
+        Step(1, "Middle joint (PIP)", f"Slide the intermediate tongue between the proximal cheeks, over the ear, feeding the link through the "
+             f"slot until it shows at the far end. Press a {fmt(P.BEARING_AXLE_D)} mm dowel through the cheeks, the bearings and the ear. "
+             f"Check 0–{fmt(j_pip.hi)}°.", "assembly 4.3", hw=[("dowel3", 1, "cut to the PIP width")],
              tools=["rotary", "press", "drills", "eyes"], fig=s3, repeat=4),
+        Step(1, "Distal joint (DIP)", f"Fit the distal tongue between the intermediate cheeks, with the link's free eye in the distal "
+             f"phalanx's slot, and press a {fmt(P.PIVOT_PIN_DIAMETER)} mm dowel through the cheeks.", "assembly 4.4",
+             printed=every("distal"), show=[(tip, "distal", 1)], hw=[("dowel2", 1, "cut to the DIP width")],
+             tools=["rotary", "press", "drills", "eyes"], fig=s4, repeat=4),
+        Step(1, "Coupler dowel", f"Hold the finger straight, so the link's eye lines up with the cross bore in the distal phalanx, and press "
+             f"the coupler dowel through from the side. Then flex the middle joint 0–{fmt(j_pip.hi)}°: the fingertip must follow to about "
+             f"{fmt(dip_hi)}° and come back straight.", "assembly 4.5, 4.6, decisions M5",
+             hw=[("dowel2", 1, "cut to the coupler length")], tools=["rotary", "press", "eyes"], fig=s5, repeat=4),
         Step(1, "Knuckle joint (MCP)", f"Fit the proximal tongue between the knuckle block's cheeks and press a {fmt(P.BEARING_AXLE_D)} mm "
-             f"dowel through. Check 0–{fmt(j_mcp.hi)}°. Each joint must turn under its own weight with no side play.", "assembly 4.4",
+             f"dowel through. Check 0–{fmt(j_mcp.hi)}°. Each joint must turn under its own weight with no side play.", "assembly 4.7",
              printed=[f"knuckle_{g}" for g in P.FINGER_NAMES], show=[(f"knuckle_{f}", "knuckle block", 1)],
-             hw=[("dowel3", 1, "cut to the MCP width")], tools=["rotary", "press", "drills", "eyes"], fig=s4, repeat=4),
-        Step(1, "Clear the tendon channels", f"Push a spare length of rope through each of the six {fmt(P.TENDON_BORE)} mm channels to clear "
-             "any stringing.", "assembly 4.5, 11", extra=[("rope05", "offcut"), ("pad", "1")], tools=["cutters"], fig=s5, repeat=4,
-             checks=[Check(f"The fingertip pads are not in the CAD. Glue a {fmt(P.FINGER_PAD_THICKNESS)} mm piece of TPU or rubber to the "
-                           "palmar face of each distal phalanx.")]),
+             hw=[("dowel3", 1, "cut to the MCP width")], tools=["rotary", "press", "drills", "eyes"], fig=s6, repeat=4),
+        Step(1, "Fingertip pad, then clear the channels", f"Glue the {P.PAD_MATERIAL} pad into the recess on the distal phalanx's palmar "
+             f"face. Push a spare length of rope through each of the six {fmt(P.TENDON_BORE)} mm channels to clear any stringing.",
+             "assembly 4.8, 4.9", printed=every("pad"), show=[(f"{f}_pad", "fingertip pad", 1)], extra=[("ca", ""), ("rope05", "offcut")],
+             tools=["cutters", "gloves"], fig=s7, repeat=4),
     ]  # fmt: skip
 
 
@@ -381,18 +399,13 @@ def _palm() -> list[Step]:
         Step(2, "Inserts: thenar pocket", "Press two M3 inserts into the roof of the thenar pocket.", "assembly 5.1",
              hw=[("insert_m3", len(P.THUMB_MOUNT_Z))], tools=["iron"], fig=s2),
         Step(2, "Fingers into their slots", "Slide each finger's knuckle block into its slot until its pin bores line up with the holes in "
-             "the palm's dorsal and palmar plates.", "assembly 5.3", fig=s3,
-             checks=[Check("Order changed from the docs: the block goes in before its stubs, because each stub crosses the slot into the block.",
-                           "docs/assembly.md 5.2 presses the stubs before 5.3 slides the blocks in; in the CAD each stub runs from the palm "
-                           "plate into the block's blind bore, so the block must be in the slot first")]),
+             "the palm's dorsal and palmar plates. The block goes in before its stubs: each stub runs from the palm plate into the block.",
+             "assembly 5.2", fig=s3),
         Step(2, "Abduction stubs", f"Press a {fmt(P.ABD_PIN_PRESS)} × {fmt(S.STUB_LEN)} mm dowel through each plate into each block: eight in all. "
-             f"Each stub stops {fmt(D.STUB_FROM_CENTRE)} mm short of the slot centre, which leaves the {fmt(P.NEUTRAL_AXIS_GAP)} mm tendon "
-             "window. Leave the cover off.", "assembly 5.2, 5.4", hw=[("dowel3", 2 * len(P.FINGER_NAMES), f"cut to {fmt(S.STUB_LEN)} mm")],
-             tools=["rotary", "punch", "press", "eyes"], fig=s4,
-             checks=[Check(f"Drive each stub until its outer end is {fmt(depth)} mm below the palm face: it is then at the end of the block's "
-                           f"blind bore. Then swing each finger through its abduction range: {ranges}.",
-                           f"the docs give the stub length and where it stops, not how to gauge it; {fmt(depth)} mm is half the palm thickness "
-                           "less the stub's length and its stop distance, from cad/parameters.py")]),
+             f"Drive each one until its outer end is {fmt(depth)} mm below the palm's face: it then stops {fmt(D.STUB_FROM_CENTRE)} mm short of "
+             f"the slot centre, which leaves the {fmt(P.NEUTRAL_AXIS_GAP)} mm tendon window. Swing each finger through its abduction range: "
+             f"{ranges}. Leave the cover off.", "assembly 5.3, 5.4", hw=[("dowel3", 2 * len(P.FINGER_NAMES), f"cut to {fmt(S.STUB_LEN)} mm")],
+             tools=["rotary", "punch", "press", "eyes"], fig=s4),
     ]  # fmt: skip
 
 
@@ -444,22 +457,20 @@ def _thumb() -> list[Step]:
              "the top face and one from the bottom, flanges out.", "assembly 6.1", printed=["thumb_base"], hw=[("bearing", 4)],
              tools=["press"], fig=s1),
         Step(3, "Thumb base into the palm", f"Bolt the thumb base into the thenar pocket with two {_screw_label('thumb')}s from the palmar "
-             "face.", "assembly 6.4", hw=[("screw_thumb", len(P.THUMB_MOUNT_Z))], tools=["hex"], fig=s2,
-             checks=[Check("Order changed from the docs: the base is bolted on before the gears, because the rotor's hub sits in the hex "
-                           "key's path to both screws.",
-                           "docs/assembly.md 6.4 bolts the base on last; a ray from each screw head along its axis hits thumb_rotor.stl at "
-                           "the home pose, so the key cannot reach once the rotor is fitted"),
-                     Check("The docs give no tightening torque for any screw. Tighten until snug: an insert in PETG pulls out if forced.",
-                           "no torque value exists in the docs or the CAD")]),
+             f"face, tightened to {fmt(D.INSERT_TORQUE_NM, 2)} N·m. The base goes on before the gears: the rotor's hub sits in the hex key's "
+             "path to both screws.", "assembly 6.2, 3", hw=[("screw_thumb", len(P.THUMB_MOUNT_Z))], tools=["hex"], fig=s2),
         Step(3, "Pinion and rotor", f"Fit the pinion and the rotor on {fmt(P.BEARING_AXLE_D)} × {fmt(S.AXLE_LEN)} mm dowels, uncut, through the "
              f"plate bearings. The {P.THUMB_PINION_TEETH}- and {P.THUMB_DRIVEN_TEETH}-tooth gears must turn smoothly with a little backlash.",
              "assembly 6.2", printed=["thumb_pinion", "thumb_rotor"], hw=[("dowel3", 2, "uncut")], tools=["press"], fig=s3),
         Step(3, "Bearings into the thumb tongues", "Press two MF63ZZ into the metacarpal tongue and two into the proximal tongue, as for a "
              "finger.", "assembly 6.3", printed=["thumb_metacarpal", "thumb_proximal"], hw=[("bearing", 4)], tools=["press"], fig=s4),
-        Step(3, "Thumb joints (MCP, IP)", f"Join the proximal to the metacarpal with a {fmt(P.BEARING_AXLE_D)} × {fmt(w[1])} mm dowel and the "
-             f"distal to the proximal with a {fmt(P.PIVOT_PIN_DIAMETER)} × {fmt(w[2])} mm dowel. Check 0–{fmt(j15.hi)}° at the MCP.",
-             "assembly 6.3", printed=["thumb_distal"], hw=[("dowel3", 1, f"cut to {fmt(w[1])} mm"), ("dowel2", 1, f"cut to {fmt(w[2])} mm")],
-             tools=["rotary", "press", "drills", "eyes"], fig=s5),
+        Step(3, "Thumb joints (MCP, IP)", f"Build the thumb as a finger: coupler link on the metacarpal's ear, the proximal on a "
+             f"{fmt(P.BEARING_AXLE_D)} × {fmt(w[1])} mm dowel, the distal on a {fmt(P.PIVOT_PIN_DIAMETER)} × {fmt(w[2])} mm dowel, then the "
+             f"coupler dowel, {fmt(P.PIVOT_PIN_DIAMETER)} × {coupler.pin_length('thumb')} mm, and the pad. Check 0–{fmt(j15.hi)}° at the MCP: "
+             f"the tip follows to about {fmt(P.THUMB_IP_RATIO * j15.hi)}°.", "assembly 6.4", printed=["thumb_distal", "thumb_coupler", "thumb_pad"],
+             hw=[("dowel3", 1, f"cut to {fmt(w[1])} mm"), ("dowel2", 1, f"cut to {fmt(w[2])} mm"),
+                 ("dowel2", 1, f"cut to {coupler.pin_length('thumb')} mm")], extra=[("ca", "")],
+             tools=["rotary", "press", "drills", "eyes", "gloves"], fig=s5),
         Step(3, "Thumb onto the rotor (CMC)", f"Fit the metacarpal tongue between the rotor's yoke cheeks and press a {fmt(P.BEARING_AXLE_D)} × "
              f"{fmt(w[0])} mm dowel through.", "assembly 6.3", hw=[("dowel3", 1, f"cut to {fmt(w[0])} mm")],
              tools=["rotary", "press", "eyes"], fig=s6),
@@ -527,11 +538,7 @@ def _wrist() -> list[Step]:
              tools=["crimper", "cutters", "eyes"], fig=s4,
              checks=[Check("These two crimps are covered by the palm in the next step. Seat them now.")]),
         Step(4, "Hand mount onto the palm", f"Bolt the hand mount to the palm's proximal face with four {_screw_label('mount')}s.",
-             "assembly 7.4", hw=[("screw_mount", len(P.WRIST_BOLTS))], tools=["hex"], fig=s5,
-             checks=[Check("Order changed from the docs: the mount goes on the palm before the yaw pivots, because the ring covers all four "
-                           "screw heads once it is pinned.",
-                           "docs/assembly.md 7.3 pins the yaw pivots before 7.4 bolts the mount on; a ray from each screw head hits "
-                           "wrist_ring.stl and wrist_base.stl, and docs section 9 already asks for the yaw crimps before the palm goes on")]),
+             "assembly 7.3", hw=[("screw_mount", len(P.WRIST_BOLTS))], tools=["hex"], fig=s5),
         Step(4, "Yaw pivots (J17)", f"Lower the hand mount's cheeks over the ring and press the other two {fmt(P.BEARING_AXLE_D)} × "
              f"{fmt(S.WRIST_DOWEL_LEN)} mm dowels through the cheeks into the ring bearings. Lead each yaw rope down beside its eyelet lug.",
              "assembly 7.3", hw=[("dowel3", 2, f"cut to {fmt(S.WRIST_DOWEL_LEN)} mm")], tools=["rotary", "punch", "press", "eyes"], fig=s6,
@@ -637,15 +644,13 @@ def _forearm() -> list[Step]:
              extra=[("round_horn", "2"), ("round_horn_screw", "8"), ("m3_horn_screw", "2")], tools=["driver", "hex"], fig=s6,
              checks=[Check(f"Not checked on hardware: the round horn in the spool pocket. The pocket is cut for a {fmt(P.MG996R_HORN_D)} mm horn, "
                            f"{fmt(P.MG996R_HORN_T)} mm thick, with screws on a {fmt(P.MG996R_HORN_SCREW_PCD)} mm circle.")]),
-        Step(5, "Inserts into the shells", "Press an M3 insert into each end boss of both shells: four per shell.", "assembly 8.6",
-             printed=list(S.SHELLS), hw=[("insert_m3", 2 * len(F.end_boss_xy()))], tools=["iron"], fig=s7),
+        Step(5, "Inserts into the shells", "Press an M3 insert into each of the two bosses at the wrist end of each shell. The other end "
+             "has none: the roll hub's posts hold it.", "assembly 8.6", printed=list(S.SHELLS), hw=[("insert_m3", len(F.end_boss_xy()))],
+             tools=["iron"], fig=s7),
         Step(5, "Close the shells", f"Close the two shells over the spine. Fit eight {_screw_label('ear')}s through the ears and tighten them "
-             "into M3 nuts in the palmar shell's nut traps.", "assembly 8.6", hw=[("screw_ear", 2 * len(P.SHELL_EAR_Z)), ("nut_m3", 2 * len(P.SHELL_EAR_Z))],
-             tools=["hex"], fig=s8, full=True,
-             checks=[Check("Every spool is now inside the shells. Stage 6 winds each tendon on its spool and stage 8 closes each spool's "
-                           "crimp. Check you can reach every spool's groove and crimp seat before you tighten the ear bolts.",
-                           "the docs close the shells (assembly 8.6) before the tendons are wound (9.4) and crimped (calibration 3), and do "
-                           "not say how the spools are reached; the CAD has no opening over them")]),
+             "into M3 nuts in the palmar shell's nut traps. Each shell has a window over every row of spools: the tendons are wound and "
+             "crimped through them.", "assembly 8.6", hw=[("screw_ear", 2 * len(P.SHELL_EAR_Z)), ("nut_m3", 2 * len(P.SHELL_EAR_Z))],
+             tools=["hex"], fig=s8, full=True),
         Step(5, "Wrist onto the forearm", f"Bolt the wrist base to the distal end of the shells with four {_screw_label('base')}s.",
              "assembly 8.7", hw=[("screw_base", P.WRIST_BASE_BOLT_N)], tools=["hex"], fig=s9, full=True),
     ]  # fmt: skip
@@ -666,6 +671,19 @@ def _tendon_table() -> str:
     return f"<div style='columns:2;column-gap:8mm'><table class='t'>{head}{rows}</table></div>"
 
 
+def _comb_table() -> str:
+    """The palm comb's rows, and the spine comb's columns on each face, as the CAD places them."""
+    rows = "".join(f"<tr><td>{n}</td><td>{joint.replace('_', ' ')}</td><td>{tendon}</td></tr>" for n, (joint, tendon) in enumerate(COMB_ROWS, start=1))
+    palm = f"<table class='t'><tr><th>Palm comb row, dorsal first</th><th>Joint</th><th>Tendon</th></tr>{rows}</table>"
+    code = {j.name: j.code for j in P.JOINTS}
+    faces = ""
+    for side, name in ((1, "+Y"), (-1, "-Y")):
+        cols = sorted((seats[0][0], code.get(jn, jn)) for jn, seats in F.liner_seats().items() if seats[0][1] * side > 0)
+        faces += f"<tr><td>{name}</td><td>{', '.join(c for _, c in cols)}</td></tr>"
+    spine = f"<table class='t'><tr><th>Spine comb face</th><th>Columns from -X to +X, two seats each</th></tr>{faces}</table>"
+    return f"<div style='display:flex;gap:8mm;align-items:flex-start'><div style='flex:1'>{palm}</div><div style='flex:1'>{spine}</div></div>"
+
+
 def _yoke_check() -> list[Check]:
     walls = [w for w in S.yoke_bore_walls() if w > 0.0]
     if not walls:
@@ -683,9 +701,9 @@ def _tendons() -> list[Step]:
     f = DRAWN
     spare = D.doc_num("assembly.md", r"with (\d+) mm to spare")
     from_end = D.doc_num("assembly.md", r"about (\d+) mm from the end")
-    liner_spare = D.doc_num("assembly.md", r"with about (\d+) mm to spare on each side")
+    liner_spare = D.doc_num("assembly.md", r"wrist straight, plus (\d+) mm")
     stretch = D.doc_num("assembly.md", r"stretches about (\d+) mm")
-    turns = D.doc_num("assembly.md", r"Wind it (\w+) turns")
+    turns = D.doc_num("assembly.md", r"wind it (\w+) turns")
     n_all = D.N_FINGER_TENDONS + D.N_WRIST_TENDONS
     # Finger: the six tendons in the finger and its knuckle block.
     t, kt = S.finger_tendons(f), S.knuckle_tendons(f)
@@ -763,6 +781,20 @@ def _tendons() -> list[Step]:
 
     s6 = Fig("s-tendon-forearm-dorsal", old, V(90, 0), (55.0, 88.0), face(1), max_scale=0.72, caption="<b>+Y face</b>, wrist end up")
     s6b = Fig("s-tendon-forearm-palmar", old, V(-90, 0), (55.0, 88.0), face(-1), max_scale=0.72, caption="<b>-Y face</b>, wrist end up")
+    # The palm's liner comb and thenar port, and the springs' runs.
+    cz0, _ = comb_z()
+    seats = liner_seats()
+    top = max(y for _, y in seats.values())
+    px, pz = P.THENAR_PORT_XZ
+    palm_ghost = S.parts(["palm"], "ghost")
+    marks = [tag((x, top + 4.0, cz0), f[0].upper()) for (f, jn, tn), (x, y) in seats.items() if (jn, tn) == COMB_ROWS[0]]
+    marks += [label((0.0, top, cz0), "liner comb: a column per finger,\nindex (I) to pinky (P)", -30, 26),
+              label((px, -S.HT + P.PALM_CAVITY_FLOOR, pz), "thenar port for\nthe thumb's liners", 18, 6)]  # fmt: skip
+    s_comb = Fig("s-tendon-comb", palm_ghost, V_DORSAL, HALF, marks)
+    runs = [np.array(L.palm_rope(g, "mcp_flex", "extensor")) for g in P.FINGER_NAMES]
+    marks = [route(r, "a") for r in runs]
+    marks += [label((runs[0][0] + runs[0][1]) / 2, "spring on each\nMCP extensor", 16, -6), label(runs[-1][0], "liner comb", -14, 10)]
+    s_spring = Fig("s-tendon-springs", palm_ghost, V_DORSAL, HALF, marks)
     tens = D.TENDONS
     return [
         Step(6, "Cut the tendons", f"There are {n_all} tendons: two per joint, both from that joint's spool. Cut each with {spare} mm to "
@@ -775,13 +807,15 @@ def _tendons() -> list[Step]:
         Step(6, "Thumb tendons", f"Anchor {tj['cmc_abd'].code} in the metacarpal and {tj['mcp_flex'].code} in the proximal phalanx, as for a "
              f"finger, and run them back through the rotor's yoke. The {tj['cmc_rot'].code} pair winds on the pinion's drum, one tendon per groove.",
              "assembly 9, decisions M12", hw=[("crimp1", 6)], tools=["crimper"], fig=s2, checks=_yoke_check()),
-        Step(6, "Liners across the wrist and thumb", f"Where a tendon crosses the wrist or the thumb turret, run it inside a "
-             f"{fmt(P.PTFE_TUBE_ID)} × {fmt(P.PTFE_TUBE_OD)} mm liner. Cut each liner to span the joint with about {liner_spare} mm to spare each "
-             "side and fix both ends with a drop of CA glue.", "assembly 9.3", extra=[("liner", "30 lengths"), ("ca", "")],
-             tools=["cutters", "gloves"],
-             checks=[Check(f"The docs say to fix both liner ends in their bores. No printed part has a {fmt(P.PTFE_BORE)} mm liner bore for the "
-                           "finger and thumb tendons. Decide where each liner ends and check it cannot pull through before you glue it.",
-                           "PTFE_BORE is defined in cad/parameters.py but no CAD module cuts it; only the wrist's 3.2 mm liner holes exist")]),
+        Step(6, "Liners across the wrist", f"Every finger and thumb tendon crosses the wrist in one {fmt(P.PTFE_TUBE_ID)} × "
+             f"{fmt(P.PTFE_TUBE_OD)} mm liner with a seat at each end. Finger liners run from the palm's comb to the spine's comb. The four "
+             f"{tj['cmc_abd'].code} and {tj['mcp_flex'].code} liners start in the thumb rotor's seats, loop once beside the turret and come up "
+             f"through the thenar port. Cut each to reach from seat to seat with the wrist straight, plus {liner_spare} mm. Push each end in to "
+             f"its shoulder, {fmt(P.LINER_SEAT_DEPTH)} mm, and fix it with a drop of CA glue.", "assembly 9.3, decisions M16",
+             extra=[("liner", f"{D.N_FINGER_TENDONS - 2} lengths"), ("ca", "")], tools=["cutters", "gloves"], fig=s_comb, table=_comb_table(),
+             checks=[Check(f"The {tj['cmc_rot'].code} pair on the pinion's drum has no liner seat or guide between the drum and the wrist "
+                           "tunnel. Find its route on the built hand before you close the palm.",
+                           "docs/assembly.md section 11 lists this as still open")]),
         Step(6, "Wrist pitch tendons (J16)", f"Push each tendon through the bore in its sector's anchor lug from the open end, so its flat "
              "#2 crimp seats in the lug. Lay the rope in the sector's groove and take it down through the ring's slot into the liner hole "
              "in the wrist base.", "assembly 9 (pitch)", hw=[("crimp2", 2)], extra=[("liner_wrist", "2 lengths")], tools=["crimper"], fig=s3,
@@ -789,16 +823,17 @@ def _tendons() -> list[Step]:
                            "has passed.")]),
         Step(6, "Wrist yaw tendons (J17)", "Take each yaw rope down through the eyelet lug on the pitch cheek below its ear. Its liner comes "
              "up through the base hole and ends inside the lug.", "assembly 9 (yaw)", extra=[("liner_wrist", "2 lengths")], fig=s4),
-        Step(6, "Onto the spools", f"Wind each tendon {turns} turns round its spool groove, the two of a pair in opposite directions, and seat "
-             "its second crimp tube in the spool's seat. Leave that crimp loose until calibration. Below the wrist base, each yaw liner "
+        Step(6, "Onto the spools", f"Through the shell's windows, wind each tendon {turns} turns round its spool groove, the two of a pair in "
+             "opposite directions, and seat its second crimp tube in the spool's seat. Leave that crimp loose until calibration. Below the wrist base, each yaw liner "
              "passes a notch in a top corner of the spine, and so does the -Y pitch liner.", "assembly 9.4, decisions M4",
              hw=[("crimp1", D.N_FINGER_TENDONS), ("crimp2", D.N_WRIST_TENDONS)], tools=["crimper"],
              fig=s6, more=[s6b, s5], full=True),
-        Step(6, "Backlash springs", f"Fit one light extension spring in series with each finger's MCP extensor tendon, at the forearm end. "
-             f"Pick one that stretches about {stretch} mm under a firm pull by hand: it takes up backlash, it does not hold the finger.",
-             "assembly 9.5", hw=[("spring", 1)], repeat=4,
-             checks=[Check("The spring and its attachment are not in the CAD. Check it clears the neighbouring spools over the servo's travel.",
-                           "the docs place the spring 'at the forearm end' and the CAD models neither it nor a place for it")]),
+        Step(6, "Backlash springs", f"Fit one {P.SPRING_PART} spring, {fmt(P.SPRING_OD, 2)} mm across and {fmt(P.SPRING_FREE_LENGTH)} mm long, "
+             "in series with each finger's MCP extensor, in the palm, on the straight run between the liner comb and the knuckle block. Cut "
+             "the tendon there, pass each end through one of the spring's end loops and back, and close each rope loop with a #2 crimp "
+             f"tube. It stretches about {stretch} mm under a firm pull and takes up backlash. Never stretch it more than "
+             f"{fmt(P.SPRING_MAX_DEFLECTION, 2)} mm.", "assembly 9.5, decisions M19", hw=[("spring", 1), ("crimp2", 2)],
+             tools=["crimper", "cutters", "eyes"], repeat=4, fig=s_spring),
     ]  # fmt: skip
 
 
@@ -813,44 +848,38 @@ def _roll_base() -> list[Step]:
     s2 = build("s-roll-boards", base_old, [(nhw(S.boards(), (0, 0, 46)), (0, 0, 46))], cup, fit=HALF,
                marks=[tag((P.PCA_BOARD_XC, ya, zb), "A"), tag((P.PCA_BOARD_XC, -ya, zb), "B"),
                       tag((P.PICO_BOARD_X, 0, solids.SLOT_Z0 + P.PICO_SIZE[1] + 46), "Pico")])  # fmt: skip
-    arm = ["forearm_spine", *S.SHELLS]
-    arm_hw = S.shell_inserts(1) + S.shell_inserts(-1) + S.ear_screws() + S.ear_nuts()
-    s3 = build("s-roll-hub", S.parts(arm) + S.hw(arm_hw), [(new(["roll_hub"], (0, 0, -30)), (0, 0, -30)),
-               *each(S.hub_screws(), (0, 0, -22), start=(0, 0, -56))], V(52, -34), fit=HALF, max_scale=0.9)  # fmt: skip
-    everything = [i.name for i in K.INSTANCES if i.name != "roll_base"]
-    up = (0, 0, 70)
-    s4 = build("s-roll-lower", base_old + S.hw(S.boards()), [(S.parts(everything, "new", up), up)], V(52, 16), fit=(186.0, 200.0))
+    wired = base_old + S.hw(S.boards())
+    up = (0, 0, 34)
+    s3 = build("s-roll-hub", wired, [(new(["roll_hub"], up) + nhw(S.hub_inserts(), up), up)], cup, fit=HALF, max_scale=1.0,
+               marks=[label((0, 0, F.Z_END + 34), "horn's centre screw:\nfrom above, now", 16, -12),
+                      label(S.hub_inserts()[0][1][:3, 3] + up, "post, with\nits insert", 16, 6)])  # fmt: skip
+    everything = [i.name for i in K.INSTANCES if i.name not in ("roll_base", "roll_hub")]
+    lift = (0, 0, 70)
+    screws = [(nhw([(mesh, T)], T[:3, 2] * 26.0), T[:3, 2] * 26.0) for mesh, T in S.hub_screws()]
+    s4 = build("s-roll-lower", wired + S.parts(["roll_hub"]) + S.hw(S.hub_inserts()), [(S.parts(everything, "new", lift), lift), *screws],
+               V(52, 16), fit=(186.0, 200.0))  # fmt: skip
+    n_post, n_hub = len(F.roll_servo_holes()), len(F.boss_angles())
     return [
-        Step(7, "Roll servo into the base", f"Press an M3 insert into each tab post. Stand the MG996R between the posts with its shaft on "
-             f"the roll axis and fix it with two {_screw_label('roll_servo')}s.", "assembly 10.1", printed=["roll_base"],
-             hw=[("insert_m3", 2), ("mg996r", 1), ("screw_roll_servo", 2)], tools=["iron", "hex"], fig=s1,
-             checks=[Check(f"Each post has one insert, on the tab's centre line. An MG996R tab has two holes, {fmt(P.MG996R_HOLE_PITCH_W)} mm "
-                           "apart across its width. Hold your servo over the posts and check a screw can pass before you press the inserts.",
-                           "cad/forearm.py roll_base() puts one insert per post at y = 0, while MG996R_HOLE_PITCH_W puts the tab holes at "
-                           "y = ±5 mm; the docs say only 'two M3 screws'")]),
+        Step(7, "Roll servo into the base", f"Press an M3 insert into each tab post under each of the servo's four tab holes. Stand the "
+             f"MG996R between the posts with its shaft on the roll axis and fix it with four {_screw_label('roll_servo')}s.", "assembly 10.1",
+             printed=["roll_base"], hw=[("insert_m3", n_post), ("mg996r", 1), ("screw_roll_servo", n_post)], tools=["iron", "hex"], fig=s1,
+             checks=[Check(f"Not checked on hardware: the MG996R's tab holes. The posts' inserts are {fmt(P.MG996R.hole_spacing)} mm apart "
+                           f"along the tabs and {fmt(P.MG996R_HOLE_PITCH_W)} mm across. Hold your servo over the posts before you press the inserts.")]),
         Step(7, "Boards into their rails", f"Slide PCA9685 board A into the rail at y = +{fmt(P.PCA_BOARD_Y)} mm, board B into the rail at "
-             f"y = -{fmt(P.PCA_BOARD_Y)} mm and the Pico into the rail at x = {fmt(P.PICO_BOARD_X)} mm.", "assembly 10.4, wiring 1",
+             f"y = -{fmt(P.PCA_BOARD_Y)} mm and the Pico into the rail at x = {fmt(P.PICO_BOARD_X)} mm.", "assembly 10.2, wiring 1",
              hw=[("pca9685", len(P.PCA9685_ADDRESSES)), ("pico", 1)], fig=s2),
         Step(7, "Wire the base and bolt it down", "Do [[wire-first]] to [[wire-last]] now, while the cup is open. Then bolt the "
-             f"base to the bench with four M4 screws through its floor.", "assembly 10.5, 10.6", extra=[("m4", str(len(P.BASE_MOUNT_ANGLES)))],
-             checks=[Check(f"Order changed from the docs: the hub closes the cup. It runs in the base's bore with {fmt(P.ROLL_CLEAR)} mm "
-                           "clearance, so the boards, the wiring and the four bench screws cannot be reached once the forearm is on.",
-                           "docs/assembly.md 10.6 bolts the base down last and 10.4 fits the boards after the forearm; the hub's radius is "
-                           "the bore's less ROLL_CLEAR, and the mounting holes are inside the cup")]),
-        Step(7, "Hub onto the forearm", f"Fix the round horn in the hub's pocket with four screws from the servo bag. Bolt the hub to the "
-             f"forearm's proximal end with four {_screw_label('hub')}s from below, through its counterbores, with the ribbon through the hub's slot.",
-             "assembly 10.2, 10.3", printed=["roll_hub"], hw=[("screw_hub", len(F.end_boss_xy()))],
-             extra=[("round_horn", "1"), ("round_horn_screw", "4")], tools=["driver", "hex"], fig=s3,
-             checks=[Check("Order changed from the docs: the hub is bolted to the forearm before it goes on the servo, because the four "
-                           "screw heads are on the hub's underside.",
-                           "docs/assembly.md 10.2 fits the hub on the spline before 10.3 bolts the forearm to it; roll_hub() counterbores "
-                           "the four holes from the face that sits on the servo")]),
-        Step(7, "Forearm onto the roll servo", "With the servo centred, lower the forearm so the horn seats on the servo's spline and the "
-             "hub runs in the base's bore.", "assembly 10.2", fig=s4, full=True,
-             checks=[Check("The horn's centre screw cannot be fitted: its counterbore in the hub is under the spine. Check the hub stays "
-                           "seated on the spline through a full roll before you rely on it.",
-                           "roll_hub() counterbores the centre hole from the top face, which the spine covers once the forearm is on; "
-                           "the docs do not mention the centre screw")]),
+             f"base to a {fmt(P.BENCH_BOARD_T)} mm bench board with four {_screw_label('bench')}s and nuts through its floor.",
+             "assembly 10.3, 10.4", hw=[("screw_bench", len(P.BASE_MOUNT_ANGLES)), ("nut_m4", len(P.BASE_MOUNT_ANGLES))], tools=["hex"]),
+        Step(7, "Hub onto the roll servo", "Fix the round horn in the hub's pocket with four screws from the servo bag, from the hub's top "
+             "face, and press an M3 insert into each post from outside. With the servo centred, fit the hub on the servo's spline and fit "
+             "the horn's M3 centre screw from above.", "assembly 10.5, decisions M17", printed=["roll_hub"], hw=[("insert_m3", n_hub)],
+             extra=[("round_horn", "1"), ("round_horn_screw", "4"), ("m3_horn_screw", "1")], tools=["iron", "driver", "hex"], fig=s3,
+             checks=[Check(f"Not checked on hardware: the round horn in the hub's pocket. The pocket is cut for a {fmt(P.MG996R_HORN_D)} mm "
+                           f"horn, {fmt(P.MG996R_HORN_T)} mm thick, with screws on a {fmt(P.MG996R_HORN_SCREW_PCD)} mm circle.")]),
+        Step(7, "Forearm onto the hub", f"Lower the forearm over the hub's four posts, with the ribbon through the hub's slot. Fix it with "
+             f"four {_screw_label('hub')}s, one through each shell wall into a post, tightened to {fmt(D.INSERT_TORQUE_NM, 2)} N·m.",
+             "assembly 10.6", hw=[("screw_hub", n_hub)], tools=["hex"], fig=s4, full=True),
     ]  # fmt: skip
 
 

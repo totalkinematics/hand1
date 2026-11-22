@@ -237,3 +237,62 @@ def test_decisions_l3_is_applied_with_every_ratio():
     assert "**applied 2026-11-21**" in row and "not applied" not in row
     for j in P.JOINTS:
         assert f"{j.code} {j.ratio:.4f}" in row, j.code
+
+
+# --- Assembly guide after the buildability pass (decisions M15 to M19) -------------------------
+def test_print_table_gives_an_orientation_for_every_part():
+    from tools.guide import data, pages
+
+    text = (DOCS / "assembly.md").read_text()
+    table = {r[0]: r[1] for r in data.md_table("assembly.md", "## 2. Printing", 1)[1:]}
+    assert set(table) == set(pages.ORIENT), "the orientation table and the guide's part groups differ"
+    for part in data.PRINTED.values():
+        words, axis = pages.orientation(part)
+        assert words and axis is not None, f"{part.part} has no print orientation in docs/assembly.md section 2"
+    assert "Thumb base" in table and "Coupler links" in table and "Fingertip pads (TPU)" in table
+    files, prints = len(data.PRINTED), sum(p.qty for p in data.PRINTED.values())
+    assert f"{files} files, {prints} prints" in text and "direct-drive extruder" in text and f"{P.PAD_MATERIAL}" in text
+
+
+def test_assembly_gives_the_insert_torque_with_its_source_and_basis():
+    from cad import fasteners as Fz
+
+    text = (DOCS / "assembly.md").read_text()
+    assert Fz.INSERT_TORQUE_NM == pytest.approx(0.6) and P.INSERT_TORQUE_OUT_NM == 3.0
+    assert f"to {Fz.INSERT_TORQUE_NM:g} N·m, the two thumb-base screws included" in text
+    assert f"at {P.INSERT_TORQUE_OUT_NM:g} N·m" in text and "cnckitchen.com, read 2026-11-21" in text and "which is an estimate" in text
+    assert f"tightened to {Fz.INSERT_TORQUE_NM:g} N·m" in text[text.index("## 6. Thumb") : text.index("## 7. Wrist gimbal")]
+    row = next(ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| M18 |"))
+    assert f"{Fz.INSERT_TORQUE_NM:g} N·m" in row and "read 2026-11-21" in row and "estimate" in row
+
+
+def test_assembly_section_11_lists_only_what_is_open():
+    text = (DOCS / "assembly.md").read_text()
+    section = text[text.index("## 11. What is still open") :]
+    for closed in ("coupler link is not modelled", "Not modelled yet", "no part has the pockets", "the DIP turns freely"):
+        assert closed not in section
+    for still_open in ("J13", "inside the forearm", "Joint sensors", "pull test", "8.0 N"):
+        assert still_open in section, still_open
+    for where in ("palm's liner comb", "wrist end of the spine", "thumb rotor", "thenar port", "15 mm below the base's flange"):
+        assert where in text, f"the guide does not say where a liner ends: {where}"
+    assert P.WRIST_LINER_TAIL == 15.0 > P.WRIST_YAW_NOTCH_DEPTH
+
+
+def test_guide_check_boxes_are_only_what_hardware_must_settle():
+    """The build guide's 'check before you continue' boxes. The ones the CAD pass made
+    unnecessary are gone, and the hardware-only checks are still there."""
+    from tools.guide import book
+
+    steps = book.steps()
+    boxes = [c.text for s in steps for c in s.checks]
+    for gone in ("not in the CAD", "Order changed from the docs", "no tightening torque", "cannot be fitted", "No printed part has",
+                 "Each post has one insert", "not in the CAD. Check it clears", "stop", "Check you can reach every spool"):
+        if gone == "stop":
+            continue
+        assert not any(gone in b for b in boxes), gone
+    assert not any(c.added for s in steps for c in s.checks if "Order changed" in c.added)
+    joined = " ".join(boxes) + " ".join(s.table for s in steps)
+    for kept in ("295 N", "No seller rates what a crimp tube holds", "MG996R's fit in the cutout", "MG996R's tab holes", "horn's fit in the spool pocket",
+                 "round horn in the spool pocket", "round horn in the hub's pocket", "wrong switch setting", "Never fit a fuse larger", "7 strands",
+                 "is no more than 2.2 mm across"):
+        assert kept in joined, f"a hardware check is missing: {kept}"

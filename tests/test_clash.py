@@ -68,7 +68,9 @@ def test_home_pose_has_designed_gaps(meshes, manager):
             if i.link == parent:
                 pm.add_object(i.name, meshes[i.stl], T[i.name])
         gap = min(pm.min_distance_single(meshes[i.stl], T[i.name]) for i in K.INSTANCES if i.link == child)
-        assert gap >= P.CLEARANCE - 0.01, f"{parent} -> {child}: {gap:.3f} mm"
+        # A coupler link turns on a printed 2 mm journal on its parent's ear: a running fit, like a dowel in its bore.
+        designed = (P.PIN_BORE - P.PIVOT_PIN_DIAMETER) / 2 if child.endswith("_coupler") else P.CLEARANCE
+        assert gap >= designed - 0.01, f"{parent} -> {child}: {gap:.3f} mm"
 
 
 @pytest.mark.parametrize("joint", P.JOINTS, ids=lambda j: f"{j.code}_{j.name}")

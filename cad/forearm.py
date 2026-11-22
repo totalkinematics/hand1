@@ -24,7 +24,7 @@ import math
 import cadquery as cq
 
 from cad import parameters as P
-from cad.palm import _box
+from cad.palm import _box, seat_cutter
 from cad.thumb import _zcyl
 from cad.wrist import _overlap, wrist_base
 
@@ -48,6 +48,19 @@ def end_boss_xy() -> list[tuple[float, float]]:
     r, n = P.WRIST_BASE_BOLT_R, P.WRIST_BASE_BOLT_N
     angles = [math.radians(45.0 + k * 360.0 / n) for k in range(n)]
     return [(r * math.cos(a), r * math.sin(a)) for a in angles]
+
+
+def boss_angles() -> list[float]:
+    """Angles about Z of the shells' end bosses and of the hub's posts, degrees."""
+    return [45.0 + k * 360.0 / P.WRIST_BASE_BOLT_N for k in range(P.WRIST_BASE_BOLT_N)]
+
+
+HUB_SCREW_Z = Z_END + P.SHELL_BOSS_LEN / 2  # the four radial screws that hold the shells to the hub's posts
+
+
+def _radial(angle: float, r: float, r0: float, r1: float, z: float) -> cq.Workplane:
+    """Cylinder of radius r along the radial line at `angle` degrees about Z, from radius r0 to r1, at height z."""
+    return cq.Workplane("YZ", origin=(r0, 0, z)).circle(r).extrude(r1 - r0).rotate((0, 0, 0), (0, 0, 1), angle)
 
 
 def slots() -> list[tuple[int, int, int, float]]:
@@ -115,6 +128,12 @@ def wrist_servo_envelope(flip: int, z: float) -> cq.Workplane:
     return body.union(_box(xc - s.tab_span / 2, xc + s.tab_span / 2, T2, T2 + s.tab_thickness, zb, zt))
 
 
+def roll_servo_holes() -> list[tuple[float, float]]:
+    """(x, y) of the roll MG996R's four tab holes: two per tab, MG996R_HOLE_PITCH_W apart."""
+    s = P.MG996R
+    return [(MG996R_X + d * s.hole_spacing / 2, e * P.MG996R_HOLE_PITCH_W / 2) for d in (1, -1) for e in (1, -1)]
+
+
 def mg996r_envelope() -> cq.Workplane:
     s = P.MG996R
     hw = s.width / 2
@@ -123,6 +142,48 @@ def mg996r_envelope() -> cq.Workplane:
         MG996R_X - s.tab_span / 2, MG996R_X + s.tab_span / 2, -hw, hw, MG996R_TAB_Z, MG996R_TAB_Z + s.tab_thickness
     )
     return body.union(tabs)
+
+
+def wrist_spool_r(joint: str) -> float:
+    """Outer radius of a wrist spool: its flange, or its base disc round the horn."""
+    return max(P.WRIST_SPOOL_PCD[joint] / 2 + P.WRIST_SPOOL_FLANGE, P.MG996R_HORN_D / 2 + P.HORN_CLEAR + P.WRIST_SPOOL_WEB)
+
+
+def shell_windows(side: int) -> list[tuple[float, float, float]]:
+    """(half width in X, z0, z1) of the spool windows in a shell (decisions M17): one per
+    MG90S row on that face, and one over both wrist spools in the dorsal shell."""
+    top = Z_TOP - P.SHELL_WINDOW_RIM
+    reach = P.SPOOL_FLANGE_D / 2 + P.SHELL_WINDOW_REACH
+    half = abs(spool_axis(1, 1, 0.0)[0]) + P.SERVO_SPOOL_PCD / 2 + P.SHELL_WINDOW_SIDE
+    out = [(half, z - reach, min(z + reach, top)) for z in sorted({z for _, s, _, z in slots() if s == side}, reverse=True)]
+    if side > 0:
+        ws = [(abs(wrist_spool_axis(flip, z)[0]), z, name) for name, flip, z in wrist_servos()]
+        half = max(x + P.WRIST_SPOOL_PCD[n] / 2 for x, _, n in ws) + P.SHELL_WINDOW_SIDE
+        z0 = max(min(z - wrist_spool_r(n) for _, z, n in ws) - P.SHELL_WINDOW_REACH, Z_END + P.SHELL_BOSS_LEN)  # above the hub's posts
+        out.append((half, z0, max(z + wrist_spool_r(n) for _, z, n in ws) + P.SHELL_WINDOW_REACH))
+    return out
+
+
+def liner_seats() -> dict[str, list[tuple[float, float]]]:
+    """Joint name -> (x, y) of the two liner seats of its tendon pair in the spine's comb
+    (decisions M16). A joint's seats are on the face its spool is on, in one column: the
+    radial column's joints at +X, the first tier nearest the middle. 'spare' is the empty slot's."""
+    pitch = P.LINER_SEAT_PITCH
+    y0 = T2 + P.PTFE_BORE / 2 + (pitch - P.PTFE_BORE) / 2 + 0.1
+    names = [j.name for j in P.JOINTS if j.servo == "MG90S"] + ["spare"]
+    out = {}
+    for name, (tier, side, col, _) in zip(names, slots()):
+        x = col * (tier + 0.5) * pitch
+        out[name] = [(x, side * (y0 + row * pitch)) for row in (0, 1)]
+    return out
+
+
+def comb_block() -> tuple[float, float, float]:
+    """(half x, half y, length along Z) of the liner comb at the spine's wrist end."""
+    half = P.PTFE_BORE / 2 + (P.LINER_SEAT_PITCH - P.PTFE_BORE)
+    xs = [abs(x) for seats in liner_seats().values() for x, _ in seats]
+    ys = [abs(y) for seats in liner_seats().values() for _, y in seats]
+    return max(xs) + half, max(ys) + half, P.LINER_SEAT_DEPTH + P.LINER_SEAT_FLOOR
 
 
 def psu_envelope() -> cq.Workplane:
@@ -156,13 +217,17 @@ def forearm_shell(side: int) -> cq.Workplane:
     y0, y1 = sorted((side * T2, side * (R_OUT + 1.0)))
     part = tube.intersect(_box(-R_OUT - 1.0, R_OUT + 1.0, y0, y1, Z_END - 1.0, Z_TOP + 1.0))
     bosses = [(x, y) for x, y in end_boss_xy() if y * side > 0]
-    for x, y in bosses:
+    for x, y in bosses:  # insert bosses at the wrist end only: the hub's posts take the other end (decisions M17)
         part = part.union(_zcyl(P.SHELL_BOSS_R, Z_TOP - P.SHELL_BOSS_LEN, Z_TOP, x, y))
-        part = part.union(_zcyl(P.SHELL_BOSS_R, Z_END, Z_END + P.SHELL_BOSS_LEN, x, y))
     part = part.union(_ears(*sorted((side * T2, side * (T2 + P.SHELL_EAR_T)))))
     for x, y in bosses:
         part = part.cut(_zcyl(P.M3_INSERT_D / 2, Z_TOP - P.M3_INSERT_DEPTH, Z_TOP + 1.0, x, y))
-        part = part.cut(_zcyl(P.M3_INSERT_D / 2, Z_END - 1.0, Z_END + P.M3_INSERT_DEPTH, x, y))
+    for angle in boss_angles():
+        if math.sin(math.radians(angle)) * side > 0:
+            part = part.cut(_radial(angle, P.M3_CLEAR / 2, R_IN - 1.0, R_OUT + 1.0, HUB_SCREW_Z))
+    for half, z0, z1 in shell_windows(side):
+        y0, y1 = sorted((side * (R_IN - 12.0), side * (R_OUT + 1.0)))
+        part = part.cut(_box(-half, half, y0, y1, z0, z1))
     part = part.cut(_ear_holes())
     if side < 0:  # nut traps on the palmar ears
         y_face = -(T2 + P.SHELL_EAR_T)
@@ -200,7 +265,9 @@ def forearm_spine() -> cq.Workplane:
     for sx in (1, -1):
         x0, x1 = sorted((sx * (P.WRIST_YAW_EYELET_X - nw), sx * (P.WRIST_YAW_EYELET_X + nw)))
         part = part.cut(_box(x0, x1, -T2 - 1.0, T2 + 1.0, Z_TOP - P.WRIST_YAW_NOTCH_DEPTH, Z_TOP + 1.0))
-    return part
+    hx, hy, length = comb_block()  # liner comb: a seat for the forearm end of every finger and thumb liner
+    part = part.union(_box(-hx, hx, -hy, hy, Z_TOP - length, Z_TOP))
+    return part.cut(seat_cutter([xy for seats in liner_seats().values() for xy in seats], Z_TOP, -1))
 
 
 def wrist_spool_groove_z() -> tuple[float, float]:
@@ -266,19 +333,25 @@ def servo_spool() -> cq.Workplane:
 
 # --- Roll joint --------------------------------------------------------------------
 def roll_hub() -> cq.Workplane:
-    """Disc on the MG996R horn that runs in the base bore and carries the shells."""
+    """Disc on the MG996R horn that runs in the base bore and carries the shells. Every
+    fastener is fitted from above or from outside (decisions M17): the horn's four screws and
+    its centre screw from the top face, before the forearm is on, and then one screw through
+    each shell wall into an insert in a post."""
     part = _zcyl(BASE_R_IN - P.ROLL_CLEAR, HUB_Z0, Z_END)
     hc = P.HORN_CLEAR
     part = part.cut(_zcyl(P.MG996R_HORN_D / 2 + hc, HUB_Z0 - 1.0, HUB_Z0 + P.MG996R_HORN_T + hc))
     part = part.cut(_zcyl(P.M3_CLEAR / 2, HUB_Z0 - 1.0, Z_END + 1.0))
     part = part.cut(_zcyl(P.M3_HEAD_D / 2, Z_END - P.M3_HEAD_H, Z_END + 1.0))
-    for k in range(4):
-        a = math.radians(90.0 * k)
+    for k in range(4):  # horn screws, turned 45 degrees so their heads stand clear of the spine's edge
+        a = math.radians(45.0 + 90.0 * k)
         x, y = P.MG996R_HORN_SCREW_PCD / 2 * math.cos(a), P.MG996R_HORN_SCREW_PCD / 2 * math.sin(a)
         part = part.cut(_zcyl(P.MG996R_HORN_SCREW_PILOT / 2, HUB_Z0 - 1.0, Z_END + 1.0, x, y))
-    for x, y in end_boss_xy():
-        part = part.cut(_zcyl(P.M3_CLEAR / 2, HUB_Z0 - 1.0, Z_END + 1.0, x, y))
-        part = part.cut(_zcyl(P.M3_HEAD_D / 2, HUB_Z0 - 1.0, HUB_Z0 + P.M3_HEAD_H, x, y))
+    r_post = R_IN - P.HUB_POST_FIT
+    ring = _zcyl(r_post, Z_END - 0.5, Z_END + P.SHELL_BOSS_LEN)
+    for angle in boss_angles():
+        block = _box(r_post - P.HUB_POST_DEPTH, r_post + 1.0, -P.HUB_POST_HALF_W, P.HUB_POST_HALF_W, Z_END - 0.5, Z_END + P.SHELL_BOSS_LEN)
+        part = part.union(block.rotate((0, 0, 0), (0, 0, 1), angle).intersect(ring))
+        part = part.cut(_radial(angle, P.M3_INSERT_D / 2, r_post - P.M3_INSERT_DEPTH, r_post + 1.0, HUB_SCREW_Z))
     rs, rw, rt = P.RIBBON_SLOT_R, P.RIBBON_SLOT_W / 2, P.RIBBON_SLOT_T / 2
     return part.cut(_box(-rw, rw, rs - rt, rs + rt, HUB_Z0 - 1.0, Z_END + 1.0))
 
@@ -311,8 +384,8 @@ def roll_base() -> cq.Workplane:
     part = part.union(rail.intersect(clip))
     for sl in slots_:
         part = part.cut(sl)
-    for hx in tab_xs:
-        part = part.cut(_zcyl(P.M3_INSERT_D / 2, MG996R_TAB_Z - P.M3_INSERT_DEPTH, MG996R_TAB_Z + 1.0, hx, 0.0))
+    for hx, hy in roll_servo_holes():  # one insert under each of the servo's four tab holes
+        part = part.cut(_zcyl(P.M3_INSERT_D / 2, MG996R_TAB_Z - P.M3_INSERT_DEPTH, MG996R_TAB_Z + 1.0, hx, hy))
     for a in P.BASE_MOUNT_ANGLES:
         x, y = P.BASE_MOUNT_R * math.cos(math.radians(a)), P.BASE_MOUNT_R * math.sin(math.radians(a))
         part = part.cut(_zcyl(P.BASE_MOUNT_D / 2, BASE_Z0 - 1.0, FLOOR_Z + 1.0, x, y))

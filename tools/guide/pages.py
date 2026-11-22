@@ -16,6 +16,7 @@ from decimal import Decimal
 import numpy as np
 
 from bom import total as BOM
+from cad import coupler
 from cad import forearm as F
 from cad import kinematics as K
 from cad import parameters as P
@@ -393,6 +394,8 @@ def tools_page(doc: Doc, steps: list[B.Step]) -> None:
     printer = (
         f"<p>Bed at least {bed} mm: the largest part, <code>{biggest.part}</code>, is "
         f"{' × '.join(fmt(b, 0) for b in biggest.bbox)} mm. Material and settings as the docs give them:</p>{table(settings)}"
+        f"<p style='margin-top:2mm'><b>The fingertip pads are {P.PAD_MATERIAL}, and TPU needs a direct-drive extruder.</b> A Bowden printer may not "
+        f"feed it. Without one, cut the pads from {fmt(P.FINGER_PAD_THICKNESS)} mm rubber sheet (the option in the BOM's TPU line).</p>"
     )
     rows = [["Tool", "Used for", "Steps"]]
     for key, (name, why) in B.TOOLS.items():
@@ -403,17 +406,17 @@ def tools_page(doc: Doc, steps: list[B.Step]) -> None:
     setup = B.code_blocks("README.md", "### 1. Python environment")[0] + B.code_blocks("README.md", "### 3. Firmware")[0].split("\n")[0] + "\n"
     consum = [["Also needed", "Steps", ""]]
     for key, (name, origin) in B.EXTRAS.items():
-        if origin != "not in the BOM":
+        if key not in B.CONSUMABLES:
             continue
         ns = [s.n for s in steps if any(k == key for k, _ in s.extra)]
         if ns:
-            consum.append([name, ", ".join(map(str, ns)), "<span class=nb>not in the BOM</span>"])
+            consum.append([name, ", ".join(map(str, ns)), "in the BOM" if origin == "BOM" else "<span class=nb>not in the BOM</span>"])
     body = (
         "<h1>Tools and equipment</h1><p class=lead>Only what a step uses. "
         "<span class=nb>None of the tools is in the BOM</span>: the BOM buys the hand's parts, not the bench.</p>"
         f"<div class=cols2><div><h2>Printer</h2>{printer}<h2>Computer</h2><p>Install uv and arduino-cli, then from the repo root:</p>"
         f"<pre>{esc(setup.rstrip())}</pre><p style='margin-top:2mm'>The Pico is powered and programmed over USB.</p>"
-        f"<h2>Parts and consumables the BOM does not buy</h2>{table(consum, raw=True)}</div>"
+        f"<h2>Consumables and bench parts</h2>{table(consum, raw=True)}</div>"
         f"<div><h2>Hand tools and instruments</h2>{table(rows)}</div></div>"
     )
     doc.page("0", B.STAGES[0], body, anchor="tools")
@@ -462,7 +465,8 @@ def shopping(doc: Doc) -> None:
             2.9 if len(re.findall(r"https://[^<]+", r)[0]) > 118 else 0)
         first.append(parts.pop(0))
     doc.page("0", B.STAGES[0], f"<h1>Shopping list</h1>{intro}<table class=t>{head}{''.join(first)}</table>", anchor="shopping")
-    printed = [["Printed part", "Qty", "Volume, cm³", "Solid PETG, g"]]
+    doc.page("0", B.STAGES[0], f"<h1>Shopping list, continued</h1><table class=t>{head}{''.join(parts)}</table>")
+    printed = [["Printed part", "Qty", "Volume, cm³", "Solid, g"]]
     for p in D.PRINTED.values():
         printed.append([f"`{p.part}`", str(p.qty), fmt(p.qty * p.volume_mm3 / 1000, 1), fmt(p.qty * p.grams, 1)])
     total_g = sum(p.qty * p.grams for p in D.PRINTED.values())
@@ -470,23 +474,28 @@ def shopping(doc: Doc) -> None:
     note = (
         f"<p>Filament estimate: each STL's volume from <code>stl/manifest.csv</code> times PETG at {fmt(P.PETG_DENSITY, 2)} g/cm³, as if "
         f"printed solid. That is an upper bound of {fmt(total_g, 0)} g; at the docs' infill the parts weigh less, and supports and failed "
-        "prints add to it. One 1 kg spool covers it.</p>"
+        f"prints add to it. One 1 kg spool covers it. The five fingertip pads are {P.PAD_MATERIAL}, about 1 g in all.</p>"
     )
-    doc.page("0", B.STAGES[0], f"<h1>Shopping list, continued</h1><table class=t>{head}{''.join(parts)}</table>"
-             f"<h2>Print it yourself</h2>{note}<div style='columns:2;column-gap:8mm'>{table(printed, right=(1, 2, 3))}</div>")  # fmt: skip
+    doc.page("0", B.STAGES[0], f"<h1>Print it yourself</h1>{note}<div style='columns:2;column-gap:8mm'>{table(printed, right=(1, 2, 3))}</div>")
 
 
 # Which CAD axis points up on the bed, for each row of the docs' orientation table (assembly section 2).
 # cad/fingers.py puts every joint bore on X; the palm, cover, spine and shells are thin along Y; gears,
 # wrist parts, roll parts and spools have their flat face normal to Z.
-ORIENT = {
-    "Phalanges and knuckle blocks": (0, lambda p: p.group in P.FINGER_NAMES or p.part in ("thumb_metacarpal", "thumb_proximal", "thumb_distal")),
+PHALANGES = ("thumb_metacarpal", "thumb_proximal", "thumb_distal")
+ORIENT = {  # the docs' row for a part group: (CAD axis that points up, which parts it covers)
+    "Coupler links": (0, lambda p: p.part.endswith("_coupler")),
+    "Fingertip pads (TPU)": (1, lambda p: p.part.endswith("_pad")),
+    "Phalanges and knuckle blocks": (0, lambda p: p.group in P.FINGER_NAMES or p.part in PHALANGES),
     "Palm": (1, lambda p: p.part == "palm"),
-    "Palm cover, spine": (1, lambda p: p.part in ("palm_cover", "forearm_spine")),
+    "Palm cover": (1, lambda p: p.part == "palm_cover"),
+    "Spine": (1, lambda p: p.part == "forearm_spine"),
     "Forearm shells": (1, lambda p: p.part.startswith("forearm_shell")),
+    "Thumb base": (2, lambda p: p.part == "thumb_base"),
     "Thumb pinion and rotor": (2, lambda p: p.part in ("thumb_pinion", "thumb_rotor")),
     "Wrist ring, base, hand mount": (2, lambda p: p.group == "wrist"),
-    "Roll base, roll hub": (2, lambda p: p.part in ("roll_base", "roll_hub")),
+    "Roll base": (2, lambda p: p.part == "roll_base"),
+    "Roll hub": (2, lambda p: p.part == "roll_hub"),
     "Servo spools": (2, lambda p: p.part.endswith("spool")),
 }
 
@@ -551,14 +560,15 @@ def print_plan(doc: Doc) -> None:
             f'stroke="{INK}" stroke-width=".3"/>{rects}</svg><div style="font-size:6.6pt"><b>Plate {n}</b> · {len(batch)} prints</div></div>'
         )
     n_files, n_prints = len(D.PRINTED), sum(p.qty for p in D.PRINTED.values())
-    per_page = 25
+    n_tpu = sum(p.qty for p in D.PRINTED.values() if p.material != "PETG")
+    per_page = 20
     for i in range(0, len(cells), per_page):
         title = "Print plan" if i == 0 else "Print plan, continued"
         intro = ""
         if i == 0:
             intro = (
-                f"<p class=lead>{n_files} files, {n_prints} prints, all PETG. The orientation under each part is the docs' wording. "
-                "Supports only where it says so.</p>"
+                f"<p class=lead>{n_files} files, {n_prints} prints: {n_prints - n_tpu} in PETG and the {n_tpu} fingertip pads in {P.PAD_MATERIAL}, which "
+                "needs a direct-drive extruder. The orientation under each part is the docs' wording. Supports only where it says so.</p>"
             )
         tail = ""
         if i + per_page >= len(cells):
@@ -667,6 +677,7 @@ def one_to_one(doc: Doc) -> None:
         joints = ("CMC", "MCP", "IP") if chain == "thumb" else ("MCP", "PIP", "DIP")
         for i, jn in enumerate(joints):
             cuts.append((d2 if i == 2 else d3, D.joint_width(chain, i), f"{names[chain]} {jn}"))
+        cuts.append((d2, float(coupler.pin_length(chain)), f"{names[chain]} coupler"))
     yy = [y, y, y]
     cols = [0.0, w / 3, 2 * w / 3]
     for i, (d, length, what) in enumerate(cuts):
@@ -680,8 +691,9 @@ def one_to_one(doc: Doc) -> None:
         f'<g>{"".join(out)}</g></svg>'
     ).replace("<text ", f'<text fill="{INK}" stroke="none" ')
     intro = (
-        "<p class=lead>Full size. The BOM's screw kit does not list its lengths, so each length here is worked out from the CAD: the longest "
-        "standard screw that does not bottom in its insert, or the shortest that fills its nut. Check the kit has them.</p>"
+        "<p class=lead>Full size. Every length is computed in <code>cad/fasteners.py</code> from the parts the screw joins: the longest stock "
+        f"length that stops {fmt(P.SCREW_BOTTOM_CLEAR)} mm short of the bottom of its insert's hole, or the shortest that fills its nut. Tighten an M3 "
+        f"screw in an insert to {fmt(D.INSERT_TORQUE_NM, 2)} N·m. The screw kit's own list of lengths was not read: check it has these.</p>"
     )
     doc.page("0", B.STAGES[0], f"<h1>Screws and pins at 1:1</h1>{intro}{svg}", anchor="scale")
 
@@ -884,7 +896,7 @@ def safety_pages(doc: Doc) -> None:
 
 def back_page(doc: Doc, steps: list[B.Step]) -> None:
     gaps = D.md_list("README.md", "## Known gaps and unverified items")
-    cad_gaps = D.md_list("assembly.md", "## 11. Known gaps in the CAD")
+    cad_gaps = D.md_list("assembly.md", "## 11. What is still open")
     sha, date = D.source_revision()
     sources = [
         ["What", "Where in the repo"],
@@ -904,9 +916,9 @@ def back_page(doc: Doc, steps: list[B.Step]) -> None:
         "<h1>Not verified on hardware</h1><p class=lead>No hand has been built from these files yet. This page is the repo's own list of "
         "what that leaves open.</p>"
         f"<div class=cols2 style='font-size:7.2pt;line-height:1.3'><ul class=list>{items}</ul>"
-        f"<div><h2 style='margin-top:0'>Not yet in the CAD</h2><ul class=list>{cad}</ul>"
-        f"<h2>Checks this guide adds</h2><p>Steps {', '.join(str(s.n) for s in steps if any(c.added for c in s.checks))} carry a check the "
-        "docs do not have: a fit the docs leave open, or an order the CAD needs. Each is marked in its step.</p>"
+        f"<div><h2 style='margin-top:0'>Still open in the design</h2><ul class=list>{cad}</ul>"
+        f"<h2>Checks before you continue</h2><p>Steps {', '.join(str(s.n) for s in steps if s.checks)} carry a check box: a hardware fit that "
+        "no file can settle, or something to do before the next step covers it.</p>"
         f"<h2>Source files</h2>{table(sources)}"
         f"<p style='margin-top:3mm'>Generated from totalkinematics/hand1 at <b>{sha}</b> ({date}). Pictures are rendered from the STL files "
         "and from hardware solids built from the parameters. Numbers in the text are read from the files above when the guide is built.</p>"

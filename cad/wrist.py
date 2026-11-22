@@ -98,6 +98,15 @@ def _cheek(axis: str, s: int, z_web: float) -> cq.Workplane:
     return cheek.cut(_seg(axis, P.BEARING_AXLE_D / 2, c - t, c + t))
 
 
+def _rim_chamfer(s: int, size: float) -> cq.Workplane:
+    """What a chamfer removes from the outer rim of the yaw cheek's boss at side s: the part
+    of the boss outside a cone that narrows towards the outer face. The boss turns about the
+    yaw axis, so the chamfer runs all the way round it."""
+    r, out = P.WRIST_CHEEK_R, s * CHEEK_OUT
+    cone = cq.Solid.makeCone(r + 0.01, r - size, size, cq.Vector(0, out - s * size, 0), cq.Vector(0, s, 0))
+    return _seg("y", r + 1.0, out - s * size, out + s * 0.01).cut(cq.Workplane("XY").add(cone))
+
+
 def _wedge(a0: float, a1: float, s: int, x0: float, x1: float, reach: float = 60.0) -> cq.Workplane:
     """Wedge about the X axis from angle a0 to a1 (degrees from s * Y towards +Z), x0 to x1."""
     pts = [(0.0, 0.0)]
@@ -198,7 +207,7 @@ def wrist_hand_mount() -> cq.Workplane:
     ear = P.WRIST_YAW_ANCHOR_X + P.WRIST_YAW_EAR_REACH
     part = part.union(_box(-ear, ear, -ey, ey, MOUNT_Z0, P.WRIST_TO_PALM))
     for s in (1, -1):
-        part = part.union(_cheek("y", s, MOUNT_Z0 + 0.5))
+        part = part.union(_cheek("y", s, MOUNT_Z0 + 0.5)).cut(_rim_chamfer(s, P.WRIST_YAW_CHEEK_CHAMFER))
     part = part.cut(_zcyl(P.WRIST_TUNNEL_DIAMETER / 2, MOUNT_Z0 - 1, P.WRIST_TO_PALM + 1))
     for x, y in P.WRIST_BOLTS:
         part = part.cut(_zcyl(P.M3_CLEAR / 2, MOUNT_Z0 - 1, P.WRIST_TO_PALM + 1, x, y))

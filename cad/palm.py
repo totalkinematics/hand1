@@ -37,6 +37,12 @@ def abd_point(finger: str) -> tuple[float, float, float]:
     return (P.ABD_PIVOT_X[finger], P.MCP_Y, z_mid + P.ABD_PIVOT_Z_STEP[finger])
 
 
+def stub_length() -> int:
+    """Cut length of an abduction stub, mm: the whole millimetres between the end of the
+    knuckle block's blind bore and the palm's face, so the stub sits just below flush."""
+    return math.floor(P.PALM_THICKNESS / 2 - P.NEUTRAL_AXIS_GAP / 2 - P.ABD_STUB_WALL)
+
+
 def knuckle_dims(finger: str) -> tuple[float, float, float]:
     """Block width, thickness, and the z (finger frame) where its body must end so the
     proximal phalanx sweeps past it."""
@@ -150,7 +156,78 @@ def palm() -> cq.Workplane:
         body = body.cut(_hole_minus_y(x, ht - P.PALM_COVER_T, z, P.M2_INSERT_D, P.M2_INSERT_DEPTH))
     for f in P.FINGER_NAMES:
         body = body.cut(_slot_cutter(f))
-    return body
+    # Liner comb (decisions M16): a rib across the cavity floor, just past the wrist tunnel, with a seat
+    # for each finger tendon's liner. The thumb's liners pass beside it and leave by the thenar port.
+    seats = liner_seats()
+    cz0, cz1 = comb_z()
+    half = P.PTFE_BORE / 2 + (P.LINER_SEAT_PITCH - P.PTFE_BORE)
+    xs, ys = [x for x, _ in seats.values()], [y for _, y in seats.values()]
+    body = body.union(_box(min(xs) - half, max(xs) + half, -ht + P.PALM_CAVITY_FLOOR - 0.5, max(ys) + half, cz0, cz1))
+    body = body.cut(seat_cutter(list(seats.values()), cz0, 1))
+    px, pz = P.THENAR_PORT_XZ
+    body = body.cut(_y_cyl(P.THENAR_PORT_D / 2, 2 * P.PALM_CAVITY_FLOOR + 2.0, x=px, z=pz).translate((0, -ht, 0)))
+    return body.cut(_arch_cutter())
+
+
+def arch_centre() -> tuple[float, float]:
+    """(x, z) of the palm arch: midway between the ulnar edge and the thenar pocket, over the
+    middle of the cavity."""
+    z0 = P.WRIST_TO_PALM + P.PALM_PROX_WALL
+    return ((P.THENAR_X0 - P.PALM_WIDTH / 2) / 2, (z0 + P.PALM_CAVITY_END_Z) / 2)
+
+
+def _arch_cutter() -> cq.Workplane:
+    """Sphere whose cap is PALM_ARCH_DEPTH deep and PALM_ARCH_RADIUS wide on the palmar face."""
+    d, rf = P.PALM_ARCH_DEPTH, P.PALM_ARCH_RADIUS
+    rs = (rf * rf + d * d) / (2 * d)
+    x, z = arch_centre()
+    return cq.Workplane("XY").sphere(rs).translate((x, -P.PALM_THICKNESS / 2 + d - rs, z))
+
+
+# Rows of the palm liner comb, dorsal to palmar: the extensor of each flex pair runs dorsal of its flexor.
+COMB_ROWS = (("pip_flex", "extensor"), ("mcp_flex", "extensor"), ("mcp_abd", "+"), ("mcp_abd", "-"), ("mcp_flex", "flexor"), ("pip_flex", "flexor"))
+
+
+def comb_z() -> tuple[float, float]:
+    """z of the palm liner comb's proximal and distal faces."""
+    z0 = P.WRIST_TO_PALM + P.PALM_PROX_WALL + P.PALM_COMB_GAP
+    return z0, z0 + P.LINER_SEAT_DEPTH + P.LINER_SEAT_FLOOR
+
+
+def liner_seats() -> dict[tuple[str, str, str], tuple[float, float]]:
+    """(finger, joint, tendon) -> (x, y) of its liner seat in the palm comb: one column per
+    finger, radial to ulnar, and one row per tendon."""
+    pitch = P.LINER_SEAT_PITCH
+    return {
+        (f, joint, tendon): ((1.5 - col) * pitch, (2.5 - row) * pitch)
+        for col, f in enumerate(P.FINGER_NAMES)
+        for row, (joint, tendon) in enumerate(COMB_ROWS)
+    }
+
+
+def _seat(x: float, y: float, z_open: float, direction: int) -> cq.Workplane:
+    """Liner seat along Z at (x, y): a PTFE_BORE hole LINER_SEAT_DEPTH deep from z_open, going
+    in `direction`, then the bare-wire bore through the floor, flared where the rope leaves."""
+    d, floor = P.LINER_SEAT_DEPTH, P.LINER_SEAT_FLOOR
+    lo = z_open - 0.5 * direction
+    seat = cq.Workplane("XY", origin=(x, y, min(lo, z_open + d * direction))).circle(P.PTFE_BORE / 2).extrude(d + 0.5)
+    z_floor = z_open + d * direction
+    flare = (
+        cq.Workplane("XY", origin=(x, y, z_floor))
+        .circle(P.TENDON_BORE / 2)
+        .workplane(offset=(floor + 0.01) * direction)
+        .circle(P.LINER_FLARE_D / 2)
+        .loft()
+    )
+    return seat.union(flare)
+
+
+def seat_cutter(xy: list[tuple[float, float]], z_open: float, direction: int) -> cq.Workplane:
+    """Every seat of a liner comb as one cutter."""
+    out = _seat(*xy[0], z_open, direction)
+    for x, y in xy[1:]:
+        out = out.union(_seat(x, y, z_open, direction))
+    return out
 
 
 def palm_cover() -> cq.Workplane:

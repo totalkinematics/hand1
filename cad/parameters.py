@@ -44,6 +44,14 @@ TENDON_BORE = 1.2  # bare-wire hole where no liner is used
 M2_CLEAR, M3_CLEAR = 2.4, 3.4
 M2_INSERT_D, M2_INSERT_DEPTH = 3.2, 4.0  # brass heat-set insert holes
 M3_INSERT_D, M3_INSERT_DEPTH = 4.2, 5.0
+M2_INSERT_LEN, M3_INSERT_LEN = 3.0, 4.0  # the inserts bom/bom.csv buys (tests/test_bom.py holds these to its lines)
+# Screw lengths (cad/fasteners.py): a screw into an insert stops this far short of the hole's bottom and
+# engages at least this many thread diameters; a screw through a nut fills the nut.
+SCREW_BOTTOM_CLEAR, SCREW_MIN_ENGAGE_D = 0.5, 1.0
+# Tightening torque for an M3 screw in a heat-set insert in PETG (decisions M18). CNC Kitchen measured a Ruthex
+# M3 insert in PETG, four perimeters and 100 % infill, turning in the plastic at 3 N*m ("Helicoils vs Threaded
+# Inserts vs Embedded Nuts", cnckitchen.com, read 2026-11-21). The fraction of it to tighten to is an estimate.
+INSERT_TORQUE_OUT_NM, INSERT_TORQUE_FRACTION = 3.0, 0.2
 MIN_WALL = 1.6  # four perimeters at 0.4 mm
 STL_TOLERANCE, STL_ANGULAR_TOLERANCE = 0.02, 0.1  # export chord deviation (mm) and angle (rad)
 
@@ -59,7 +67,10 @@ FINGER_LENGTHS = {
 FINGER_WIDTH = {"index": 17.0, "middle": 17.5, "ring": 17.0, "pinky": 15.0, "thumb": 19.0}
 FINGER_THICKNESS = {"index": 15.0, "middle": 15.5, "ring": 15.0, "pinky": 13.5, "thumb": 17.0}
 FINGER_TAPER = 0.82  # distal-tip width and thickness as a fraction of the knuckle size
-FINGER_PAD_THICKNESS = 1.6  # TPU fingertip pad
+FINGER_PAD_THICKNESS = 1.6  # TPU fingertip pad: the depth of its recess in the distal phalanx's palmar face
+PAD_FIT = 0.1  # the pad is this much smaller than its recess on every side, for glue
+PAD_MATERIAL = "TPU 95A"  # shore hardness from the filament seller's page (bom/bom.csv)
+FINGER_PALMAR_ROUND = 0.6  # palmar corner radius of a phalanx, as a fraction of its half width (decisions M15)
 
 # Knuckle (MCP flex axis) positions on the palm, (x, z) in the hand frame. Middle is
 # the most distal; the others step back like a human hand (decisions M6).
@@ -79,6 +90,22 @@ FINGER_FAN_DEG = {"index": 13.0, "middle": 0.0, "ring": -13.0, "pinky": -30.0}
 # Knuckle block: carries the abduction pivot (about Y) and the MCP flex axle (about X).
 KNUCKLE_ABD_TO_FLEX = 13.0  # abduction axis this far proximal of the flex axis (decisions M11)
 PIP_DIP_RATIO = 0.7  # 4-bar coupling: DIP = 0.7 x PIP (decisions M5)
+# Coupler link (decisions M5), per chain: pivot A on the phalanx before the intermediate as (radius from
+# the first joint's axis, degrees from +Z towards +Y), pivot B on the distal phalanx as (y, z) from the
+# second joint's axis. Found by tools/coupler.py, which minimises the largest tracking error inside the
+# walls; typed here like the joint ratios, and tests/test_coupler.py holds them to the error below.
+COUPLER = {
+    "index": (3.81, 7.6, -3.53, 5.20),
+    "middle": (4.27, 9.8, -4.16, 5.20),
+    "ring": (3.81, 7.6, -3.53, 5.20),
+    "pinky": (3.55, 2.0, -3.31, 5.20),
+    "thumb": (5.07, 13.3, -3.90, 5.20),
+}
+COUPLER_MAX_ERROR_DEG = 3.0  # the coupled joint stays this close to ratio x driving joint over the range
+COUPLER_PLATE_T, COUPLER_GAP = 0.8, 0.2  # ear and link thickness; the gap between them
+COUPLER_EYE_WALL, COUPLER_BAR_W = 0.5, 2.0  # printed wall round a coupler pivot; the link's width between its eyes
+COUPLER_SKIN = 0.7  # least phalanx wall left outside the coupler's slot (the pinky's dorsal skin is the thinnest, 0.73 mm)
+COUPLER_BORE_WALL = 0.1  # between the slot and the PIP tendon bore beside it: they must not merge
 
 # Finger joints (decisions M10). KNUCKLE_GAP is per side and holds the bearing flange.
 CHEEK_WALL = 2.5  # fork cheek thickness along X
@@ -108,6 +135,15 @@ PALM_COVER_SCREWS = ((37.0, 40.0), (-37.0, 40.0), (37.0, 90.0), (-37.0, 90.0))  
 THENAR_X0, THENAR_Y1, THENAR_Z1 = 26.0, 2.0, 70.0  # thumb-base pocket: x > X0, y < Y1, z < Z1
 THUMB_MOUNT_X, THUMB_MOUNT_Z = 38.0, (38.0, 62.0)  # M3 inserts in the pocket roof
 WRIST_BOLTS = ((20.0, 7.0), (20.0, -7.0), (-20.0, 7.0), (-20.0, -7.0))  # (x, y), M3, proximal face
+# Palm arch (decisions M15): a shallow spherical hollow in the palmar face, midway between the ulnar edge
+# and the thenar pocket and over the middle of the cavity. Depth at the centre, radius of its outline.
+PALM_ARCH_DEPTH, PALM_ARCH_RADIUS = 1.2, 30.0
+# Liners (decisions M16). A liner seat is a PTFE_BORE hole this deep that ends on a shoulder; the bare-wire
+# bore runs on through the floor and flares to LINER_FLARE_D where the rope leaves it.
+LINER_SEAT_DEPTH, LINER_SEAT_FLOOR, LINER_FLARE_D = 3.0, 1.4, 2.4
+LINER_SEAT_PITCH = 3.2  # between seat centres: 1.0 mm of wall between two PTFE_BORE holes
+PALM_COMB_GAP = 6.0  # the palm's liner comb stands this far distal of the wrist tunnel's mouth
+THENAR_PORT_D, THENAR_PORT_XZ = 8.0, (21.0, 58.0)  # hole in the palm floor for the thumb's liners, (x, z)
 
 # --- Thumb (decisions M12) -----------------------------------------------------------
 THUMB_AXIS_XY = (34.0, -25.0)  # opposition (turret) axis, parallel to +Z, under the thenar pocket
@@ -129,6 +165,7 @@ WRIST_RING_WIDTH = 10.0  # axial width of the gimbal ring
 WRIST_RING_WALL = 4.0
 # Gimbal (decisions M13): forearm base -> pitch J16 (about X) -> ring -> yaw J17 (about Y) -> hand mount
 WRIST_CHEEK_T, WRIST_CHEEK_R = 4.0, 6.0  # pivot cheek thickness and boss radius
+WRIST_YAW_CHEEK_CHAMFER = 2.5  # on the outer rim of each yaw cheek's boss, which passes the base's bore at full pitch (decisions M13)
 WRIST_BOSS_INNER_R = 17.0  # ring pivot bosses run inwards to this radius (3x14 mm dowels)
 WRIST_SPOT_FACE = 0.4  # flat seat for the bearing flange on the ring's outer face
 WRIST_MOUNT_T, WRIST_MOUNT_HALF_X = 4.0, 24.0  # hand-mount plate under the palm's proximal face
@@ -160,6 +197,7 @@ WRIST_YAW_LUG_R, WRIST_YAW_LUG_REACH = 4.0, 3.5  # lug radius about the pitch ax
 WRIST_YAW_EYELET_FLARE = 2.75  # the eyelet opens to this radius at the lug top, so the tendon pivots on the axis
 WRIST_YAW_EAR_HALF_Y, WRIST_YAW_EAR_REACH = 6.0, 3.5  # ear on the hand mount; reach past the anchor
 WRIST_YAW_NOTCH_W, WRIST_YAW_NOTCH_DEPTH = 4.0, 12.0  # spine notch that lets the yaw liner reach its base hole
+WRIST_LINER_TAIL = 15.0  # each wrist liner is a guide glued in its base hole; it ends this far below the base's flange, past the notch
 FOREARM_WALL = 2.4
 FOREARM_SPLIT = 2  # shell printed as two half-shells (dorsal, palmar)
 FOREARM_START_Z = -WRIST_TO_PALM  # distal end of the forearm envelope
@@ -196,6 +234,8 @@ SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat in each spool groove
 SHELL_EAR_Z = (-32.0, -90.0, -148.0, -210.0)  # clamshell ears: M3 bolt through shell, spine, shell
 SHELL_EAR_REACH, SHELL_EAR_T, SHELL_EAR_LEN, SHELL_EAR_BOLT_X = 8.0, 4.0, 10.0, 42.0
 M3_NUT_AF, M3_NUT_T = 5.5, 2.4
+M4_NUT_T = 3.2  # ISO 4032
+BENCH_BOARD_T = 12.0  # the roll base is bolted through a board this thick (chosen; change it for your bench)
 M3_HEAD_D, M3_HEAD_H = 6.0, 3.0  # counterbores for M3 socket heads
 SHELL_BOSS_R, SHELL_BOSS_LEN = 4.0, 6.0  # end bosses for the wrist-base and roll-hub M3 inserts
 # Roll base (decisions M14): the MG996R turns the hub, which carries the forearm
@@ -204,6 +244,14 @@ ROLL_BASE_WALL, ROLL_BASE_FLOOR = 2.4, 3.0
 MG996R_HORN_D, MG996R_HORN_T = 22.0, 2.5  # stock round horn (nominal, measure yours)
 MG996R_HORN_SCREW_PCD, MG996R_HORN_SCREW_PILOT = 14.0, 1.8
 MG996R_POST_W = 7.0  # posts under the MG996R mounting tabs
+# Roll joint (decisions M17): the hub goes on the servo first, with the horn's centre screw fitted from
+# above. Four posts on the hub then stand inside the shells' proximal end, and one M3 screw through
+# each shell wall goes radially into an insert in a post.
+HUB_POST_DEPTH, HUB_POST_HALF_W, HUB_POST_FIT = 7.0, 5.0, 0.1  # post, radial and tangential; gap to the shell wall. Height: SHELL_BOSS_LEN
+# Spool windows (decisions M17): one opening per servo row in each shell, over the row's spools: this far
+# past the tendon pitch circle across the forearm, this far past the spool's rim along it, and stopping
+# this far from the shell's ends.
+SHELL_WINDOW_SIDE, SHELL_WINDOW_REACH, SHELL_WINDOW_RIM = 1.0, 5.0, 3.0
 RIBBON_SLOT_W, RIBBON_SLOT_T, RIBBON_SLOT_R = 12.0, 2.0, 34.0  # clock-spring ribbon passes the hub here
 PCB_T, BOARD_SLOT_W, BOARD_SLOT_DEPTH, BOARD_RAIL_H = 1.6, 1.8, 4.0, 5.0
 PCA_BOARD_Y, PCA_BOARD_XC = 13.0, -4.0  # the two PCA9685 stand on edge at y = +/-13
@@ -240,6 +288,15 @@ SPOOL_FLANGE_D = SERVO_SPOOL_PCD + 4.0
 # --- Electronics mounts -------------------------------------------------------------
 PICO_SIZE, PICO_HOLES = (51.0, 21.0), (47.0, 11.4)
 PCA9685_SIZE, PCA9685_HOLES = (62.5, 25.4), (56.0, 19.0)
+
+# --- Backlash spring (decisions M4, M19) ----------------------------------------------
+# Century Spring 5406 music-wire extension spring with full loop ends, mwcomponents.com/shop/5406cs,
+# read 2026-11-21: outside diameter, free length, rate (N/mm), initial tension (N), suggested maximum
+# deflection, suggested maximum load (N). The page does not say whether the length is over the loops.
+SPRING_PART = "Century Spring 5406"
+SPRING_OD, SPRING_FREE_LENGTH, SPRING_RATE, SPRING_INITIAL_N = 3.18, 12.7, 0.63, 1.07
+SPRING_MAX_DEFLECTION, SPRING_MAX_LOAD_N = 10.67, 8.0
+SPRING_LOOP = 6.0  # rope loop and its #2 crimp tube at each end of the spring (chosen)
 
 # --- Sensor pockets (spec 3, item 5) -------------------------------------------------
 MAGNET_POCKET_D, MAGNET_POCKET_DEPTH = 4.0 + 0.1, 2.0 + 0.1  # 4x2 mm diametric magnet

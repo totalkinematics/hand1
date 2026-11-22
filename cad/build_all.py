@@ -30,6 +30,11 @@ from cad import parameters as P  # noqa: E402
 GROUPS = (*P.FINGER_NAMES, "thumb", "palm", "wrist", "forearm")
 
 
+def material(name: str) -> str:
+    """Every part is PETG except the fingertip pads (decisions M15)."""
+    return P.PAD_MATERIAL if name.endswith("_pad") else "PETG"
+
+
 def part_table() -> list[tuple[str, str, cq.Workplane, int]]:
     """(group, part name, workplane, print quantity) for every printable part."""
     n_spools = sum(1 for j in P.JOINTS if j.servo == "MG90S")  # every MG90S drives one spool
@@ -72,7 +77,7 @@ def export_all(out: Path) -> list[dict[str, str]]:
                 "part": name,
                 "file": path.relative_to(out).as_posix(),
                 "qty": str(qty),
-                "material": "PETG",
+                "material": material(name),
                 "bbox_x": f"{bb.xlen:.2f}",
                 "bbox_y": f"{bb.ylen:.2f}",
                 "bbox_z": f"{bb.zlen:.2f}",

@@ -11,7 +11,7 @@ Method (docs/decisions.md D6, A1):
    abduction, so the fit and the abductions are solved in turn until they agree.
 2. Fingers, analytically. The proximal bone direction gives MCP flexion and abduction
    (minus the resting fan, decisions M6). The signed bend at the PIP and DIP gives the
-   coupled PIP angle (DIP = 0.7 x PIP).
+   coupled PIP angle (the DIP follows it through the coupler link, about 0.7 x PIP).
 3. Thumb, by least squares. J13-J15 are fitted so the forward-kinematics bone directions
    match the landmark bone directions, within the joint limits.
 4. The wrist and forearm roll (J16-J18) cannot be seen from hand landmarks alone, so they
@@ -31,6 +31,7 @@ from scipy.optimize import least_squares
 
 from cad import kinematics as K
 from cad import parameters as P
+from cad.coupler import linkage
 
 THUMB_IDS = (1, 2, 3, 4)
 FINGER_IDS = {"index": (5, 6, 7, 8), "middle": (9, 10, 11, 12), "ring": (13, 14, 15, 16), "pinky": (17, 18, 19, 20)}
@@ -104,7 +105,8 @@ def _finger_angles(f: str, pts: np.ndarray) -> tuple[float, float | None, float]
     theta = math.atan2(float(b1[0]), float(b1[2]))
     abd = math.degrees(theta) - P.FINGER_FAN_DEG[f] if math.cos(math.radians(flex)) > MIN_COS_FLEX else None
     axis = np.array([math.cos(theta), 0.0, -math.sin(theta)])  # finger flex axis in the hand frame
-    bend = 0.5 * (_signed_angle(b1, b2, axis) + _signed_angle(b2, b3, axis) / P.PIP_DIP_RATIO)
+    # Two readings of the PIP: the joint itself, and the DIP taken back through the coupler link (decisions M5).
+    bend = 0.5 * (_signed_angle(b1, b2, axis) + linkage(f).driving(_signed_angle(b2, b3, axis)))
     return flex, abd, bend
 
 

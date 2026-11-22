@@ -144,12 +144,17 @@ def test_key_dimensions_match_parameters():
 @pytest.mark.parametrize("finger", [*P.FINGER_NAMES, "thumb"])
 def test_phalanx_lengths_match_parameters(finger: str):
     """Joint-to-joint length = mesh length minus the tongue behind the proximal axis
-    and the cheek boss past the distal axis."""
+    and what stands past the distal axis: the cheek boss, or on the first phalanx the
+    coupler ear's lobe round pivot A (decisions M5)."""
+    from cad import coupler
+
     names = ("metacarpal", "proximal", "distal") if finger == "thumb" else ("proximal", "intermediate", "distal")
     for i, name in enumerate(names):
         z = extents(f"{finger}/{finger}_{name}.stl")[2]
         behind = FINGER_JOINTS[i].tongue_r
         past = FINGER_JOINTS[i + 1].tongue_r if i + 1 < len(names) else 0.0
+        if i == 0:
+            past = max(past, coupler.linkage(finger).a0[1] + coupler.R_EYE)
         assert z - behind - past == pytest.approx(P.FINGER_LENGTHS[finger][i], abs=0.1), f"{finger}_{name}"
 
 

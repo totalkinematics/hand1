@@ -191,3 +191,71 @@ def test_spec_and_decisions_agree_with_the_bom():
     d9 = next(line for line in decisions.splitlines() if line.startswith("| D9 |"))
     assert total in d9, "update decisions D9 with the BOM total"
     assert f"${T.BUDGET}" in d9
+
+
+# --- Screws, and what the build guide found the BOM lacked (decisions M18, D9) ----------------
+def test_every_screw_length_is_computed_from_what_it_joins():
+    """Into an insert: the longest stock length that stops SCREW_BOTTOM_CLEAR short of the
+    bottom of the hole, with the thread engaged. Through a nut: the shortest that fills it."""
+    from cad import fasteners as Fz
+
+    assert [s.key for s in Fz.screws()] == ["cover", "mount", "thumb", "wrist_servo", "ear", "base", "roll_servo", "hub", "bench"]
+    for s in Fz.screws():
+        longer = [n for n in Fz.ISO_LENGTHS if n > s.length]
+        shorter = [n for n in Fz.ISO_LENGTHS if n < s.length]
+        if s.into == "insert":
+            depth, insert = Fz.INSERT[s.thread]
+            assert s.length <= s.grip + depth - P.SCREW_BOTTOM_CLEAR, f"{s.key}: {s.name} bottoms in its insert's hole"
+            assert not longer or longer[0] > s.grip + depth - P.SCREW_BOTTOM_CLEAR, f"{s.key}: a longer screw would fit"
+            assert s.engagement == pytest.approx(min(s.length - s.grip, insert)) and s.engagement >= P.SCREW_MIN_ENGAGE_D * s.thread
+        else:
+            assert s.length >= s.grip + Fz.NUT_T[s.thread] - 0.05, f"{s.key}: {s.name} does not fill its nut"
+            assert not shorter or shorter[-1] < s.grip + Fz.NUT_T[s.thread] - 0.05, f"{s.key}: a shorter screw would do"
+    assert Fz.SCREWS["roll_servo"].count == 4 and Fz.SCREWS["hub"].count == 4 and Fz.SCREWS["cover"].name == "M2 x 5"
+    assert number(r"x ([\d.]+) mm", one(r"heat-set insert M3 ").part) == P.M3_INSERT_LEN
+    assert number(r"x ([\d.]+) mm", one(r"heat-set insert M2 ").part) == P.M2_INSERT_LEN
+
+
+def test_screw_lengths_are_in_the_bom_and_the_assembly_guide():
+    from cad import fasteners as Fz
+
+    kit, m4 = one(r"screw kit"), one(r"^M4 x")
+    text = (ROOT / "docs" / "assembly.md").read_text()
+    for name, count in Fz.lengths_needed().items():
+        if name.startswith("M4"):
+            assert name in m4.part and pieces(m4) >= count
+        else:
+            assert f"{name} ({count})" in kit.note, f"the screw kit's note does not list {name}"
+    for s in Fz.screws():
+        where = s.where[0].upper() + s.where[1:]
+        assert f"| {s.name.replace(' x ', ' × ')} | {s.count} | {where} |" in text, f"assembly section 3 does not list {s.key}"
+    nuts = sum(s.count for s in Fz.screws() if s.into == "nut" and s.thread == 3.0)
+    assert f"the {nuts} M3 nuts" in kit.note
+
+
+def test_bom_buys_what_the_build_uses():
+    """What the build guide's steps use and the BOM did not buy, each with a dated price or
+    marked as an estimate, and the counts and masses its notes quote."""
+    import csv
+
+    from tools.guide import data
+
+    for pattern in (r"^M4 x 20", r"1\.0 kOhm", r"Perma-Proto", r"USB cable", r"Cyanoacrylate", r"Solder wire", r"AC power cord"):
+        line = one(pattern)
+        assert "2026-11-21" in line.note or "Estimate" in line.note, line.part
+    hw = data.hardware_totals()
+    assert (hw["dowel3"], hw["dowel2"], hw["insert_m3"]) == (24, 10, 18)
+    assert one(r"dowel pin 3 x").note.startswith(f"{hw['dowel3']} needed") and one(r"dowel pin 2 x").note.startswith(f"{hw['dowel2']} needed")
+    assert one(r"heat-set insert M3 ").note.startswith(f"{hw['insert_m3']} needed")
+    with open(ROOT / "stl" / "manifest.csv", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    petg = [r for r in rows if r["material"] == "PETG"]
+    grams = sum(float(r["volume_mm3"]) * int(r["qty"]) for r in petg) * P.PETG_DENSITY / 1000.0
+    note = one(r"PETG filament").note
+    assert f"The {sum(int(r['qty']) for r in petg)} PETG prints of {len(petg)} files: {grams:.0f} g solid" in note
+    spring = one(r"extension spring")
+    assert P.SPRING_PART in spring.part and f"{P.SPRING_OD} mm OD x {P.SPRING_FREE_LENGTH} mm" in spring.part and spring.qty >= len(P.FINGER_NAMES)
+    for figure in (f"rate {P.SPRING_RATE} N/mm", f"{P.SPRING_MAX_DEFLECTION} mm of stretch", f"{P.SPRING_MAX_LOAD_N} N"):
+        assert figure in spring.note
+    tpu = one(r"TPU")
+    assert P.PAD_MATERIAL.split()[1] in tpu.part and "direct-drive extruder" in tpu.note and "1.6 mm" in tpu.note

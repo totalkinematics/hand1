@@ -9,10 +9,11 @@ Chain (hand frame, docs/decisions.md M1, M11-M14):
   base (fixed) -> forearm (J18 roll about Z) -> ring (J16 pitch about X)
   -> hand (J17 yaw about Y) -> palm, cover, hand mount, thumb base
   hand -> knuckle (MCP abduction about Y at abd_point, plus the resting fan)
-       -> proximal (MCP flex about X) -> intermediate (PIP) -> distal (DIP = 0.7 PIP)
+       -> proximal (MCP flex about X) -> intermediate (PIP) -> distal (DIP from the coupler link)
+       proximal -> coupler link (pivot A on the proximal's ear; cad/coupler.py gives its angle)
   hand -> thumb rotor (J13 about the turret axis, Rz(-J13)) and pinion (1.5 x J13)
        -> metacarpal (CMC angle = YOKE - SPLAY_MIN - J14) -> proximal (J15)
-       -> distal (IP = 70/80 J15)
+       -> distal (IP from its coupler link, 70/80 J15 to within COUPLER_MAX_ERROR_DEG)
 Angles are in degrees. Positive flexion curls towards -Y (palmar).
 """
 
@@ -25,6 +26,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from cad import parameters as P
+from cad.coupler import linkage
 from cad.fingers import PHALANX_NAMES
 from cad.forearm import slots, spool_axis, wrist_servos, wrist_spool_axis
 from cad.palm import abd_point
@@ -67,6 +69,7 @@ for _f in P.FINGER_NAMES:
     LINK_PARENT[f"{_f}_proximal"] = f"{_f}_knuckle"
     LINK_PARENT[f"{_f}_intermediate"] = f"{_f}_proximal"
     LINK_PARENT[f"{_f}_distal"] = f"{_f}_intermediate"
+    LINK_PARENT[f"{_f}_coupler"] = f"{_f}_proximal"
 LINK_PARENT.update(
     {
         "thumb_pinion": "hand",
@@ -74,6 +77,7 @@ LINK_PARENT.update(
         "thumb_metacarpal": "thumb_rotor",
         "thumb_proximal": "thumb_metacarpal",
         "thumb_distal": "thumb_proximal",
+        "thumb_coupler": "thumb_metacarpal",
     }
 )
 
@@ -102,9 +106,11 @@ def _instances() -> tuple[Instance, ...]:
         out.append(Instance(n, "hand", f"{group}/{n}.stl"))
     for f in P.FINGER_NAMES:
         out.append(Instance(f"knuckle_{f}", f"{f}_knuckle", f"{f}/knuckle_{f}.stl"))
-        out += [Instance(f"{f}_{n}", f"{f}_{n}", f"{f}/{f}_{n}.stl") for n in PHALANX_NAMES]
-    for n in ("pinion", "rotor", *THUMB_NAMES):
+        out += [Instance(f"{f}_{n}", f"{f}_{n}", f"{f}/{f}_{n}.stl") for n in (*PHALANX_NAMES, "coupler")]
+        out.append(Instance(f"{f}_pad", f"{f}_distal", f"{f}/{f}_pad.stl"))
+    for n in ("pinion", "rotor", *THUMB_NAMES, "coupler"):
         out.append(Instance(f"thumb_{n}", f"thumb_{n}", f"thumb/thumb_{n}.stl"))
+    out.append(Instance("thumb_pad", "thumb_distal", "thumb/thumb_pad.stl"))
     return tuple(out)
 
 
@@ -155,7 +161,7 @@ def link_transforms(q: Mapping[str, float] | None = None, *, strict: bool = True
         T[f"{f}_knuckle"] = k
         T[f"{f}_proximal"] = k @ rot("x", a[f"{f}_mcp_flex"])
         T[f"{f}_intermediate"] = T[f"{f}_proximal"] @ trans(0.0, 0.0, L[0]) @ rot("x", pip)
-        T[f"{f}_distal"] = T[f"{f}_intermediate"] @ trans(0.0, 0.0, L[1]) @ rot("x", P.PIP_DIP_RATIO * pip)
+        _couple(T, f, f"{f}_proximal", f"{f}_intermediate", pip)
     j13 = a["thumb_cmc_rot"]
     T["thumb_rotor"] = T["hand"] @ trans(*rotor_origin()) @ rot("z", -j13)
     T["thumb_pinion"] = T["hand"] @ trans(*pinion_origin()) @ rot("z", PINION_PHASE_DEG + P.THUMB_GEAR_RATIO * j13)
@@ -164,8 +170,19 @@ def link_transforms(q: Mapping[str, float] | None = None, *, strict: bool = True
     L = P.THUMB_LENGTHS
     j15 = a["thumb_mcp_flex"]
     T["thumb_proximal"] = T["thumb_metacarpal"] @ trans(0.0, 0.0, L[0]) @ rot("x", j15)
-    T["thumb_distal"] = T["thumb_proximal"] @ trans(0.0, 0.0, L[1]) @ rot("x", P.THUMB_IP_RATIO * j15)
+    _couple(T, "thumb", "thumb_metacarpal", "thumb_proximal", j15)
     return T
+
+
+def _couple(T: dict[str, np.ndarray], chain: str, first: str, middle: str, deg: float) -> None:
+    """Pose a chain's distal phalanx and coupler link from its driving joint angle. The closed
+    4-bar of cad/coupler.py gives the coupled joint, not the nominal ratio, so the link's far
+    eye stays on its dowel in the distal phalanx."""
+    k = linkage(chain)
+    L = P.FINGER_LENGTHS[chain]
+    deg = min(max(deg, 0.0), k.hi)  # the joint limits; an unclamped call must still pose the hand
+    T[f"{chain}_distal"] = T[middle] @ trans(0.0, 0.0, L[1]) @ rot("x", k.dip(deg))
+    T[f"{chain}_coupler"] = T[first] @ trans(0.0, k.a0[0], L[0] + k.a0[1]) @ rot("x", k.link_angle(deg))
 
 
 def instance_transforms(q: Mapping[str, float] | None = None, *, strict: bool = True) -> dict[str, np.ndarray]:

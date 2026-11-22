@@ -9,6 +9,7 @@ import trimesh
 from cad import forearm as F
 from cad import kinematics as K
 from cad import parameters as P
+from cad import coupler
 from cad import wrist as W
 from cad.fingers import FINGER_JOINTS, PHALANX_NAMES, tongue_width
 from cad.palm import abd_anchor_x, abd_point, knuckle_dims
@@ -30,8 +31,8 @@ WRIST_DOWEL_LEN = float(D.doc_num("assembly.md", r"3 mm dowel cut to (\d+) mm"))
 AXLE_LEN = D.bom_number(r"3 x (\d+) mm", r"dowel pin 3 x")  # the gear axles are stock pins, uncut
 MG90S_SLOTS = list(zip(K.MG90S_JOINTS, F.slots()))  # (joint, (tier, side, column, z)); the last slot stays empty
 
-FINGER_PARTS = {f: [f"knuckle_{f}", *(f"{f}_{n}" for n in PHALANX_NAMES)] for f in P.FINGER_NAMES}
-THUMB_CHAIN = [f"thumb_{n}" for n in K.THUMB_NAMES]
+FINGER_PARTS = {f: [f"knuckle_{f}", *(f"{f}_{n}" for n in PHALANX_NAMES), f"{f}_coupler", f"{f}_pad"] for f in P.FINGER_NAMES}
+THUMB_CHAIN = [f"thumb_{n}" for n in K.THUMB_NAMES] + ["thumb_coupler", "thumb_pad"]
 PALM_SIDE = ["palm", "thumb_base", "thumb_pinion", "thumb_rotor", *THUMB_CHAIN] + [p for f in P.FINGER_NAMES for p in FINGER_PARTS[f]]
 SHELLS = ["forearm_shell_dorsal", "forearm_shell_palmar"]
 SPOOLS = [f"spool_{j.code}" for j in P.JOINTS if j.name != "forearm_roll"]
@@ -76,13 +77,19 @@ def joint_dowel(chain: str, i: int) -> list[tuple]:
     return [(S.dowel(FINGER_JOINTS[i].cheek_bore, D.joint_width(chain, i)), LINK0[CHAIN[chain][i]] @ to((1, 0, 0)))]
 
 
+def coupler_dowel(chain: str) -> list[tuple]:
+    """The dowel across the distal phalanx that the coupler link ends on."""
+    yb, zb = coupler.linkage(chain).b0
+    return [(S.dowel(P.PIVOT_PIN_DIAMETER, float(coupler.pin_length(chain))), LINK0[CHAIN[chain][2]] @ K.trans(0, yb, zb) @ to((1, 0, 0)))]
+
+
 def chain_hardware(chain: str, joints=(0, 1, 2)) -> list[tuple]:
     out = []
     for i in joints:
         out += joint_dowel(chain, i)
         if FINGER_JOINTS[i].pocket_d:
             out += joint_bearings(chain, i)
-    return out
+    return out + (coupler_dowel(chain) if 2 in joints else [])
 
 
 def stubs(finger: str, sides=(1, -1)) -> list[tuple]:
@@ -187,11 +194,17 @@ def ear_nuts() -> list[tuple]:
 
 
 def shell_inserts(side: int) -> list[tuple]:
-    out = []
-    for x, y in F.end_boss_xy():
-        if y * side > 0:
-            out += [(S.insert("m3"), at((x, y, F.Z_TOP), (0, 0, 1))), (S.insert("m3"), at((x, y, F.Z_END), (0, 0, -1)))]
-    return out
+    """The inserts at the wrist end of a shell. The other end is held by the hub's posts."""
+    return [(S.insert("m3"), at((x, y, F.Z_TOP), (0, 0, 1))) for x, y in F.end_boss_xy() if y * side > 0]
+
+
+def _radial(angle: float, r: float) -> tuple[np.ndarray, np.ndarray]:
+    v = np.array((np.cos(np.radians(angle)), np.sin(np.radians(angle)), 0.0))
+    return v * r + (0, 0, F.HUB_SCREW_Z), v
+
+
+def hub_inserts() -> list[tuple]:
+    return [(S.insert("m3"), at(*_radial(a, F.R_IN - P.HUB_POST_FIT))) for a in F.boss_angles()]
 
 
 def base_screws() -> list[tuple]:
@@ -199,19 +212,16 @@ def base_screws() -> list[tuple]:
 
 
 def hub_screws() -> list[tuple]:
-    return [(_screw("hub"), at((x, y, F.HUB_Z0 + P.M3_HEAD_H), (0, 0, -1))) for x, y in F.end_boss_xy()]
-
-
-def post_xs() -> list[float]:
-    return [F.MG996R_X + d * P.MG996R.hole_spacing / 2 for d in (1, -1)]
+    """One screw through each shell wall, radially, into a post of the hub."""
+    return [(_screw("hub"), at(*_radial(a, F.R_OUT))) for a in F.boss_angles()]
 
 
 def post_inserts() -> list[tuple]:
-    return [(S.insert("m3"), at((x, 0, F.MG996R_TAB_Z), (0, 0, 1))) for x in post_xs()]
+    return [(S.insert("m3"), at((x, y, F.MG996R_TAB_Z), (0, 0, 1))) for x, y in F.roll_servo_holes()]
 
 
 def roll_servo_screws() -> list[tuple]:
-    return [(_screw("roll_servo"), at((x, 0, F.MG996R_TAB_Z + P.MG996R.tab_thickness), (0, 0, 1))) for x in post_xs()]
+    return [(_screw("roll_servo"), at((x, y, F.MG996R_TAB_Z + P.MG996R.tab_thickness), (0, 0, 1))) for x, y in F.roll_servo_holes()]
 
 
 def boards() -> list[tuple]:

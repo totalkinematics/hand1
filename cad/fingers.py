@@ -10,6 +10,10 @@ two cheeks around it. MCP and PIP tongues hold MF63ZZ bearings on a 3 mm axle pr
 into the cheeks; the DIP turns on a 2 mm dowel. Cheek webs run 45 degrees
 dorsal-proximal from the axle, and the parent body ends outside the child's swept
 radius, so nothing clashes over 0..100 degrees of flexion.
+
+The last joint is driven by the one before it through a printed link (cad/coupler.py,
+decisions M5). The palmar corners of every phalanx are rounded, each distal phalanx has a
+recess for a TPU pad, and the first two phalanges carry a magnet pocket (decisions M15).
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from dataclasses import dataclass
 
 import cadquery as cq
 
+from cad import coupler
 from cad import parameters as P
 
 PHALANX_NAMES = ("proximal", "intermediate", "distal")
@@ -60,10 +65,20 @@ def _x_cyl(r: float, width: float, z: float = 0.0, x: float = 0.0) -> cq.Workpla
     return cq.Workplane("YZ", origin=(x, 0, z)).circle(r).extrude(width / 2, both=True)
 
 
+def dorsal_radius(w: float, t: float) -> float:
+    return min(P.FINGER_CORNER_R, w / 2 - 0.5, t / 2 - 0.5)
+
+
+def palmar_radius(w: float, t: float) -> float:
+    """Corner radius on the palmar side: FINGER_PALMAR_ROUND of the half width, so the flat
+    band that the tendon channels sit over keeps 1 - FINGER_PALMAR_ROUND of it."""
+    return min(P.FINGER_PALMAR_ROUND * w / 2, t / 2 - 0.5)
+
+
 def _loft(w0: float, t0: float, z0: float, w1: float, t1: float, z1: float) -> cq.Workplane:
     def sk(w: float, t: float, z: float) -> cq.Sketch:
-        r = min(P.FINGER_CORNER_R, w / 2 - 0.5, t / 2 - 0.5)
-        return cq.Sketch().rect(w, t).vertices().fillet(r).moved(cq.Location(cq.Vector(0, 0, z)))
+        s = cq.Sketch().rect(w, t).vertices("<Y").fillet(palmar_radius(w, t)).reset().vertices(">Y").fillet(dorsal_radius(w, t))
+        return s.moved(cq.Location(cq.Vector(0, 0, z)))
 
     return cq.Workplane("XY").placeSketch(sk(w0, t0, z0), sk(w1, t1, z1)).loft()
 
@@ -108,9 +123,51 @@ def _cheeks(kind: JointKind, joint_w: float, z_axis: float, z_body_end: float, h
 
 def _channels(i: int) -> list[tuple[float, bool]]:
     """(x, is_anchor) tendon channels: MCP tendons anchor in the proximal phalanx,
-    PIP tendons pass through it and anchor in the intermediate. The DIP is linked."""
+    PIP tendons pass through it and anchor in the intermediate. The distal phalanx has no
+    tendon: the coupler link drives it from the PIP (cad/coupler.py)."""
     x = P.TENDON_PAIR_X
     return [[(-x, False), (x, True)], [(-x, True)], []][i]
+
+
+def pad_span(finger: str) -> tuple[float, float, float]:
+    """(half width, z start, z end) of the fingertip pad's recess in the distal phalanx:
+    MIN_WALL inside the tip's outline, and starting MIN_WALL past the coupler's dowel."""
+    lengths = P.FINGER_LENGTHS[finger]
+    w_tip, _ = section(finger, sum(lengths))
+    z0 = P.COUPLER[finger][3] + P.PIVOT_PIN_DIAMETER / 2 + P.MIN_WALL
+    return w_tip / 2 - P.MIN_WALL, z0, lengths[2] - P.MIN_WALL
+
+
+def _tip_body(finger: str) -> cq.Workplane:
+    lengths = P.FINGER_LENGTHS[finger]
+    s0, a = sum(lengths[:2]), PIN_JOINT.tongue_r + P.CLEARANCE
+    body = _loft(*section(finger, s0 + a), a, *section(finger, s0 + lengths[2]), lengths[2])
+    return body.faces(">Z").edges().fillet(P.FINGERTIP_FILLET)
+
+
+def _pad(finger: str, fit: float) -> cq.Workplane:
+    """The layer FINGER_PAD_THICKNESS deep under the distal phalanx's palmar face, inside the
+    pad's outline shrunk by `fit`: the recess with fit = 0, the pad itself with PAD_FIT."""
+    hw, z0, z1 = pad_span(finger)
+    body = _tip_body(finger)
+    t = P.FINGER_THICKNESS[finger]
+    box = cq.Workplane("XY").box(2 * (hw - fit), t, z1 - z0 - 2 * fit, centered=(True, False, False)).translate((0, -t, z0 + fit))
+    return body.intersect(box).cut(body.translate((0, P.FINGER_PAD_THICKNESS, 0)))
+
+
+def pad(finger: str) -> cq.Workplane:
+    """TPU fingertip pad, in the distal phalanx's frame. It brings the palmar face back to
+    the phalanx's outline."""
+    return _pad(finger, P.PAD_FIT)
+
+
+def magnet_pocket(finger: str, i: int) -> tuple[float, float, float]:
+    """(x of the pocket floor, y, z) of the magnet pocket in phalanx i's radial (+X) face: on
+    the middle of the face's flat, two nozzle widths past the tongue (decisions M15)."""
+    s0 = sum(P.FINGER_LENGTHS[finger][:i])
+    z = FINGER_JOINTS[i].tongue_r + P.CLEARANCE + P.MAGNET_POCKET_D / 2 + 2 * P.NOZZLE
+    w, t = section(finger, s0 + z)
+    return w / 2 - P.MAGNET_POCKET_DEPTH, (palmar_radius(w, t) - dorsal_radius(w, t)) / 2, z
 
 
 def phalanx(finger: str, i: int) -> cq.Workplane:
@@ -149,11 +206,25 @@ def phalanx(finger: str, i: int) -> cq.Workplane:
                     .circle(P.FERRULE_POCKET_D / 2)
                     .extrude(P.FERRULE_POCKET_DEPTH + 1.0)
                 )
+    if i == 0:  # the coupler: the ear on the phalanx before the intermediate, slots in the other two
+        part = part.union(coupler.ear(finger, z_end))
+    elif i == 1:
+        part = part.cut(coupler.intermediate_cut(finger))
+    else:
+        part = part.cut(coupler.distal_cut(finger, w_j)).cut(_pad(finger, 0.0))
+    if i < 2:
+        x, y, z = magnet_pocket(finger, i)
+        part = part.cut(cq.Workplane("YZ", origin=(x, 0, 0)).center(y, z).circle(P.MAGNET_POCKET_D / 2).extrude(w_j))
     return part
 
 
 def finger_parts(finger: str) -> dict[str, cq.Workplane]:
-    return {f"{finger}_{n}": phalanx(finger, i) for i, n in enumerate(PHALANX_NAMES)}
+    """A chain's printed parts: three phalanges, the coupler link and the fingertip pad."""
+    names = ("metacarpal", "proximal", "distal") if finger == "thumb" else PHALANX_NAMES
+    parts = {f"{finger}_{n}": phalanx(finger, i) for i, n in enumerate(names)}
+    parts[f"{finger}_coupler"] = coupler.link(finger)
+    parts[f"{finger}_pad"] = pad(finger)
+    return parts
 
 
 def all_parts() -> dict[str, cq.Workplane]:
