@@ -198,6 +198,28 @@ def test_assembly_guide_fits_the_wrist_rope_crimp_and_liner():
     assert f"({P.TENDON_MIN_SAFETY_FACTOR * yaw.tension_n:.0f} N," in text  # the pull test load
 
 
+def test_spec_names_each_joints_servo_and_limits_as_parameters_do():
+    """Spec section 4.2 lists every joint with its servo model and range, and section 3
+    counts the servos. Both must agree with the joint map in cad/parameters.py, which the
+    firmware, the app and the BOM read (decisions L2 moved the wrist to MG996R)."""
+    spec = (DOCS / "spec.md").read_text()
+    section = spec[spec.index("### 4.2 Joint and Actuator Map") : spec.index("### 4.3 Power Budget")]
+    got = []
+    for first, last, body in re.findall(r"^- \*\*J(\d\d)(?:–J(\d\d))? \([^)]+\)\*\*: (.+)$", section, re.M):
+        entries = re.findall(r"\((MG\w+),(?: [^()]*?,)? (-?\d+)°\.\.\+?(-?\d+)°", body)
+        codes = range(int(first), int(last or first) + 1)
+        assert len(entries) == len(codes), f"J{first}: {body}"
+        got += [(f"J{c:02d}", servo, float(lo), float(hi)) for c, (servo, lo, hi) in zip(codes, entries)]
+    assert got == [(j.code, j.servo, j.lo, j.hi) for j in P.JOINTS]
+    for name in P.WRIST_SERVO_JOINTS:
+        j = P.JOINT_BY_NAME[name]
+        assert f"({j.servo}, {j.ratio:.3f} servo° per joint°, " in section, name
+    count = {m: sum(1 for j in P.JOINTS if j.servo == m) for m in ("MG90S", "MG996R")}
+    assert f"**{count['MG90S']}x MG90S micro + {count['MG996R']}x MG996R standard servo**" in spec
+    assert f"{count['MG90S']}x TowerPro MG90S" in spec and f"{count['MG996R']}x MG996R metal-gear" in spec
+    assert "17x" not in spec and "1x MG996R" not in spec  # the count before decisions L2
+
+
 def test_calibration_lists_every_joint_ratio():
     """Decisions L3: calibration section 5 shows the ratios the firmware is given."""
     text = (DOCS / "calibration.md").read_text()

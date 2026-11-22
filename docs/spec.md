@@ -84,7 +84,7 @@
 | **Thumb DOF** | 3 DOF (gear rot, ab/adduct, flex) | 3 DOF (cross, pinch, flex) | 1 DOF (flexion) | Multi-axis (count UNKNOWN) | **3 DOF** (base gear rot, ab/adduct, flex) |
 | **Wrist & Arm** | 3 DOF (pitch, yaw, roll) | 0 DOF (fixed base) | 0 DOF (fixed base) | Forearm tendon drive | **3 DOF** (wrist pitch, yaw, forearm roll) |
 | **Transmission** | Neutral-axis + crimped steel | Antagonistic spools + wax line | Dual-string + TPU hinges | Antagonistic tendons + Jacobian | **Neutral-axis antagonistic steel tendons + PTFE tubes** |
-| **Actuators** | 17 micro + 1 standard servo | 7 standard/mini servos | 5 hobby servos | Forearm motors (spec UNKNOWN) | **17x MG90S micro + 1x MG996R standard servo** |
+| **Actuators** | 17 micro + 1 standard servo | 7 standard/mini servos | 5 hobby servos | Forearm motors (spec UNKNOWN) | **15x MG90S micro + 3x MG996R standard servo** (wrist pitch, wrist yaw and forearm roll; docs/decisions.md L2) |
 | **Sensing** | Open-loop servo pots | Open-loop servo pots | Open-loop servo pots | TMR magnets (tested) / open-loop | **Open-loop Jacobian estimator + TMR/Hall sensor pockets** |
 | **Controller** | Arduino Pro Micro + PWM board | Raspberry Pi RP2040 | Arduino Uno | Proprietary DSP/FPGA | **RP2040 Pico + 2x PCA9685 I2C PWM drivers** |
 | **Power System** | Split-finger ribbon clock spring | 6 V bench PSU + common ground | Standard USB/battery | 48/72 V bus (hand UNKNOWN) | **Enclosed 6 V 16.6 A PSU + ribbon clock spring + star ground** |
@@ -95,7 +95,7 @@
 1. **Finger Kinematics (12 DOF)**: MCP ab/adduction, MCP flexion, coupled PIP/DIP flexion (4x3). Eliminates Horizon's DIP-first curling failure while fitting in forearm without crowding. Cost: $0 (in servo/chassis cost).
 2. **Thumb Mechanism (3 DOF)**: CMC opposition rotation via printed spur gear pair (1:1.5), plus tendon-driven CMC ab/adduction and MCP/IP coupled flexion. Eliminates thenar eminence tendon crowding and provides rigid holding torque. Cost: $0 (integrated PETG gear).
 3. **Transmission**: Dual-tendon antagonistic spool drive with 0.5 mm 7x7 stainless steel wire rope in 2 mm OD / 1 mm ID PTFE guide tubes, crimped ferrules, passing through neutral axis via split-pin pivots. Eliminates knot slippage and friction; prevents wrist motion cross-coupling. Cost: $26.00.
-4. **Actuators (18 Total)**: 17x TowerPro MG90S metal-gear micro servos + 1x MG996R metal-gear standard servo (forearm roll). Stocked globally, metal gears resist stripping, compact 13.4 g footprint, 11 kg·cm roll torque. Cost: $68.00.
+4. **Actuators (18 Total)**: 15x TowerPro MG90S metal-gear micro servos (fingers and thumb) + 3x MG996R metal-gear standard servos (wrist pitch, wrist yaw and forearm roll). The wrist moved from MG90S to MG996R because an MG90S could not hold the hand with 200 g at the fingertips (docs/decisions.md L2). Stocked globally, metal gears resist stripping, compact 13.4 g footprint for the MG90S, 11 kg·cm from an MG996R at 6 V. Cost: $68.00 in the original estimate of 17 + 1.
 5. **Sensing & Estimation**: Open-loop forward kinematics and tendon Jacobian state estimator (Foundation Robotics) in firmware; 4x2 mm knuckle pockets for modular AS5600 / TMR magnetic encoders; co-printed 95A TPU high-friction fingertip pads. Robust baseline with zero-cost upgrade path. Cost: $0 electrical ($15.00 allocated for 0.5 kg TPU spool).
 6. **Electronics & Drivers**: Raspberry Pi Pico (RP2040, 133 MHz dual-core, 2 MB Flash) over I2C to 2x PCA9685 16-channel 12-bit PWM drivers. High compute for kinematics, 32 hardware PWM channels, isolated servo power. Cost: $11.00.
 7. **Power Supply & Cabling**: Mean Well LRS-100-6 (6.0 V, 16.6 A, 100 W) with split-finger ribbon cable clock spring and strict star-ground topology. Handles 15 A peak stall transients without voltage drops; eliminates ground bounce and jitter. Cost: $30.00.
@@ -116,7 +116,7 @@
 - **J07–J09 (Ring)**: MCP Ab/Adduct (MG90S, -15°..+15°), MCP Flex (MG90S, 0°..90°), PIP/DIP Flex (MG90S, 0°..100° PIP / 70° DIP).
 - **J10–J12 (Pinky)**: MCP Ab/Adduct (MG90S, -20°..+20°), MCP Flex (MG90S, 0°..90°), PIP/DIP Flex (MG90S, 0°..100° PIP / 70° DIP).
 - **J13–J15 (Thumb)**: CMC Opposition Rot (MG90S, 1:1.5 gear, 0°..90°), CMC Ab/Adduct (MG90S, 0°..60°), MCP/IP Flex (MG90S, 0°..80° MCP / 70° IP).
-- **J16–J17 (Wrist)**: Pitch Flex/Ext (MG90S, -45°..+45°), Yaw Deviation (MG90S, -25°..+25°).
+- **J16–J17 (Wrist)**: Pitch Flex/Ext (MG996R, 1.775 servo° per joint°, -45°..+45°), Yaw Deviation (MG996R, 3.197 servo° per joint°, -25°..+25°). Each MG996R drives its own spool in the forearm; the ratios are the tendon's moment arm over the spool radius (docs/decisions.md L2, L3; section 4.5).
 - **J18 (Forearm)**: Roll Pronation/Supination (MG996R, direct drive + ribbon clock spring, -90°..+90°).
 
 ### 4.3 Power Budget
@@ -124,6 +124,7 @@
 - **Current**: Quiescent: 0.35 A (2.1 W); Nominal (6–8 active servos): 3.5–5.0 A (21–30 W); Max continuous grasp (5-finger grip): 8.5–10.0 A (51–60 W); Peak dynamic stall: 15.5 A (<500 ms, 93 W).
 - **PSU Rating**: Mean Well LRS-100-6 delivers 6.0 V @ 16.6 A (99.6 W continuous, >105% trip protection).
 - **Grounding**: 16 AWG silicone DC bus; star ground connecting PSU DC COM, PCA9685 ground planes, and RP2040 GND.
+- **As built** (docs/decisions.md E6, L2): the figures above are the original budget for 17 MG90S and one MG996R on an LRS-100-6, which Mean Well does not make. The bus is 5.5 V from an LRS-200-5 (36.4 A at 5.5 V), and with MG996R on the wrist every servo stalled at once draws 19.2 A. Section 4.5 has the computed currents.
 
 ### 4.4 Key Dimensions & Named CAD Parameters
 Centralized parameter file (`cad/parameters.py`):
