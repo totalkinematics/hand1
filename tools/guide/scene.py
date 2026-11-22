@@ -1,0 +1,341 @@
+"""Where everything sits: printed parts from cad/kinematics.py at the home pose, and bought
+hardware at the positions cad/parameters.py and the CAD modules give. All in the hand frame."""
+
+from __future__ import annotations
+
+import numpy as np
+import trimesh
+
+from cad import forearm as F
+from cad import kinematics as K
+from cad import parameters as P
+from cad import wrist as W
+from cad.fingers import FINGER_JOINTS, PHALANX_NAMES, tongue_width
+from cad.palm import abd_anchor_x, abd_point, knuckle_dims
+from cad.thumb import pinion_origin, rotor_origin, yoke_dims
+from tools import loads as L
+from tools.guide import data as D
+from tools.guide import solids as S
+from tools.guide.render import Item, stl
+
+T0 = K.instance_transforms()
+LINK0 = K.link_transforms()
+INST = {i.name: i for i in K.INSTANCES}
+I4 = np.eye(4)
+HT = P.PALM_THICKNESS / 2
+T2 = F.T2
+CHAIN = dict(L.CHAIN_LINKS)  # chain -> its three links, proximal first
+STUB_LEN = float(D.doc_num("assembly.md", r"3 mm dowel, cut to (\d+) mm \|"))
+WRIST_DOWEL_LEN = float(D.doc_num("assembly.md", r"3 mm dowel cut to (\d+) mm"))
+AXLE_LEN = D.bom_number(r"3 x (\d+) mm", r"dowel pin 3 x")  # the gear axles are stock pins, uncut
+MG90S_SLOTS = list(zip(K.MG90S_JOINTS, F.slots()))  # (joint, (tier, side, column, z)); the last slot stays empty
+
+FINGER_PARTS = {f: [f"knuckle_{f}", *(f"{f}_{n}" for n in PHALANX_NAMES)] for f in P.FINGER_NAMES}
+THUMB_CHAIN = [f"thumb_{n}" for n in K.THUMB_NAMES]
+PALM_SIDE = ["palm", "thumb_base", "thumb_pinion", "thumb_rotor", *THUMB_CHAIN] + [p for f in P.FINGER_NAMES for p in FINGER_PARTS[f]]
+SHELLS = ["forearm_shell_dorsal", "forearm_shell_palmar"]
+SPOOLS = [f"spool_{j.code}" for j in P.JOINTS if j.name != "forearm_roll"]
+
+
+def to(v) -> np.ndarray:
+    """Rotation taking local +Z to the direction v."""
+    return trimesh.geometry.align_vectors([0.0, 0.0, 1.0], np.asarray(v, dtype=float))
+
+
+def at(p, v) -> np.ndarray:
+    return K.trans(*p) @ to(v)
+
+
+def part(name: str, cls: str = "old", shift=None, pre=None) -> Item:
+    """A printed part at its home pose, optionally moved by `pre` and then shifted."""
+    T = T0[name] if pre is None else pre @ T0[name]
+    return Item(stl(INST[name].stl), T if shift is None else K.trans(*shift) @ T, cls)
+
+
+def parts(names, cls: str = "old", shift=None, pre=None) -> list[Item]:
+    return [part(n, cls, shift, pre) for n in names]
+
+
+def hw(placed: list[tuple], cls: str = "metal", shift=None, pre=None) -> list[Item]:
+    out = []
+    for mesh, T in placed:
+        T = T if pre is None else pre @ T
+        out.append(Item(mesh, T if shift is None else K.trans(*shift) @ T, cls))
+    return out
+
+
+# --- Hardware positions ------------------------------------------------------------
+def joint_bearings(chain: str, i: int) -> list[tuple]:
+    """The two MF63ZZ in the tongue of the chain's link i, flanges outwards."""
+    half = tongue_width(D.joint_width(chain, i)) / 2
+    return [(S.bearing(), LINK0[CHAIN[chain][i]] @ at((s * (half - D.BEARING_SEAT), 0, 0), (s, 0, 0))) for s in (1, -1)]
+
+
+def joint_dowel(chain: str, i: int) -> list[tuple]:
+    """The dowel through the cheeks at joint i, cut to the joint's width."""
+    return [(S.dowel(FINGER_JOINTS[i].cheek_bore, D.joint_width(chain, i)), LINK0[CHAIN[chain][i]] @ to((1, 0, 0)))]
+
+
+def chain_hardware(chain: str, joints=(0, 1, 2)) -> list[tuple]:
+    out = []
+    for i in joints:
+        out += joint_dowel(chain, i)
+        if FINGER_JOINTS[i].pocket_d:
+            out += joint_bearings(chain, i)
+    return out
+
+
+def stubs(finger: str, sides=(1, -1)) -> list[tuple]:
+    x, _, z = abd_point(finger)
+    return [(S.dowel(P.ABD_PIN_PRESS, STUB_LEN), at((x, s * (D.STUB_FROM_CENTRE + STUB_LEN / 2), z), (0, 1, 0))) for s in sides]
+
+
+def palm_inserts_m2() -> list[tuple]:
+    return [(S.insert("m2"), at((x, HT - P.PALM_COVER_T, z), (0, 1, 0))) for x, z in P.PALM_COVER_SCREWS]
+
+
+def palm_inserts_wrist() -> list[tuple]:
+    return [(S.insert("m3"), at((x, y, P.WRIST_TO_PALM), (0, 0, -1))) for x, y in P.WRIST_BOLTS]
+
+
+def palm_inserts_thenar() -> list[tuple]:
+    return [(S.insert("m3"), at((P.THUMB_MOUNT_X, P.THENAR_Y1, z), (0, -1, 0))) for z in P.THUMB_MOUNT_Z]
+
+
+def _screw(key: str) -> trimesh.Trimesh:
+    s = D.SCREWS[key]
+    return S.screw(s.thread, float(s.length))
+
+
+def cover_screws() -> list[tuple]:
+    return [(_screw("cover"), at((x, HT, z), (0, 1, 0))) for x, z in P.PALM_COVER_SCREWS]
+
+
+def mount_screws() -> list[tuple]:
+    return [(_screw("mount"), at((x, y, W.MOUNT_Z0), (0, 0, -1))) for x, y in P.WRIST_BOLTS]
+
+
+def thumb_screws() -> list[tuple]:
+    return [(_screw("thumb"), at((P.THUMB_MOUNT_X, -HT, z), (0, -1, 0))) for z in P.THUMB_MOUNT_Z]
+
+
+def gear_axes() -> list[tuple[float, float]]:
+    return [rotor_origin()[:2], pinion_origin()[:2]]
+
+
+def plate_bearings() -> list[tuple]:
+    z0, z1 = P.THUMB_PLATE_Z, P.THUMB_PLATE_Z + P.THUMB_PLATE_T
+    out = []
+    for x, y in gear_axes():
+        out.append((S.bearing(), at((x, y, z0 + D.BEARING_SEAT), (0, 0, -1))))
+        out.append((S.bearing(), at((x, y, z1 - D.BEARING_SEAT), (0, 0, 1))))
+    return out
+
+
+def gear_axles() -> list[tuple]:
+    return [(S.dowel(P.BEARING_AXLE_D, AXLE_LEN), K.trans(x, y, P.THUMB_PLATE_Z + AXLE_LEN / 2)) for x, y in gear_axes()]
+
+
+RING_AXES = {"pitch": ((1, 0, 0), (-1, 0, 0)), "yaw": ((0, 1, 0), (0, -1, 0))}
+
+
+def ring_bearings() -> list[tuple]:
+    r = W.R_OUT - P.WRIST_SPOT_FACE - D.BEARING_SEAT
+    return [(S.bearing(), at(np.array(v) * r, v)) for axis in RING_AXES.values() for v in axis]
+
+
+def wrist_dowels(axis: str) -> list[tuple]:
+    """A pivot dowel per cheek, its outer end flush with the cheek's outer face."""
+    r = W.CHEEK_OUT - WRIST_DOWEL_LEN / 2
+    return [(S.dowel(P.BEARING_AXLE_D, WRIST_DOWEL_LEN), at(np.array(v) * r, v)) for v in RING_AXES[axis]]
+
+
+def mg90s() -> list[tuple]:
+    return [(S.mg90s(side, col, z), I4) for _, (_, side, col, z) in MG90S_SLOTS]
+
+
+def wrist_servos() -> list[tuple]:
+    return [(S.wrist_servo(flip, z), I4) for _, flip, z in F.wrist_servos()]
+
+
+def wrist_servo_holes() -> list[tuple[float, float]]:
+    s = P.MG996R
+    return [
+        (-flip * P.WRIST_SERVO_X + d * s.hole_spacing / 2, z + e * P.MG996R_HOLE_PITCH_W / 2)
+        for _, flip, z in F.wrist_servos() for d in (1, -1) for e in (1, -1)
+    ]  # fmt: skip
+
+
+def wrist_servo_screws() -> list[tuple]:
+    return [(_screw("wrist_servo"), at((x, T2 + P.MG996R.tab_thickness, z), (0, 1, 0))) for x, z in wrist_servo_holes()]
+
+
+def wrist_servo_nuts() -> list[tuple]:
+    return [(S.nut(), at((x, -T2, z), (0, -1, 0))) for x, z in wrist_servo_holes()]
+
+
+def ear_points() -> list[tuple[float, float]]:
+    return [(sx * P.SHELL_EAR_BOLT_X, ez) for ez in P.SHELL_EAR_Z for sx in (1, -1)]
+
+
+def ear_screws() -> list[tuple]:
+    return [(_screw("ear"), at((x, T2 + P.SHELL_EAR_T, z), (0, 1, 0))) for x, z in ear_points()]
+
+
+def ear_nuts() -> list[tuple]:
+    return [(S.nut(), at((x, -(T2 + P.SHELL_EAR_T), z), (0, 1, 0))) for x, z in ear_points()]
+
+
+def shell_inserts(side: int) -> list[tuple]:
+    out = []
+    for x, y in F.end_boss_xy():
+        if y * side > 0:
+            out += [(S.insert("m3"), at((x, y, F.Z_TOP), (0, 0, 1))), (S.insert("m3"), at((x, y, F.Z_END), (0, 0, -1)))]
+    return out
+
+
+def base_screws() -> list[tuple]:
+    return [(_screw("base"), at((x, y, W.BASE_Z1), (0, 0, 1))) for x, y in F.end_boss_xy()]
+
+
+def hub_screws() -> list[tuple]:
+    return [(_screw("hub"), at((x, y, F.HUB_Z0 + P.M3_HEAD_H), (0, 0, -1))) for x, y in F.end_boss_xy()]
+
+
+def post_xs() -> list[float]:
+    return [F.MG996R_X + d * P.MG996R.hole_spacing / 2 for d in (1, -1)]
+
+
+def post_inserts() -> list[tuple]:
+    return [(S.insert("m3"), at((x, 0, F.MG996R_TAB_Z), (0, 0, 1))) for x in post_xs()]
+
+
+def roll_servo_screws() -> list[tuple]:
+    return [(_screw("roll_servo"), at((x, 0, F.MG996R_TAB_Z + P.MG996R.tab_thickness), (0, 0, 1))) for x in post_xs()]
+
+
+def boards() -> list[tuple]:
+    return [(S.pca9685(1), I4), (S.pca9685(-1), I4), (S.pico(), I4)]
+
+
+# --- Tendon paths (model points along the channels the CAD cuts) -------------------
+def _in(link: str, pts) -> np.ndarray:
+    return trimesh.transform_points(np.asarray(pts, dtype=float), LINK0[link])
+
+
+def finger_tendons(f: str) -> dict[str, list[np.ndarray]]:
+    """Per joint, the two tendons of its pair as points in the hand frame, anchor first.
+    Flex pairs: [extensor (dorsal, +Y), flexor (palmar, -Y)]. Chain 'thumb' works too."""
+    links = CHAIN[f]
+    x = P.TENDON_PAIR_X
+    y0, y1 = L.channel_offset_mm(f, 0), L.channel_offset_mm(f, 1)
+    e0, e1 = D.body_end(f, 0), D.body_end(f, 1)
+    s0, s1 = D.channel_start(0), D.channel_start(1)
+    seat = P.FERRULE_POCKET_DEPTH
+    first = [_in(links[0], [(x, s * y0, e0 - seat), (x, s * y0, s0)]) for s in (1, -1)]
+    second = [
+        np.vstack([_in(links[1], [(-x, s * y1, e1 - seat), (-x, s * y1, s1)]), _in(links[0], [(-x, s * y0, e0), (-x, s * y0, s0)])])
+        for s in (1, -1)
+    ]
+    return {"first": first, "second": second}
+
+
+def knuckle_tendons(f: str) -> dict[str, list[np.ndarray]]:
+    """Abduction pair in the knuckle block, and where the four flex tendons cross the
+    abduction axis through the block's window."""
+    w, _, z_end = knuckle_dims(f)
+    a = P.KNUCKLE_ABD_TO_FLEX
+    back = -a - w / 2 - 1.0
+    ax = abd_anchor_x(f)
+    link = f"{f}_knuckle"
+    abd = [_in(link, [(s * ax, 0, z_end - P.FERRULE_POCKET_DEPTH), (s * ax, 0, back)]) for s in (1, -1)]
+    gap = P.NEUTRAL_AXIS_GAP / 4
+    y0, s0 = L.channel_offset_mm(f, 0), D.channel_start(0)
+    window = [
+        _in(link, [(sx * P.TENDON_PAIR_X, sy * y0, s0), (sx * P.TENDON_PAIR_X, sy * gap, -a), (sx * P.TENDON_PAIR_X, sy * gap, back)])
+        for sx in (1, -1) for sy in (1, -1)
+    ]  # fmt: skip
+    return {"abd": abd, "window": window}
+
+
+def yoke_bores() -> list[np.ndarray]:
+    """The four tendon bores through the thumb rotor's yoke, in the hand frame."""
+    _, t, z_end, _ = yoke_dims()
+    y = t / 2 - P.MIN_WALL - P.TENDON_BORE / 2
+    M = LINK0["thumb_rotor"] @ K.PLACE_YOKE
+    return [
+        trimesh.transform_points(np.array([(sx * P.TENDON_PAIR_X, sy * y, z_end), (sx * P.TENDON_PAIR_X, sy * y, -6.0)]), M)
+        for sx in (1, -1) for sy in (1, -1)
+    ]  # fmt: skip
+
+
+def pitch_tendons() -> list[np.ndarray]:
+    """J16 pair on the ring at home: crimp seat in the lug, along the sector's groove, then
+    straight down to the liner hole in the wrist base."""
+    _, a_anchor, a1 = P.WRIST_SECTOR_DEG
+    xc, r = P.WRIST_PITCH_ANCHOR_X, W.SECTOR_R
+    t = np.radians(a_anchor)
+    end = r * np.tan(np.radians(a1 - a_anchor))
+    out = []
+    for s in (1, -1):
+        seat = (xc, s * r * np.cos(t) - s * np.sin(t) * end, r * np.sin(t) + np.cos(t) * end)
+        arc = [(xc, s * r * np.cos(a), r * np.sin(a)) for a in np.radians(np.linspace(a_anchor, 0.0, 12))]
+        out.append(np.array([seat, *arc, (xc, s * r, W.BASE_Z0 - 14.0)]))
+    return out
+
+
+def yaw_tendons() -> list[np.ndarray]:
+    """J17 pair at home: crimp pocket on top of the hand-mount ear, down through the ear, to
+    the eyelet lug on the pitch axis, then down the liner through the wrist base."""
+    top = P.WRIST_TO_PALM - P.WRIST_FERRULE_SEAT_DEPTH
+    return [
+        np.array([(ax, 0, top), (ax, 0, W.MOUNT_Z0), (ex, 0, P.WRIST_YAW_LUG_R), (ex, 0, 0), (ex, 0, W.BASE_Z0 - 14.0)])
+        for (ax, _), (ex, _) in zip(W.yaw_anchor_xy(), W.yaw_eyelet_xy())
+    ]
+
+
+def spool_grooves(joint: str) -> tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]:
+    """(horn-face frame, groove circles, crimp seat points) of a joint's spool in the hand frame."""
+    name = f"spool_{P.JOINT_BY_NAME[joint].code}"
+    M = T0[name]
+    if joint in P.WRIST_SPOOL_PCD:
+        r, zs = P.WRIST_SPOOL_PCD[joint] / 2, F.wrist_spool_groove_z()
+    else:
+        r, zs = P.SERVO_SPOOL_PCD / 2, (P.SPOOL_HEIGHT / 3, 2 * P.SPOOL_HEIGHT / 3)
+    ang = np.radians(np.linspace(0, 360, 49))
+    circles = [trimesh.transform_points(np.stack([r * np.cos(ang), r * np.sin(ang), np.full_like(ang, z)], axis=1), M) for z in zs]
+    seats = [trimesh.transform_points(np.array([[r * np.cos(a), r * np.sin(a), z]]), M)[0] for z, a in zip(zs, (np.pi / 2, 3 * np.pi / 2))]
+    return M, circles, seats
+
+
+# --- Rays against the STLs ---------------------------------------------------------
+def ray_hits(part: str, a, b, beyond: float = 0.0) -> np.ndarray:
+    """Distances from a, along a to b and `beyond` mm past b, at which the line meets the
+    part's STL at the home pose (Moeller-Trumbore on every triangle)."""
+    mesh = stl(INST[part].stl)
+    tri = trimesh.transform_points(mesh.vertices, T0[part])[mesh.faces]
+    o = np.asarray(a, dtype=float)
+    d = np.asarray(b, dtype=float) - o
+    length = float(np.linalg.norm(d))
+    d = d / length
+    e1, e2 = tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+    h = np.cross(d, e2)
+    det = (e1 * h).sum(axis=1)
+    ok = np.abs(det) > 1e-12
+    f = 1.0 / np.where(ok, det, 1.0)
+    s = o - tri[:, 0]
+    u = f * (s * h).sum(axis=1)
+    q = np.cross(s, e1)
+    v = f * (q @ d)
+    t = f * (q * e2).sum(axis=1)
+    return np.unique(np.round(t[ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-6) & (t < length + beyond)], 3))
+
+
+def yoke_bore_walls() -> list[float]:
+    """For each tendon bore through the thumb rotor's yoke: the printed material, in mm, that
+    closes its lower end in the STL. Zero means the bore is open."""
+    out = []
+    for top, end in yoke_bores():
+        hits = ray_hits("thumb_rotor", top + (top - end) / np.linalg.norm(top - end) * 3.0, end, beyond=30.0)
+        out.append(float(hits[1] - hits[0]) if len(hits) >= 2 else 0.0)
+    return out
