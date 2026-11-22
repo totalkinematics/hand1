@@ -27,6 +27,10 @@ Lying. The pitch servo stays as built. The yaw servo hangs from the palmar face,
 mount mirrored, and may be moved towards the hub. Each yaw rope leans straight from its eyelet
 on the wrist to one sheave and runs on in its groove's plane.
 
+Options (B) and (C) are one candidate, the yaw servo along the forearm with every sheave on a fork, built as
+real parts by cad/wrist_bay.py and measured here with the spine, the brackets and their bolts in the scene.
+(B) asks it to fit the bed with its shells in one piece, (C) with each shell in two lengths.
+
 Option (A), a drive with no ropes, is gated here too: a crank on each horn and a pushrod to the hand. It is
 solved as a linkage and held to its own rules (transmission angle, servo travel, safety factor, rod ends).
 
@@ -195,9 +199,10 @@ def _owner(name: str) -> str:
     return name.split("_")[1] if name.startswith(("rope_", "lean_", "sheave_")) else name.split("_")[0]
 
 
-def measure(moving: dict[str, trimesh.Trimesh], spool_of: dict[str, str], z_end: float, turn: float = 0.0) -> list[Gap]:
+def measure(moving: dict[str, trimesh.Trimesh], spool_of: dict[str, str], z_end: float, turn: float = 0.0, spine: bool = True) -> list[Gap]:
     """Every gap of a candidate bay, worst first. moving: its solids. spool_of: rope -> the servo whose spool
-    it winds on. A rope may touch its own sheave and spool; a servo's own body, tabs and spool belong together."""
+    it winds on. A rope may touch its own sheave and spool; a servo's own body, tabs and spool belong together.
+    Without `spine`, the spine as built is left out of the field: the candidate brings its own."""
     fixed = hub_posts(z_end, turn)
     mgr = {}
     for name, mesh in {**moving, **fixed}.items():
@@ -206,9 +211,10 @@ def measure(moving: dict[str, trimesh.Trimesh], spool_of: dict[str, str], z_end:
     out = []
     for name, mesh in moving.items():
         need = P.ROUTE_CLEARANCE if _is_rope(name) else P.CLEARANCE
-        gap, other = field().min_distance_single(mesh, return_name=True)
+        gap, other = field(spine).min_distance_single(mesh, return_name=True)
         out.append(Gap(gap - need, gap, need, name, other))
-        out.append(Gap(R_IN - reach(mesh) - need, R_IN - reach(mesh), need, name, "shell wall"))
+        if not name.startswith("spine_plate"):  # the spine's edges are the wall between the shells
+            out.append(Gap(R_IN - reach(mesh) - need, R_IN - reach(mesh), need, name, "shell wall"))
         if not name.startswith("lean_"):  # the lean runs beside the MG90S rows, far above the hub
             for other in fixed:
                 gap = mgr[name].min_distance_other(mgr[other])
@@ -654,6 +660,172 @@ def pushrod_gate(limit: float) -> dict[str, bool]:
     }
 
 
+# --- Options (B) and (C): the yaw servo along the forearm, sheaves on forks ------------
+# The candidate is cad/wrist_bay.py's: real solids, not stand-ins. The pitch servo stays as built; the yaw servo
+# lies along the forearm below it; the palmar pitch rope crosses the spine on two sheaves and each yaw rope turns
+# on one. Every sheave stands in a fork that is bolted to the spine, and the spine is drawn with every cut.
+BAY_TOP = LAST_ROW_Z - P.MG90S.width / 2 - P.CLEARANCE - 1.0  # below the last row's cutouts: the spine is redrawn from here down
+MOUNTED = frozenset({("pitch_body", "spine_plate"), ("yaw_body", "spine_plate"), ("spine_plate", "hub")})  # a servo's tabs lie on the spine, and the spine stands on the hub
+
+
+@lru_cache(maxsize=None)
+def _spine_above() -> object:
+    """The spine as built, from the wrist down to the bay."""
+    from cad.palm import _box
+
+    return F.forearm_spine().intersect(_box(-F.F_REACH, F.F_REACH, -F.F_REACH, F.F_REACH, BAY_TOP, F.Z_TOP + 10.0))
+
+
+def bay_spine() -> tuple[object, object]:
+    """The candidate's spine in two pieces: (as built from the wrist down to the bay, a plain plate from there to
+    where the shells would end with the pitch servo's cutout and holes as built), each less everything
+    cad.wrist_bay.spine_cuts() takes out."""
+    import cadquery as cq
+    from cad import wrist_bay as B
+    from cad.palm import _box
+
+    w, c = P.MG996R, P.CLEARANCE
+    flip, pz = B.pitch_servo()
+    xc = -flip * P.WRIST_SERVO_X
+    plate = _box(-F.R_OUT, F.R_OUT, -F.T2, F.T2, B.z_end(), BAY_TOP)
+    plate = plate.cut(_box(xc - w.length / 2 - c, xc + w.length / 2 + c, -F.T2 - 1.0, F.T2 + 1.0, pz - w.width / 2 - c, pz + w.width / 2 + c))
+    holes = [(xc + d * w.hole_spacing / 2, pz + e * P.MG996R_HOLE_PITCH_W / 2) for d in (1, -1) for e in (1, -1)]
+    plate = plate.cut(cq.Workplane("XZ").pushPoints(holes).circle(P.M3_CLEAR / 2).extrude(F.T2 + 1.0, both=True))
+    cuts = B.spine_cuts()
+    return _spine_above().cut(cuts), plate.cut(cuts)
+
+
+def bay_scene() -> tuple[dict[str, trimesh.Trimesh], dict[str, str], float]:
+    """Every solid of the candidate bay, named for measure(): (solids, rope -> the servo whose spool it winds on,
+    where the shells end). 'spine_plate' is the spine in the bay; the spine above it is bay_gaps()'s."""
+    from cad import wrist_bay as B
+
+    flip, pz = B.pitch_servo()
+    out = {
+        "pitch_body": cq_mesh(F.wrist_servo_envelope(flip, pz)),
+        "pitch_spool": forearm_scene()[WRIST_SPOOLS[0]],
+        "yaw_body": cq_mesh(B.yaw_servo_envelope()),
+        "yaw_spool": cq_mesh(B.yaw_spool_envelope()),
+        "spine_plate": cq_mesh(bay_spine()[1]),
+        "spine_fork_palmar": cq_mesh(B.cross_fork(0)),
+        "spine_fork_dorsal": cq_mesh(B.cross_fork(1)),
+        "spine_bracket_radial": cq_mesh(B.yaw_bracket(1)),
+        "spine_bracket_ulnar": cq_mesh(B.yaw_bracket(-1)),
+    }
+    for at in B.sheaves():
+        out[f"sheave_{at.rope}_{at.name[-1]}"] = cq_mesh(B.place_sheave(B.sheave(at.bearings), at))
+    # What holds the brackets: each fork bolt's head on the dorsal foot and its nut on the palmar one, and the
+    # heads of the yaw brackets' screws on the spine's dorsal face.
+    pad = F.T2 + P.WRIST_FORK_PAD_T
+    for k, (x, z) in enumerate(B.cross_bolts()):
+        out[f"spine_bolt_head{k}"] = cylinder(P.M3_HEAD_D / 2, (x, pad, z), (x, pad + P.M3_HEAD_H, z))
+        out[f"spine_bolt_nut{k}"] = cylinder(P.M3_NUT_AF / math.sqrt(3), (x, -pad - P.M3_NUT_T, z), (x, -pad, z))
+    for sx in (1, -1):
+        for k, q in enumerate(B.yaw_bracket_screws(sx)):
+            out[f"spine_screw_head{'r' if sx > 0 else 'u'}{k}"] = cylinder(P.M3_HEAD_D / 2, (q[0], F.T2, q[2]), (q[0], F.T2 + P.M3_HEAD_H, q[2]))
+    z0 = W.BASE_Z0 - P.WRIST_BASE_T
+    for name, r in B.ropes().items():
+        (a, b), pts = r.runs()[0], r.points()
+        d = (b - a) / np.linalg.norm(b - a)
+        out[f"lean_{name}"] = tube([a + d * ((z0 - a[2]) / d[2]), b])  # from under the wrist base to its first sheave, or its spool
+        if r.turns:
+            out[f"rope_{name}"] = tube(pts[1:])
+    return out, {name: {"wrist_pitch": "pitch", "wrist_yaw": "yaw"}[r.joint] for name, r in B.ropes().items()}, B.z_end()
+
+
+def bay_gaps() -> list[Gap]:
+    """Every gap of the candidate bay, worst first. The spine is the candidate's own, so the as-built one is left
+    out of the field. A servo is not held clear of the spine its tabs lie on. The spine above the bay stands as
+    built among the MG90S rows, so of it only the wrist ropes' gaps are taken: each must pass its recut corner."""
+    solids, spool_of, z_end = bay_scene()
+    out = [g for g in measure(solids, spool_of, z_end, spine=False) if (g.a, g.b) not in MOUNTED and (g.b, g.a) not in MOUNTED]
+    above = CollisionManager()
+    above.add_object("spine above the bay", cq_mesh(bay_spine()[0]))
+    for name, mesh in solids.items():
+        if _is_rope(name):
+            gap = above.min_distance_single(mesh)
+            out.append(Gap(gap - P.ROUTE_CLEARANCE, gap, P.ROUTE_CLEARANCE, name, "spine above the bay"))
+    return sorted(out, key=lambda g: g.margin)
+
+
+def bay_sheave_rules() -> dict[str, bool]:
+    """The rules M22 set for a rope on a sheave, held on the candidate's real wraps and runs."""
+    from cad import wrist_bay as B
+
+    ropes, sheaves = B.ropes(), B.sheaves()
+    fleet = max(max(r.fleet_start_deg, r.fleet_end_deg) for r in ropes.values())
+    per_rope = {name: len(r.turns) for name, r in ropes.items()}
+    return {
+        "root at least 16 ropes": P.WRIST_SHEAVE_ROOT_D >= P.ROPE_7X7_SHEAVE_RATIO_FLOOR * P.WRIST_TENDON_WIRE_DIAMETER - 1e-9,
+        "bearings inside their static rating": all(s.bearings * P.MF63ZZ_STATIC_N >= B.sheave_load(B.JOINT_OF[s.rope], s.turn.wrap) for s in sheaves),
+        "fleet angle": fleet <= P.FLEET_ANGLE_MAX_DEG["grooved"],
+        "safety factor with friction": all(min(with_sheaves(B.JOINT_OF[name], n)) >= 1.0 for name, n in per_rope.items() if n),
+        "liner holes leave the base its wall": all(B.pitch_hole_wall(n) >= P.NOZZLE for n in ("P+", "P-")),
+    }
+
+
+def shell_pieces() -> dict[str, tuple[float, float]]:
+    """(z of its hub end, z of its wrist end) of each length a shell is printed in, laps included."""
+    from cad import wrist_bay as B
+
+    out = {}
+    for side, word, split in zip((1, -1), ("dorsal", "palmar"), P.FOREARM_SHELL_SPLIT_Z):
+        out[f"{word}, wrist end"] = (split - P.FOREARM_SHELL_LAP / 2, F.Z_TOP)
+        out[f"{word}, hub end"] = (B.z_end(), split + P.FOREARM_SHELL_LAP / 2)
+    return out
+
+
+def shell_joint_rules() -> dict[str, bool]:
+    """Option (C)'s own rules: each printed length fits the bed the way a shell is printed, each joint lies in the
+    wall between two spool windows, each length is clamped by two rows of ears, no ear sits on a joint, and the
+    spine fits the bed standing on its edge, turned on the bed's diagonal if it has to be. The hub's posts and
+    their screws are at the diagonals and the ears at the spine's edges, so neither meets a joint or the other."""
+    bed = min(P.PRINT_BED[:2])
+    pieces, half_ear = shell_pieces(), P.SHELL_EAR_LEN / 2
+    in_bridge = True
+    for side, split in zip((1, -1), P.FOREARM_SHELL_SPLIT_Z):
+        rows = sorted((w for w in F.shell_windows(side)[: P.SERVO_TIERS]), key=lambda w: -w[1])  # the MG90S rows' windows, from the wrist
+        lap = (split - P.FOREARM_SHELL_LAP / 2, split + P.FOREARM_SHELL_LAP / 2)
+        in_bridge &= any(below[2] + P.NOZZLE <= lap[0] and lap[1] <= above[1] - P.NOZZLE for above, below in zip(rows, rows[1:]))
+    lap = P.FOREARM_SHELL_LAP
+    whole = {name: (z0 + (lap if "wrist" in name else 0.0), z1 - (0.0 if "wrist" in name else lap)) for name, (z0, z1) in pieces.items()}  # each length less its lap
+    ears = {name: [z for z in P.SHEAVE_BAY_EAR_Z if z0 <= z - half_ear and z + half_ear <= z1] for name, (z0, z1) in whole.items()}
+    spine = spine_bed()
+    return {
+        "each length fits the bed": all(z1 - z0 <= bed for z0, z1 in pieces.values()),
+        "each joint between two windows": in_bridge,
+        "two rows of ears on each length": all(len(v) >= 2 for v in ears.values()),
+        "no ear on a joint": all(abs(z - split) >= half_ear + P.FOREARM_SHELL_LAP / 2 for z in P.SHEAVE_BAY_EAR_Z for split in P.FOREARM_SHELL_SPLIT_Z),
+        "spine fits the bed": spine[2] <= bed and spine[3] <= P.PRINT_BED[2],
+    }
+
+
+@lru_cache(maxsize=None)
+def spine_bed() -> tuple[float, float, float, float]:
+    """The candidate's spine on the bed, standing on its long edge: (its length, its thickness over the combs, the
+    side of the square it needs when turned 45 degrees, its height)."""
+    from cad import wrist_bay as B
+
+    bb = _spine_above().val().BoundingBox()
+    length = F.Z_TOP + P.WRIST_BASE_T - B.z_end()
+    width = 2 * (F.R_OUT + P.SHELL_EAR_REACH)
+    return length, bb.ylen, (length + bb.ylen) / math.sqrt(2), width
+
+
+def option_b() -> dict[str, bool]:
+    """Option (B): the candidate with its shells in one piece."""
+    from cad import wrist_bay as B
+
+    gaps = bay_gaps()
+    return {"clearances": gaps[0].margin >= -1e-6, **bay_sheave_rules(), "shells fit the bed in one piece": B.shell_length() <= min(P.PRINT_BED[:2])}
+
+
+def option_c() -> dict[str, bool]:
+    """Option (C): the same candidate with each shell printed in two lengths."""
+    gaps = bay_gaps()
+    return {"clearances": gaps[0].margin >= -1e-6, **bay_sheave_rules(), **shell_joint_rules()}
+
+
 # --- What no layout changes --------------------------------------------------------
 def pair_spans() -> dict[str, tuple[float, float]]:
     """joint -> (how far apart its two ropes leave the wrist base, its spool's pitch diameter). One straight
@@ -787,6 +959,20 @@ def report() -> str:
         gate, f, gap = pushrod_gate(limit), pushrod_best(limit), pushrod_clearance(PUSHROD_BEST[limit, "direction"])
         lines.append("        gate: " + ", ".join(f"{k}: {'met' if v else 'NOT met'}" for k, v in gate.items()))
         lines.append(f"        its rods in the forearm as built: {gap.gap:.2f} mm from {gap.b} (needs {gap.need:.1f}); Euler load {rod_euler_n(f.length):.0f} N over {f.length:.1f} mm; rod end {P.ROD_END_TENSILE_N[1]:.0f} N long-term, tilt {P.ROD_END_TILT_DEG:.0f} deg")
+    from cad import wrist_bay as B
+
+    gaps = bay_gaps()
+    lines.append("")
+    lines.append(f"options (B) and (C), the yaw servo along the forearm and sheaves on forks (cad/wrist_bay.py): {len(gaps)} gaps, shells {B.shell_length():.1f} mm")
+    for g in gaps[:6]:
+        lines.append(f"    {g.a} to {g.b}: {g.gap:.2f} mm, needs {g.need:.1f} ({g.margin:+.2f})")
+    for at in B.sheaves():
+        lines.append(f"    sheave {at.name}: wrap {math.degrees(at.turn.wrap):.1f} deg, {at.bearings} MF63ZZ, {B.sheave_load(B.JOINT_OF[at.rope], at.turn.wrap):.0f} N at stall")
+    for name, r in B.ropes().items():
+        lines.append(f"    rope {name}: {r.fleet_start_deg:.1f} deg out of plane where it leaves the wrist, {r.fleet_end_deg:.1f} at its spool")
+    for word, gate in (("(B)", option_b()), ("(C)", option_c())):
+        lines.append(f"    option {word}: " + ", ".join(f"{k}: {'met' if v else 'NOT met'}" for k, v in gate.items()))
+    lines.append("    shell lengths: " + ", ".join(f"{k} {z1 - z0:.1f} mm" for k, (z0, z1) in shell_pieces().items()) + f"; spine {spine_bed()[0]:.1f} mm, {spine_bed()[2]:.1f} mm square on the diagonal")
     lines.append("")
     for joint in P.WRIST_SERVO_JOINTS:
         row = ", ".join(f"{n} sheave{'s' if n > 1 else ''}: {with_sheaves(joint, n)[0]:.2f} / {with_sheaves(joint, n)[1]:.2f}" for n in (1, 2))

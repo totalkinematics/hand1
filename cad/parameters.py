@@ -267,6 +267,32 @@ ROD_END_TILT_DEG, ROD_END_TENSILE_N = 30.0, (800.0, 400.0)
 ROD_END_HEAD_D, ROD_END_BALL_W = 13.0, 6.0
 PUSHROD_D = 3.0  # the rod between two rod ends: M3 studding, counted at its full diameter, which flatters it
 STEEL_E_MPA = 200.0e3  # estimate: Young's modulus of steel, for the rod's Euler load; no page was read for it
+# The wrist bay with sheaves (decisions M22): the candidate tools/wrist_gate.py measures, built by cad/wrist_bay.py.
+# The pitch servo stays as L2 put it. The yaw servo lies along the forearm, put in shaft first from the dorsal
+# face: its body centre across the forearm, and how far its tabs start below the pitch servo's body.
+WRIST_YAW_SERVO_X, WRIST_YAW_SERVO_DROP = -3.7, 5.5
+WRIST_YAW_DRUM_RISE = 1.75  # the yaw spool's drum stands this much higher than the pitch spool's, so its two grooves lie either side of where the yaw ropes arrive
+# Where each yaw rope turns on its sheave: it leans straight from its eyelet to this point, (x on its own side, y, z).
+WRIST_YAW_TURN = (28.05, -18.67, -224.0)
+# The palmar pitch rope crosses to the dorsal face on two sheaves: it leans from its sector under the pitch servo
+# to its first turn at (x, y), crosses through a slot in the spine, and turns up to the pitch spool. z of the two turns.
+WRIST_CROSS_START, WRIST_CROSS_Z = (3.0, -28.8), (-226.25, -229.65)
+# A sheave runs on MF63ZZ on a 3 mm dowel pressed through two cheeks, as a finger joint does (decisions M10).
+WRIST_FORK_BOSS = 3.5  # half the width of a cheek round its dowel
+WRIST_FORK_WEB, WRIST_FORK_RIM_GAP = 1.6, 0.5  # the wall that joins a yaw bracket's outer cheek to its pedestal, and its gap to the sheave's rim
+WRIST_FORK_PAD_T, WRIST_FORK_PAD_EAR = 3.0, 12.0  # a crossover fork's foot on the spine: thickness, and how far it runs past the cheeks for its two bolts
+WRIST_FORK_BOLT_X, WRIST_FORK_BOLT_DROP = 2.5, 13.0  # the two bolts: either side of where the rope crosses the spine, and below the lower fork's dowel
+WRIST_YAW_FOOT = 12.5  # a yaw bracket's pedestal runs this far past its dowel, under the rope's arc, for its second screw
+WRIST_YAW_PEDESTAL = 4.7  # half the pedestal's width: an insert, MIN_WALL round it, and the millimetre the pedestal leans over the insert's depth
+WRIST_YAW_FOOT_SCREW = 7.5  # that screw, from the dowel
+WRIST_ROPE_SLOT_R = 1.5  # a slot for a wrist rope through a part it does not run in: the rope and ROUTE_CLEARANCE, and 0.1 mm
+# What that bay asks of the shells (decisions M22). They run this far past the spec's envelope instead of
+# FOREARM_WRIST_BAY, which is longer than the bed, so each is printed in two lengths: where each face's shell is
+# divided (dorsal, palmar: each in the 6 mm bridge between two spool windows), how far the two lengths overlap
+# in a half lap, and where the ears' bolts clamp them to the spine.
+WRIST_SHEAVE_BAY = 45.5
+FOREARM_SHELL_SPLIT_Z, FOREARM_SHELL_LAP = (-147.5, -130.5), 3.0
+SHEAVE_BAY_EAR_Z = (-32.0, -115.0, -180.0, -262.0)
 FOREARM_WALL = 2.4
 FOREARM_SPLIT = 2  # shell printed as two half-shells (dorsal, palmar)
 FOREARM_START_Z = -WRIST_TO_PALM  # distal end of the forearm envelope
