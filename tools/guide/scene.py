@@ -418,6 +418,54 @@ def yaw_tendons() -> list[np.ndarray]:
     ]
 
 
+# --- Rope lengths (decisions M21, M22) ------------------------------------------------
+def _run(*runs) -> float:
+    """Length of one line through every point of `runs`, in order."""
+    return routes.length(np.vstack([np.atleast_2d(np.asarray(r, dtype=float)) for r in runs]))
+
+
+def tendon_length(joint: str, i: int, turns: float) -> float:
+    """Tendon i of an MG90S joint from its anchor to its spool with the hand at home, mm: its channel in the hand,
+    its liner as fitted (the liner's cut length less what is trimmed off at the hand), the bare run from the row
+    comb to the spool and `turns` round the spool."""
+    r = next(r for r in all_routes() if r.name == f"{joint} {routes.tendon_names(joint)[i]}")
+    chain, short = joint.split("_", 1)
+    if joint == "thumb_cmc_rot":  # the route has it all: the drum, the bare run into the palm's floor, the liner
+        hand = _run(r.wraps[0]) + _run(r.bares[0])
+    elif chain == "thumb":  # down its phalanx and the nearest bore of the rotor's yoke, where its liner starts
+        pts = finger_tendons("thumb")["first" if short == "cmc_abd" else "second"][i]
+        bore = min(yoke_bores(), key=lambda b: float(np.linalg.norm(b[0] - pts[-1])))
+        hand = _run(pts, bore)
+    else:
+        if short == "mcp_abd":
+            pts = knuckle_tendons(chain)["abd"][i]
+        else:
+            first = short == "mcp_flex"
+            pts = np.vstack([finger_tendons(chain)["first" if first else "second"][i], knuckle_tendons(chain)["window"][(0 if first else 2) + i]])
+        seat, block = L.palm_rope(chain, short, routes.tendon_names(joint)[i])
+        hand = _run(pts, block, seat)
+    spool = _run(r.bares[-1]) + turns * np.pi * P.SERVO_SPOOL_PCD
+    return float(hand + routes.liner_cut(r) - P.LINER_TRIM + spool)
+
+
+def wrist_rope_length(name: str, turns: float) -> float:
+    """A wrist rope ('P+', 'P-', 'Y+', 'Y-') from its crimp at the hand to its spool with the wrist straight, mm:
+    over its sector or through its ear and eyelet, round its sheaves (cad/wrist_bay.py) and `turns` round its spool."""
+    rope = WB.ropes()[name]
+    k = 0 if name.endswith("+") else 1
+    at_hand = (pitch_tendons() if rope.joint == "wrist_pitch" else yaw_tendons())[k][:-1]  # its last point is below the base: the rope's own run has that
+    return float(_run(at_hand) + _run(rope.points()) + turns * np.pi * P.WRIST_SPOOL_PCD[rope.joint])
+
+
+def wrist_liner_length(name: str) -> float:
+    """A wrist rope's liner, mm: a guide glued in its leaning hole, from the top of the wrist base's flange (a pitch
+    rope) or from the pitch axis inside the eyelet lug (a yaw rope) to WRIST_LINER_TAIL below the flange."""
+    a, b = WB.ropes()[name].runs()[0]
+    lean = abs(float((b - a)[2])) / float(np.linalg.norm(b - a))
+    top = W.BASE_Z1 if WB.JOINT_OF[name] == "wrist_pitch" else 0.0
+    return (top - W.BASE_Z0 + P.WRIST_LINER_TAIL) / lean
+
+
 def spool_grooves(joint: str) -> tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]:
     """(horn-face frame, groove circles, crimp seat points) of a joint's spool in the hand frame."""
     name = f"spool_{P.JOINT_BY_NAME[joint].code}"

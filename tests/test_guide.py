@@ -89,7 +89,15 @@ def test_shopping_list_is_the_bom_line_for_line(committed):
     for cat, sub in BOM.by_category(lines).items():
         want = [ln.part for ln in lines if ln.category == cat]
         assert [r["part"] for r in rows if r["part"] in want] == want, cat
-        assert f"<td colspan=4>{html.escape(cat, quote=False)}</td><td class=r>${sub}</td>" in committed, cat
+        # a category's heading stands over its lines and its subtotal under them, so no subtotal reads as the next group's heading
+        name = html.escape(cat, quote=False)
+        head, foot = f"<tr class=cat><td colspan=6>{name}</td></tr>", f"<td colspan=4>{name} subtotal</td><td class=r>${sub}</td>"
+        assert committed.count(head) == 1 and committed.count(foot) == 1, cat
+        first, last = committed.index(html.escape(want[0], quote=False)), committed.index(html.escape(want[-1], quote=False))
+        assert committed.index(head) < first <= last < committed.index(foot), cat
+    for page in re.findall(r"<h1>Shopping list.*?</table>", committed, re.S):  # on each page the rows start under a heading and end on a subtotal or the total
+        kinds = re.findall(r"<tr class=(\w+)>", page)
+        assert kinds[0] == "cat" and kinds[-1] in ("sub", "total"), kinds
 
 
 def test_shopping_total_is_the_scripts_total(committed):
@@ -489,7 +497,14 @@ def test_wrist_bay_pictures_tag_each_spool_and_servo_on_its_own_face(steps):
     assert "J16" in tags(dorsal) and "J17" not in tags(dorsal) and "J17" in tags(palmar) and "J16" not in tags(palmar)
     ropes = by_title["Wrist ropes round the sheaves"]
     assert "J16" in tags(ropes.fig) and "J17" in tags(ropes.more[0])
-    assert sum(1 for m in ropes.fig.marks if m[0] == "route") == 4 == sum(1 for m in ropes.more[0].marks if m[0] == "route")
+    # Each face's picture draws a rope only where it runs on that face: no yaw rope on the +Y face, and the palmar pitch
+    # rope there only from the dorsal fork to its spool.
+    for fig, side in ((ropes.fig, 1), (ropes.more[0], -1)):
+        runs = [m for m in fig.marks if m[0] == "route"]
+        assert runs and all(((m[1][:-1, 1] + m[1][1:, 1]) * side > 0).all() for m in runs), side
+    assert not [m for m in ropes.fig.marks if m[0] == "route" and m[2] == "b"], "a yaw rope is drawn on the +Y face"
+    assert sum(1 for m in ropes.more[0].marks if m[0] == "route" and m[2] == "b") == 2 and sum(1 for m in ropes.fig.marks if m[0] == "route") == 2
+    assert "Dashed: the two yaw ropes" in ropes.more[0].caption and "No yaw rope runs here" in ropes.fig.caption
     html_text = text_of(G.HTML.read_text())
     for at in wrist_bay.sheaves():
         assert f"{at.dowel_length:g}" in html_text
@@ -497,7 +512,7 @@ def test_wrist_bay_pictures_tag_each_spool_and_servo_on_its_own_face(steps):
 
 
 def test_bench_test_measures_each_servo_model_and_gives_the_sign_table(steps):
-    """Decisions E9. Step 3, where a servo first moves, has the builder find which way each servo model turns for
+    """Decisions E9. The bench test, where a servo first moves, has the builder find which way each servo model turns for
     a longer pulse, says what the firmware was generated for and what to change if a model turns the other way,
     and gives every joint's horn turn and sign. All of it is read from cad/parameters.py when the guide is built."""
     by_title = {s.title: s for s in steps}
@@ -518,7 +533,7 @@ def test_bench_test_measures_each_servo_model_and_gives_the_sign_table(steps):
 
 
 def test_range_check_starts_with_a_check_that_each_joint_moves_the_commanded_way(steps):
-    """Step 68 moves each joint up from mid-range first and says, per joint, what a rising angle looks like, with
+    """The range check moves each joint up from mid-range first and says, per joint, what a rising angle looks like, with
     its horn turn and sign, and what a joint that runs backwards means."""
     from tools import turns as T
 
@@ -541,7 +556,7 @@ def test_range_check_starts_with_a_check_that_each_joint_moves_the_commanded_way
     assert "a positive trim raises the angle on every joint" in trim
     liners = by_title["Cut the liners"].text
     assert "<b>+</b> is the abduction tendon anchored on the knuckle block's thumb side" in liners
-    assert "an <b>extensor</b> the tendon in a flex pair's dorsal channel" in liners and "<b>a</b> the J13 rope in the drum's groove nearer the wrist" in liners
+    assert "<b>extensor</b> is the tendon in a flex pair's dorsal channel" in liners and "<b>a</b> is the J13 rope in the drum's groove nearer the wrist" in liners
 
 
 def rng_text(step, steps) -> str:
@@ -570,3 +585,261 @@ def test_the_sign_table_follows_the_servo_model_when_the_guide_is_built(monkeypa
     assert data.bench_pulses() == (600, 1550, P.SERVO_PULSE_MAX_US)
     bench = next(s for s in book._stage0() if s.title == "Bench-test every servo")
     assert f"The sweep's pulses are 600, 1550, {P.SERVO_PULSE_MAX_US} and 1550 µs" in " ".join(c.text for c in bench.checks)
+
+
+# --- The proofread of 2026-11-22: order, cross-references, plates, lengths ---------------------
+def page_bodies(doc: str) -> dict[int, str]:
+    """Page number -> that page's HTML."""
+    return {int(n): body for n, body in re.findall(r"<div class='?page[^>]*? id=p(\d+)[^>]*>(.*?)(?=\n<div class=|\n</body>)", doc, re.S)}
+
+
+def test_python_helper_is_set_up_before_any_step_uses_it(steps):
+    """A step whose code calls the helper (hc, hold, MID) comes after a step that has the builder paste it, and
+    says which step that was unless it prints the helper itself or is a calibration step, which all follow Connect.
+    The bench test has only one servo plugged in, on J18's output, so nothing before calibration poses every joint."""
+    by_title = {s.title: s for s in steps}
+    defines = [s for s in steps if "hc = HandClient(" in s.code]
+    uses = [s for s in steps if re.search(r"\bhc\.|\bhold\(|\bMID\b", s.code)]
+    assert [s.title for s in defines] == ["Set up the bench rig", "Connect"] and len(uses) >= 6
+    rig, connect = defines
+    for s in uses:
+        assert s.n >= rig.n, f"step {s.n} uses the helper before step {rig.n} sets it up"
+        if s in defines:
+            continue
+        if s.stage == book.STAGES.index("Calibration"):
+            assert s.n > connect.n, s.title
+        else:
+            assert f"step {rig.n}" in s.code_note, f"step {s.n} does not say where its helper comes from"
+            assert "set_pose" not in s.code, f"step {s.n} poses every joint, but only the bench rig's one servo is plugged in"
+    assert "uv run python -i" in rig.text and "close the app" in rig.text and "ls /dev/cu.usbmodem*" in rig.text
+    bench, centre = by_title["Bench-test every servo"], by_title["Centre every servo"]
+    assert rig.n < bench.n < centre.n < connect.n
+    # Centring: the sweep ends on the centre pulse, so a servo that passed is centred, and one that was turned goes back on J18's output.
+    assert data.bench_pulses()[1] == data.SERVO_CENTRE_US and "for a in (-up, 0, up, 0):" in bench.code
+    j18 = P.JOINT_BY_NAME["forearm_roll"]
+    assert 'hc.set_joint("forearm_roll", 0)' in centre.code and f"board {'AB'[j18.board]} channel {j18.channel}" in centre.text
+    assert f"step {bench.n}" in centre.text and f"step {rig.n}" in centre.text
+    # The weight test is the MG90S's, and the bench step explains the J18 output it uses.
+    assert "An MG90S must also weigh" in bench.text and "MG996R the same way, without the weight" in bench.text
+    assert f"the {j18.code} output" in bench.text and f"{j18.lo:g}° to +{j18.hi:g}°" in bench.text
+    connect_text = connect.text
+    assert connect_text.index("close the app") < connect_text.index("paste the helper"), "the app and the helper would hold the same port"
+
+
+def test_every_cross_reference_points_at_the_step_or_page_it_names(steps, committed):
+    by_key = {s.key: s for s in steps if s.key}
+    by_title = {s.title: s for s in steps}
+    assert len(by_key) == len([s for s in steps if s.key]), "two steps share a key"
+    assert "[[" not in committed and "{{page:" not in committed, "a reference was left unfilled"
+    assert "next page" not in committed and "in the next step" not in committed, "a relative reference breaks when the pages move"
+    for n in map(int, re.findall(r"\bsteps? (\d+)", text_of(committed))):
+        assert 1 <= n <= len(steps), f"step {n} does not exist"
+    pages_ = page_bodies(committed)
+
+    def page_of(heading: str) -> int:
+        return next(n for n, body in pages_.items() if f"<h1>{heading}</h1>" in body)
+
+    assert f"drawn at full size on page {page_of('Screws and pins at 1:1')}" in pages_[page_of("Parts sorting")]
+    assert f"in the print plan, from page {page_of('Print plan')}" in pages_[page_of("Tools and equipment")]
+    # The bench rig is the wiring steps less the ribbon, which needs the roll base; the base's own step winds the ribbon.
+    rig, ribbon, hub, on = by_key["rig"], by_key["ribbon"], by_key["hub"], by_key["forearm-on"]
+    first, last = by_key["wire-first"], by_key["wire-last"]
+    assert first.n < by_key["supply"].n < ribbon.n < last.n and hub.n < on.n < first.n
+    assert f"step {first.n} to step {last.n}, but not step {ribbon.n}" in rig.text
+    base = by_key["base-wiring"]
+    assert f"step {ribbon.n}" in base.text and f"step {last.n}" in base.text and f"step {rig.n}" in base.text and "cup" not in base.text
+    assert by_title["Boards into their rails"].n < base.n < hub.n
+    # The ribbon cannot go through the hub's slot or reach the forearm's leads before those steps: its step says when each happens.
+    assert f"(step {hub.n})" in ribbon.text and f"(step {on.n})" in ribbon.text and "take it up through the hub's slot" not in ribbon.text
+    assert "feed the ribbon's upper lead up through the hub's slot" in hub.text and "with a strip of perfboard" in on.text
+    assert any(k == "perfboard" for k, _ in on.extra) and not any(k == "perfboard" for k, _ in ribbon.extra)
+    # The wrist's liners are seated where their step says, and the later steps point back at it.
+    rot, hand = by_key["rot-liners"], by_title["Liners into the hand"]
+    assert f"step {by_key['wrist-on'].n}" in rot.text and "Trim it" in rot.text and "CA glue" in rot.text and rot.n < hand.n
+    assert f"step {rot.n}" in hand.text and f"step {by_key['wrist-on'].n}" in hand.text and "Lead their free ends" not in hand.text
+    assert f"in step {by_key['mount'].n}" in by_key["yaw-anchors"].checks[0].text
+    trouble = text_of(pages_[page_of("Troubleshooting")])
+    assert f"redo step {by_key['bench'].n}" in trouble and f"(step {by_key['link'].n} to step {by_key['coupler'].n})" in trouble
+    assert f"(step {by_key['range'].n})" in trouble and f"(step {by_key['trim'].n})" in trouble
+
+
+def test_no_plate_mixes_materials_and_supports_are_noted_on_the_parts_that_need_them(committed):
+    batches = pages.plates()
+    for n, batch in enumerate(batches, start=1):
+        assert len({p.material for p, *_ in batch}) == 1, f"plate {n} mixes {sorted({p.material for p, *_ in batch})}"
+    tpu = [n for n, batch in enumerate(batches, start=1) if batch[0][0].material != "PETG"]
+    assert len(tpu) == 1 and len(batches[tpu[0] - 1]) == sum(p.qty for p in data.PRINTED.values() if p.material != "PETG")
+    cells = dict(re.findall(r"<div class=cell>.*?<b>([\w]+)</b>\d+× [\w ]+? · plate [\d, ]+<br>(.*?)</div>", committed.replace("_<wbr>", "_"), re.S))
+    assert set(pages.EARED) == {f"{f}_proximal" for f in P.FINGER_NAMES} | {"thumb_metacarpal"}
+    for part, how in cells.items():  # a card says "support" only where the docs' row for that part does
+        p = data.PRINTED[part]
+        assert ("support under the coupler ear" in how) == (part in pages.EARED), part
+        if p.group in P.FINGER_NAMES and not part.endswith(("_pad", "_coupler")) and part not in pages.EARED:
+            assert how.endswith("no supports"), part
+    for n, batch in enumerate(batches, start=1):
+        assert f"<b>Plate {n}</b> · {len(batch)} print{'s' if len(batch) > 1 else ''} · {batch[0][0].material}" in committed
+    assert "A plate holds one material" in committed and "as it sits in the hand, not as it lies on the bed" in committed
+
+
+def test_part_names_wrap_at_underscores_only_and_tables_keep_their_headers(committed, steps):
+    for part in data.PRINTED:
+        if "_" in part:
+            assert f"<span>{part}<" not in committed and f"<span>{part.replace('_', '_<wbr>')}<" in committed, part
+    assert not re.search(r"columns:2[^>]*>\s*<table", committed), "a table split by CSS columns has no header over its second half"
+    halves = re.findall(r"<div class='cols2 twocol'>(.*?)</div>", committed, re.S)
+    assert len(halves) >= 6
+    for pair in halves:
+        tables = re.findall(r"<table.*?</table>", pair, re.S)
+        heads = [re.search(r"<tr>(<th.*?)</tr>", t, re.S).group(1) for t in tables]
+        assert len(tables) == 2 and heads[0] == heads[1], "the second half of a table has another header, or none"
+    # No command is cut inside a word: a line of code fits the width it is set in, and the long one is carried on with a backslash.
+    assert "word-break: break-all" not in committed
+    for s in steps:
+        for line in s.code.splitlines():
+            assert len(line) <= book.PRE_COLS, f"step {s.n}: {line}"
+    flash = next(s for s in steps if s.key == "flash")
+    assert "--additional-urls \\\n    https://" in flash.code and flash.code.replace(" \\\n    ", " ") == book.code_blocks("README.md", "### 3. Firmware")[0]
+    tools = next(b for b in page_bodies(committed).values() if "<h1>Tools and equipment</h1>" in b)
+    assert "https://" not in tools and f"installed in step {flash.n}" in tools and "<th>In the BOM?</th>" in tools
+
+
+def test_throat_text_says_what_the_cad_table_says(steps):
+    """Decisions M21. The step's words about the throat's rows are worked out from THROAT_PLAN, like its table: on each
+    face the two rows nearest the spine hold liners to inner and to outer seats mixed, and the third only inner ones."""
+    from cad import forearm as F
+    from cad import routes as RT
+
+    step = next(s for s in steps if s.title == "Up through the attic and the throat")
+    kinds = book.throat_row_kinds()
+    assert sum(sum(c.values()) for c in kinds.values()) == len(RT.throat_plan()) == data.N_FINGER_TENDONS
+    rows = [re.findall(r"<td>(.*?)</td>", tr) for tr in re.findall(r"<tr>(.*?)</tr>", step.table)]
+    rows = [r for r in rows if r]
+    assert len(rows) == 2 * len(P.THROAT_ROWS)
+    for face, n, cells in rows:
+        ends = Counter({"i": "inner", "o": "outer"}[c[-1]] for c in cells.split(", ") if c != "–")
+        assert ends == kinds[(1 if face == "+Y" else -1, int(n))], (face, n)
+    for (side, n), c in kinds.items():  # what the sentence claims, held to the plan itself
+        assert (len(c) == 2) == (n in (1, 2)) and (n != 3 or set(c) == {"inner"}), (side, n, c)
+    assert "rows 1 and 2, the rows nearest the spine, hold inner and outer liners mixed, and row 3 holds only inner ones" in step.text
+    docs = (ROOT / "docs" / "assembly.md").read_text()
+    for text in (step.text, docs):
+        assert "outer liners take the row" not in text
+    assert "the two rows nearest the spine hold inner and outer liners mixed, and the third row only inner ones" in docs
+    assert F.throat_slots(1)[0][1] < F.throat_slots(1)[-1][1], "row 1 is the row on the spine"
+
+
+def test_every_tendon_and_wrist_liner_has_a_length_from_the_cad_routes(steps):
+    """Decisions M21, M22. The tendon table gives a length for each of the 34 tendons, worked out from cad/routes.py and
+    cad/wrist_bay.py with the docs' turns and spare; the wrist ropes' lengths are also in the steps that cut them."""
+    from cad import routes as RT
+    from cad import wrist as W
+    from cad import wrist_bay as WB
+    from tools.guide import scene as S
+
+    by_title = {s.title: s for s in steps}
+    cuts = book.tendon_cuts()
+    assert sum(len(v) for v in cuts.values()) == data.N_FINGER_TENDONS + data.N_WRIST_TENDONS == 34
+    word, turns = book._turns()
+    assert (word, turns) == ("two", 2)
+    spare = float(data.doc_num("assembly.md", r"with (\d+) mm to spare"))
+    step = by_title["Cut the tendons"]
+    plain = text_of(step.table.replace("<br>", " ").replace("</td>", " "))
+    routes = {r.name: r for r in S.all_routes()}
+    total = 0.0
+    for j in [j for j in P.JOINTS if j.servo == "MG90S"]:
+        for i, (name, mm) in enumerate(cuts[j.name]):
+            r = routes[f"{j.name} {name}"]
+            run = S.tendon_length(j.name, i, turns)
+            assert mm % 5 == 0 and 0 <= mm - (run + spare) < 5, (j.code, name)
+            # the rope is longer than its liner as fitted, by its run in the hand and at the spool
+            assert run > RT.liner_cut(r) - P.LINER_TRIM + r.bare_length + turns * np.pi * P.SERVO_SPOOL_PCD - 1e-6, (j.code, name)
+            assert f"{name}: {mm}" in plain, (j.code, name)
+            total += mm
+    bought = data.bom_one(r"wire rope 0\.5 mm")
+    metres = bought.qty * float(re.search(r"(\d+) m$", bought.part).group(1))
+    assert total / 1000 <= metres and f"{total / 1000:.1f}".rstrip("0").rstrip(".") + " m in all" in step.text
+    assert abs(total / 1000 - float(re.search(r"at least (\d+) m needed", bought.note).group(1))) < 1.0, "the BOM's note and the table disagree"
+    rope_spare = float(data.doc_num("assembly.md", r"Leave (\d+) mm spare at each spool"))
+    wrist_total = 0.0
+    for name in WB.ROPES:
+        rope = WB.ropes()[name]
+        run = S.wrist_rope_length(name, turns)
+        mm = book.wrist_rope_cut(name)
+        assert run > RT.length(np.array(rope.points())) and 0 <= mm - (run + rope_spare) < 5, name
+        cutter = by_title["Yaw anchors" if rope.joint == "wrist_yaw" else "Wrist pitch tendons (J16)"]
+        assert f"the {book.WRIST_ROPE_WORDS[name]} one {mm} mm" in cutter.text and f"{book.WRIST_ROPE_WORDS[name]}: {mm}" in plain, name
+        assert "cutters" in cutter.tools and "eyes" in cutter.tools and "crimper" in cutter.tools, cutter.title
+        wrist_total += mm
+    assert book.wrist_rope_cut("P-") > book.wrist_rope_cut("P+"), "the palmar pitch rope crosses the spine, so it is the longer"
+    bought = data.bom_one(r"wire rope 0\.8 mm")
+    assert wrist_total / 1000 <= bought.qty * float(re.search(r"(\d+) m$", bought.part).group(1))
+    # The wrist liners: glued guides that end WRIST_LINER_TAIL below the flange, their lengths from the same routes.
+    pitch, yaw = by_title["Wrist pitch tendons (J16)"], by_title["Wrist yaw tendons (J17)"]
+    for step_, joint, top in ((pitch, "wrist_pitch", W.BASE_Z1), (yaw, "wrist_yaw", 0.0)):
+        lengths = [S.wrist_liner_length(n) for n in WB.ROPES if WB.JOINT_OF[n] == joint]
+        assert all(top - W.BASE_Z0 + P.WRIST_LINER_TAIL <= v < 1.02 * (top - W.BASE_Z0 + P.WRIST_LINER_TAIL) for v in lengths), joint
+        assert f"Cut two liners {round(lengths[0])} mm long" in step_.text and f"{P.WRIST_LINER_TAIL:g} mm" in step_.text, joint
+        assert "glue" in step_.text and any(k == "ca" for k, _ in step_.extra) and "gloves" in step_.tools
+    assert "Squeeze a #2 tube flat on one end of each rope" in pitch.text
+
+
+def test_steps_list_the_tools_their_work_needs(steps, committed):
+    """Every step that cuts a dowel lists the rotary tool and eye protection; the hex keys cover every thread a screw
+    has; a step with a nut that sits in no trap lists something to hold it; and what a step uses that the BOM does
+    not buy is marked so."""
+    by_title = {s.title: s for s in steps}
+    for s in steps:
+        if any(k.startswith("dowel") and note and "cut" in note[0] and "uncut" not in note[0] for k, _, *note in s.hw):
+            assert {"rotary", "eyes"} <= set(s.tools), f"step {s.n} cuts a dowel"
+    sheaves = by_title["Sheaves into their forks"]
+    assert "cut to" in sheaves.text and {"rotary", "eyes"} <= set(sheaves.tools)
+    threads = sorted({s.thread for s in data.SCREWS.values()})
+    assert threads == [2, 3, 4] and book.TOOLS["hex"][0] == "Hex keys for M2, M3 and M4 socket screws"
+    base = by_title["Wire the base and bolt it down"]
+    assert {"hex", "spanner", "drill"} <= set(base.tools) and ("board", "1") in base.extra and f"{P.BASE_MOUNT_D:g} mm" in base.text
+    for s in steps:  # the shell ears' nuts sit in traps; the others are held
+        if any(k in ("nut_m3", "nut_m4") for k, *_ in s.hw) and "nut traps" not in s.text:
+            assert "spanner" in s.tools, f"step {s.n} has a loose nut and nothing to hold it"
+    logic = by_title["Logic wiring"]
+    n_logic = len(data.md_table("wiring.md", "### Pico to both PCA9685 boards")) - 1
+    assert ("hookup", f"{2 * n_logic} short lengths") in logic.extra and f"Cut {2 * n_logic} lengths of hookup wire" in logic.text
+    assert not [ln for ln in data.BOM_LINES if re.search(r"hook-?up|jumper wire", ln.part, re.I)], "the BOM now buys hookup wire: say so in the step"
+    for key in ("hookup", "board", "labels"):
+        assert book.EXTRAS[key][1] == "not in the BOM" and key in book.CONSUMABLES
+    tools = next(b for b in page_bodies(committed).values() if "<h1>Tools and equipment</h1>" in b)
+    assert tools.count("<span class=nb>not in the BOM</span>") == 3
+    firm = "stop when the head seats and the screw turns firm"
+    assert firm in by_title["Forearm onto the hub"].text and firm in committed[committed.index("<h1>Screws and pins at 1:1</h1>") :]
+
+
+def test_troubleshooting_and_pictures_say_what_the_cad_has(steps, built, committed):
+    doc, figs = built
+    by_title = {s.title: s for s in steps}
+    trouble = text_of(next(b for b in page_bodies(committed).values() if "<h1>Troubleshooting</h1>" in b))
+    # No row calls a part missing from the CAD that stl/ has: every chain has its coupler link.
+    assert "not in the CAD" not in trouble and "DIP joints flop" not in trouble
+    assert all(f"{chain}_coupler" in data.PRINTED for chain in L.CHAINS) and "the coupler link alone drives it" in trouble
+    assert "every joint on one servo model" in trouble and "in each other's seats" in trouble and "No trim or ratio corrects a direction" in trouble
+    assert f"±{P.CAL_TRIM_LIMIT_DEG:g} servo degrees, and within ±{P.WRIST_SERVO_END_MARGIN_DEG:g} for a wrist joint" in trouble
+    # The power diagram: -V runs under the fuse holder, from the supply to the XT60, and crosses no gap before it.
+    svg = pages.power_svg()
+    assert re.findall(r'd="M(\d+) 18H', svg) == ["106", "146"] and 'd="M26 18V27H80V18"' in svg and svg.count('stroke="#fff"') == 0
+    # The thumb's joints step draws everything its parts box lists.
+    chain = figs["s-thumb-chain"]
+    said = [m[2] for m in chain.marks if m[0] == "label"]
+    assert any("coupler link" in t for t in said) and "coupler dowel" in said and "pad" in said
+    assert sum(1 for it in chain.items if it.cls == "new") >= 4 and sum(1 for m in chain.marks if m[0] == "arrow") >= 7
+    # The wrist servos are tagged where they go in, and the bracket's pedestal is named in the picture and the text.
+    servos = by_title["Wrist servos into the spine"].fig
+    assert {"J16", "J17"} <= {m[2] for m in servos.marks if m[0] == "tag"} and sum("shaft" in m[2] for m in servos.marks if m[0] == "label") == 2
+    sheaves = by_title["Sheaves into their forks"]
+    assert "the pedestal, the block whose foot sits on the spine" in sheaves.text
+    assert any(m[0] == "label" and m[2].startswith("pedestal") for m in sheaves.more[0].marks)
+    brackets = by_title["Forks and brackets onto the spine"]
+    holes = [m[2] for m in brackets.more[0].marks if m[0] == "tag"]
+    assert holes.count("F") == data.SCREWS["fork"].count and holes.count("B") == data.SCREWS["yaw_bracket"].count
+    assert "its wall, the bar over the sheave's rim, towards the wrist" in brackets.text
+    assert "yaw ropes, already" in " ".join(m[2] for m in by_title["Hand mount onto the palm"].fig.marks if m[0] == "label")
+    loads = text_of(next(b for b in page_bodies(committed).values() if "<h1>Safety</h1>" in b))
+    assert f"every servo stalled at once the bus carries {L.all_stalled_a():.1f} A, against the supply's limit of {L.supply_limit_a():.1f} A" in loads
+    assert "215 × 115 × 30 mm" in loads and "215 x 115" not in doc
