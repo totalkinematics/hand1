@@ -170,7 +170,7 @@ TOOLS = {
     "iron": ("Soldering iron with M2 and M3 insert tips", "heat-set inserts and wiring"),
     "hex": (f"Hex keys for {_and([f'M{fmt(t)}' for t in HEX_THREADS])} socket screws", "every screw but the servo bags'"),
     "spanner": ("Small spanner or pliers", "holding an M3 or M4 nut that is not in a trap"),
-    "drill": (f"Drill and a {fmt(P.BASE_MOUNT_D)} mm bit", "the bench board's four holes"),
+    "drill": ("Drill and a bit that clears an M4 screw", "the bench board's four holes"),
     "driver": ("Small cross-head screwdriver", "servo-bag screws"),
     "cutters": ("Wire cutters", "rope, liners, hookup wire and servo horns"),
     "crimper": ("Crimping pliers", "crimp tubes"),
@@ -367,7 +367,7 @@ def _stage0() -> list[Step]:
              f"whose range of {fmt(j18.lo)}° to +{fmt(j18.hi)}° drives a servo through its full travel, and sweep it with the code below. "
              f"Keep a servo that moves smoothly to each position, "
              f"holds without buzzing and travels close to {fmt(P.SERVO_RANGE_DEG)}°. An MG90S must also weigh {good} g: one near {fake} g is a "
-             f"plastic-gear SG90. Return one that keeps turning. Test the {D.N_SERVO['MG996R']} MG996R the same way, without the weight.",
+             f"plastic-gear SG90. Return one that keeps turning. Test every MG996R the same way, without the weight.",
              "assembly 1", hw=[], tools=["scale", "computer"], code=sweep, key="bench",
              code_note="In the Python session of [[rig]], once for each servo.", code_first=True, table=_sign_table(),
              checks=[
@@ -774,8 +774,8 @@ def _forearm() -> list[Step]:
         (new(["wrist_fork_dorsal", "wrist_sheave_cross_dorsal"], (0, 34, 0)), (0, 34, 0)),
         (new(palmar_side, (0, -34, 0)), (0, -34, 0)),
         *each(S.fork_bolts() + S.bracket_screws(), (0, 30, 0), start=(0, 70, 0)), *each(S.fork_nuts(), (0, -22, 0), start=(0, -62, 0))],
-        view, fit=(100.0, 165.0), caption="The hub end of the spine, +Y face up. The MG90S rows are left out. The servo bodies hide four of "
-        "the six holes in this view: the plan beside it shows them.")  # fmt: skip
+        view, fit=(100.0, 165.0), caption="The hub end of the spine, +Y face up. The MG90S rows are left out. The servo bodies hide some of "
+        "the six holes in this view: the plan beside it shows them all.")  # fmt: skip
     # The same bay in plan, from the +Y face: where the six screws enter, which the servo bodies hide in the picture above.
     hole_marks = [tag((x, S.T2, z), "F") for x, z in WB.cross_bolts()]
     hole_marks += [tag((q[0], S.T2, q[2]), "B") for q in S._bracket_points()]
@@ -1307,7 +1307,7 @@ def _roll_base() -> list[Step]:
              "the boards in their rails and the roll base still open, check it against the wiring page and redo whatever had to come off to "
              "get a board into its rail. Lay the supply where [[supply]] says, wind the ribbon into the base ([[ribbon]]) and do the meter "
              "checks again ([[wire-last]]). Then mark the base's four floor holes on a "
-             f"{fmt(P.BENCH_BOARD_T)} mm bench board, drill them {fmt(P.BASE_MOUNT_D)} mm and bolt the base down with four {_screw_label('bench')}s "
+             f"{fmt(P.BENCH_BOARD_T)} mm bench board, drill them to clear an M4 screw and bolt the base down with four {_screw_label('bench')}s "
              "and nuts through its floor.", "assembly 10.3, 10.4, wiring 3, 4",
              hw=[("screw_bench", len(P.BASE_MOUNT_ANGLES)), ("nut_m4", len(P.BASE_MOUNT_ANGLES))], extra=[("board", "1")],
              tools=["hex", "spanner", "drill"], key="base-wiring"),
@@ -1339,8 +1339,8 @@ def _wiring() -> list[Step]:
         Step(7, "Set board B's address", f"Bridge the A0 solder jumper on one PCA9685 with a small blob of solder. That board is B, "
              f"0x{P.PCA9685_ADDRESSES[1]:02X}. Leave board A's jumpers open, 0x{P.PCA9685_ADDRESSES[0]:02X}.", "wiring 2",
              extra=[("solder", "")], tools=["iron"], key="wire-first"),
-        Step(7, "Logic wiring", f"Cut {2 * n_logic} lengths of hookup wire. Solder {n_logic} from the Pico to board A's logic header as in the "
-             f"pin map, and {n_logic} from board A's second header to board B's, pin for pin. Solder one 1 kΩ pull-up from the OE line to 3V3 "
+        Step(7, "Logic wiring", f"Cut {2 * n_logic} lengths of hookup wire. Wire {n_logic} from the Pico to board A's logic header as in the "
+             f"pin map, and chain board B from board A's second header with the other {n_logic}, pin for pin. Solder one 1 kΩ pull-up from the OE line to 3V3 "
              "near the Pico.", "wiring 2", extra=[("hookup", f"{2 * n_logic} short lengths"), ("resistor", "1"), ("solder", "")],
              tools=["cutters", "iron", "strippers"]),
         Step(7, "Mains and the supply", f"With the cord unplugged, wire the supply's L, N and earth terminals and fit the terminal cover. "

@@ -620,7 +620,7 @@ def test_python_helper_is_set_up_before_any_step_uses_it(steps):
     assert 'hc.set_joint("forearm_roll", 0)' in centre.code and f"board {'AB'[j18.board]} channel {j18.channel}" in centre.text
     assert f"step {bench.n}" in centre.text and f"step {rig.n}" in centre.text
     # The weight test is the MG90S's, and the bench step explains the J18 output it uses.
-    assert "An MG90S must also weigh" in bench.text and "MG996R the same way, without the weight" in bench.text
+    assert "An MG90S must also weigh" in bench.text and "Test every MG996R the same way, without the weight" in bench.text
     assert f"the {j18.code} output" in bench.text and f"{j18.lo:g}° to +{j18.hi:g}°" in bench.text
     connect_text = connect.text
     assert connect_text.index("close the app") < connect_text.index("paste the helper"), "the app and the helper would hold the same port"
@@ -796,7 +796,8 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
     threads = sorted({s.thread for s in data.SCREWS.values()})
     assert threads == [2, 3, 4] and book.TOOLS["hex"][0] == "Hex keys for M2, M3 and M4 socket screws"
     base = by_title["Wire the base and bolt it down"]
-    assert {"hex", "spanner", "drill"} <= set(base.tools) and ("board", "1") in base.extra and f"{P.BASE_MOUNT_D:g} mm" in base.text
+    assert {"hex", "spanner", "drill"} <= set(base.tools) and ("board", "1") in base.extra and "drill them to clear an M4 screw" in base.text
+    assert data.SCREWS["bench"].thread == 4 and "clears an M4 screw" in book.TOOLS["drill"][0]
     for s in steps:  # the shell ears' nuts sit in traps; the others are held
         if any(k in ("nut_m3", "nut_m4") for k, *_ in s.hw) and "nut traps" not in s.text:
             assert "spanner" in s.tools, f"step {s.n} has a loose nut and nothing to hold it"
