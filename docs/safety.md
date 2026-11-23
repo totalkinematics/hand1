@@ -7,7 +7,7 @@ hand1 runs from a mains power supply and moves 18 geared servos that draw up to 
 - The Mean Well LRS-200-5 has exposed screw terminals for mains voltage. Wire its L, N and earth terminals with the power cord unplugged, fit the terminal cover, and connect the earth terminal to the cord's earth conductor.
 - Set the 115/230 V input switch on the supply to your mains voltage before you plug it in for the first time: 115 for 90–132 V AC, 230 for 180–264 V AC. The wrong setting can destroy the supply.
 - Never adjust the +V ADJ. trimmer or touch the terminals with the cord plugged in. Set the output to 5.5 V once (`docs/wiring.md`, check 2), then leave it.
-- Lay the supply flat on the bench, not on the arm, 30 mm from the roll base on the cable-hole side, with its vents clear. It is 215 x 115 x 30 mm and weighs 0.66 kg.
+- Lay the supply flat on the bench, not on the arm, 30 mm from the roll base on the cable-hole side, with its vents clear. It is 215 × 115 × 30 mm and weighs 0.66 kg.
 - The LRS-200-5 cuts its output on overload, between 110% and 140% of its 200 W rating, and on short circuit, and comes back by itself when the fault is gone. At 5.5 V that is 40–51 A. That protects the supply. It does not protect the wiring, which should not carry 40 A.
 - A 25 A blade fuse in the +V lead, within 100 mm of the supply's terminal, protects the wiring (`docs/wiring.md` section 3). It carries the 19.2 A of every servo stalled at once and blows on a short. Never fit a larger fuse and never bridge the holder. Use 16 AWG for every servo power run as the BOM specifies.
 

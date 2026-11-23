@@ -33,7 +33,7 @@ FITTED = [j for j in P.JOINTS if j.name not in P.UNROUTED_JOINTS]
 MID = {j.name: (j.lo + j.hi) / 2 for j in FITTED}
 ```
 
-Run it with `uv run python -i` from the repo root.
+Run it with `uv run python -i` from the repo root. Close the app first: it holds the serial port, and the helper opens the same one. Close the Python session before you start the app again.
 
 `FITTED` is every joint whose tendons are on. `UNROUTED_JOINTS` in `cad/parameters.py` is empty, so that is all 18. If a joint's tendons are ever taken off, name it there: these steps then leave it alone, and its lead should be unplugged.
 

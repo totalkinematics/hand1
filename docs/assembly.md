@@ -17,9 +17,9 @@ Print one finger joint first (an intermediate and a distal phalanx) and check th
 
 The MG90S order has five spares and the MG996R order one, and returns are easy, so test every servo before it goes into the forearm and send back any that fail (decisions D10).
 
-1. Wire the supply, the Pico and PCA9685 board B as in `docs/wiring.md` and do its meter checks.
+1. Wire the supply, the Pico and both PCA9685 boards as in `docs/wiring.md`, loose on the bench, and do its meter checks. Leave out the ribbon clock spring, which needs the roll base (section 10), and lay the supply anywhere on the bench for now.
 2. Connect one servo at a time to board B channel 1, the J18 output. J18's range of -90° to +90° drives the servo through its full travel.
-3. With the `hc` and `hold` helper from `docs/calibration.md` section 1, sweep it. The pulse goes 500, 1500, 2500 and back to 1500 µs:
+3. Close the app if it is running, because it holds the Pico's serial port. Start `uv run python -i` from the repo root and paste the `hc` and `hold` helper from `docs/calibration.md` section 1, once. Then sweep each servo. The pulse goes 500, 1500, 2500 and back to 1500 µs, so a servo that passes is left at its centre:
 
 ```python
 up = 90 * P.JOINT_BY_NAME["forearm_roll"].sign  # the command that gives the longest pulse
@@ -30,7 +30,7 @@ for a in (-up, 0, up, 0):
 hc.stop()
 ```
 
-4. A good servo moves smoothly to each position and stops there, holds still without buzzing or jitter, travels close to 180°, and weighs 13–14 g. A unit that keeps turning is a continuous-rotation servo. A unit near 9 g is a plastic-gear SG90 sold as an MG90S. Mark each servo that passes. Test the MG996R the same way.
+4. A good servo moves smoothly to each position and stops there, holds still without buzzing or jitter, and travels close to 180°. A unit that keeps turning is a continuous-rotation servo. An MG90S also weighs 13–14 g: a unit near 9 g is a plastic-gear SG90 sold as an MG90S. Mark each servo that passes. Test the MG996R the same way, without the weight.
 5. **Which way each servo model turns.** Do this once for an MG90S and once for an MG996R, before any spool is fitted. Look at the horn end-on, with the shaft pointing at you, and watch the two moves of the sweep that lengthen the pulse, 500 to 1500 to 2500 µs. Write down which way the horn turns: counter-clockwise or clockwise. No maker's or seller's page read for this build says which (decisions E9), so `firmware/config.h` is generated for a horn that turns counter-clockwise on both models: `SERVO_PULSE_TURN` in `cad/parameters.py`. Measure both models first. Then, for a model that turns clockwise, set its entry there to -1, run `uv run python firmware/gen_config.py` and reflash: every joint on that model changes sign and nothing else changes. Every servo of a model must turn the same way, so set aside one that does not.
 6. **Tendon wire:** check both ropes, the 0.5 mm and the wrist's 0.8 mm. Under a magnifier, 7x7 rope shows 7 strands, each twisted from 7 wires. If it is 1x7 (seven single wires), return it and use a fallback from the BOM note.
 7. **Wrist crimp tubes:** measure a #2 tube. It must thread the 0.8 mm rope, and be no more than 2.2 mm across, to enter the 3.0 × 2.2 mm slots.
@@ -51,7 +51,8 @@ hc.stop()
 
 | Part group | Orientation on the bed |
 |---|---|
-| Phalanges and knuckle blocks | On their side, joint bores vertical, so the bores print round. The first phalanx of each finger and the thumb's metacarpal need support under the coupler ear between the cheeks |
+| First phalanges and the thumb's metacarpal | On their side, joint bores vertical, so the bores print round; support under the coupler ear between the cheeks |
+| Other phalanges and knuckle blocks | On their side, joint bores vertical, so the bores print round; no supports |
 | Coupler links | Flat |
 | Fingertip pads (TPU) | Outer face down |
 | Palm | Palmar face down; support under the thenar pocket and under the arch |
@@ -160,20 +161,25 @@ The rib across the cavity floor just past the wrist tunnel is the liner comb: 24
 ## 8. Forearm
 
 1. Label each MG90S with its joint code (J01–J15) before mounting it, and the two wrist MG996R J16 and J17.
-2. Set every servo to its centre (1500 µs) with the app, as in `docs/calibration.md` section 2, before fitting a spool.
+2. Every servo must sit at its centre (1500 µs) before its spool goes on. One that passed the bench test (section 1) already does: the sweep ends there, and a shaft stays put with the power off, so do not turn one. If a shaft has been turned, plug that servo into the bench rig's J18 output again and centre it with the same helper:
+
+```python
+hc.enable(); hc.set_joint("forearm_roll", 0); hold(1.5); hc.stop()  # the J18 output at its centre
+```
+
 3. Drop each servo through its spine cutout from its face and fix it by its tabs with two M2 self-tapping screws from the servo bag. The slot order from the wrist end is in `cad/forearm.py` (`slots()`); J01 takes the first slot. One slot stays empty as a spare.
 4. Trim each single-arm horn to 4.5 mm from its centre, fit it in a spool's horn pocket, and fix the spool to the servo with the horn screw.
 5. Wrist servos (decisions L2, M22): drop J16 through the large cutout that lies across the spine, from the +Y face, with its shaft on the +X side. Put J17 in from the +Y face too, shaft first, through the long cutout below it: it lies along the forearm with its shaft at the hub end, and its gear tower comes through to the -Y face. Fix each by its tabs with four M3 × 10 screws through the spine and four M3 nuts on the -Y face. Fix a round horn in the pocket of each wrist spool with four screws from the servo bag: `wrist_pitch_spool` (26.5 mm across) goes on J16, on the +Y face, and `wrist_yaw_spool` (24.8 mm across, and the taller of the two) on J17, on the -Y face. Fit each spool on its centred servo with the M3 horn screw.
 6. Sheaves (decisions M22). The wrist ropes turn on four sheaves, each on a 3 mm dowel pressed through two cheeks, like a finger joint.
    - Press two MF63ZZ into each `wrist_sheave_double`, one from each side, flanges out, and one into each `wrist_sheave_single`.
-   - Set a double sheave between the cheeks of each crossover fork and press a 3 mm dowel, cut to 10.8 mm, through the cheeks and the bearings. Set a single sheave in each yaw bracket, its bearing's flange towards the pedestal, on a dowel cut to 10.1 mm. Each sheave must spin freely.
+   - Set a double sheave between the cheeks of each crossover fork and press a 3 mm dowel, cut to 10.8 mm, through the cheeks and the bearings. Set a single sheave in each yaw bracket, its bearing's flange towards the pedestal, the block whose foot sits on the spine, on a dowel cut to 10.1 mm. Each sheave must spin freely.
    - Bolt the two forks to the spine back to back, `wrist_fork_palmar` on the -Y face and `wrist_fork_dorsal` on the +Y face, below the pitch servo on the +X side, with two M3 × 12 screws from the +Y face and two M3 nuts. The round slot through both feet lines up with the slot in the spine.
-   - Press two M3 inserts into the foot of each yaw bracket and screw each bracket to the -Y face with two M3 × 8 screws from the +Y face: `wrist_yaw_bracket_radial` near the +X edge, `wrist_yaw_bracket_ulnar` near the -X edge, each with its wall towards the wrist.
+   - Press two M3 inserts into the foot of each yaw bracket and screw each bracket to the -Y face with two M3 × 8 screws from the +Y face: `wrist_yaw_bracket_radial` near the +X edge, `wrist_yaw_bracket_ulnar` near the -X edge, each with its wall, the bar over the sheave's rim, towards the wrist.
 7. Fit the 30 liners of the finger and thumb tendons into the forearm now, while it is open (decisions M21). Both ends of a liner's run in the forearm are inside the shells, so this cannot be done later. Each liner is a 1 × 2 mm PTFE tube that ends in a seat in the row comb above its spool, the 3.2 mm wall across the spine just towards the wrist from each row of spools. A comb has four seats: the two on the middle tower are the inner seats of its two spools, and the one on each outer tower is that spool's outer seat.
    - Cut each liner to the length the build guide's table gives for its joint and seat, which includes the run to the hand and 10 mm of slack.
    - Push one end into its seat until it meets the shoulder, 3 mm in, and fix it with a drop of CA glue.
    - Lay an outer liner outside the spools of the rows nearer the wrist, over the servo bodies that come through from the other face. Lay an inner liner along the middle of the spine: the one for the -X spool through the gates in the combs nearer the wrist, the one for the +X spool over those combs and over the spools.
-   - Bring every liner up through the attic, the clear length between the first row and the wrist, and through the throat, the frame on the spine's wrist end. The outer liners take the row nearest the spine. No bend may be tighter than 10.5 mm in radius: a liner must not be pulled round a corner.
+   - Bring every liner up through the attic, the clear length between the first row and the wrist, and through the throat, the frame on the spine's wrist end. Each liner has its own place in the throat, which the build guide's table gives: the two rows nearest the spine hold inner and outer liners mixed, and the third row only inner ones. No bend may be tighter than 10.5 mm in radius: a liner must not be pulled round a corner.
    - Label the free end of each liner with its joint and seat.
 8. Lead the four wrist ropes down the forearm now, while it is open (decisions M22): the yaw sheaves are under the shell once it is closed. Each rope is already anchored at the hand (section 9), so bring the wrist, with the hand on it, to the forearm's wrist end. Push each rope down through its liner in the wrist base, a 2 × 3 mm guide glued in its hole that ends 15 mm below the flange, and then:
    - **Dorsal pitch rope:** straight down the +Y face, over the spools, to the +X side of the pitch spool, in the groove further from the servo.
@@ -189,7 +195,7 @@ Each shell has a window over every row of spools. The dorsal shell has one more 
 
 There are 34 tendons: six per finger (abduction, MCP flex and PIP flex, each a pair), six for the thumb (J13 drum, J14 and J15) and four for the wrist (J16 and J17). Each pair comes from one spool, with the two halves wound in opposite directions (decisions M4).
 
-1. Cut each tendon from the 0.5 mm 7 × 7 wire with 150 mm to spare. The four wrist tendons are cut from the 0.8 mm rope (below).
+1. Cut each tendon from the 0.5 mm 7 × 7 wire to the length the build guide's table gives for it: its run in the CAD from its anchor to its spool, two turns on the spool, and with 150 mm to spare. The four wrist tendons are cut from the 0.8 mm rope (below).
 2. Thread a Beadalon #1 crimp tube (0.8 mm hole) onto one end, squeeze it flat with crimping pliers about 3 mm from the end, and seat it in the joint's ferrule seat.
 3. Route the wire back through its channel and across the palm to its liner. Every finger and thumb tendon runs in one 1 × 2 mm PTFE liner from the hand to its spool, and each liner has a seat at both ends (decisions M16, M21). The forearm ends are already seated (section 8, step 7). Lead the liners' free ends from the throat up through the gimbal's ring and the wrist tunnel into the palm:
    - **Finger liners** end in the palm's liner comb (section 5).
@@ -202,11 +208,11 @@ There are 34 tendons: six per finger (abduction, MCP flex and PIP flex, each a p
 
 The wrist tendons differ (decisions L2, L4, M13):
 
-- **Rope, crimps and liners:** the wrist servos pull 86 N (pitch) and 98 N (yaw) at stall, three times a finger tendon, so the wrist tendons are 0.8 mm rope in 2 × 3 mm liners with #2 crimp tubes. Squeeze each #2 tube flat and seat it with its flat side across the slot's 3.0 mm width.
+- **Rope, crimps and liners:** the wrist servos pull 86 N (pitch) and 98 N (yaw) at stall, three times a finger tendon, so the wrist tendons are 0.8 mm rope in 2 × 3 mm liners with #2 crimp tubes. Cut each rope to the length the build guide gives in its yaw and pitch steps: its run in the CAD from its crimp at the hand to its spool, two turns on the spool, and the 100 mm left spare there (section 8, step 8). Squeeze each #2 tube flat and seat it with its flat side across the slot's 3.0 mm width.
 - **Pull test first:** no seller rates what a crimp tube holds. Before you fit the wrist tendons, crimp one #2 tube on an offcut of the 0.8 mm rope, seat it in a wrist spool's slot, and hang 30 kg (295 N, three times the yaw stall tension) from the rope. If the crimp slips or the slot cracks, do not power the wrist: the crimp or the seat needs changing first (decisions L4).
 - **Pitch (J16):** push each tendon through the bore in its sector's anchor lug from the open end, so the crimp seats in the lug, lay the wire in the sector's groove, and take it down through the ring's slot into its liner hole in the wrist base, under (7, ±20.9) mm. The hole leans the way the rope runs down the forearm (decisions M22).
 - **Yaw (J17):** seat each crimp in the pocket on top of a hand-mount ear, before the palm goes on. Take the wire down through the ear and through the eyelet lug on the pitch cheek below it. Its liner comes up through the base hole under (±34, 0) mm, leaning the way the rope does, and ends inside the lug.
-- **Down the forearm:** each of the four liners is a short guide glued into its hole in the wrist base, ending 15 mm below the base's flange; a yaw liner's tail lies in the recut corner of the spine. From there each rope runs bare, round its sheaves, to its spool: it is led there while the forearm is open (section 8, step 8). With the shells closed, wind each pitch rope round its groove through the dorsal shell's last window and each yaw rope through the palmar shell's, and thread a #2 crimp tube onto each for the spool's slot. Leave those crimps loose until calibration.
+- **Down the forearm:** each of the four liners is a short guide glued into its hole in the wrist base, ending 15 mm below the base's flange; a yaw liner's tail lies in the recut corner of the spine. A pitch liner starts flush with the top of the flange and a yaw liner inside its eyelet lug, on the pitch axis; the build guide gives both lengths. From there each rope runs bare, round its sheaves, to its spool: it is led there while the forearm is open (section 8, step 8). With the shells closed, wind each pitch rope round its groove through the dorsal shell's last window and each yaw rope through the palmar shell's, and thread a #2 crimp tube onto each for the spool's slot. Leave those crimps loose until calibration.
 
 Tension and the final crimps are done with the servos powered, in `docs/calibration.md` section 4.
 
@@ -216,10 +222,10 @@ Everything on the roll joint is fastened from above or from outside (decisions M
 
 1. Fit the four M3 inserts on the MG996R tab posts, one under each of the servo's four tab holes. Stand the MG996R between the posts with its shaft on the roll axis and fix it with four M3 × 6 screws.
 2. Slide the two PCA9685 boards and the Pico into their rails.
-3. Wind the ribbon clock spring and wire everything as in `docs/wiring.md`. Do the meter checks there before the first power-up.
-4. Bolt the base to a 12 mm bench board with four M4 × 20 screws and nuts through its floor.
-5. Fix the round horn in the roll hub's pocket with four screws from the servo bag, from the hub's top face. Fit four M3 inserts into the hub's posts from outside. With the servo centred, fit the hub on the servo spline and fit the horn's M3 centre screw from above.
-6. Lower the forearm over the hub's four posts, with the ribbon through the hub's slot. Fix it with four M3 × 6 screws, one through each shell wall into a post.
+3. Finish the wiring as in `docs/wiring.md`. The bench wiring of section 1 stays: check it, and redo whatever had to come off to get a board into its rail. Wind the ribbon clock spring into the base and leave its upper lead free. Do the meter checks there again before the first power-up.
+4. Mark the base's four floor holes on a 12 mm bench board, drill them 4.4 mm, and bolt the base down with four M4 × 20 screws and nuts through its floor. This needs a hex key for the M4 screws and a spanner for their nuts.
+5. Fix the round horn in the roll hub's pocket with four screws from the servo bag, from the hub's top face. Fit four M3 inserts into the hub's posts from outside. With the servo centred, feed the ribbon's upper lead up through the hub's slot, fit the hub on the servo spline and fit the horn's M3 centre screw from above.
+6. Join the ribbon's upper lead to the forearm's servo leads with the strip of perfboard (`docs/wiring.md` section 3). Lower the forearm over the hub's four posts and fix it with four M3 × 6 screws, one through each shell wall into a post.
 
 ## 11. What is still open
 
