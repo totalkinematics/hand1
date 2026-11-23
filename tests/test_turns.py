@@ -266,3 +266,57 @@ def test_decisions_e9_lists_the_turn_of_every_joint():
     rp, rd = (P.THUMB_GEAR_MODULE * n / 2 for n in (P.THUMB_PINION_TEETH, P.THUMB_DRIVEN_TEETH))
     assert f"their centres are {P.THUMB_GEAR_CENTRES:g} mm apart, the sum of their pitch radii, {rp:g} and {rd:g} mm" in row
     assert f"{P.THUMB_YOKE_DEG:g}° − {P.THUMB_SPLAY_MIN_DEG:g}° − J14" in row and f"within {STRAIGHT_DEG:g}° of straight" in row
+
+
+# --- What the builder is told to look for -------------------------------------------------------
+@pytest.mark.parametrize("joint", P.JOINTS, ids=lambda j: j.code)
+def test_what_a_rising_angle_looks_like_is_what_the_kinematics_does(joint):
+    """docs/calibration.md section 5 and the build guide tell the builder what each joint does as its angle
+    rises, in tools.turns.rising's words. Each phrase is held to the kinematics, 10 degrees up from mid-range.
+    Frame (decisions M1): +X towards the thumb, -Y palmar, +Z towards the fingertips."""
+    name, said = joint.name, T.rising(joint.name)
+    mid = (joint.lo + joint.hi) / 2
+    a, b = K.link_transforms({name: mid}), K.link_transforms({name: mid + 10.0})
+    tips = lambda q: K.fingertips({name: q})  # noqa: E731
+    chain = name.split("_", 1)[0]
+    if name.endswith("_mcp_abd"):
+        assert said == "the finger swings towards the thumb"
+        assert tips(mid + 10)[chain][0] > tips(mid)[chain][0] + 5 and K.fingertips()["thumb"][0] > max(K.fingertips()[f][0] for f in P.FINGER_NAMES)
+    elif name.endswith("_flex"):
+        assert said == f"the joint curls, closing the {'thumb' if chain == 'thumb' else 'finger'}"
+        link = T.pulls(name)[0].link  # the link the joint turns; its own -Y is its palmar side
+        moved = np.linalg.inv(a[link]) @ b[link] @ [0.0, 0.0, 10.0, 1.0]
+        assert moved[1] < -1.0 and RT.tendon_names(name)[T.raises(name)] == "flexor"
+    elif name == "thumb_cmc_rot":
+        assert said == "the thumb swings round in front of the palm"
+        assert tips(joint.hi)["thumb"][1] < tips(joint.lo)["thumb"][1] - 20 and tips(mid + 10)["thumb"][1] < tips(mid)["thumb"][1]
+        assert tips(joint.lo)["thumb"][0] > P.PALM_WIDTH / 2 > tips(joint.hi)["thumb"][0], "beside the palm at 0, in front of it at 90"
+    elif name == "thumb_cmc_abd":
+        assert said == "the thumb swings out, away from the fingers"
+        lean = lambda q: math.degrees(math.acos(float(K.link_transforms({name: q})["thumb_metacarpal"][2, 2])))  # noqa: E731  from the fingers' direction, +Z
+        assert lean(joint.lo) == pytest.approx(P.THUMB_SPLAY_MIN_DEG) and lean(mid + 10) == pytest.approx(lean(mid) + 10)
+        gap = lambda q: float(np.linalg.norm(tips(q)["thumb"] - tips(q)["index"]))  # noqa: E731
+        assert gap(mid + 10) > gap(mid) + 5
+    else:
+        palm_before, palm_after = K.skeleton({name: mid})["arm"][-1], K.skeleton({name: mid + 10.0})["arm"][-1]
+        if name == "wrist_pitch":
+            assert said == "the hand bends towards its palm" and palm_after[1] < palm_before[1] - 5
+        elif name == "wrist_yaw":
+            assert said == "the hand tilts towards its thumb side" and palm_after[0] > palm_before[0] + 5
+        else:
+            assert said == "the forearm turns counter-clockwise, seen from the fingertips"
+            assert T.spin("forearm", name, mid)[2] > 0  # about +Z, which points from the base at the fingertips
+            assert K.point(b["forearm"], 10.0, 0.0, 0.0)[1] > K.point(a["forearm"], 10.0, 0.0, 0.0)[1]
+
+
+def test_wound_on_names_the_tendon_and_seat_the_model_uses():
+    said = {j.code: T.wound_on(j.name) for j in P.JOINTS}
+    assert said["J01"] == "+, inner seat" and said["J02"] == "flexor, outer seat" and said["J13"] == "b, outer seat"
+    assert said["J14"] == "extensor, inner seat" and said["J16"] == "palmar rope" and said["J17"] == "+X rope" and said["J18"] == "direct"
+    for j in P.JOINTS:
+        if j.servo == "MG90S":
+            k = T.raises(j.name)
+            assert said[j.code] == f"{RT.tendon_names(j.name)[k]}, {'inner' if k == 0 else 'outer'} seat"
+    # the names the build docs give the builder: 'a' is the rope in the drum's groove nearer the wrist
+    grooves = thumb.drum_grooves()
+    assert grooves[0][2] < grooves[1][2] and RT.tendon_names("thumb_cmc_rot") == ("a", "b") and palm.rot_seats()[0].z == grooves[0][2]

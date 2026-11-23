@@ -452,6 +452,12 @@ class Joint:
     ratio: float = 1.0  # servo degrees per joint degree: tendon moment arm / spool radius (decisions L3)
     turn: int = 0  # which way its servo's horn turns as the angle rises, seen from the horn: +1 counter-clockwise, -1 clockwise (decisions E9)
 
+    @property
+    def sign(self) -> int:
+        """+1 if a rising joint angle needs a longer pulse, -1 if a shorter one: the turn its horn has to make, against
+        the turn its servo model makes for a longer pulse (decisions E9). The firmware and app/sim.py apply it."""
+        return self.turn * SERVO_PULSE_TURN[self.servo]
+
 
 # Joint scale (decisions L3): each ratio is the load model's tendon moment arm over the spool
 # radius, tools/loads.py joint_ratio(). The model reads the CAD, so these are typed here and
@@ -505,6 +511,15 @@ THUMB_IP_RATIO = 70.0 / 80.0  # thumb IP coupled to MCP: 80 deg MCP gives 70 deg
 
 # Servo pulse mapping (both models): 500..2500 us over 180 deg, centre 1500 us.
 SERVO_PULSE_MIN_US, SERVO_PULSE_MAX_US, SERVO_RANGE_DEG = 500, 2500, 180.0
+# Which way a servo model's horn turns as its pulse gets longer, seen from the horn with the shaft pointing at
+# you: +1 counter-clockwise, -1 clockwise (decisions E9). Not read, and not yet measured. No maker's or seller's
+# page read on 2026-11-22 states it: TowerPro's MG90S and MG996R pages and Waveshare's two give no direction,
+# Amazon refused the read of the three listings the BOM buys from (HTTP 503) and TinyTronics of its two sheets
+# (HTTP 403). So the bench test measures it, once per model, before any spool is fitted (docs/assembly.md
+# section 1, guide step 3), and every joint's sign is defined against that measurement. Counter-clockwise is the
+# reference the signs are generated with until then. If a model measures clockwise, set its entry to -1 and
+# regenerate firmware/config.h: every joint on that model follows, and nothing else changes.
+SERVO_PULSE_TURN = {"MG90S": 1, "MG996R": 1}
 PWM_FREQUENCY_HZ = 50
 
 # --- Electronics and firmware (decisions E1-E5) ---------------------------------------
@@ -561,5 +576,5 @@ WRIST_PAYLOAD_G = 200.0  # object held at the fingertips for the wrist check
 GRIP_FRICTION = 0.5  # PETG or TPU on a dry object, assumed, not measured
 
 assert len(JOINTS) == 18
-assert all(j.turn in (1, -1) for j in JOINTS)
+assert all(j.turn in (1, -1) and j.ratio > 0 for j in JOINTS) and set(SERVO_PULSE_TURN) == {j.servo for j in JOINTS} and set(SERVO_PULSE_TURN.values()) <= {1, -1}
 assert len({(j.board, j.channel) for j in JOINTS}) == 18

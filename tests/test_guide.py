@@ -496,15 +496,77 @@ def test_wrist_bay_pictures_tag_each_spool_and_servo_on_its_own_face(steps):
     assert "2× fork sheaves" in html_text and "2× yaw sheaves" in html_text
 
 
-def test_bench_test_asks_which_way_the_horn_turns(steps):
-    """The firmware has no sign for a joint and the spools do not all ask for the same turn (assembly 11): the bench
-    test, where a servo first moves, tells the builder to note the turn, and the range check says what a joint
-    that runs backwards means. The joints are the CAD's, not typed."""
+def test_bench_test_measures_each_servo_model_and_gives_the_sign_table(steps):
+    """Decisions E9. Step 3, where a servo first moves, has the builder find which way each servo model turns for
+    a longer pulse, says what the firmware was generated for and what to change if a model turns the other way,
+    and gives every joint's horn turn and sign. All of it is read from cad/parameters.py when the guide is built."""
     by_title = {s.title: s for s in steps}
-    cw, ccw = data.spool_turns()
-    assert {"J16", "J17"} <= set(cw) and len(cw) + len(ccw) == 11 and ccw
-    bench = " ".join(c.text for c in by_title["Bench-test every servo"].checks)
-    assert "Note which way each kind's horn turns" in bench and "no sign for a joint" in bench
-    assert f"{', '.join(cw[:-1])} and {cw[-1]} need a clockwise turn" in bench and f"{', '.join(ccw[:-1])} and {ccw[-1]} a counter-clockwise one" in bench
-    rng = " ".join(c.text for c in by_title["Check the range and the scale"].checks)
-    assert "moves the opposite way to its command" in rng and f"step {by_title['Bench-test every servo'].n}" in rng
+    bench = by_title["Bench-test every servo"]
+    said = " ".join(c.text for c in bench.checks)
+    lo, mid, hi = data.bench_pulses()
+    assert (lo, mid, hi) == (P.SERVO_PULSE_MIN_US, 1500, P.SERVO_PULSE_MAX_US) and f"The sweep's pulses are {lo}, {mid}, {hi} and {mid} µs" in said
+    assert "once for an MG90S and once for an MG996R, before any spool is fitted" in said and "With the shaft pointing at you" in said
+    assert "No maker's or seller's page read says which (decisions E9)" in said and "Measure both models first" in said
+    assert f"is generated for a horn that turns {data.reference_turn()}" in said and data.reference_turn() == "counter-clockwise on both models"
+    assert "<code>SERVO_PULSE_TURN</code> in <code>cad/parameters.py</code>" in said and "<code>uv run python firmware/gen_config.py</code> and reflash" in said
+    assert 'up = 90 * P.JOINT_BY_NAME["forearm_roll"].sign' in bench.code and "no sign for a joint" not in said
+    cells = [re.findall(r"<td[^>]*>(.*?)</td>", tr) for tr in re.findall(r"<tr>(.*?)</tr>", bench.table)]
+    rows = [c for c in cells if c]
+    assert rows == data.sign_rows() == [[j.code, j.servo, {1: "counter-clockwise", -1: "clockwise"}[j.turn], f"{j.sign:+d}"] for j in P.JOINTS]
+    cw, ccw = data.horn_turns()
+    assert f"clockwise at {len(cw)} joints and counter-clockwise at {len(ccw)}" in bench.table and len(cw) + len(ccw) == len(P.JOINTS)
+
+
+def test_range_check_starts_with_a_check_that_each_joint_moves_the_commanded_way(steps):
+    """Step 68 moves each joint up from mid-range first and says, per joint, what a rising angle looks like, with
+    its horn turn and sign, and what a joint that runs backwards means."""
+    from tools import turns as T
+
+    by_title = {s.title: s for s in steps}
+    rng = by_title["Check the range and the scale"]
+    rise = data.doc_num("calibration.md", r"Command each joint (\d+)° above its mid-range")
+    assert f"Command each fitted joint {rise}° above mid-range, then to its low and high limit" in rng.text
+    assert f"for a in (MID[j.name] + {rise}, j.lo, j.hi):" in rng.code
+    said = " ".join(c.text for c in rng.checks)
+    assert f"Direction first. On each joint's first move, {rise}° up from mid-range, it must move the way the table says" in said
+    assert f"redo step {by_title['Bench-test every servo'].n}" in rng_text(rng, steps) and "No trim or ratio corrects a direction" in said
+    assert "every joint on one servo model goes the other way" in said and "one joint alone does" in said and "no sign for a joint" not in said
+    rows = [re.findall(r"<td[^>]*>(.*?)</td>", tr) for tr in re.findall(r"<tr>(.*?)</tr>", rng.table)]
+    rows = [r for r in rows if r]
+    assert len(rows) == len(P.JOINTS)
+    for (code, looks, turn, sign), j in zip(rows, P.JOINTS):
+        want = T.rising(j.name)
+        assert (code, looks, turn, sign) == (j.code, want[0].upper() + want[1:], T.WORDS[j.turn], f"{j.sign:+d}"), j.code
+    trim = by_title["Trim each joint"].text
+    assert "a positive trim raises the angle on every joint" in trim
+    liners = by_title["Cut the liners"].text
+    assert "<b>+</b> is the abduction tendon anchored on the knuckle block's thumb side" in liners
+    assert "an <b>extensor</b> the tendon in a flex pair's dorsal channel" in liners and "<b>a</b> the J13 rope in the drum's groove nearer the wrist" in liners
+
+
+def rng_text(step, steps) -> str:
+    """A step's check text with its references to other steps filled in, as the guide prints them."""
+    keys = {s.key: s.n for s in steps if s.key}
+    return re.sub(r"\[\[([\w-]+)\]\]", lambda m: f"step {keys[m.group(1)]}", " ".join(c.text for c in step.checks))
+
+
+def test_the_sign_table_follows_the_servo_model_when_the_guide_is_built(monkeypatch):
+    """Change which way a servo model turns and the guide's sign table, its words for what config.h was generated
+    for and the bench sweep's pulses are read again: the MG90S joints change sign, the pulses do not."""
+    before = data.sign_rows()
+    monkeypatch.setitem(P.SERVO_PULSE_TURN, "MG90S", -1)
+    after = data.sign_rows()
+    for a, b, j in zip(before, after, P.JOINTS):
+        assert a[:3] == b[:3] and int(b[3]) == (-int(a[3]) if j.servo == "MG90S" else int(a[3])), j.code
+    assert data.reference_turn() == "clockwise on the MG90S and counter-clockwise on the MG996R"
+    assert f"<td>{P.JOINTS[0].code}</td><td>MG90S</td><td>clockwise</td><td>+1</td>" in book._sign_table()
+    bench = next(s for s in book._stage0() if s.title == "Bench-test every servo")  # the step, built again
+    said = " ".join(c.text for c in bench.checks)
+    assert "is generated for a horn that turns clockwise on the MG90S and counter-clockwise on the MG996R" in said
+    assert f"<td>{P.JOINTS[0].code}</td><td>MG90S</td><td>clockwise</td><td>+1</td>" in bench.table
+    monkeypatch.setitem(P.SERVO_PULSE_TURN, "MG996R", -1)
+    assert data.reference_turn() == "clockwise on both models" and data.bench_pulses() == (P.SERVO_PULSE_MIN_US, 1500, P.SERVO_PULSE_MAX_US)
+    monkeypatch.setattr(P, "SERVO_PULSE_MIN_US", 600)  # the pulses in the step's text are the simulator's, not typed
+    assert data.bench_pulses() == (600, 1550, P.SERVO_PULSE_MAX_US)
+    bench = next(s for s in book._stage0() if s.title == "Bench-test every servo")
+    assert f"The sweep's pulses are 600, 1550, {P.SERVO_PULSE_MAX_US} and 1550 µs" in " ".join(c.text for c in bench.checks)

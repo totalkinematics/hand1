@@ -23,11 +23,12 @@ from cad import wrist as W
 from cad import wrist_bay
 from cad.fingers import FINGER_JOINTS, section
 from tools import loads as L
+from tools import turns as T
 
 ROOT = Path(__file__).resolve().parents[2]
 # The guide is generated from these paths. Its cover names the last commit that touched one.
 SOURCES = ("cad", "stl", "bom", "docs/assembly.md", "docs/wiring.md", "docs/calibration.md", "docs/safety.md",
-           "docs/decisions.md", "docs/spec.md", "firmware", "app", "tools/loads.py", "README.md")  # fmt: skip
+           "docs/decisions.md", "docs/spec.md", "firmware", "app", "tools/loads.py", "tools/turns.py", "README.md")  # fmt: skip
 G = L.G
 
 
@@ -185,12 +186,35 @@ def stall_kgcm(servo: str) -> float:
     return L.interp(L.STALL_KGCM[servo], P.SERVO_BUS_V)
 
 
-def spool_turns() -> tuple[list[str], list[str]]:
-    """(clockwise, counter-clockwise): the joints whose spool has to turn that way, seen from its horn, as the
-    angle rises. The finger and thumb flexion joints from their seats, the two wrist joints from their ropes."""
-    turns = {**F.flexor_turns(), **{j: wrist_bay.spool_turn(j) for j in ("wrist_pitch", "wrist_yaw")}}
-    codes = lambda way: [j.code for j in P.JOINTS if turns.get(j.name) == way]  # noqa: E731
+def horn_turns() -> tuple[list[str], list[str]]:
+    """(clockwise, counter-clockwise): the joints whose servo has to turn its horn that way as the angle rises, seen
+    from the horn. Joint.turn, which tests/test_turns.py holds to what tools/turns.py works out from the CAD."""
+    codes = lambda way: [j.code for j in P.JOINTS if j.turn == way]  # noqa: E731
     return codes(-1), codes(1)
+
+
+def bench_pulses() -> tuple[int, int, int]:
+    """The bench sweep's pulses on J18's output, microseconds: the shortest, the centre and the longest. The sweep's
+    code (docs/assembly.md section 1) takes J18's sign from cad/parameters.py, so they do not depend on it."""
+    from app import sim
+
+    k = next(i for i, j in enumerate(P.JOINTS) if j.name == "forearm_roll")
+    up = float(doc_num("assembly.md", r"up = (\d+) \* P\.JOINT_BY_NAME\[\"forearm_roll\"\]\.sign")) * P.JOINTS[k].sign
+    return tuple(sim.pulse_us(sim.servo_deg(k, a, 0.0)) for a in (-up, 0.0, up))
+
+
+def sign_rows() -> list[list[str]]:
+    """Per joint: code, servo, the horn turn its angle rises on, its sign. The turn is Joint.turn and the sign
+    Joint.sign, the one firmware/config.h is generated with."""
+    return [[j.code, j.servo, T.WORDS[j.turn], f"{j.sign:+d}"] for j in P.JOINTS]
+
+
+def reference_turn() -> str:
+    """Which way config.h takes a servo's horn to turn for a longer pulse, in words (SERVO_PULSE_TURN)."""
+    ways = P.SERVO_PULSE_TURN
+    if len(set(ways.values())) == 1:
+        return f"{T.WORDS[next(iter(ways.values()))]} on both models"
+    return " and ".join(f"{T.WORDS[w]} on the {m}" for m, w in ways.items())
 
 
 @lru_cache(maxsize=None)

@@ -13,7 +13,7 @@ float clamp_joint(int j, float deg) {
 float servo_deg(int j, float joint_deg, float trim_deg) {
   const JointConfig &c = JOINTS[j];
   const float mid = 0.5f * (c.lo + c.hi);
-  const float s = 0.5f * SERVO_RANGE_DEG + c.ratio * (clamp_joint(j, joint_deg) - mid) + trim_deg;
+  const float s = 0.5f * SERVO_RANGE_DEG + (float)c.sign * (c.ratio * (clamp_joint(j, joint_deg) - mid) + trim_deg);
   if (!(s > 0.0f)) return 0.0f;
   if (s > SERVO_RANGE_DEG) return SERVO_RANGE_DEG;
   return s;

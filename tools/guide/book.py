@@ -19,6 +19,7 @@ from cad import wrist as W
 from cad import wrist_bay as WB
 from cad.palm import COMB_ROWS, comb_z, liner_seats
 from tools import loads as L
+from tools import turns as TN
 from tools.guide import data as D
 from tools.guide import scene as S
 from tools.guide import solids
@@ -71,6 +72,27 @@ class Step:
 
 def _and(items: list[str]) -> str:
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _sign_table() -> str:
+    """The horn turn each joint's angle rises on and its sign in config.h, from cad/parameters.py (decisions E9)."""
+    cw, ccw = D.horn_turns()
+    head = ["Joint", "Servo", "Horn turn as the angle rises", "Sign"]
+    rows = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in D.sign_rows())
+    note = (f"<p style='margin:1mm 0 1.5mm'>Each joint's horn has to turn one way as its angle rises, seen from the horn: clockwise at "
+            f"{len(cw)} joints and counter-clockwise at {len(ccw)}, because the two spools of a row mirror each other. The sign is what the "
+            "firmware multiplies by: +1 if a rising angle needs a longer pulse.</p>")
+    return f"{note}<div style='columns:2;column-gap:8mm'><table class='t'><tr>{''.join(f'<th>{h}</th>' for h in head)}</tr>{rows}</table></div>"
+
+
+def _rising_table() -> str:
+    """What each joint does as its angle rises, with its horn turn and sign, for the direction check (calibration 5)."""
+    head = ["Joint", "As its angle rises", "Horn turn", "Sign"]
+    rows = ""
+    for j, (_, _, turn, sign) in zip(P.JOINTS, D.sign_rows()):
+        words = TN.rising(j.name)
+        rows += f"<tr><td>{j.code}</td><td>{words[0].upper() + words[1:]}</td><td style='white-space:nowrap'>{turn}</td><td>{sign}</td></tr>"
+    return f"<div style='columns:2;column-gap:8mm'><table class='t'><tr>{''.join(f'<th>{h}</th>' for h in head)}</tr>{rows}</table></div>"
 
 
 # --- Callout registries ------------------------------------------------------------
@@ -253,6 +275,7 @@ def _stage0() -> list[Step]:
     tol = D.doc_num("assembly.md", r"vary by about ±([\d.]+) mm")
     good, fake = D.doc_num("assembly.md", r"weighs (\d+–\d+) g"), D.doc_num("assembly.md", r"near (\d+) g")
     sweep = code_blocks("assembly.md", "### Check the parts on arrival")[0]
+    pulses = D.bench_pulses()
     regen = code_blocks("assembly.md", "## 1. Before you print")[0]
     m3_od, m2_od = solids.INSERT["m3"][0], solids.INSERT["m2"][0]
     slot_w, slot_t = P.WRIST_FERRULE_SEAT
@@ -272,10 +295,17 @@ def _stage0() -> list[Step]:
              f"into board B channel {P.JOINT_BY_NAME['forearm_roll'].channel} and sweep it. Keep a servo that moves smoothly, holds without "
              f"buzzing, travels close to {fmt(P.SERVO_RANGE_DEG)}° and weighs {good} g. Return one that keeps turning, or weighs near {fake} g.",
              "assembly 1", hw=[], tools=["scale", "computer", "meter"], code=sweep, key="bench",
+             table=_sign_table(),
              checks=[Check("This step needs the wiring and the seven meter checks done on the bench, before anything is built."),
-                     Check(f"Note which way each kind's horn turns as the angle rises, seen from the horn. The firmware has no sign for a joint, "
-                           f"and {_and(D.spool_turns()[0])} need a clockwise turn for a rising angle, {_and(D.spool_turns()[1])} a counter-clockwise one. "
-                           "So some joints will run backwards until it has one: a design gap, not a fault in your servos.")]),
+                     Check(f"Find which way each servo model turns, once for an MG90S and once for an MG996R, before any spool is fitted. The "
+                           f"sweep's pulses are {pulses[0]}, {pulses[1]}, {pulses[2]} and {pulses[1]} µs. With the shaft pointing at you, watch the "
+                           "horn on the two moves that lengthen the pulse and write down counter-clockwise or clockwise. No maker's or seller's "
+                           "page read says which (decisions E9)."),
+                     Check(f"<code>firmware/config.h</code> is generated for a horn that turns {D.reference_turn()} "
+                           "(<code>SERVO_PULSE_TURN</code> in <code>cad/parameters.py</code>), and the signs in the table are for that. Measure "
+                           "both models first. Then give a model that turns the other way the other entry, +1 for counter-clockwise or -1 for "
+                           "clockwise, run <code>uv run python firmware/gen_config.py</code> and reflash: every joint on that model changes sign. "
+                           "Set aside a servo that turns the other way from the rest of its model.")]),
         Step(0, "Check the rope, crimp tubes, Pico and inserts", "", "assembly 1", tools=["magnifier", "calipers"],
              table="<table class='t'><tr><th>Part</th><th>Check</th><th>If not</th></tr>"
              f"<tr><td>Both ropes, {fmt(P.TENDON_WIRE_DIAMETER)} mm and {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm</td><td>7 strands, each twisted from "
@@ -767,7 +797,8 @@ def _forearm() -> list[Step]:
         Step(5, "Cut the liners", f"Every finger and thumb tendon runs in one {fmt(P.PTFE_TUBE_ID)} × {fmt(P.PTFE_TUBE_OD)} mm liner from the "
              f"hand to a seat beside its spool. Cut the {D.N_FINGER_TENDONS} liners to the lengths below and label each with its joint and "
              f"seat. A length is the liner's route in the CAD, {fmt(P.LINER_SLACK)} mm of slack for the wrist and {fmt(P.LINER_TRIM)} mm to trim "
-             "at the hand.", "assembly 8.7, decisions M21", extra=[("liner", f"{D.N_FINGER_TENDONS} lengths"), ("labels", str(D.N_FINGER_TENDONS))],
+             f"at the hand. Which tendon has which seat is fixed, and each joint's direction counts on it: {_seat_names()}.",
+             "assembly 8.7, 9.5, decisions M21, E9", extra=[("liner", f"{D.N_FINGER_TENDONS} lengths"), ("labels", str(D.N_FINGER_TENDONS))],
              tools=["cutters"], table=_liner_table(), full=True,
              checks=[Check(f"Not checked on hardware: how tightly this liner bends. Bend an offcut round a {fmt(2 * P.LINER_BEND_RADIUS)} mm "
                            "former before you cut the rest. If it kinks, stop: the routes are drawn for that bend.")]),
@@ -844,6 +875,15 @@ def _liner_table() -> str:
         rows += f"<tr><td>{j.code}</td><td>{where}</td><td>{names[0]} {_cut_mm(inner)}</td><td>{names[1]} {_cut_mm(outer)}</td></tr>"
     head = "<tr><th>Joint</th><th>Its row comb, counted from the wrist</th><th>Inner seat, mm</th><th>Outer seat, mm</th></tr>"
     return f"<div style='columns:2;column-gap:8mm'><table class='t'>{head}{rows}</table></div>"
+
+
+def _seat_names() -> str:
+    """What the liner table's tendon names mean, from the names cad.routes gives and where the CAD anchors them."""
+    plus, ext, a = RT.tendon_names("index_mcp_abd")[0], RT.tendon_names("index_mcp_flex")[0], RT.tendon_names("thumb_cmc_rot")[0]
+    side = "thumb" if TN.side(plus) > 0 else "little-finger"
+    face = "dorsal" if TN.side(ext) > 0 else "palmar"
+    return (f"<b>{plus}</b> is the abduction tendon anchored on the knuckle block's {side} side, an <b>{ext}</b> the tendon in a flex "
+            f"pair's {face} channel, and <b>{a}</b> the {P.JOINT_BY_NAME['thumb_cmc_rot'].code} rope in the drum's groove nearer the wrist")
 
 
 def _throat_table() -> str:
@@ -1142,6 +1182,7 @@ def _calibration() -> list[Step]:
     play = D.doc_num("calibration.md", r"with less than (\d+)° of play")
     within = D.doc_num("calibration.md", r"within (\d+)° at mid-range")
     short = D.doc_num("calibration.md", r"more than (\d+)° short of")
+    rise = D.doc_num("calibration.md", r"Command each joint (\d+)° above its mid-range")
     cover = S.parts(S.PALM_SIDE) + S.hw(S.palm_inserts_m2())
     s_cover = build("s-cal-cover", cover, [(new(["palm_cover"], (0, 22, 0)), (0, 22, 0)), *each(S.cover_screws(), (0, 18, 0), start=(0, 40, 0))],
                     V_DORSAL, fit=HALF)  # fmt: skip
@@ -1159,16 +1200,21 @@ def _calibration() -> list[Step]:
         Step(8, "Set each tendon pair", f"Power off. For each joint{' but ' + unrouted if unrouted else ''}: set it to its mid-range angle with the gauge, pull "
              "both tendons of the pair taut by hand without moving the joint, and close the second crimp against the spool's seat. Each "
              f"joint must then hold its angle with less than {play}° of play.", "calibration 1, 3", tools=["gauge", "crimper"]),
-        Step(8, "Trim each joint", f"Hold mid-range, measure the joint, and set its trim to minus the error times the joint's ratio, within "
+        Step(8, "Trim each joint", f"Hold mid-range, measure the joint, and set its trim to minus the error times the joint's ratio (a "
+             f"positive trim raises the angle on every joint), within "
              f"±{fmt(P.CAL_TRIM_LIMIT_DEG)} servo degrees, and within ±{fmt(P.WRIST_SERVO_END_MARGIN_DEG)} for a wrist joint. Repeat until every "
              f"fitted joint is within {within}°, then save the trims." + (f" {unrouted} get no trim until their ropes are routed." if unrouted else ""),
              "calibration 4", tools=["gauge", "computer"], code=trim[0] + "\n" + trim[1]),
-        Step(8, "Check the range and the scale", f"Command each fitted joint to its low and high limit and measure it. If a joint is more than "
-             f"{short}° short of or past a limit at both ends, correct its ratio in <code>cad/parameters.py</code>, regenerate "
-             "<code>firmware/config.h</code> and reflash.", "calibration 5", tools=["gauge", "computer"], code=rng,
-             checks=[Check(f"If a servo hums at a limit without moving, lower the command. A stalled MG90S draws about {fmt(P.MG90S_STALL_A)} A, "
-                           f"a stalled MG996R {fmt(P.MG996R_STALL_A)} A, and both heat up within seconds. If a joint moves the opposite way to its "
-                           "command, no trim or ratio corrects it: the firmware has no sign for a joint ([[bench]]). Stop and leave its tendons loose.")]),
+        Step(8, "Check the range and the scale", f"Command each fitted joint {rise}° above mid-range, then to its low and high limit, and "
+             f"measure it. If a joint is more than {short}° short of or past a limit at both ends, correct its ratio in "
+             "<code>cad/parameters.py</code>, regenerate <code>firmware/config.h</code> and reflash.", "calibration 5",
+             tools=["gauge", "computer"], code=rng, table=_rising_table(),
+             checks=[Check(f"Direction first. On each joint's first move, {rise}° up from mid-range, it must move the way the table says. If "
+                           "every joint on one servo model goes the other way, that model turns the other way from what the firmware was "
+                           "generated for, or was not reflashed: redo [[bench]]. If one joint alone does, its two tendons are in each other's "
+                           "seats: swap them. No trim or ratio corrects a direction. Stop and leave that joint's tendons loose until it is right."),
+                     Check(f"If a servo hums at a limit without moving, lower the command. A stalled MG90S draws about {fmt(P.MG90S_STALL_A)} A, "
+                           f"a stalled MG996R {fmt(P.MG996R_STALL_A)} A, and both heat up within seconds.")]),
         Step(8, "Cover on, trims written down", f"Run each gesture in the app{' but ' + ' and '.join(skip) if skip else ''} and look for rubbing. Fit the palm cover with four "
              f"{_screw_label('cover')}s. Write down <code>hc.trims()</code> with the date.", "calibration 6", printed=["palm_cover"],
              hw=[("screw_cover", len(P.PALM_COVER_SCREWS))], tools=["hex", "computer"], fig=s_cover),

@@ -25,6 +25,23 @@ FW = ROOT / "firmware"
 FQBN = "rp2040:rp2040:rpipico"
 
 
+def config_rows(text: str) -> list[tuple[str, ...]]:
+    """The joint rows of a config.h: code, name, lo, hi, home, ratio, sign, speed, board, channel, coupled."""
+    return re.findall(
+        r'\{"(J\d\d)", "(\w+)", (-?[\d.]+)f, (-?[\d.]+)f, (-?[\d.]+)f, ([\d.]+)f, ([+-]1), ([\d.]+)f, (\d), (\d+), (\d)\}', text
+    )
+
+
+def gen_config():
+    """firmware/gen_config.py as a module: it reads the same cad.parameters the tests do."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("hand1_gen_config", FW / "gen_config.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_config_h_is_generated_from_parameters():
     r = subprocess.run(
         [sys.executable, str(FW / "gen_config.py"), "--check"], cwd=ROOT, capture_output=True, text=True, timeout=60
@@ -35,14 +52,14 @@ def test_config_h_is_generated_from_parameters():
 def test_config_h_joint_table_matches_parameters():
     """Decisions E4: the firmware's limits are the same as the CAD's and the app's."""
     text = (FW / "config.h").read_text()
-    rows = re.findall(
-        r'\{"(J\d\d)", "(\w+)", (-?[\d.]+)f, (-?[\d.]+)f, (-?[\d.]+)f, ([\d.]+)f, ([\d.]+)f, (\d), (\d+), (\d)\}', text
-    )
+    rows = config_rows(text)
     assert len(rows) == len(P.JOINTS) == 18
     for row, j in zip(rows, P.JOINTS):
-        code, name, lo, hi, home, ratio, speed, board, ch, _ = row
+        code, name, lo, hi, home, ratio, sign, speed, board, ch, _ = row
         assert (code, name) == (j.code, j.name)
         assert (float(lo), float(hi), float(home), float(ratio)) == (j.lo, j.hi, j.home, j.ratio)
+        assert float(ratio) > 0 and sign in ("+1", "-1"), f"{j.code}: the ratio is a magnitude and the direction is the sign's (decisions E9)"
+        assert int(sign) == j.sign == j.turn * P.SERVO_PULSE_TURN[j.servo], f"{j.code}: the sign (decisions E9)"
         assert float(speed) == P.SERVO_SPEED_DEG_PER_S[j.servo], f"{j.code}: the {j.servo} speed (decisions E8)"
         assert (int(board), int(ch)) == (j.board, j.channel)
     assert f"#define COMMAND_TIMEOUT_MS {P.COMMAND_TIMEOUT_MS}" in text
@@ -81,6 +98,116 @@ def test_simulated_estimate_uses_each_servos_speed():
     assert hand.estimate[16] == pytest.approx(11.41, abs=0.01)
     assert P.SERVO_SPEED_DEG_PER_S["MG90S"] / mcp.ratio > P.SLEW_DEG_PER_S  # a finger servo keeps up
     assert hand.estimate[1] == pytest.approx(hand.target[1])
+
+
+# --- The sign of each joint (decisions E9) -------------------------------------------------
+def test_config_h_gives_every_joint_its_sign_after_its_ratio():
+    """config.h is the generator's output, byte for byte, and its sign column is Joint.sign: the horn turn the
+    CAD gives (tests/test_turns.py) against the turn the servo model makes for a longer pulse."""
+    text = (FW / "config.h").read_text()
+    assert text == gen_config().render()
+    fields = text.split("struct JointConfig {")[1].split("};")[0]
+    assert "float ratio;  // servo degrees per joint degree, always positive" in fields
+    assert "int8_t sign;  // +1: a rising joint angle lengthens the pulse, -1: shortens it (decisions E9)" in fields
+    assert fields.index("float ratio;") < fields.index("int8_t sign;") < fields.index("float speed;")
+    signs = {row[0]: int(row[6]) for row in config_rows(text)}
+    assert signs == {j.code: j.sign for j in P.JOINTS} and set(signs.values()) == {1, -1}
+    assert P.SERVO_PULSE_TURN == {"MG90S": 1, "MG996R": 1}, "the reference the signs are generated with until the bench test says otherwise"
+    assert [c for c, s in signs.items() if s < 0] == ["J01", "J02", "J03", "J04", "J06", "J11", "J15", "J16", "J17"]
+
+
+@pytest.mark.parametrize("model", ["MG90S", "MG996R"])
+def test_a_servo_model_that_turns_the_other_way_flips_exactly_its_joints(monkeypatch, model):
+    """The bench test measures which way each servo model turns for a longer pulse. If a model turns clockwise,
+    one entry of SERVO_PULSE_TURN changes: the generator then flips the sign of every joint on that model and
+    of no other, and changes nothing else in config.h."""
+    gen = gen_config()
+    before = gen.render()
+    monkeypatch.setitem(P.SERVO_PULSE_TURN, model, -P.SERVO_PULSE_TURN[model])
+    after = gen.render()
+    flipped = 0
+    for a, b, j in zip(config_rows(before), config_rows(after), P.JOINTS):
+        assert a[:6] == b[:6] and a[7:] == b[7:], j.code
+        assert int(b[6]) == (-int(a[6]) if j.servo == model else int(a[6])) == j.sign, j.code
+        flipped += j.servo == model
+    assert flipped == sum(j.servo == model for j in P.JOINTS) > 0
+    rest = lambda text: re.sub(r", [+-]1, ", ", s, ", text)  # noqa: E731
+    assert rest(before) == rest(after)
+
+
+def _held_at(hand, pose: dict[str, float], t0: int, ms: int) -> int:
+    """Send a pose to a simulated hand and tick it for `ms`, with heartbeats. Returns the time."""
+    assert hand.handle("P " + " ".join(f"{pose[j.name]:.2f}" for j in P.JOINTS), t0)[0]
+    for t in range(t0 + P.CONTROL_PERIOD_MS, t0 + ms + 1, P.CONTROL_PERIOD_MS):
+        hand.tick(t)
+        if t % 100 == 0:
+            assert hand.handle("H", t)[0]
+    return t0 + ms
+
+
+def test_simulator_puts_plus_ten_degrees_on_each_joints_side_of_the_centre():
+    """app/sim.py mirrors the firmware: from mid-range, +10 degrees at a joint moves its pulse ratio x 10 servo
+    degrees to the side its sign names, -10 the same distance to the other side, and a +5 trim the way +10
+    degrees went."""
+    from app import sim
+
+    span = (P.SERVO_PULSE_MAX_US - P.SERVO_PULSE_MIN_US) / P.SERVO_RANGE_DEG  # microseconds per servo degree
+    for k, j in enumerate(P.JOINTS):
+        mid = (j.lo + j.hi) / 2
+        assert sim.pulse_us(sim.servo_deg(k, mid, 0.0)) == 1500, j.code
+        assert sim.servo_deg(k, mid + 10, 0.0) == pytest.approx(90 + j.sign * j.ratio * 10), j.code
+        assert sim.servo_deg(k, mid - 10, 0.0) == pytest.approx(90 - j.sign * j.ratio * 10), j.code
+        up, down = sim.pulse_us(sim.servo_deg(k, mid + 10, 0.0)), sim.pulse_us(sim.servo_deg(k, mid - 10, 0.0))
+        assert (up > 1500 > down) if j.sign > 0 else (up < 1500 < down), f"{j.code}: +10 degrees is on the wrong side"
+        assert up == pytest.approx(1500 + j.sign * j.ratio * 10 * span, abs=0.51) and up + down == pytest.approx(3000, abs=1)
+        assert sim.servo_deg(k, mid, 5.0) == pytest.approx(90 + j.sign * 5), f"{j.code}: a trim goes the way the joint rises"
+        assert sim.servo_deg(k, mid + 10, 5.0) == pytest.approx(90 + j.sign * (j.ratio * 10 + 5)), j.code
+        assert sim.servo_deg(k, j.lo, 0.0) + sim.servo_deg(k, j.hi, 0.0) == pytest.approx(P.SERVO_RANGE_DEG), j.code
+    hand = sim.SimulatedHand()
+    hand.begin(0)
+    assert hand.handle("E", 0)[0]
+    mid = {j.name: (j.lo + j.hi) / 2 for j in P.JOINTS}
+    t = _held_at(hand, mid, 0, 2000)
+    assert all(hand.pulses[(j.board, j.channel)] == 1500 for j in P.JOINTS)
+    t = _held_at(hand, {n: a + 10 for n, a in mid.items()}, t, 1000)
+    for k, j in enumerate(P.JOINTS):
+        us = hand.pulses[(j.board, j.channel)]
+        assert (us > 1500) == (j.sign > 0) and us == sim.pulse_us(90 + j.sign * j.ratio * 10), j.code
+        assert hand.handle(f"C {j.code} 5", t)[0]
+        trimmed = hand.pulses[(j.board, j.channel)]
+        assert (trimmed > us) == (j.sign > 0) and trimmed == sim.pulse_us(90 + j.sign * (j.ratio * 10 + 5)), j.code
+
+
+def test_simulated_slew_and_estimate_do_not_see_the_sign(monkeypatch):
+    """The slew limit and the open-loop estimate work in joint space on magnitudes (decisions E5, E8, E9). One
+    10 ms tick after +10 degrees is asked of every joint, each target has risen 3.6 degrees and each estimate
+    by its servo's speed over its ratio where that is less, whichever sign the joint has. Turn every servo
+    model the other way and the targets and estimates are the same numbers; only the pulses change sides."""
+    from app import sim
+
+    def run() -> tuple[list[float], list[float], list[int], list[tuple[float, float]]]:
+        hand = sim.SimulatedHand()
+        hand.begin(0)
+        assert hand.handle("E", 0)[0]
+        mid = {j.name: (j.lo + j.hi) / 2 for j in P.JOINTS}
+        t = _held_at(hand, mid, 0, 2000)
+        assert hand.handle("P " + " ".join(f"{a + 10:.2f}" for a in mid.values()), t)[0]
+        hand.tick(t + P.CONTROL_PERIOD_MS)
+        first = [(hand.target[k] - mid[j.name], hand.estimate[k] - mid[j.name]) for k, j in enumerate(P.JOINTS)]
+        _held_at(hand, {n: a + 10 for n, a in mid.items()}, t + P.CONTROL_PERIOD_MS, 490)
+        return list(hand.target), list(hand.estimate), [hand.pulses[(j.board, j.channel)] for j in P.JOINTS], first
+
+    target, estimate, pulses, first = run()
+    dt = P.CONTROL_PERIOD_MS / 1000
+    assert {j.sign for j in P.JOINTS} == {1, -1}
+    for (rise, seen), j in zip(first, P.JOINTS):
+        assert rise == pytest.approx(P.SLEW_DEG_PER_S * dt), j.code
+        assert seen == pytest.approx(min(P.SLEW_DEG_PER_S * dt, P.SERVO_SPEED_DEG_PER_S[j.servo] * dt / j.ratio)), f"{j.code}: the estimate's step"
+    for model in P.SERVO_PULSE_TURN:
+        monkeypatch.setitem(P.SERVO_PULSE_TURN, model, -P.SERVO_PULSE_TURN[model])
+    target2, estimate2, pulses2, first2 = run()
+    assert (target2, estimate2, first2) == (target, estimate, first), "a sign reached the slew limit or the estimate"
+    assert all(abs(a + b - 3000) <= 1 and a != b for a, b in zip(pulses, pulses2)), "every pulse mirrors about the centre"
 
 
 def test_firmware_core_host_unit_tests(tmp_path: Path):

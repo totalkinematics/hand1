@@ -260,7 +260,8 @@ def pulls(joint: str) -> str:
 
 def spool_turn(joint: str) -> int:
     """Which way the joint's spool turns as its angle rises, seen from its horn: +1 counter-clockwise, -1
-    clockwise. The firmware has no direction flag, so this is what each wrist servo has to do (assembly 11)."""
+    clockwise. tools/turns.py takes each wrist joint's turn from here, and the firmware's sign for the joint is made
+    from it (decisions E9)."""
     centre, _, grooves = pitch_spool() if joint == "wrist_pitch" else yaw_spool()
     a, b = ropes()[pulls(joint)].runs()[-1]
     spin = float(np.cross(b - centre, _unit(b - a))[1])  # about +Y, as the rope winds on

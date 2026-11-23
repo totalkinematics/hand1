@@ -1,10 +1,11 @@
 """Simulated hand1: the firmware's command protocol and safety rules in Python.
 
 It mirrors firmware/src/controller.cpp and firmware/src/kinematics.cpp (docs/decisions.md
-E2-E5). It has the same commands and replies, joint clamping, the 360 deg/s slew limit,
-the 300 ms command timeout that turns every output off, and calibration trims.
-tests/test_app.py replays one command script through this class and through the compiled
-firmware core and compares the replies, so the simulation cannot drift from the firmware.
+E2-E5, E8, E9). It has the same commands and replies, joint clamping, each joint's sign
+where its angle becomes a pulse, the 360 deg/s slew limit, the 300 ms command timeout that
+turns every output off, and calibration trims. tests/test_app.py replays one command script
+through this class and through the compiled firmware core and compares the replies and the
+pulses, so the simulation cannot drift from the firmware.
 Times are integer milliseconds supplied by the caller, so runs are deterministic.
 """
 
@@ -32,7 +33,7 @@ def clamp_joint(j: int, deg: float) -> float:
 
 def servo_deg(j: int, joint_deg: float, trim: float) -> float:
     c = JOINTS[j]
-    s = 0.5 * P.SERVO_RANGE_DEG + c.ratio * (clamp_joint(j, joint_deg) - 0.5 * (c.lo + c.hi)) + trim
+    s = 0.5 * P.SERVO_RANGE_DEG + c.sign * (c.ratio * (clamp_joint(j, joint_deg) - 0.5 * (c.lo + c.hi)) + trim)
     if not s > 0.0:
         return 0.0
     return min(s, P.SERVO_RANGE_DEG)
@@ -129,7 +130,7 @@ class SimulatedHand:
         dt = dt_ms / 1000.0
         for j, c in enumerate(JOINTS):
             self.target[j] = approach(self.target[j], self.goal[j], P.SLEW_DEG_PER_S * dt)
-            self.estimate[j] = approach(self.estimate[j], self.target[j], P.SERVO_SPEED_DEG_PER_S[c.servo] * dt / c.ratio)
+            self.estimate[j] = approach(self.estimate[j], self.target[j], P.SERVO_SPEED_DEG_PER_S[c.servo] * dt / c.ratio)  # joint space: no sign (E9)
         self._write_all()
 
     def handle(self, line: str, now_ms: int) -> tuple[bool, str]:

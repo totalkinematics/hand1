@@ -13,8 +13,11 @@ namespace hand1 {
 float clamp_joint(int j, float deg);
 
 // Servo horn angle, 0..SERVO_RANGE_DEG, for joint j at joint_deg plus a calibration trim.
-// The middle of the joint range maps to the servo centre. The gear ratio scales the joint
-// angle (thumb rotation, 1.5 servo degrees per joint degree).
+// The middle of the joint range maps to the servo centre. The ratio scales the joint angle
+// (thumb rotation, 1.5 servo degrees per joint degree) and is always positive. The joint's
+// sign then says which side of the centre a rising angle goes to (decisions E9): the
+// spools do not all turn the same way. The trim is in servo degrees and is added before the
+// sign, so a positive trim raises the joint's angle whichever way its servo turns.
 float servo_deg(int j, float joint_deg, float trim_deg);
 
 // Servo pulse width in microseconds for a servo angle.

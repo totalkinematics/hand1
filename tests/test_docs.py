@@ -236,12 +236,117 @@ def test_calibration_lists_every_joint_ratio():
     """Decisions L3: calibration section 5 shows the ratios the firmware is given."""
     text = (DOCS / "calibration.md").read_text()
     section = text[text.index("## 5. Check the range and the scale") : text.index("## 6. Finish")]
-    rows = re.findall(r"^\| (J\d\d) \| (\w+) \| ([\d.]+) \| ([\d.]+)° \|$", section, re.M)
+    rows = re.findall(r"^\| (J\d\d) \| (\w+) \| ([\d.]+) \| ([\d.]+)° \| [^|]+ \| [^|]+ \| [+-]1 \|$", section, re.M)
     assert [(c, n) for c, n, _, _ in rows] == [(j.code, j.name) for j in P.JOINTS]
     for (_, _, ratio, travel), j in zip(rows, P.JOINTS):
-        assert float(ratio) == j.ratio, j.code
+        assert float(ratio) == j.ratio > 0, j.code
         assert float(travel) == pytest.approx(j.ratio * (j.hi - j.lo), abs=0.051), j.code
     assert "1.0 for every other joint" not in text and "one joint degree per servo degree" not in text
+
+
+def test_calibration_gives_every_joints_sign_and_a_check_that_it_moves_the_commanded_way():
+    """Decisions E9: calibration section 5 gives, per joint, what its spool winds on as the angle rises, the turn
+    its horn makes and its sign, all as cad/parameters.py and tools/turns.py have them, and makes the first move
+    of the range check a direction check, with what a rising angle looks like for every joint."""
+    from tools import turns as T
+    from tools.guide import data
+
+    text = (DOCS / "calibration.md").read_text()
+    section = text[text.index("## 5. Check the range and the scale") : text.index("## 6. Finish")]
+    rows = re.findall(r"^\| (J\d\d) \| \w+ \| [\d.]+ \| [\d.]+° \| ([^|]+) \| ([^|]+) \| ([+-]1) \|$", section, re.M)
+    assert [r[0] for r in rows] == [j.code for j in P.JOINTS]
+    for (_, wound, turn, sign), j in zip(rows, P.JOINTS):
+        assert wound == T.wound_on(j.name), j.code
+        assert turn == T.WORDS[j.turn] == T.WORDS[T.horn_turn(j.name)], j.code
+        assert int(sign) == j.sign and sign == f"{j.sign:+d}", j.code
+    assert "| Joint | Name | Ratio | Servo travel for the full range | Wound on as the angle rises | Horn turn as the angle rises | Sign |" in section
+    assert f"The signs are for servos that turn {data.reference_turn().removesuffix(' on both models')} for a longer pulse." in section
+    assert "seen from the horn, with the shaft pointing at you" in section and "A sign of +1 means a rising angle lengthens the pulse" in section
+    # what a rising angle looks like: every joint is in exactly one row, in the model's words
+    looks = re.findall(r"^\| ([^|]*\(J[^|]*\)[^|]*) \| ([^|]+) \|$", section, re.M)
+    seen = {}
+    for label, said in looks:
+        for code in re.findall(r"J\d\d", label):
+            assert code not in seen, code
+            seen[code] = said
+    assert list(seen) and sorted(seen) == [j.code for j in P.JOINTS]
+    for j in P.JOINTS:
+        want = T.rising(j.name)
+        assert seen[j.code] == want[0].upper() + want[1:], j.code
+    # the direction check is the first move of the range check
+    rise = int(re.search(r"Command each joint (\d+)° above its mid-range", section).group(1))
+    assert f"for a in (MID[j.name] + {rise}, j.lo, j.hi):" in section and all((j.lo + j.hi) / 2 + rise <= j.hi for j in P.JOINTS)
+    assert f"**Direction first.** On each joint's first move, from mid-range to {rise}° above it, the joint must move the way its angle rises" in section
+    for said in ("no trim or ratio corrects a direction", "every joint on one servo model runs backwards", "`SERVO_PULSE_TURN`",
+                 "one joint alone runs backwards", "Do not change the joint's sign", "`tools/turns.py`", "`Joint.turn`", "(decisions E9)"):
+        assert said in section, said
+    assert "has no sign for a joint" not in text
+    trim = text[text.index("## 4. Trim each joint") : text.index("## 5. Check the range and the scale")]
+    assert "A positive trim raises the joint's angle and a negative one lowers it, on every joint, whichever way its servo turns" in trim
+    assert "set its trim to `-e` × ratio" in trim
+    assert "A positive trim raises the joint's angle" in (DOCS / "wiring.md").read_text()
+
+
+def test_bench_sweep_always_goes_shortest_centre_longest_and_measures_each_servo_model(monkeypatch):
+    """Decisions E9: no page states which way an MG90S or an MG996R turns for a longer pulse, so assembly
+    section 1 measures it on the bench. The sweep runs on J18's output, and its code takes J18's sign from
+    cad/parameters.py, so the pulses are 500, 1500, 2500 and 1500 µs whichever way the MG996R turns."""
+    from app import sim
+    from tools.guide import data
+
+    text = (DOCS / "assembly.md").read_text()
+    arrival = text[text.index("### Check the parts on arrival") : text.index("## 2. Printing")]
+    code = re.search(r"```python\n(.*?)```", arrival, re.S).group(1)
+    assert 'up = 90 * P.JOINT_BY_NAME["forearm_roll"].sign' in code and "for a in (-up, 0, up, 0):" in code
+    roll = P.JOINT_BY_NAME["forearm_roll"]
+    assert (roll.lo, roll.hi, roll.ratio) == (-90.0, 90.0, 1.0), "the sweep's 90 is J18's limit, and J18 is direct"
+
+    class Hand:
+        def __init__(self):
+            self.sim, self.t, self.seen = sim.SimulatedHand(), 0, []
+            self.sim.begin(0)
+
+        def enable(self):
+            self.sim.handle("E", self.t)
+
+        def stop(self):
+            self.sim.handle("X", self.t)
+
+        def set_joint(self, name, a):
+            assert self.sim.handle(f"S {name} {a}", self.t)[0]
+
+    def hold(seconds):
+        for _ in range(int(seconds * 1000 / P.CONTROL_PERIOD_MS)):
+            hand.t += P.CONTROL_PERIOD_MS
+            hand.sim.handle("H", hand.t)
+            hand.sim.tick(hand.t)
+        hand.seen.append(hand.sim.pulses[(roll.board, roll.channel)])
+
+    for way in (1, -1):  # as generated, and with an MG996R that turns the other way
+        monkeypatch.setitem(P.SERVO_PULSE_TURN, "MG996R", way)
+        hand = Hand()
+        exec(code, {"P": P, "hc": hand, "hold": hold})  # noqa: S102  the doc's own code
+        assert hand.seen == [P.SERVO_PULSE_MIN_US, 1500, P.SERVO_PULSE_MAX_US, 1500], way
+        assert data.bench_pulses() == (P.SERVO_PULSE_MIN_US, 1500, P.SERVO_PULSE_MAX_US)
+    monkeypatch.undo()
+    lo, mid, hi = data.bench_pulses()
+    assert f"The pulse goes {lo}, {mid}, {hi} and back to {mid} µs" in arrival and f"lengthen the pulse, {lo} to {mid} to {hi} µs" in arrival
+    step = next(ln for ln in arrival.splitlines() if ln.startswith("5. **Which way each servo model turns.**"))
+    for said in ("once for an MG90S and once for an MG996R, before any spool is fitted", "with the shaft pointing at you",
+                 "counter-clockwise or clockwise", "No maker's or seller's page read for this build says which (decisions E9)",
+                 f"`firmware/config.h` is generated for a horn that turns {data.reference_turn()}", "`SERVO_PULSE_TURN` in `cad/parameters.py`",
+                 "Measure both models first", "set its entry there to -1", "`uv run python firmware/gen_config.py` and reflash",
+                 "Every servo of a model must turn the same way"):
+        assert said in step, said
+    assert set(P.SERVO_PULSE_TURN.values()) == {1}, "the docs' words are for the reference: counter-clockwise on both models"
+    row = next(ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| E9 |"))
+    for said in ("a bench check, not a page", "read on 2026-11-22", "towerpro.com.tw/product/mg90s-3/", "waveshare.com/mg90s-servo.htm", "HTTP 503",
+                 "HTTP 403", "it is an assumption", "`Joint.sign` = `Joint.turn` × `SERVO_PULSE_TURN[servo]`", "servo = 90° + sign × (ratio × (joint − mid) + trim)",
+                 "a positive trim raises the joint's angle on every joint", "Assembly section 11's item is closed"):
+        assert said in row, said
+    minus = [j.code for j in P.JOINTS if j.sign < 0]
+    assert f"-1 at {', '.join(minus[:-1])} and {minus[-1]} and +1 at the other {['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'][18 - len(minus)]}" in row
+    assert f"({P.JOINT_BY_NAME['wrist_yaw'].ratio * P.CAL_TRIM_LIMIT_DEG:.0f} servo degrees at J17)" in row
 
 
 def test_decisions_l3_is_applied_with_every_ratio():
@@ -287,6 +392,9 @@ def test_assembly_section_11_lists_only_what_is_open():
         assert closed not in section, closed
     for closed in ("four wrist ropes have no route", "0.77 mm", "Do not wind or power the wrist", "leave the J16 and J17 leads unplugged"):  # decisions M22
         assert closed not in section, closed
+    for closed in ("Which way the servos turn", "has no sign for a joint", "run backwards until", "were not worked out", "was not read"):  # decisions E9
+        assert closed not in section, closed
+    assert "which way each servo model turns for a longer pulse" in section, "what is left of it is a hardware check"
     for still_open in ("wrist bay's small gaps", "wrist sheaves", "Threading the wrist ropes", "bend radius", "liner as a strut",
                        "Liners inside the palm", "Joint sensors", "pull test", "8.0 N"):
         assert still_open in section, still_open

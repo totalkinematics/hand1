@@ -127,7 +127,7 @@ USB CDC at 115200 baud. One command per line, ending in `\n` or `\r`. One reply 
 | `P <18 values>` | Set every joint goal, in J01–J18 order. All or nothing | `OK P clamped=<n>` |
 | `Q` | Query | `Q <enabled> <stop reason> <ms since last command> <18 targets> \| <18 estimates>` |
 | `L` | List limits | `L J01 index_mcp_abd -15.00 15.00 0.00; ...` |
-| `C <joint> <trim>` | Set a calibration trim, ±20 servo degrees | `OK C J02 1.50` |
+| `C <joint> <trim>` | Set a calibration trim, ±20 servo degrees. A positive trim raises the joint's angle | `OK C J02 1.50` |
 | `C ?` / `C R` / `C S` | List trims / reset them / save them to flash | |
 | `V` | Firmware name and version | `V hand1 0.1.0` |
 

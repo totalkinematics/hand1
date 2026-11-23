@@ -172,9 +172,10 @@ def test_wrist_rope_turns_are_tangent_and_each_rope_meets_its_spool_on_its_pitch
 
 
 def test_each_wrist_spool_turns_clockwise_seen_from_its_horn_as_its_angle_rises():
-    """The firmware turns a servo one way for a rising joint angle (servo = 90 + ratio * (joint - mid) + trim, every
-    ratio positive), so the way the ropes lie fixes which way each wrist servo has to turn. Assembly 11 states it as
-    open, because which way an MG996R turns for a longer pulse was not read."""
+    """The way the wrist ropes lie fixes which way each wrist servo has to turn: clockwise, seen from the horn, for
+    both. The firmware gives each joint a sign for that (servo = 90 + sign * (ratio * (joint - mid) + trim), every
+    ratio positive; decisions E9), made from this turn and the turn an MG996R makes for a longer pulse, which the
+    bench test measures."""
     from cad import wrist as W
 
     def lowered(point, axis: str, deg: float) -> float:
@@ -191,10 +192,15 @@ def test_each_wrist_spool_turns_clockwise_seen_from_its_horn_as_its_angle_rises(
     assert (B.spool_turn("wrist_pitch"), B.spool_turn("wrist_yaw")) == (-1, -1), "both clockwise, seen from the horn"
     # The pitch spool's horn is on the dorsal side and the yaw spool's on the palmar one, so the two shafts turn opposite ways in the hand's frame.
     assert B.pitch_spool()[2][0] > B.pitch_spool()[0][1] and B.yaw_spool()[2][0] < B.yaw_spool()[0][1]
-    assert all(j.ratio > 0 for j in P.JOINTS) and "c.ratio * (clamp_joint(j, joint_deg) - mid)" in (ROOT / "firmware" / "src" / "kinematics.cpp").read_text()
+    firmware = (ROOT / "firmware" / "src" / "kinematics.cpp").read_text()
+    assert all(j.ratio > 0 for j in P.JOINTS) and "(float)c.sign * (c.ratio * (clamp_joint(j, joint_deg) - mid) + trim_deg)" in firmware
+    for name in P.WRIST_SERVO_JOINTS:
+        j = P.JOINT_BY_NAME[name]
+        assert j.turn == B.spool_turn(name) == -1 and j.sign == -P.SERVO_PULSE_TURN["MG996R"], name
+    cal = (ROOT / "docs" / "calibration.md").read_text()
+    assert "| J16 | wrist_pitch | 1.7750 | 159.8° | palmar rope | clockwise | -1 |" in cal and "| J17 | wrist_yaw | 3.1970 | 159.8° | +X rope | clockwise | -1 |" in cal
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
-    assert "flexion (+J16) and radial deviation (+J17) each need their spool to turn clockwise, seen from its horn" in opened
-    assert "Which way an MG90S or an MG996R turns for a longer pulse was not read" in opened
+    assert "need their spool to turn clockwise" not in opened and "was not read" not in opened  # closed with decisions E9
 
 
 def test_wrist_bay_parts_are_single_solids_with_their_dowels_bolts_and_slot():
@@ -368,8 +374,15 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
         assert (round(float(w.sf_stall), 2), round(float(w.sf_cont), 2)) == now and (round(float(bare.sf_stall), 2), round(float(bare.sf_cont), 2)) == was
     assert "fall to 2.42 / 1.21 and 4.23 / 2.12" in ROW
     assert [P.JOINT_BY_NAME[n].ratio for n in P.WRIST_SERVO_JOINTS] == [1.775, 3.197] and "the ratios of L3 and `firmware/config.h` are as they were" in ROW
+    # The bay left the firmware's table as it was. Since decisions E9 each row also carries the joint's sign, after its
+    # ratio, and the struct two lines for it: take those out and config.h is still the file the bay was built on.
     before = subprocess.run(["git", "show", f"{BEFORE}:firmware/config.h"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
-    assert before == (ROOT / "firmware" / "config.h").read_text(), "the wrist's ratios did not change, so neither did the firmware's table"
+    now = (ROOT / "firmware" / "config.h").read_text()
+    assert len(re.findall(r"f, [+-]1, ", now)) == len(P.JOINTS) and not re.search(r"f, [+-]1, ", before)
+    unsigned = re.sub(r"(f), [+-]1, ", r"\1, ", now)
+    unsigned = unsigned.replace("  float ratio;  // servo degrees per joint degree, always positive\n", "  float ratio;  // servo degrees per joint degree\n")
+    unsigned = re.sub(r"  int8_t sign;  //[^\n]*\n", "", unsigned)
+    assert before == unsigned, "the wrist's ratios did not change, so neither did the firmware's table"
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
     assert "four wrist ropes have no route" not in opened and "every rope's route to its spool, the four wrist ropes included" in opened
     for figure in ("0.33 mm from the shell", "0.37 mm under the pitch servo's body", "0.38 mm from a fork's foot", "0.39 mm from the dorsal shell", "3.7° out of the groove's plane", "1.18 to 1.99"):

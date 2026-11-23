@@ -979,11 +979,12 @@ def back_page(doc: Doc, steps: list[B.Step]) -> None:
     sha, date = D.source_revision()
     sources = [
         ["What", "Where in the repo"],
-        ["Dimensions, joint map, limits, ratios", "`cad/parameters.py`"],
+        ["Dimensions, joint map, limits, ratios, signs", "`cad/parameters.py`"],
         ["Parts and placements", "`cad/*.py`, `cad/kinematics.py`"],
         ["Printable files", "`stl/`, `stl/manifest.csv`"],
         ["Shopping list", "`bom/bom.csv`, `bom/total.py`"],
         ["Loads, tensions, currents", "`tools/loads.py`"],
+        ["Which way each horn turns", "`tools/turns.py`"],
         ["Build, wiring, calibration, safety", "`docs/assembly.md`, `docs/wiring.md`, `docs/calibration.md`, `docs/safety.md`"],
         ["Why each choice was made", "`docs/decisions.md`, `docs/spec.md`"],
         ["Firmware and app", "`firmware/`, `app/`"],

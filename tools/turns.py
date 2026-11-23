@@ -20,7 +20,9 @@ counter-clockwise, -1 clockwise. Nothing here is a typed-in result (docs/decisio
   the horn turns as the kinematics turns the forearm, seen from the hub's side of the servo.
 
 cad/parameters.py cannot import the CAD, so each result is typed there as Joint.turn, as the ratios
-are (decisions L3), and tests/test_turns.py fails if one differs from this model.
+are (decisions L3), and tests/test_turns.py fails if one differs from this model. Joint.sign, which the
+firmware and the app apply, is that turn against the turn the servo model makes for a longer pulse
+(SERVO_PULSE_TURN), which the bench test measures.
 """
 
 from __future__ import annotations
@@ -183,6 +185,38 @@ def horn_turns() -> dict[str, int]:
     return {j.name: horn_turn(j.name) for j in P.JOINTS}
 
 
+def wound_on(joint: str) -> str:
+    """What a joint's spool winds on as the angle rises, in a few words for the docs' table: the tendon by its
+    name and its seat in the row comb, the wrist rope by the side of the hand it leaves, or 'direct'."""
+    if joint == "forearm_roll":
+        return "direct"
+    if joint in P.WRIST_SERVO_JOINTS:
+        start = wrist_bay.ropes()[wrist_bay.pulls(joint)].start
+        if joint == "wrist_pitch":
+            return "palmar rope" if start[1] < 0 else "dorsal rope"
+        return "+X rope" if start[0] > 0 else "-X rope"
+    k = raises(joint)
+    return f"{RT.tendon_names(joint)[k]}, {F.joint_seats(joint)[k].kind} seat"
+
+
+def rising(joint: str) -> str:
+    """What a rising angle looks like on the built hand, for the check that each joint moves the way it is
+    commanded (docs/calibration.md section 5). tests/test_turns.py holds each phrase to the kinematics."""
+    if joint.endswith("_mcp_abd"):
+        return "the finger swings towards the thumb"
+    if joint == "thumb_cmc_rot":
+        return "the thumb swings round in front of the palm"
+    if joint == "thumb_cmc_abd":
+        return "the thumb swings out, away from the fingers"
+    if joint.endswith("_flex"):
+        return "the joint curls, closing the thumb" if joint.startswith("thumb") else "the joint curls, closing the finger"
+    return {
+        "wrist_pitch": "the hand bends towards its palm",
+        "wrist_yaw": "the hand tilts towards its thumb side",
+        "forearm_roll": "the forearm turns counter-clockwise, seen from the fingertips",
+    }[joint]
+
+
 def how(joint: str) -> str:
     """One line on where a joint's turn comes from."""
     if joint == "forearm_roll":
@@ -197,9 +231,12 @@ def how(joint: str) -> str:
 
 
 def render() -> str:
-    lines = [f"{'joint':5s} {'name':16s} {'servo':7s} {'horn turn':17s}  from"]
+    lines = [f"{'joint':5s} {'name':16s} {'servo':7s} {'horn turn':17s} {'sign':>4s}  from"]
     for j in P.JOINTS:
-        lines.append(f"{j.code:5s} {j.name:16s} {j.servo:7s} {WORDS[horn_turn(j.name)]:17s}  {how(j.name)}")
+        turn = horn_turn(j.name)
+        lines.append(f"{j.code:5s} {j.name:16s} {j.servo:7s} {WORDS[turn]:17s} {turn * P.SERVO_PULSE_TURN[j.servo]:+4d}  {how(j.name)}")
+    lines.append("Sign: +1 if a rising angle needs a longer pulse. A longer pulse is taken to turn the horn "
+                 + ", ".join(f"{WORDS[t]} on an {m}" for m, t in P.SERVO_PULSE_TURN.items()) + " (the bench test measures it).")
     return "\n".join(lines)
 
 

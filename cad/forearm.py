@@ -226,7 +226,8 @@ class RowSeat:
     @property
     def winds(self) -> int:
         """Which way its spool turns to wind this rope on, seen from the spool's horn: +1 counter-clockwise, -1
-        clockwise. The two spools of a row mirror each other, so their inner ropes wind on opposite ways."""
+        clockwise. The two spools of a row mirror each other, so their inner ropes wind on opposite ways. tools/turns.py
+        takes a joint's horn turn from the seat of the tendon its angle rises on (decisions E9)."""
         rx, rz = self.tangent[0] - self.centre[0], self.tangent[1] - self.centre[1]
         return int(math.copysign(1.0, (rz * self.d[0] - rx * self.d[1]) * self.side))
 
@@ -263,13 +264,6 @@ def row_seats() -> list[RowSeat]:
 def joint_seats(joint: str) -> list[RowSeat]:
     """A joint's two seats: [inner, outer]. Its first tendon (the extensor of a flex pair) takes the inner one."""
     return [s for s in row_seats() if s.joint == joint]
-
-
-def flexor_turns() -> dict[str, int]:
-    """For each flexion joint on an MG90S, which way its spool turns to wind the flexor on, which is what a rising
-    angle asks of its servo: +1 counter-clockwise seen from the horn, -1 clockwise. The firmware turns every servo
-    the same way and has no sign for a joint (assembly 11)."""
-    return {j.name: joint_seats(j.name)[1].winds for j in P.JOINTS if j.servo == "MG90S" and j.name.endswith("_flex")}
 
 
 def comb_rows() -> list[tuple[int, float]]:

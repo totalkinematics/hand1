@@ -2,8 +2,8 @@
 
 Usage: uv run python firmware/gen_config.py [--check]
 
-The joint map, joint limits, servo ratios and speeds, PWM timing and the firmware rules
-(docs/decisions.md E1-E5) live in cad/parameters.py, which the CAD, the app and the tests
+The joint map, joint limits, servo ratios, signs and speeds, PWM timing and the firmware rules
+(docs/decisions.md E1-E5, E8, E9) live in cad/parameters.py, which the CAD, the app and the tests
 also read. The firmware gets them from config.h, which this script writes, so the
 firmware's limits cannot drift from everything else (decisions E4). With --check it
 writes nothing and exits 1 if config.h is out of date; tests/test_firmware.py runs that.
@@ -37,6 +37,8 @@ def _validate() -> None:
             raise ValueError(f"{j.code}: board {j.board} channel {j.channel} out of range")
         if not j.lo <= j.home <= j.hi:
             raise ValueError(f"{j.code}: home {j.home} outside [{j.lo}, {j.hi}]")
+        if not j.ratio > 0 or j.sign not in (1, -1):
+            raise ValueError(f"{j.code}: ratio {j.ratio} must be positive and sign {j.sign} +1 or -1")
 
 
 def render() -> str:
@@ -86,7 +88,8 @@ def render() -> str:
         "  const char *code;",
         "  const char *name;",
         "  float lo, hi, home;  // joint-space limits and home, degrees (spec section 4.2)",
-        "  float ratio;  // servo degrees per joint degree",
+        "  float ratio;  // servo degrees per joint degree, always positive",
+        "  int8_t sign;  // +1: a rising joint angle lengthens the pulse, -1: shortens it (decisions E9)",
         "  float speed;  // the servo model's no-load speed at the bus voltage, servo degrees per second (decisions E8)",
         "  uint8_t board, channel;  // PCA9685 index and output (decisions E1)",
         "  uint8_t coupled;  // 1: PIP drives DIP, 2: thumb MCP drives IP, 0: none",
@@ -97,7 +100,7 @@ def render() -> str:
     for j in P.JOINTS:
         coupled = 1 if j.name.endswith("_pip_flex") else 2 if j.name == "thumb_mcp_flex" else 0
         out.append(
-            f'    {{"{j.code}", "{j.name}", {_f(j.lo)}, {_f(j.hi)}, {_f(j.home)}, {_f(j.ratio)}, '
+            f'    {{"{j.code}", "{j.name}", {_f(j.lo)}, {_f(j.hi)}, {_f(j.home)}, {_f(j.ratio)}, {j.sign:+d}, '
             f"{_f(P.SERVO_SPEED_DEG_PER_S[j.servo])}, {j.board}, {j.channel}, {coupled}}},"
         )
     out += ["};", ""]

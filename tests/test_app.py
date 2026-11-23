@@ -68,6 +68,7 @@ def _script(seed: int = 3) -> list[tuple[str, int, str]]:
     for cmd in fixed:
         out.append(("C", t, cmd))
         tick()
+        out.append(("O", t, ""))
     for k in range(300):
         r = rng.random()
         j = int(rng.integers(0, N))
@@ -85,9 +86,11 @@ def _script(seed: int = 3) -> list[tuple[str, int, str]]:
             cmd = "E"
         out.append(("C", t, cmd))
         tick(int(rng.integers(1, 8)))
+        out.append(("O", t, ""))
         if k % 60 == 59:  # long silence: the timeout must fire in both
             tick(40)
             out.append(("C", t, "Q"))
+            out.append(("O", t, ""))
     return out
 
 
@@ -95,6 +98,8 @@ def _same(a: str, b: str) -> bool:
     ta, tb = a.split(), b.split()
     if len(ta) != len(tb):
         return False
+    if ta[0] == "O" == tb[0]:  # pulses in microseconds: float (firmware) and double (Python) may round a half either way
+        return all(abs(int(x) - int(y)) <= 1 for x, y in zip(ta[1:], tb[1:]))
     for x, y in zip(ta, tb):
         if x == y:
             continue
@@ -107,35 +112,106 @@ def _same(a: str, b: str) -> bool:
     return True
 
 
-def test_simulated_hand_matches_firmware_core(tmp_path: Path):
+def _build_replay(tmp_path: Path, fw: Path = FW) -> Path:
     cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
     if not cxx:
         pytest.skip("no host C++ compiler")
-    exe = tmp_path / "replay"
+    exe = tmp_path / f"replay_{fw.parent.name}"
     build = subprocess.run(
-        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(FW), str(FW / "src" / "controller.cpp"),
-         str(FW / "src" / "kinematics.cpp"), str(ROOT / "tests" / "firmware_replay.cpp"), "-o", str(exe)],
+        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(fw), str(fw / "src" / "controller.cpp"),
+         str(fw / "src" / "kinematics.cpp"), str(ROOT / "tests" / "firmware_replay.cpp"), "-o", str(exe)],
         capture_output=True, text=True, timeout=300,
-    )
+    )  # fmt: skip
     assert build.returncode == 0, build.stderr
-    script = _script()
-    text = "".join(f"T {t}\n" if k == "T" else f"C {t} {c}\n" for k, t, c in script)
+    return exe
+
+
+def _replayed(exe: Path, script) -> list[str]:
+    """One line per command and per 'O' of a script, from the compiled firmware core."""
+    text = "".join(f"T {t}\n" if k == "T" else "O\n" if k == "O" else f"C {t} {c}\n" for k, t, c in script)
     run = subprocess.run([str(exe)], input=text, capture_output=True, text=True, timeout=120)
     assert run.returncode == 0
-    fw = run.stdout.splitlines()
+    return run.stdout.splitlines()
+
+
+def _simulated(script) -> list[str]:
+    """The same lines from app/sim.py."""
     sim = SimulatedHand()
     sim.begin(0)
     py = []
     for kind, t, cmd in script:
         if kind == "T":
             sim.tick(t)
+        elif kind == "O":
+            py.append("O " + " ".join(str(sim.pulses.get((j.board, j.channel), 0)) for j in P.JOINTS))
         else:
             ok, reply = sim.handle(cmd, t)
             py.append(f"{int(ok)} {reply}")
-    assert len(fw) == len(py) > 300
+    return py
+
+
+def test_simulated_hand_matches_firmware_core(tmp_path: Path):
+    """The same script through the compiled firmware core and through app/sim.py: every reply agrees, and so
+    does the pulse on every joint's output, which is where a joint's sign shows (decisions E9)."""
+    script = _script()
+    fw = _replayed(_build_replay(tmp_path), script)
+    py = _simulated(script)
+    assert len(fw) == len(py) > 600
     bad = [(i, f, p) for i, (f, p) in enumerate(zip(fw, py)) if not _same(f, p)]
     assert not bad, bad[:5]
     assert any(line.startswith("1 Q 0 timeout") for line in py), "script never exercised the timeout"
+    pulses = [[int(v) for v in line.split()[1:]] for line in py if line.startswith("O")]
+    assert len(pulses) > 300 and all(len(row) == N for row in pulses)
+    live = [row for row in pulses if any(row)]
+    assert len(live) > 100 and any(not any(row) for row in pulses), "the script must show outputs both live and off"
+    for k, j in enumerate(P.JOINTS):  # each joint's pulse was seen on both sides of the centre, so a missing sign cannot hide
+        assert min(row[k] for row in live) < 1500 < max(row[k] for row in live), j.code
+
+
+def test_firmware_for_servos_that_turn_the_other_way_only_mirrors_their_pulses(tmp_path: Path, monkeypatch):
+    """Build the firmware core from a config.h generated for MG90S that turn the other way for a longer pulse.
+    Every reply is the same, byte for byte: the targets, the slew limit and the open-loop estimate do not see
+    a sign. Each MG90S joint's pulse mirrors about the centre and no MG996R joint's moves. The simulator, which
+    reads the same constant, agrees with that firmware too, and the host unit tests pass on it."""
+    import importlib.util
+
+    script = _script()
+    normal = _replayed(_build_replay(tmp_path), script)
+    spec = importlib.util.spec_from_file_location("hand1_gen_config", FW / "gen_config.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    monkeypatch.setitem(P.SERVO_PULSE_TURN, "MG90S", -P.SERVO_PULSE_TURN["MG90S"])
+    other = tmp_path / "other" / "firmware"
+    shutil.copytree(FW / "src", other / "src")
+    (other / "config.h").write_text(gen.render())
+    assert (other / "config.h").read_text() != (FW / "config.h").read_text()
+    flipped = _replayed(_build_replay(tmp_path, other), script)
+    assert len(flipped) == len(normal)
+    mirrored = 0
+    for a, b in zip(normal, flipped):
+        if not a.startswith("O"):
+            assert a == b, "a reply changed with a sign: it reached the targets, the slew limit or the estimate"
+            continue
+        for j, x, y in zip(P.JOINTS, map(int, a.split()[1:]), map(int, b.split()[1:])):
+            if j.servo == "MG90S" and x:
+                assert abs(x + y - 3000) <= 1, f"{j.code}: {x} and {y} do not mirror about 1500"
+                mirrored += x != y
+            else:
+                assert x == y, j.code
+    assert mirrored > 1000
+    py = _simulated(script)  # under the same constant
+    bad = [(i, f, p) for i, (f, p) in enumerate(zip(flipped, py)) if not _same(f, p)]
+    assert not bad, bad[:5]
+    cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+    exe = tmp_path / "host_other"
+    build = subprocess.run(
+        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(other), str(other / "src" / "controller.cpp"),
+         str(other / "src" / "kinematics.cpp"), str(ROOT / "tests" / "firmware_host_test.cpp"), "-o", str(exe)],
+        capture_output=True, text=True, timeout=300,
+    )  # fmt: skip
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0 and " 0 failures" in run.stdout, run.stdout
 
 
 def test_heartbeats_keep_hand_enabled_and_silence_stops_it():

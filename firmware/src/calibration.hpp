@@ -14,7 +14,7 @@ static const uint32_t CAL_MAGIC = 0x48314341UL;  // "H1CA"
 
 struct Calibration {
   uint32_t magic;
-  float trim[NUM_JOINTS];  // servo degrees added at each joint's mapped centre
+  float trim[NUM_JOINTS];  // servo degrees added at each joint's mapped centre; positive raises the joint's angle (decisions E9)
   uint32_t checksum;
 };
 
