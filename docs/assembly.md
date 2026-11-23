@@ -223,7 +223,7 @@ Everything on the roll joint is fastened from above or from outside (decisions M
 1. Fit the four M3 inserts on the MG996R tab posts, one under each of the servo's four tab holes. Stand the MG996R between the posts with its shaft on the roll axis and fix it with four M3 × 6 screws.
 2. Slide the two PCA9685 boards and the Pico into their rails.
 3. Finish the wiring as in `docs/wiring.md`. The bench wiring of section 1 stays: check it, and redo whatever had to come off to get a board into its rail. Wind the ribbon clock spring into the base and leave its upper lead free. Do the meter checks there again before the first power-up.
-4. Mark the base's four floor holes on a 12 mm bench board, drill them 4.4 mm, and bolt the base down with four M4 × 20 screws and nuts through its floor. This needs a hex key for the M4 screws and a spanner for their nuts.
+4. Mark the base's four floor holes on a 12 mm bench board, drill them to clear an M4 screw, and bolt the base down with four M4 × 20 screws and nuts through its floor. This needs a hex key for the M4 screws and a spanner for their nuts.
 5. Fix the round horn in the roll hub's pocket with four screws from the servo bag, from the hub's top face. Fit four M3 inserts into the hub's posts from outside. With the servo centred, feed the ribbon's upper lead up through the hub's slot, fit the hub on the servo spline and fit the horn's M3 centre screw from above.
 6. Join the ribbon's upper lead to the forearm's servo leads with the strip of perfboard (`docs/wiring.md` section 3). Lower the forearm over the hub's four posts and fix it with four M3 × 6 screws, one through each shell wall into a post.
 
