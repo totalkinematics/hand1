@@ -160,7 +160,7 @@ After all ten pass, connect one servo on J18 (board B channel 1) and run the app
 
 ## 5. Serial protocol (decisions E2)
 
-USB CDC at 115200 baud. One command per line, ending in `\n` or `\r`. One reply line per command. A joint is `J01`–`J18`, `1`–`18` or its name from the table above (for example `index_mcp_flex`). Angles are plain decimal degrees in joint space.
+USB CDC at 115200 baud. One command per line, ending in `\n` or `\r`. One reply line per command. A line longer than 256 characters is dropped with `ERR line too long`, and one holding a NUL byte with `ERR bad byte in line`. The firmware reads at most one line per pass of its loop, so the control tick and the watchdog keep running however fast the host sends. A joint is `J01`–`J18`, `1`–`18` or its name from the table above (for example `index_mcp_flex`). Angles are plain decimal degrees in joint space.
 
 | Command | Meaning | Reply |
 |---|---|---|

@@ -42,6 +42,30 @@ class Output {
   virtual float rail_volts() = 0;               // the servo rail, volts
 };
 
+// Splits the serial byte stream into command lines (docs/wiring.md section 5). Hardware-free.
+class LineReader {
+ public:
+  enum Result { NONE, LINE, TOO_LONG, BAD_BYTE };  // a line too long, or holding a NUL, is dropped whole with one ERR
+  LineReader() : len_(0), too_long_(false), bad_byte_(false) { buf_[0] = '\0'; }
+  Result feed(char c);
+  const char *line() const { return buf_; }  // the last LINE, without its line end
+  // Read at most max_bytes from src, stopping after the first line ends, so a flood of bytes cannot hold one loop pass:
+  // the control tick and the watchdog reset run between passes (review 2026-12-02, M16).
+  template <class Source>
+  Result pump(Source &src, size_t max_bytes) {
+    for (size_t n = 0; n < max_bytes && src.available() > 0; ++n) {
+      const Result r = feed((char)src.read());
+      if (r != NONE) return r;
+    }
+    return NONE;
+  }
+
+ private:
+  char buf_[LINE_MAX_LEN + 1];
+  size_t len_;
+  bool too_long_, bad_byte_;
+};
+
 class Controller {
  public:
   explicit Controller(Output &out);

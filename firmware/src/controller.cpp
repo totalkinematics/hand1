@@ -97,6 +97,24 @@ bool is_word(const char *s, char c) { return toupper((unsigned char)s[0]) == c &
 
 }  // namespace
 
+LineReader::Result LineReader::feed(char c) {
+  if (c == '\n' || c == '\r') {
+    const Result r = too_long_ ? TOO_LONG : bad_byte_ ? BAD_BYTE : len_ > 0 ? LINE : NONE;
+    buf_[len_] = '\0';
+    len_ = 0;
+    too_long_ = bad_byte_ = false;
+    return r;
+  }
+  if (c == '\0') {
+    bad_byte_ = true;  // a NUL would end the line early and run the part before it
+  } else if (len_ < LINE_MAX_LEN) {
+    buf_[len_++] = c;
+  } else {
+    too_long_ = true;
+  }
+  return NONE;
+}
+
 Controller::Controller(Output &out) : out_(out), enabled_(false), need_pose_(false), low_rail_(0), reason_("boot"), last_cmd_ms_(0), last_tick_ms_(0) {
   cal_reset(cal_);
   for (int j = 0; j < NUM_JOINTS; ++j) goal_[j] = target_[j] = est_[j] = JOINTS[j].home;

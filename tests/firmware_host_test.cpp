@@ -511,6 +511,41 @@ static void test_cross_term() {
   CHECK(same_us(fk.last_us[pip.board][pip.channel], pulse_us(s0 + (float)pip.sign * pip.cross * 90.0f)));
 }
 
+// Review 2026-12-02, M16 and minors: the serial line reader. One pass reads at most its budget and stops after the
+// first line, so a flood of bytes cannot hold the loop away from the tick and the watchdog; a NUL drops the line.
+struct Stream {
+  std::string data;
+  size_t pos = 0, reads = 0;
+  bool endless = false;  // a host that never stops sending
+  int available() const { return endless || pos < data.size() ? 1 : 0; }
+  int read() {
+    ++reads;
+    return endless ? 'A' : data[pos++];
+  }
+};
+
+static void test_line_reader() {
+  using R = hand1::LineReader;
+  R rd;
+  Stream s;
+  s.data = std::string("H\nQ\r\n\nE\n");
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "H") == 0 && s.reads == 2);  // stops after one line
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "Q") == 0);
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "E") == 0);  // empty lines are skipped
+  CHECK(rd.pump(s, 100) == R::NONE);
+  s.data = std::string("X") + std::string(1, '\0') + "P 1 2\nH\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 100) == R::BAD_BYTE);  // a NUL drops the whole line, not just what follows it
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "H") == 0);
+  s.data = std::string(LINE_MAX_LEN + 5, 'S') + "\nV\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 1000) == R::TOO_LONG);
+  CHECK(rd.pump(s, 1000) == R::LINE && std::strcmp(rd.line(), "V") == 0);
+  Stream flood;
+  flood.endless = true;
+  CHECK(rd.pump(flood, LINE_MAX_LEN + 2) == R::NONE && flood.reads == LINE_MAX_LEN + 2);  // the pass ends on its budget
+}
+
 static void test_stored_calibration() {
   hand1::Calibration good;
   hand1::cal_reset(good);
@@ -542,6 +577,7 @@ int main() {
   test_pca9685_rules();
   test_cross_term();
   test_stored_calibration();
+  test_line_reader();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }
