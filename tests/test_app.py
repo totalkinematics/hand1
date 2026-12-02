@@ -722,3 +722,121 @@ def test_an_abduction_the_camera_cannot_see_keeps_the_sliders_value():
     q = teleop.retarget(lm, base={"index_mcp_abd": 10.0, "middle_mcp_abd": -7.0})
     assert q["index_mcp_abd"] == 10.0  # unobservable: the base pose's value
     assert q["middle_mcp_abd"] == pytest.approx(5.0, abs=0.05)  # observable: the camera wins
+
+
+def test_the_stop_note_goes_once_the_operator_picks_another_pose(tmp_path: Path):
+    """hand1 minor: "the stop put the sliders back at the open pose" stayed on the status line after a slider move or a
+    preset had moved them off it."""
+    from app.main import STOP_NOTE
+
+    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    app.enable()
+    app.stop()
+    assert app.note == STOP_NOTE and app.pose == K.HOME
+    app.on_slider("index_mcp_flex", 30.0)
+    assert app.note != STOP_NOTE
+    app.stop()
+    assert app.note == STOP_NOTE
+    app.apply(app.presets["fist"])
+    assert app.note != STOP_NOTE
+    app.close()
+
+
+def test_save_pose_keeps_the_pose_from_when_save_was_pressed_and_ignores_a_blank_name(tmp_path: Path):
+    """hand1 minors: a blank name raised out of the Tk callback, and a pose saved while tracking moved the sliders during
+    the name dialog was the pose at OK, not the one on screen when Save was pressed."""
+    from types import SimpleNamespace
+
+    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    fist = K.clamp(app.presets["fist"])
+    app.apply(fist)
+
+    def ask(*_args, **_kw):
+        app.pose = dict(K.HOME)  # a tracking frame lands while the dialog is open
+        return "  grip  "
+
+    app.simpledialog = SimpleNamespace(askstring=ask)
+    app.save_pose()
+    assert app.store.get("grip") == {k: round(v, 2) for k, v in fist.items()}
+    app.simpledialog = SimpleNamespace(askstring=lambda *_a, **_k: "   ")
+    app.save_pose()  # nothing saved, nothing raised
+    assert app.store.names() == ["grip"]
+    app.close()
+
+
+@pytest.mark.parametrize("text", ["[1, 2]", '{"wave": 5}', '{"wave": [1, 2]}'])
+def test_pose_store_refuses_a_file_that_is_not_named_poses(tmp_path: Path, text: str):
+    """hand1 minor: a user_poses.json holding a list, or a pose that is not an object, failed with an AttributeError
+    that named neither the file nor the pose."""
+    path = tmp_path / "user_poses.json"
+    path.write_text(text)
+    with pytest.raises(ValueError, match="fix or delete"):
+        PoseStore(path)
+
+
+def test_sim_link_skips_an_idle_gap_at_once_and_still_ticks_every_period_when_on():
+    """hand1 minor: after the laptop slept, the simulated link ran every 10 ms tick of the gap in a loop; with the
+    outputs off a tick only moves the tick clock, so the gap is skipped in one."""
+
+    class Counting(SimulatedHand):
+        ticks = 0
+
+        def tick(self, now_ms: int) -> None:
+            self.ticks += 1
+            super().tick(now_ms)
+
+    clock = ManualClock()
+    sim = Counting()
+    hc = HandClient(SimLink(sim, clock))
+    clock.advance(10**7)  # 2.8 hours off
+    hc.query()
+    assert sim.ticks == 1 and sim.last_tick == 10**7
+    hc.set_pose(K.HOME)
+    hc.enable()
+    clock.advance(10 * P.CONTROL_PERIOD_MS + 5)
+    assert hc.query().enabled
+    assert sim.ticks == 11 and sim.last_tick == 10**7 + 10 * P.CONTROL_PERIOD_MS
+
+
+def test_hold_until_enter_turns_the_outputs_off_at_once_on_ctrl_c(monkeypatch):
+    """hand1 minor: Ctrl-C at a hold left the outputs on until the firmware's timeout; now it sends X."""
+    hc = HandClient(SimLink())
+    hc.set_pose(K.HOME)
+
+    def interrupt(_prompt):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("builtins.input", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        hold_until_enter(hc, "measure")
+    st = hc.query()
+    assert not st.enabled and st.reason == "host"
+
+
+@pytest.mark.parametrize("fail", ["limits", "window"])
+def test_main_frees_the_serial_port_when_the_limits_or_the_window_fail(monkeypatch, fail: str):
+    """hand1 minor: a limit mismatch raised out of main() with the serial port still open."""
+    import app.main as M
+
+    links = []
+
+    class FakeSerial:
+        def __init__(self, port: str) -> None:
+            self.closed = False
+            links.append(self)
+
+        def close(self) -> None:
+            self.closed = True
+
+    def boom(*_args, **_kw):
+        raise HandError(fail)
+
+    monkeypatch.setattr(M, "SerialLink", FakeSerial)
+    if fail == "limits":
+        monkeypatch.setattr(M.HandClient, "check_limits", boom)
+    else:
+        monkeypatch.setattr(M.HandClient, "check_limits", lambda self: None)
+        monkeypatch.setattr(M, "run_gui", boom)
+    with pytest.raises(HandError):
+        M.main(["--port", "/dev/null"])
+    assert links and links[0].closed

@@ -54,7 +54,13 @@ class PoseStore:
         self.poses: dict[str, dict[str, float]] = {}
         if self.path.exists():
             raw = json.loads(self.path.read_text())
-            self.poses = {str(k): full_pose(v) for k, v in raw.items()}
+            if not isinstance(raw, dict):
+                raise ValueError(f"{self.path}: expected an object of named poses; fix or delete the file")
+            for k, v in raw.items():
+                try:
+                    self.poses[str(k)] = full_pose(v)
+                except (ValueError, TypeError, AttributeError) as exc:
+                    raise ValueError(f"{self.path}: pose {k!r}: {exc}; fix or delete it") from exc
 
     def names(self) -> list[str]:
         return sorted(self.poses)

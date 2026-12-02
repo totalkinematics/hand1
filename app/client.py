@@ -59,6 +59,10 @@ class SimLink:
     def poll(self) -> None:
         now = self.clock()
         while self._last + P.CONTROL_PERIOD_MS <= now:
+            if not self.sim.enabled:  # off, a tick only moves the tick clock: skip the rest of the gap at once
+                self._last += (now - self._last) // P.CONTROL_PERIOD_MS * P.CONTROL_PERIOD_MS
+                self.sim.tick(self._last)
+                break
             self._last += P.CONTROL_PERIOD_MS
             self.sim.tick(self._last)
 
@@ -224,7 +228,7 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
     E takes every servo straight to it, and after a stop the firmware refuses E until a new pose has been sent. A thread sends the heartbeat every 50 ms while input() waits, inside the
     firmware's 300 ms timeout, so a joint being crimped or measured stays held by its servo. If a heartbeat fails, the
     outputs go off within 300 ms: that is printed at once and raised after Enter, so a joint measured limp is not
-    taken for one measured held."""
+    taken for one measured held. Ctrl-C sends X, so the outputs go off at once."""
     hc.enable()
     done = threading.Event()
     failed: list[Exception] = []
@@ -240,10 +244,17 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
 
     thread = threading.Thread(target=beat, daemon=True)
     thread.start()
+    answered = False
     try:
         input(prompt)
+        answered = True
     finally:
         done.set()
         thread.join()
+        if not answered:  # Ctrl-C or an error: the outputs off now, not 300 ms later
+            try:
+                hc.stop()
+            except (HandError, LinkError):
+                pass
     if failed:
         raise failed[0]

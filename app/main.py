@@ -229,6 +229,7 @@ class App:
     def on_slider(self, name: str, value: float) -> None:
         self.pose[name] = value
         self.dirty = True
+        self.clear_stop_note()
 
     def apply(self, pose) -> None:
         q = K.clamp(pose)
@@ -236,6 +237,12 @@ class App:
         for n, v in q.items():
             self.vars[n].set(v)
         self.dirty = True
+        self.clear_stop_note()
+
+    def clear_stop_note(self) -> None:
+        # "the sliders are back at the open pose" stops being true once the operator picks another pose
+        if self.note == STOP_NOTE:
+            self.note = ""
 
     def enable(self) -> None:
         def go() -> None:
@@ -272,8 +279,8 @@ class App:
         # after any stop the next Enable must open the hand, never jump back into the grasp it was stopped in
         self.was_enabled = False
         self.teleop_pose = None  # a camera frame from before the stop must not replace the open pose
-        self.note = STOP_NOTE
         self.apply(K.HOME)
+        self.note = STOP_NOTE
 
     def tick(self) -> None:
         if self.closing:
@@ -327,10 +334,16 @@ class App:
         return self.listbox.get(sel[0]) if sel else None
 
     def save_pose(self) -> None:
+        pose = dict(self.pose)  # the pose when Save was pressed: tracking may move the sliders while the dialog is open
         name = self.simpledialog.askstring(TITLE, "Pose name:", parent=self.root)
-        if name:
-            self.store.save(name, self.pose)
-            self.refresh_list()
+        if not name or not name.strip():
+            return
+        try:
+            self.store.save(name, pose)
+        except ValueError as exc:
+            self.status.set(f"pose not saved: {exc}")
+            return
+        self.refresh_list()
 
     def load_pose(self) -> None:
         name = self.selected()
@@ -392,8 +405,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         link, title = SimLink(), f"{TITLE} - simulated hand"
     hc = HandClient(link)
-    hc.check_limits()
-    return run_gui(hc, link, title, args.camera)
+    try:
+        hc.check_limits()
+        return run_gui(hc, link, title, args.camera)
+    finally:
+        link.close()  # a refused limit check or a window that did not open still frees the serial port
 
 
 if __name__ == "__main__":
