@@ -12,12 +12,12 @@
 //                       Refused while a PCA9685 does not answer or the servo rail is below RAIL_MIN_V. While on, E
 //                       only reads the boards and the rail back, and a failure stops the hand.
 //   X                   stop: every output off, OE high
-//   Q                   query: enabled, stop reason, ms since last command, targets | estimates
+//   Q                   query: enabled, stop reason, ms since the last H, S, P or E, targets | estimates
 //   L                   list joint limits
 //   C <joint> <trim>    set a calibration trim; C ? lists, C R resets, C S saves to flash
 //   V                   firmware name and version
 // Goals are clamped to the joint limits. Targets slew towards goals at SLEW_DEG_PER_S.
-// With no valid command for COMMAND_TIMEOUT_MS while enabled, the servo rail below RAIL_MIN_V for
+// With no accepted H, S, P or E for COMMAND_TIMEOUT_MS while enabled (other commands do not count), the servo rail below RAIL_MIN_V for
 // RAIL_LOW_PERIODS control periods, or a PCA9685 that does not take a write or no longer reads back as set up
 // (checked every control period), every output goes off and stays off until the next E.
 #pragma once

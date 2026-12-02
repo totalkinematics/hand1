@@ -350,7 +350,9 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
   } else {
     w.put("ERR unknown command or wrong arguments");
   }
-  if (ok) last_cmd_ms_ = now_ms;
+  // Only a command that drives the hand keeps it on. A query (Q, L, V, C ?), a trim or X does not, so a monitor that
+  // polls Q while the stream that drives the hand has died cannot hold the outputs on (review 2026-12-02, M16).
+  if (ok && (cmd == 'H' || cmd == 'S' || cmd == 'P' || cmd == 'E')) last_cmd_ms_ = now_ms;
   return ok;
 }
 

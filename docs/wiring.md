@@ -169,7 +169,7 @@ USB CDC at 115200 baud. One command per line, ending in `\n` or `\r`. One reply 
 | `H` | Heartbeat | `OK H` |
 | `S <joint> <deg>` | Set one joint goal | `OK S J02 45.00` (adds `clamped` if outside the limits) |
 | `P <18 values>` | Set every joint goal, in J01–J18 order. All or nothing | `OK P clamped=<n>` |
-| `Q` | Query | `Q <enabled> <stop reason> <ms since last command> <18 targets> \| <18 estimates>` |
+| `Q` | Query | `Q <enabled> <stop reason> <ms since the last H, S, P or E> <18 targets> \| <18 estimates>` |
 | `L` | List limits | `L J01 index_mcp_abd -15.00 15.00 0.00; ...` |
 | `C <joint> <trim>` | Set a calibration trim, ±20 servo degrees. A positive trim raises the joint's angle | `OK C J02 1.50` |
 | `C ?` / `C R` / `C S` | List trims / reset them / save them to flash | |
@@ -178,7 +178,7 @@ USB CDC at 115200 baud. One command per line, ending in `\n` or `\r`. One reply 
 Any error starts with `ERR`. The rules the firmware enforces:
 
 - **Limits (E4):** every goal is clamped to the joint's range from spec section 4.2.
-- **Timeout (E3):** with no accepted command for 300 ms while enabled, the outputs go off and stay off until the next `E`. Send `H` every 50–100 ms when nothing else is sent. The app does this for you.
+- **Timeout (E3):** with no accepted `H`, `S`, `P` or `E` for 300 ms while enabled, the outputs go off and stay off until the next `E`. `Q`, `L`, `V`, `C` and `X` do not count, so a program that only polls `Q` cannot keep the hand on. Send `H` every 50–100 ms when nothing else is sent. The app does this for you.
 - **Slew (E5):** targets move towards goals at 360°/s at most.
 - **Watchdog (E3):** a hung firmware loop resets the Pico after 1 s, and the outputs come back off.
 - **Rail (E11):** with the servo bus below 4.5 V for three control periods while enabled, the outputs go off, stop reason `rail`. Its return does not re-enable the hand.

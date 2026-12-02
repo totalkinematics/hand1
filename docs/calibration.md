@@ -14,7 +14,7 @@ uv run python app/main.py --port /dev/cu.usbmodem1101
 
 The app reads the firmware's joint limits (`L`) on connect, and refuses to start if they differ from `cad/parameters.py` (decisions E4). If that happens, regenerate `firmware/config.h` and reflash.
 
-The firmware turns the outputs off 300 ms after the last command (decisions E3). A terminal session typed by hand therefore can't hold a pose. The steps below use this small Python helper, which keeps sending heartbeats while you watch:
+The firmware turns the outputs off 300 ms after the last `H`, `S`, `P` or `E` (decisions E3). A terminal session typed by hand therefore can't hold a pose. The steps below use this small Python helper, which keeps sending heartbeats while you watch:
 
 ```python
 import time

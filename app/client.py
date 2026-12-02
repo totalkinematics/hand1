@@ -97,7 +97,7 @@ class SerialLink:
 class Status:
     enabled: bool
     reason: str  # boot, none, host, timeout, rail or board
-    since_ms: int  # since the last accepted command
+    since_ms: int  # since the last accepted H, S, P or E: only those keep the hand on
     targets: dict[str, float]  # slew-limited targets
     estimates: dict[str, float]  # open-loop position estimate
 

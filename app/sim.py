@@ -184,8 +184,9 @@ class SimulatedHand:
             return False, "ERR empty command"
         if len(tok[0]) != 1:
             return False, "ERR unknown command"
-        ok, reply = self._dispatch(tok[0].upper(), tok, now_ms - self.last_cmd, now_ms)
-        if ok:
+        cmd = tok[0].upper()
+        ok, reply = self._dispatch(cmd, tok, now_ms - self.last_cmd, now_ms)
+        if ok and cmd in "HSPE":  # only a command that drives the hand keeps it on (review 2026-12-02, M16)
             self.last_cmd = now_ms
         return ok, reply
 

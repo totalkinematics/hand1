@@ -234,10 +234,15 @@ static void test_protocol_and_safety() {
   CHECK(near(c.estimate(16) - yaw0, JOINTS[16].speed / JOINTS[16].ratio * 0.1f, 0.05f));
   CHECK(near(c.estimate(16) - yaw0, 11.41f, 0.05f));
 
-  // Timeout (E3): a heartbeat refreshes the timer; an invalid command does not.
+  // Timeout (E3): a heartbeat refreshes the timer; an invalid command does not, and nor does a query, a trim or a
+  // listing (review 2026-12-02, M16): a monitor polling Q must not keep the hand on after its driver has gone.
   CHECK(c.handle("H", t, r, sizeof r));
   const uint32_t hb = t;
   CHECK(!c.handle("bogus", hb + 200, r, sizeof r));
+  CHECK(c.handle("Q", hb + 100, r, sizeof r) && std::strncmp(r, "Q 1 none 100 ", 13) == 0);
+  CHECK(c.handle("Q", hb + 200, r, sizeof r) && std::strncmp(r, "Q 1 none 200 ", 13) == 0);
+  CHECK(c.handle("L", hb + 250, r, sizeof r) && c.handle("V", hb + 260, r, sizeof r) && c.handle("C ?", hb + 270, r, sizeof r));
+  CHECK(c.handle("C J05 0", hb + 280, r, sizeof r));
   while (t < hb + COMMAND_TIMEOUT_MS) c.tick(t += 10);
   CHECK(c.enabled());
   c.tick(t += 10);
