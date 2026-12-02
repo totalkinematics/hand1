@@ -92,7 +92,7 @@ class Instance:
 
 
 def _instances() -> tuple[Instance, ...]:
-    out: list[Instance] = [Instance("roll_base", "base", "forearm/roll_base.stl")]
+    out: list[Instance] = [Instance("roll_base", "base", "forearm/roll_base.stl"), Instance("roll_coil_floor", "base", "forearm/roll_coil_floor.stl")]
     for n in (*shell_pieces_names(), "forearm_spine", "roll_hub"):
         out.append(Instance(n, "forearm", f"forearm/{n}.stl"))
     out.append(Instance("wrist_base", "forearm", "wrist/wrist_base.stl"))

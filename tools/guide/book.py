@@ -145,18 +145,28 @@ EXTRAS = {
     "liner_wrist": (f"{fmt(P.WRIST_PTFE_TUBE_ID)} × {fmt(P.WRIST_PTFE_TUBE_OD)} mm liner", "BOM"),
     "wire16": ("16 AWG wire, red and black", "BOM"),
     "resistor": ("1 kΩ resistor", "BOM"),
-    "perfboard": ("perfboard strip", "BOM"),
+    "resistor10k": ("10 kΩ resistor", "BOM"),
+    "stripboard": ("stripboard", "BOM"),
+    "headers": ("3-pin header, cut from a strip", "BOM"),
+    "jumpers": ("female-to-female jumper", "BOM"),
+    "shrink": ("heat-shrink", "BOM"),
+    "tape": ("foam mounting tape", "BOM"),
+    "forks": ("insulated fork terminal", "BOM"),
+    "switch": ("inline XT60 switch", "BOM"),
+    "lever": ("lever connector", "BOM"),
     "mains": ("mains cord with earth", "BOM"),
     "usb": ("USB cable for the Pico", "BOM"),
     "ca": ("CA glue", "BOM"),
     "crimp2_test": ("#2 crimp tube, test piece", "BOM"),
     "solder": ("solder", "BOM"),
     "labels": ("labels or a marker", "not in the BOM"),
-    "hookup": ("hookup wire for the logic lines", "not in the BOM"),
-    "board": (f"{fmt(P.BENCH_BOARD_T)} mm bench board", "not in the BOM"),
+    "hookup": ("hookup wire for the logic lines", "BOM"),
+    "board": (f"{fmt(P.BENCH_BOARD_T)} mm bench board", "BOM"),
 }
-CONSUMABLES = ("resistor", "perfboard", "mains", "usb", "ca", "solder", "labels", "hookup", "board")  # listed on the tools page with the steps that use them
+CONSUMABLES = ("resistor", "resistor10k", "stripboard", "headers", "jumpers", "shrink", "tape", "forks", "mains", "usb", "ca", "solder", "labels",
+               "hookup", "board")  # listed on the tools page with the steps that use them
 HEX_THREADS = sorted({s.thread for s in D.SCREWS.values()})  # every screw in the build is a socket-head screw (cad/fasteners.py)
+N_METER = len(D.md_table("wiring.md", "## 4. Meter checks before the first power-up")) - 1
 # Tools: (name, what the docs use it for). None of them is on the BOM.
 TOOLS = {
     "printer": ("3D printer", "PETG; a direct-drive extruder for the TPU pads"),
@@ -173,10 +183,11 @@ TOOLS = {
     "drill": ("Drill and a bit that clears an M4 screw", "the bench board's four holes"),
     "driver": ("Small cross-head screwdriver", "servo-bag screws"),
     "cutters": ("Wire cutters", "rope, liners, hookup wire and servo horns"),
-    "crimper": ("Crimping pliers", "crimp tubes"),
+    "crimper": ("Crimping pliers", "crimp tubes and fork terminals"),
+    "knife": ("Craft knife", "cutting the junction board's signal tracks"),
     "weight": (f"{fmt(D.PULL_TEST_KG, 0)} kg test load", "the wrist crimp pull test"),
     "strippers": ("Wire strippers", "16 AWG ends, the logic wires and the ribbon"),
-    "meter": ("Multimeter", "the seven checks before power"),
+    "meter": ("Multimeter", f"the {N_METER} checks before power"),
     "gauge": ("Protractor or printed angle gauge", "setting and measuring joint angles"),
     "computer": ("Computer with uv, arduino-cli and the RP2040 core", "firmware, the app and calibration"),
     "eyes": ("Eye protection", "cutting rope and dowels"),
@@ -356,12 +367,12 @@ def _stage0() -> list[Step]:
              "assembly 1, 3", tools=["printer", "press"], table=_fits_table(), full=True,
              fig=Fig("s-test-joint", test, V_FINGER, (60.0, 40.0), max_scale=1.0)),
         Step(0, "Set up the bench rig", "The servos are tested, and later centred, on a bench rig, before anything is built. Wire the "
-             "supply, the Pico and both boards loose on the bench: [[wire-first]] to [[wire-last]], but not [[ribbon]], which needs the "
-             "roll base, and in [[supply]] the supply just lies on the bench. Pass the seven meter checks. Then close the app, which "
+             "supply, the switch, the lever connectors, the Pico and both boards loose on the bench: [[wire-first]] to [[wire-last]], but not "
+             f"[[ribbon]] or [[junction]], which need the roll base and the forearm, and in [[supply]] the supply just lies on the bench. Pass the {N_METER} meter checks. Then close the app, which "
              "holds the Pico's serial port, start <code>uv run python -i</code> from the repo root and paste the helper below, with your "
              "Pico's port in it (<code>ls /dev/cu.usbmodem*</code> on macOS, <code>ls /dev/ttyACM*</code> on Linux). Every step with "
              "code, up to calibration, runs in this session.", "assembly 1, calibration 1", tools=["computer", "meter"], code=helper, key="rig",
-             checks=[Check("This needs the wiring and the seven meter checks done on the bench, before anything is built. The same wiring "
+             checks=[Check(f"This needs the wiring and the {N_METER} meter checks done on the bench, before anything is built. The same wiring "
                            "goes into the roll base in [[base-wiring]].")]),
         Step(0, "Bench-test every servo", f"Plug one servo at a time into board {'AB'[j18.board]} channel {j18.channel}, the {j18.code} output, "
              f"whose range of {fmt(j18.lo)}° to +{fmt(j18.hi)}° drives a servo through its full travel, and sweep it with the code below. "
@@ -379,14 +390,18 @@ def _stage0() -> list[Step]:
                            "(<code>SERVO_PULSE_TURN</code> in <code>cad/parameters.py</code>), and the signs in the table are for that. Measure "
                            "both models first. Then give a model that turns the other way the other entry, +1 for counter-clockwise or -1 for "
                            "clockwise, run <code>uv run python firmware/gen_config.py</code> and reflash: every joint on that model changes sign. "
-                           "Set aside a servo that turns the other way from the rest of its model.")]),
-        Step(0, "Check the rope, crimp tubes, Pico and inserts", "", "assembly 1", tools=["magnifier", "calipers"],
+                           "Set aside a servo that turns the other way from the rest of its model."),
+                     Check("Once for an MG90S and once for an MG996R, after <code>hc.stop()</code>, turn the horn gently by hand and write down "
+                           "whether it turns freely or holds. A stop turns the pulses off, which releases only a servo that goes limp without them: "
+                           "if a model holds, release a jam on it with the inline switch (safety 4).")]),
+        Step(0, "Check the rope, crimp tubes, servo leads and inserts", "", "assembly 1", tools=["magnifier", "calipers"],
              table="<table class='t'><tr><th>Part</th><th>Check</th><th>If not</th></tr>"
              f"<tr><td>Both ropes, {fmt(P.TENDON_WIRE_DIAMETER)} mm and {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm</td><td>7 strands, each twisted from "
              "7 wires (7x7)</td><td>1x7 rope: return it, use a fallback from the BOM note</td></tr>"
              f"<tr><td>#2 crimp tube</td><td>Threads the {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm rope, and is no more than {fmt(slot_t)} mm across</td>"
              f"<td>It will not enter the {fmt(slot_w)} × {fmt(slot_t)} mm wrist slots</td></tr>"
-             f"<tr><td>Pico</td><td>Bare board, no header pins</td><td>It will not fit the {fmt(P.BOARD_SLOT_W)} mm rail slot</td></tr>"
+             f"<tr><td>MG90S lead</td><td>At least {D.doc_num('assembly.md', r'shorter than about (\d+) mm')} mm from the plug to the case</td>"
+             "<td>It will not reach the junction board from the top tier: it needs an extension lead, which the BOM does not buy</td></tr>"
              f"<tr><td>Heat-set inserts</td><td>About {fmt(m3_od)} mm outside for M3, {fmt(m2_od)} mm for M2</td>"
              f"<td>They will not hold in the {fmt(P.M3_INSERT_D)} mm and {fmt(P.M2_INSERT_D)} mm holes</td></tr></table>"),
     ]  # fmt: skip
@@ -1278,93 +1293,110 @@ def _roll_base() -> list[Step]:
                (nhw([(solids.roll_servo(), S.I4)], (0, 0, 84)), (0, 0, 30)), *each(S.roll_servo_screws(), (0, 0, 18), start=(0, 0, 118))],
                cup, fit=HALF, max_scale=1.0)  # fmt: skip
     base_old = S.parts(["roll_base"]) + S.hw(S.post_inserts() + [(solids.roll_servo(), S.I4)] + S.roll_servo_screws())
-    ya = P.PCA_BOARD_Y + P.PCB_T / 2
-    zb = solids.SLOT_Z0 + P.PCA9685_SIZE[1] + 46
-    s2 = build("s-roll-boards", base_old, [(nhw(S.boards(), (0, 0, 46)), (0, 0, 46))], cup, fit=HALF,
-               marks=[tag((P.PCA_BOARD_XC, ya, zb), "A"), tag((P.PCA_BOARD_XC, -ya, zb), "B"),
-                      tag((P.PICO_BOARD_X, 0, solids.SLOT_Z0 + P.PICO_SIZE[1] + 46), "Pico")])  # fmt: skip
-    wired = base_old + S.hw(S.boards())
+    drop = (0, 0, 40)
+    s2 = build("s-roll-ring", base_old, [(new(["roll_coil_floor"], drop), drop)], cup, fit=HALF, max_scale=1.0)
+    wired = base_old + S.parts(["roll_coil_floor"])
     up = (0, 0, 34)
     s3 = build("s-roll-hub", wired, [(new(["roll_hub"], up) + nhw(S.hub_inserts(), up), up)], cup, fit=HALF, max_scale=1.0,
                marks=[label((0, 0, F.Z_END + 34), "horn's centre screw:\nfrom above, now", 16, -12),
                       label(S.hub_inserts()[0][1][:3, 3] + up, "post, with\nits insert", 16, 6)])  # fmt: skip
-    everything = [i.name for i in K.INSTANCES if i.name not in ("roll_base", "roll_hub")]
+    everything = [i.name for i in K.INSTANCES if i.name not in ("roll_base", "roll_hub", "roll_coil_floor")]
     lift = (0, 0, 70)
     screws = [(nhw([(mesh, T)], T[:3, 2] * 26.0), T[:3, 2] * 26.0) for mesh, T in S.hub_screws()]
     s4 = build("s-roll-lower", wired + S.parts(["roll_hub"]) + S.hw(S.hub_inserts()), [(S.parts(everything, "new", lift), lift), *screws],
                V(52, 16), fit=(186.0, 188.0))  # fmt: skip
     n_post, n_hub = len(F.roll_servo_holes()), len(F.boss_angles())
+    slack = D.doc_num("wiring.md", r"leave at least (\d+) mm of slack")
     return [
         Step(7, "Roll servo into the base", f"Press an M3 insert into each tab post under each of the servo's four tab holes. Stand the "
              f"MG996R between the posts with its shaft on the roll axis and fix it with four {_screw_label('roll_servo')}s.", "assembly 10.1",
              printed=["roll_base"], hw=[("insert_m3", n_post), ("mg996r", 1), ("screw_roll_servo", n_post)], tools=["iron", "hex"], fig=s1,
              checks=[Check(f"Not checked on hardware: the MG996R's tab holes. The posts' inserts are {fmt(P.MG996R.hole_spacing)} mm apart "
                            f"along the tabs and {fmt(P.MG996R_HOLE_PITCH_W)} mm across. Hold your servo over the posts before you press the inserts.")]),
-        Step(7, "Boards into their rails", f"Slide PCA9685 board A into the rail at y = +{fmt(P.PCA_BOARD_Y)} mm, board B into the rail at "
-             f"y = -{fmt(P.PCA_BOARD_Y)} mm and the Pico into the rail at x = {fmt(P.PICO_BOARD_X)} mm.", "assembly 10.2, wiring 1",
-             hw=[("pca9685", len(P.PCA9685_ADDRESSES)), ("pico", 1)], fig=s2),
-        Step(7, "Wire the base and bolt it down", "The wiring of [[wire-first]] to [[wire-last]] was first done on the bench, for [[rig]]. Now, with "
-             "the boards in their rails and the roll base still open, check it against the wiring page and redo whatever had to come off to "
-             "get a board into its rail. Lay the supply where [[supply]] says, wind the ribbon into the base ([[ribbon]]) and do the meter "
-             "checks again ([[wire-last]]). Then mark the base's four floor holes on a "
-             f"{fmt(P.BENCH_BOARD_T)} mm bench board, drill them to clear an M4 screw and bolt the base down with four {_screw_label('bench')}s "
-             "and nuts through its floor.", "assembly 10.3, 10.4, wiring 3, 4",
-             hw=[("screw_bench", len(P.BASE_MOUNT_ANGLES)), ("nut_m4", len(P.BASE_MOUNT_ANGLES))], extra=[("board", "1")],
+        Step(7, "Floor ring, supply pair and clock spring", f"Lay the floor ring on its {len(P.ROLL_COIL_LEDGE_ANGLES)} ledges, over the servo's "
+             "tab screws. Feed the forearm supply pair, 16 AWG red and black, in through the base's cable hole, under the ring and up beside "
+             f"the servo, with at least {slack} mm of slack inside the base. Wind the band of [[ribbon]] {fmt(P.RIBBON_SPRING_TURNS, 2)} turns "
+             "on the ring, its lower lead out through the slot in the wall and its upper lead left free.", "assembly 10.2, 10.3, wiring 3.2, 3.4",
+             printed=["roll_coil_floor"], extra=[("wire16", "")], fig=s2, key="coil"),
+        Step(7, "Bolt the base down and wire it", f"Mark the base's four floor holes on a {fmt(P.BENCH_BOARD_T)} mm bench board, drill them to "
+             f"clear an M4 screw and bolt the base down with four {_screw_label('bench')}s and nuts through its floor. Stick the Pico, both "
+             "boards and the two lever connectors onto the board beside the base with foam tape, and move the wiring of [[wire-first]] to "
+             "[[wire-last]], first done on the bench for [[rig]], onto it. Lay the supply where [[supply]] says. Put the supply pair into the "
+             "lever connectors and the band's lower lead onto the boards' PWM pins as [[ribbon]] says, then do the meter checks again ([[wire-last]]).",
+             "assembly 10.4, wiring 3, 3.3, 4",
+             hw=[("screw_bench", len(P.BASE_MOUNT_ANGLES)), ("nut_m4", len(P.BASE_MOUNT_ANGLES))], extra=[("board", "1"), ("tape", "")],
              tools=["hex", "spanner", "drill"], key="base-wiring"),
-        Step(7, "Hub onto the roll servo", "Fix the round horn in the hub's pocket with four screws from the servo bag, from the hub's top "
-             "face, and press an M3 insert into each post from outside. With the servo centred, feed the ribbon's upper lead up through the "
-             "hub's slot, fit the hub on the servo's spline and fit the horn's M3 centre screw from above.", "assembly 10.5, decisions M17",
+        Step(7, "Hub onto the roll servo", "Fix the round horn in the hub with four screws from the servo bag, down the pocket from the hub's "
+             "top face, and press an M3 insert into each post from outside. With the servo centred, feed the band's upper lead up through the "
+             "hub's slot and the supply pair through its two power holes, fit the hub on the servo's spline and fit the horn's M3 centre screw "
+             "from above.", "assembly 10.5, decisions M17, E10",
              printed=["roll_hub"], hw=[("insert_m3", n_hub)],
              extra=[("round_horn", "1"), ("round_horn_screw", "4"), ("m3_horn_screw", "1")], tools=["iron", "driver", "hex"], fig=s3, key="hub",
              checks=[Check(f"Not checked on hardware: the round horn in the hub's pocket. The pocket is cut for a {fmt(P.MG996R_HORN_D)} mm "
                            f"horn, {fmt(P.MG996R_HORN_T)} mm thick, with screws on a {fmt(P.MG996R_HORN_SCREW_PCD)} mm circle.")]),
-        Step(7, "Forearm onto the hub", f"Join the ribbon's upper lead, which comes up through the hub's slot, to the "
-             f"{L.N_FOREARM_SERVOS} servo leads of the forearm with a strip of perfboard, signals in joint order as "
-             "the ribbon diagram on the wiring page gives them. Lower the forearm over the hub's four posts and fix it with "
+        Step(7, "Forearm onto the hub", "Reach into the forearm's open lower end: solder the band's upper lead and the supply pair to the "
+             f"junction board of [[junction]], plug the {L.N_FOREARM_SERVOS} forearm servo leads onto its headers, signal wire on the signal "
+             "strip, and press the board onto the spine with foam tape. Lower the forearm over the hub's four posts and fix it with "
              f"four {_screw_label('hub')}s, one through each shell wall into a post, tightened to {fmt(D.INSERT_TORQUE_NM, 2)} N·m: {_firm()}.",
-             "assembly 10.6, 3, wiring 3", hw=[("screw_hub", n_hub)], extra=[("perfboard", "1"), ("solder", "")], tools=["hex", "iron"],
+             "assembly 10.6, 3, wiring 3.4", hw=[("screw_hub", n_hub)], extra=[("tape", ""), ("solder", "")], tools=["hex", "iron"],
              fig=s4, full=True, key="forearm-on"),
     ]  # fmt: skip
 
 
 def _wiring() -> list[Step]:
     flash = code_blocks("README.md", "### 3. Firmware")[0]
-    cut = D.doc_num("wiring.md", r"into two (\d+) cm lengths")
-    peel = D.doc_num("wiring.md", r"Peel (\d+) conductors")
+    cut = D.doc_num("wiring.md", r"Cut a (\d+) cm length off")
+    width = D.doc_num("wiring.md", r"peel two (\d+)-conductor bands")
     lead = D.doc_num("wiring.md", r"about (\d+) mm of lead at each end")
-    strip = D.doc_num("wiring.md", r"Remove (\d+) mm of insulation")
     near = D.doc_num("wiring.md", r"within (\d+) mm of the terminal")
+    strips = D.doc_num("wiring.md", r"stripboard (\d+) strips wide")
+    holes = D.doc_num("wiring.md", r"strips wide and (\d+) holes long")
     n_logic = len(D.md_table("wiring.md", "### Pico to both PCA9685 boards")) - 1  # one wire a row of the pin map
+    n_fore = L.N_FOREARM_SERVOS
+    first = P.RIBBON_LAYER_CONDUCTORS  # one header column per ribbon layer
     return [
         Step(7, "Set board B's address", f"Bridge the A0 solder jumper on one PCA9685 with a small blob of solder. That board is B, "
              f"0x{P.PCA9685_ADDRESSES[1]:02X}. Leave board A's jumpers open, 0x{P.PCA9685_ADDRESSES[0]:02X}.", "wiring 2",
-             extra=[("solder", "")], tools=["iron"], key="wire-first"),
-        Step(7, "Logic wiring", f"Cut {2 * n_logic} lengths of hookup wire. Wire {n_logic} from the Pico to board A's logic header as in the "
-             f"pin map, and chain board B from board A's second header with the other {n_logic}, pin for pin. Solder one 1 kΩ pull-up from the OE line to 3V3 "
-             "near the Pico.", "wiring 2", extra=[("hookup", f"{2 * n_logic} short lengths"), ("resistor", "1"), ("solder", "")],
-             tools=["cutters", "iron", "strippers"]),
+             hw=[("pca9685", len(P.PCA9685_ADDRESSES))], extra=[("solder", "")], tools=["iron"], key="wire-first"),
+        Step(7, "Logic wiring", f"Cut {2 * n_logic + 3} lengths of hookup wire. Wire {n_logic} from the Pico to board A's logic header as in the "
+             f"pin map, and chain board B from board A's second header with {n_logic} more, pin for pin. Solder one 1 kΩ pull-up from the OE line to 3V3 "
+             "near the Pico. With the last three, wire the rail sense divider: two 10 kΩ resistors in series from the +V lever connector to GND, their middle to GP26.",
+             "wiring 2", hw=[("pico", 1)], extra=[("hookup", f"{2 * n_logic + 3} short lengths"), ("resistor", "1"), ("resistor10k", "2"),
+             ("solder", "")], tools=["cutters", "iron", "strippers"]),
         Step(7, "Mains and the supply", f"With the cord unplugged, wire the supply's L, N and earth terminals and fit the terminal cover. "
              f"Set the 115/230 V input switch to your mains. Lay the supply flat on the bench, {fmt(P.PSU_BENCH_GAP)} mm from the roll base on the "
              "cable-hole side.", "safety 1, wiring 1", hw=[("psu", 1)], extra=[("mains", "1")], tools=["driver"], key="supply",
              checks=[Check("The wrong switch setting can destroy the supply. Never touch the terminals or the trimmer with the cord plugged in.")]),
-        Step(7, "Power lead", f"Fit the fuse holder with its {fmt(P.SUPPLY_FUSE_A)} A fuse in the supply's +V lead, within {near} mm of the "
-             f"terminal. Run 16 AWG to the XT60 and on to both boards' terminal blocks as in the power diagram. Strip {strip} mm at each end and "
-             "tin it.", "wiring 3", hw=[("fuse", 1), ("xt60", 1)], extra=[("wire16", ""), ("solder", "")], tools=["iron", "strippers"],
+        Step(7, "Power lead and the servo bus", f"Fit the fuse holder with its {fmt(P.SUPPLY_FUSE_A)} A fuse in the supply's +V lead, within {near} mm "
+             "of the terminal, and crimp a fork terminal onto each lead that goes under a supply screw: do not tin those ends. Run 16 AWG to the "
+             "XT60, through the inline switch to the +V lever connector, and ground straight from the XT60 to the ground lever connector. From "
+             "the lever connectors run 16 AWG to board B's terminal block. Board A's stays empty.", "wiring 3",
+             hw=[("fuse", 1), ("xt60", 1)], extra=[("switch", "1"), ("lever", "2"), ("forks", "2"), ("wire16", ""), ("solder", "")],
+             tools=["iron", "strippers", "crimper"],
              checks=[Check(f"Never fit a fuse larger than {fmt(P.SUPPLY_FUSE_A)} A and never bridge the holder. Every ground meets at one point, "
-                           "the supply's -V terminal.")]),
-        Step(7, "Ribbon clock spring", f"Cut the ribbon into two {cut} cm lengths, peel {peel} conductors off each and stack them. Wind the "
-             f"band {fmt(P.RIBBON_SPRING_TURNS, 2)} turns at {fmt(P.RIBBON_SLOT_R)} mm radius in the roll base, with about {lead} mm of lead at each "
-             "end. Its lower lead goes to the boards as the power and ribbon diagrams on the wiring page give them. "
-             "Leave the upper lead free: it goes up through the hub's slot when the hub is fitted ([[hub]]) and is joined to the servo "
-             "leads when the forearm goes on ([[forearm-on]]). Skip this step on the bench rig of [[rig]].", "wiring 3",
-             hw=[("ribbon", 1)], extra=[("solder", "")], tools=["cutters", "iron", "strippers"], key="ribbon"),
+                           "the ground lever connector.")]),
+        Step(7, "Ribbon clock spring", f"Cut a {cut} cm length off the ribbon, mark conductor 1's edge, peel two {width}-conductor bands off "
+             f"that edge and stack them face to face. Leave about {lead} mm of lead at each end. On the lower lead, solder half a "
+             "female-to-female jumper onto each signal conductor, sleeve each joint in heat-shrink and label it with its joint code: it goes onto "
+             "the boards' PWM pins, as the ribbon diagram gives them, when the base is bolted down ([[base-wiring]]). The band is wound in the "
+             "base at [[coil]], goes up through the hub's slot ([[hub]]) and onto the junction board when the forearm goes on ([[forearm-on]]). "
+             "Skip this step on the bench rig of [[rig]].", "wiring 3.2, 3.3",
+             hw=[("ribbon", 1)], extra=[("jumpers", f"{(n_fore + 1) // 2}, cut in half"), ("shrink", ""), ("solder", "")],
+             tools=["cutters", "iron", "strippers"], key="ribbon"),
+        Step(7, "Junction board", f"Cut a piece of stripboard {strips} strips wide and {holes} holes long, strips along the forearm, and lay it "
+             "out as the junction table on the wiring page gives it. Cut the track between every pair of holes on the two signal strips. Solder "
+             f"{first} 3-pin headers across the first three strips and {n_fore - first} across the last three, a bare core of 16 AWG along each "
+             "power strip, a solder bridge across the ground strips and an insulated link between the +V strips in the last row. Skip this "
+             "step on the bench rig of [[rig]]: the band and the supply pair are soldered on when the forearm goes on ([[forearm-on]]).",
+             "wiring 3.4", extra=[("stripboard", "1"), ("headers", str(n_fore)), ("wire16", ""), ("hookup", "1 link"), ("solder", "")],
+             tools=["knife", "iron", "cutters", "strippers"], key="junction"),
         Step(7, "Flash the firmware", "Install the RP2040 core, generate the configuration and compile. Hold BOOTSEL while connecting the "
              "Pico by USB, then copy <code>build/firmware/firmware.ino.uf2</code> to the drive that appears.", "README 3",
              extra=[("usb", "1")], tools=["computer"], code=shell_lines(flash), key="flash"),
-        Step(7, "Meter checks, then one servo", "Pass all seven meter checks with no servo connected. Then connect one servo on "
+        Step(7, "Meter checks, then one servo", f"Pass all {N_METER} meter checks with no servo connected. Then connect one servo on "
              f"{P.JOINT_BY_NAME['forearm_roll'].code}, board B channel {P.JOINT_BY_NAME['forearm_roll'].channel}, and run the app on the Pico's port, "
              "as [[connect]] says, before connecting the rest. Checks 5 and 6 use the app too: its Enable button sends <code>E</code> and "
-             "its STOP button <code>X</code>. Plug each servo into its channel with the signal wire towards the board's PWM row.", "wiring 4, 2, calibration 1",
+             "its STOP button <code>X</code>. Plug each servo with the signal wire on the signal pin.", "wiring 4, 2, calibration 1",
              tools=["meter", "computer"], key="wire-last"),
     ]  # fmt: skip
 
@@ -1415,12 +1447,14 @@ def _calibration() -> list[Step]:
              code=blocks[0] + "\n" + blocks[1], key="connect",
              checks=[Check(f"You should see the app's window with {len(P.JOINTS)} sliders and the hand's status. The firmware turns the outputs "
                            f"off {P.COMMAND_TIMEOUT_MS} ms after the last command, so a terminal typed by hand cannot hold a pose.")]),
-        Step(8, "Centre the servos", f"Command every joint to mid-range. Each servo moves to its centre, {D.SERVO_CENTRE_US} µs, and stays "
-             "there with the power off." + (f" Then unplug the {unrouted} leads." if unrouted else ""), "calibration 1, 2",
-             tools=["computer"], code=code_blocks("calibration.md", "## 2. Centre the servos")[0]),
-        Step(8, "Set each tendon pair", f"Power off. For each joint{' but ' + unrouted if unrouted else ''}: set it to its mid-range angle with the gauge, pull "
-             "both tendons of the pair taut by hand without moving the joint, and close the second crimp against the spool's seat. Each "
-             f"joint must then hold its angle with less than {play}° of play.", "calibration 1, 3", tools=["gauge", "crimper"]),
+        Step(8, "Centre the servos", f"Command every joint to mid-range and hold it. Each servo moves to its centre, {D.SERVO_CENTRE_US} µs. "
+             "While it holds, draw a paint-pen witness line across each spool's rim and its servo's case, through the shell windows." + (f" Then unplug the {unrouted} leads." if unrouted else ""), "calibration 1, 2",
+             extra=[("labels", "")], tools=["computer"], code=code_blocks("calibration.md", "## 2. Centre the servos")[0]),
+        Step(8, "Set each tendon pair", f"One joint at a time{', all but ' + unrouted if unrouted else ''}, with the hand powered and every servo holding "
+             "its centre: check the joint's witness mark lines up, set it to mid-range with the gauge, pull both tendons taut without moving "
+             "the joint or the mark, close the second crimp against the spool's seat and press Enter. Each "
+             f"joint must then hold its angle with less than {play}° of play.", "calibration 1, 3", tools=["gauge", "crimper", "computer"],
+             code=code_blocks("calibration.md", "## 3. Set the tendons")[0]),
         Step(8, "Trim each joint", f"Hold mid-range, measure the joint, and set its trim to minus the error times the joint's ratio (a "
              f"positive trim raises the angle on every joint), within "
              f"±{fmt(P.CAL_TRIM_LIMIT_DEG)} servo degrees, and within ±{fmt(P.WRIST_SERVO_END_MARGIN_DEG)} for a wrist joint. Repeat until every "

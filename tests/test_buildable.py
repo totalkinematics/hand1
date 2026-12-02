@@ -243,21 +243,25 @@ def test_roll_base_posts_match_the_servo_tab_holes(forearm_cad):
 
 def test_roll_joint_can_be_assembled_from_above_and_from_outside(forearm_cad):
     """Decisions M17. With the forearm off, the horn's screws and its centre screw go in from
-    the hub's top face. Nothing is fastened from the hub's underside, which the roll base
-    covers. With the forearm on, each shell screw is driven radially from outside."""
+    the bottom of the pocket in the hub's top face (decisions E10). Nothing is fastened from the hub's underside,
+    which the roll base covers. With the forearm on, each shell screw is driven radially from outside."""
     hub, base, spine = forearm_cad["roll_hub"], forearm_cad["roll_base"], forearm_cad["forearm_spine"]
     shells = [forearm_cad["forearm_shell_dorsal_hub"], forearm_cad["forearm_shell_palmar_hub"]]  # the lengths at the hub end
     z_end, hub_z0 = forearm.Z_END, forearm.HUB_Z0
-    driver = zcyl(P.M3_HEAD_D / 2 - 0.05, z_end - P.M3_HEAD_H + 0.01, z_end + 150.0)
+    horn_z0 = hub_z0 - P.ROLL_HUB_SPIGOT
+    floor = horn_z0 + P.ROLL_HUB_T  # the pocket's floor: over the horn, as much hub as there was before the spigot
+    assert floor - (horn_z0 + P.MG996R_HORN_T + P.HORN_CLEAR) == pytest.approx(P.ROLL_HUB_T - P.MG996R_HORN_T - P.HORN_CLEAR)
+    assert P.MG996R_HORN_SCREW_PCD / 2 + P.HORN_SCREW_HEAD_D / 2 <= P.ROLL_HUB_POCKET_R, "the horn screws' heads fit the pocket"
+    driver = zcyl(P.M3_HEAD_D / 2 - 0.05, floor + 0.01, z_end + 150.0)
     assert overlap(hub, driver) == pytest.approx(0.0, abs=1e-6) and overlap(base, driver) == pytest.approx(0.0, abs=1e-6)
     assert overlap(spine, driver) > 0.0  # which is why the centre screw goes in before the forearm
     for k in range(4):
         a = math.radians(45.0 + 90.0 * k)
         x, y = P.MG996R_HORN_SCREW_PCD / 2 * math.cos(a), P.MG996R_HORN_SCREW_PCD / 2 * math.sin(a)
-        assert overlap(hub, zcyl(P.MG996R_HORN_SCREW_PILOT / 2 - 0.05, hub_z0 - 1.0, z_end + 50.0, x, y)) == pytest.approx(0.0, abs=1e-6)
+        assert overlap(hub, zcyl(P.MG996R_HORN_SCREW_PILOT / 2 - 0.05, horn_z0 - 1.0, z_end + 50.0, x, y)) == pytest.approx(0.0, abs=1e-6)
         assert abs(y) >= forearm.T2 + P.HORN_SCREW_HEAD_D / 2  # the screw heads clear the spine's edge
     for x, y in forearm.end_boss_xy():  # no hole and no counterbore opens downward any more
-        assert overlap(hub, zcyl(1.0, hub_z0 - 0.5, hub_z0 + 2.0, x, y)) == pytest.approx(math.pi * 2.0, rel=0.02)
+        assert overlap(hub, zcyl(1.0, hub_z0, hub_z0 + 2.0, x, y)) == pytest.approx(math.pi * 2.0, rel=0.02)
     z, r_post = forearm.HUB_SCREW_Z, forearm.R_IN - P.HUB_POST_FIT
     assert z - P.M3_HEAD_D / 2 >= z_end  # the screw heads stand above the roll base's rim
     others = {**forearm.forearm_items(forearm_cad), **forearm.fixed_items(forearm_cad)}
@@ -275,6 +279,54 @@ def test_roll_joint_can_be_assembled_from_above_and_from_outside(forearm_cad):
     for shell in shells:  # the shells keep no insert at this end
         for x, y in forearm.end_boss_xy():
             assert overlap(shell, zcyl(1.0, z_end + 0.1, z_end + 1.0, x, y)) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_clock_spring_has_its_own_room_and_passes_its_slots(forearm_cad):
+    """Decisions E10 (review 2026-12-01, H1E-01): the 68-conductor band of E7 was 43 mm high and passed neither the hub's
+    12 x 2 mm slot nor the room over the boards. Now only the 17 signals cross on the band, two 9-wide layers: the
+    coil has its own height between the floor ring and the hub, over the tab screws' heads; the band passes the
+    skirt's opening, the hub's slot and the wall's slot; the ring goes in past the servo; the two supply wires pass
+    the hub inside the skirt, clear of the coil."""
+    hub, base, ring = forearm_cad["roll_hub"], forearm_cad["roll_base"], forearm_cad["roll_coil_floor"]
+    assert P.RIBBON_LAYERS * P.RIBBON_LAYER_CONDUCTORS >= sum(1 for j in P.JOINTS if j.name != "forearm_roll")
+    assert forearm.HUB_Z0 - forearm.COIL_FLOOR_Z1 >= forearm.BAND_H + 2 * P.ROLL_COIL_CLEAR
+    assert forearm.COIL_FLOOR_Z0 - forearm.HEADS_TOP >= P.SUPPLY_WIRE_OD - 0.2, "a supply wire can pass between the ring and a tab screw"
+    fixed = forearm.fixed_items(forearm_cad)
+    for name in ("roll_base", "mg996r", "roll_servo_heads", "roll_coil_floor"):
+        assert overlap(fixed["clock_spring"], fixed[name]) == pytest.approx(0.0, abs=1e-6), f"the coil's room overlaps {name}"
+    for name in ("roll_base", "mg996r", "roll_servo_heads"):
+        assert overlap(ring, fixed[name]) == pytest.approx(0.0, abs=1e-6), name
+    assert ring.val().distance(base.val()) == pytest.approx(0.0, abs=1e-3), "the ring rests on the ledges"
+    assert hub.val().distance(base.val()) == pytest.approx(P.ROLL_CLEAR, abs=1e-6), "the hub runs in the bore with its clearance"
+    assert hub.val().distance(ring.val()) >= P.ROLL_CLEAR, "the skirt clears the ring"
+    assert forearm.SKIRT_R0 > forearm.SERVO_CORNER_R  # the ring's hole and the skirt clear the servo's body
+    tab_r = math.hypot(abs(forearm.MG996R_X) + P.MG996R.tab_span / 2, P.MG996R.width / 2)
+    for a in P.ROLL_COIL_LEDGE_ANGLES:  # the servo goes in past every ledge: the ledges are far from the tab's far end
+        assert abs(a % 360.0 - 180.0) > math.degrees(math.atan2(P.MG996R.width / 2, tab_r)) + 10.0
+    half_h, half_t = forearm.BAND_H / 2, forearm.BAND_T / 2
+    band_ring = forearm.HUB_Z0 - P.ROLL_COIL_CLEAR - forearm.BAND_H  # the band's lower edge in the coil
+    a = P.ROLL_BAND_ANGLE
+    skirt_pass = forearm._at_angle(forearm._box(forearm.SKIRT_R0 - 0.5, forearm.SKIRT_R1 + 0.5, -half_t, half_t, band_ring, band_ring + forearm.BAND_H), a)
+    assert overlap(hub, skirt_pass) == pytest.approx(0.0, abs=1e-6), "the band passes the skirt's opening"
+    rs = P.ROLL_BAND_SLOT_R
+    rising = forearm._at_angle(forearm._box(rs - half_t, rs + half_t, -half_h, half_h, forearm.HUB_Z0 - 1.0, forearm.Z_END + 6.0), a)
+    assert overlap(hub, rising) == pytest.approx(0.0, abs=1e-6), "the band passes the hub's slot"
+    for name, wp in forearm.forearm_items(forearm_cad).items():
+        if name != "roll_hub" and forearm._bbox_hit(rising, wp):
+            assert overlap(wp, rising) == pytest.approx(0.0, abs=1e-6), f"the band's upper lead runs into {name}"
+    assert rs + half_t < forearm.SKIRT_R0, "the band rises inside the skirt"
+    wall = forearm._at_angle(forearm._box(forearm.BASE_R_IN - 1.0, forearm.BASE_R + 1.0, -half_t, half_t, band_ring, band_ring + forearm.BAND_H), P.BASE_BAND_SLOT_ANGLE)
+    assert overlap(base, wall) == pytest.approx(0.0, abs=1e-6), "the band's lower lead passes the wall"
+    assert P.ROLL_POWER_HOLE_D >= P.SUPPLY_WIRE_OD + 0.5
+    for r, ang in P.ROLL_POWER_HOLES:
+        x, y = r * math.cos(math.radians(ang)), r * math.sin(math.radians(ang))
+        assert overlap(hub, zcyl(P.SUPPLY_WIRE_OD / 2, forearm.HUB_Z0 - 1.0, forearm.Z_END + 1.0, x, y)) == pytest.approx(0.0, abs=1e-6)
+        assert r + P.ROLL_POWER_HOLE_D / 2 < forearm.SKIRT_R0 and abs(y) > forearm.T2 + P.ROLL_POWER_HOLE_D / 2
+        for roll in (-90.0, 0.0, 90.0):  # hanging from the hub, the wire never stands over the roll servo's footprint
+            t = math.radians(ang + roll)
+            px, py = r * math.cos(t), r * math.sin(t)
+            over = forearm.MG996R_X - P.MG996R.tab_span / 2 - 0.5 <= px <= forearm.MG996R_X + P.MG996R.tab_span / 2 + 0.5 and abs(py) <= P.MG996R.width / 2 + P.SUPPLY_WIRE_OD
+            assert not over, f"supply wire over the roll servo at roll {roll:+.0f}"
 
 
 def test_every_spool_shows_through_a_shell_window(forearm_cad):

@@ -1,19 +1,25 @@
 # hand1 wiring guide
 
-This guide covers the power, logic and servo wiring, the meter checks to do before the first power-up, and the serial command protocol. The pin map and the safety rules are fixed in `docs/decisions.md` (E1–E7). The firmware reads them from `firmware/config.h`, which is generated from `cad/parameters.py`.
+This guide covers the power, logic and servo wiring, the meter checks to do before the first power-up, and the serial command protocol. The pin map and the safety rules are fixed in `docs/decisions.md` (E1–E11). The firmware reads them from `firmware/config.h`, which is generated from `cad/parameters.py`.
 
 Read `docs/safety.md` before you connect mains power.
 
 ## 1. Parts on the bench
 
+Only the roll servo, J18, is in the roll base. The Pico, both PCA9685 boards and the servo bus sit on the bench board the base is bolted to, beside it (decisions E10). Only the 17 forearm servo signals cross the roll joint on the ribbon clock spring; their power crosses on a separate 16 AWG pair.
+
 | Part | Where it sits | Notes |
 |---|---|---|
 | Mean Well LRS-200-5 | Flat on the bench, 30 mm from the roll base on the cable-hole side | Output trimmed to 5.5 V, and the 115/230 V input switch set to your mains (decisions E6) |
 | Inline blade fuse holder | In the supply's +V lead, within 100 mm of the terminal | 25 A blade fuse (decisions E6) |
-| Raspberry Pi Pico | Rails in the roll base, at x = 29 mm | Powered from USB |
-| PCA9685 board A, 0x40 | Rails in the roll base, at y = +13 mm | J01–J16 |
-| PCA9685 board B, 0x41 | Rails in the roll base, at y = -13 mm | J17, J18 and 14 spare channels |
-| Ribbon clock spring | Through the roll hub slot | 68 conductors, 1.25 turns (decisions E7) |
+| Inline XT60 switch | After the XT60, within reach of the bench | Cuts all servo power (decisions E10) |
+| Two lever connectors | On the bench board, beside the roll base | The servo bus: one for +V, one for ground, which is the star point (decisions E10) |
+| Raspberry Pi Pico | On the bench board, on foam tape | Powered from USB |
+| PCA9685 board A, 0x40 | On the bench board, on foam tape | Signals for J01–J16, no servo power |
+| PCA9685 board B, 0x41 | On the bench board, on foam tape | J17's signal on channel 0, J18's plug on channel 1 |
+| Ribbon clock spring | Coiled under the roll hub, in the base | 17 signals on two 9-conductor layers, 1.25 turns (decisions E7, E10) |
+| Forearm supply pair | From the bus into the base's cable hole, up through the hub | 16 AWG red and black, hanging free inside the hub's skirt |
+| Junction board | In the forearm, on the spine's +Y face just above the hub | Stripboard with the 17 forearm servos' headers |
 
 ## 2. Pin map
 
@@ -56,32 +62,24 @@ Solder the two resistors near the Pico. Fit them on the bench rig too: `E` is re
 | J17 | wrist yaw (MG996R) | B | 0 |
 | J18 | forearm roll (MG996R) | B | 1 |
 
-Each servo plug fits the 3-pin header with the signal wire (orange or yellow) towards the board's PWM row, red in the middle and brown or black on the ground row. Label every servo lead with its joint code before it goes into the forearm.
+In the built hand only J18's plug goes onto a board header, board B channel 1. The other 17 servos plug onto the junction board in the forearm (section 3.4), and the ribbon's lower lead brings their signals to the boards' PWM pins (section 3.3). On the bench rig of `docs/assembly.md` section 1, any servo plugs straight onto a board header. Every servo plug goes on with the signal wire (orange or yellow) on the PWM or signal pin, red in the middle and brown or black on ground. Label every servo lead with its joint code before it goes into the forearm.
 
 ## 3. Power wiring
 
 | From | To | Wire | Notes |
 |---|---|---|---|
 | LRS-200-5 +V | Inline fuse holder with the 25 A blade fuse | The holder's 12 AWG lead | Within 100 mm of the terminal, so the fuse protects the whole run |
-| Fuse holder | XT60 socket on the PSU lead | 16 AWG red | |
-| LRS-200-5 -V | XT60 socket, and the star ground point | 16 AWG black | The -V terminal is the star point |
-| XT60 plug on the base lead | Board A terminal block V+ and GND | 16 AWG | |
-| Board A terminal block | Board B terminal block | 16 AWG | Short run, inside the base |
-| Board A V+ and GND rows | Ribbon clock spring | Paralleled ribbon conductors | Servo power for the 17 forearm servos |
+| Fuse holder | XT60 socket on the supply lead | 16 AWG red | |
+| LRS-200-5 -V | XT60 socket | 16 AWG black | |
+| XT60 plug | Inline XT60 switch | The switch's own XT60 | The switch breaks +V |
+| Switch | +V lever connector | 16 AWG red | Ground runs straight from the XT60 to the ground lever connector, 16 AWG black |
+| Lever connectors | Board B terminal block V+ and GND | 16 AWG | Powers J18's header only |
+| Lever connectors | Junction board in the forearm | 16 AWG red and black, the forearm supply pair | Powers J01–J17 (section 3.4) |
+| Lever connectors | Rail sense divider | Hookup wire | Section 2 |
 
-The LRS-200-5 has three +V and three -V screw terminals. Each set is one node inside the supply, so use one of each. Remove 5 mm of insulation from each 16 AWG end, tin it, and clamp it in the terminal block. Every ground in the system meets at one point, the PSU -V terminal: the servo bus ground, both PCA9685 grounds and, through the logic header, the Pico ground (spec section 4.3). Do not add a second ground path from the forearm back to the base.
+Board A's terminal block stays empty: none of its headers powers a servo, so no servo current runs through either board's copper but J18's.
 
-### Ribbon clock spring (decisions E7)
-
-Cut the 1 m, 40-conductor ribbon into two 50 cm lengths. Peel 6 conductors off one edge of each, which leaves two 34-conductor bands, and stack them into one 68-conductor band. Assign the conductors like this:
-
-| Conductors | Use |
-|---|---|
-| 1–17 | Servo signals J01–J17, in joint order |
-| 18–43 | 5.5 V servo supply, paralleled (26 conductors) |
-| 44–68 | Servo ground, paralleled (25 conductors) |
-
-At the 16.3 A peak stall (section 3.1), each supply conductor carries about 0.63 A, and only for under 500 ms. With all 17 forearm servos stalled, 17.8 A, it is about 0.68 A. Wind the band 1.25 turns at 34 mm radius in the roll base, with about 115 mm of lead at each end. At the forearm end, a small strip of perfboard joins the band to the servo leads.
+The LRS-200-5 has three +V and three -V screw terminals. Each set is one node inside the supply, so use one of each. Crimp an insulated fork terminal onto each lead that goes under a screw and do not tin it: solder under a screw clamp creeps and the joint loosens. The XT60's solder cups are soldered as usual. The ratings of the supply's terminals and of the lever connectors have not been read from their makers. Every ground in the system meets at one point, the ground lever connector: the supply's -V, the forearm supply pair, board B's terminal block, the bottom of the rail sense divider and, through the logic header and board B, the Pico ground (spec section 4.3). Do not add a second ground path from the forearm back to the bench.
 
 ### 3.1 Supply current (decisions E6, L2)
 
@@ -100,9 +98,44 @@ The supply must cover every servo stalled at once with at least 10% to spare (de
 
 The LRS-200-5 is rated 40 A at 5 V, which is 200 W. Trimmed to 5.5 V, the 200 W rating allows 36.4 A, which is 89% more than every servo stalled at once. The LRS-100-5 it replaces allowed 16.4 A, so all 18 servos stalled would have tripped it.
 
-The supply's own overload protection acts between 110% and 140% of its rated power, which is 40–51 A at 5.5 V. That is more than the 16 AWG leads and the PCA9685 terminal blocks should carry, so a 25 A blade fuse sits in the +V lead. It holds the 19.2 A of every servo stalled at once and blows well before the supply would cut out. The ratings of the 16 AWG wire and of the terminal blocks have not been read from their makers.
+The supply's own overload protection acts between 110% and 140% of its rated power, which is 40–51 A at 5.5 V. That is more than the 16 AWG leads and the lever connectors should carry, so a 25 A blade fuse sits in the +V lead. It holds the 19.2 A of every servo stalled at once and blows well before the supply would cut out. The ratings of the 16 AWG wire and of the lever connectors have not been read from their makers.
 
-Each MG996R plugs into a PCA9685 header like any other servo: 1.4 A is within a 0.1 inch header pin's rating.
+Each MG996R plugs onto a 3-pin header like any other servo, J16 and J17 on the junction board and J18 on board B: 1.4 A is within a 0.1 inch header pin's rating.
+
+### 3.2 Ribbon clock spring (decisions E7, E10)
+
+Cut a 50 cm length off the 1 m, 40-conductor ribbon. Mark conductor 1's edge, then peel two 9-conductor bands off that edge and lay one on the other, face to face, conductor 1 over conductor 10. Only signals cross the roll joint on it, a few milliamps each:
+
+| Conductors | Use |
+|---|---|
+| 1–9 | Layer 1: servo signals J01–J09, in joint order |
+| 10–18 | Layer 2: servo signals J10–J17, in joint order, and one spare |
+
+Wind the band 1.25 turns on the floor ring under the roll hub, between the hub's skirt and the base's wall, which is about 290 mm of band, with about 100 mm of lead at each end. The upper lead leaves the coil through the skirt's opening and goes up through the hub's slot. The lower lead leaves through the slot in the base's wall at the coil's height.
+
+### 3.3 The lower lead on the bench (decisions E10)
+
+Cut nine female-to-female jumpers in half. Solder one half to each of conductors 1–17, sleeve each joint in heat-shrink, and label it with its joint code. Push J01–J16 onto the PWM pins of board A channels 0–15, and J17 onto the PWM pin of board B channel 0. Cut the spare conductor short. J18's own plug goes onto board B channel 1.
+
+### 3.4 The forearm supply pair and the junction board (decisions E10)
+
+The forearm supply pair is 16 AWG, red and black, from the lever connectors into the roll base through its cable hole, under the floor ring, up inside the hub's skirt beside the roll servo and through the hub's two power holes. It hangs from the hub and turns with it: leave at least 35 mm of slack inside the base, the arc a point 22 mm from the axis sweeps in 90°.
+
+The junction board is a piece of stripboard 7 strips wide and 10 holes long, strips along the forearm. It sits on the spine's +Y face, between 7 and 32 mm above the hub's top and 8 to 26 mm out on the +X side (`JUNCTION_X`, `JUNCTION_Y` and `JUNCTION_Z` in `cad/parameters.py`), where the CAD keeps it clear of every forearm part at roll -90°, 0° and +90°. Lay it out like this:
+
+| Strips | Use |
+|---|---|
+| 1 | Signals J01–J09, rows 1–9. Cut the track between every pair of holes |
+| 2, 6 | Servo +V |
+| 3, 4, 5 | Servo ground |
+| 7 | Signals J10–J17, rows 1–8. Cut the track between every pair of holes |
+
+1. Solder nine 3-pin headers across strips 1–3 in rows 1–9 (J01–J09, signal on strip 1), and eight across strips 5–7 in rows 1–8 (J10–J17, signal on strip 7).
+2. Solder a bare core of 16 AWG along each of strips 2, 3, 5 and 6, on the copper side: one strip carries up to nine servos' current, which a stripboard track alone cannot. In row 10, bridge strips 3, 4 and 5 with solder and join strips 2 and 6 with an insulated link on the component side.
+3. Solder the ribbon's upper lead to the signal pins on the copper side, each conductor to the pin of its joint, and the supply pair to row 10: red on strip 2, black on strip 4.
+4. Plug each forearm servo onto its header, signal wire on the signal strip, and press the board onto the spine with foam tape.
+
+The servo leads' path down the forearm is not drawn in the CAD (decisions E10). The top tier of MG90S sits 179 mm above the junction board along the forearm, so measure a lead on arrival (`docs/assembly.md` section 1).
 
 ## 4. Meter checks before the first power-up
 
@@ -110,17 +143,19 @@ Do these with the meter on DC volts and resistance, and with no servos connected
 
 | # | Setup | Measure | Expect | If not |
 |---|---|---|---|---|
-| 1 | Everything off, fuse fitted | Resistance, PSU +V to -V through the base lead | Above 1 kΩ | Find the short before going on |
+| 1 | Everything off, fuse fitted, switch on | Resistance, PSU +V to -V through the lever connectors | Above 1 kΩ | Find the short before going on |
 | 2 | Input switch set to your mains, PSU on, nothing connected | PSU +V to -V | 5.50 V ± 0.05 V | Turn the +V ADJ. trimmer on the PSU |
 | 3 | Pico on USB, **GP6 lead disconnected**, both boards on the logic header | OE line to GND | At least 2.6 V (about 2.75 V expected) | The boards' own pull-downs are winning. Check the 1 kΩ pull-up. Above 2.31 V the PCA9685 reads OE as high, so the outputs stay off |
 | 4 | GP6 reconnected, firmware running, before any `E` | OE line to GND | Above 2.6 V | Firmware not running, or GP6 on the wrong pin |
 | 5 | After `E` from the app | OE line to GND | Below 0.3 V | GP6 not driving the line |
 | 6 | After `X`, or 300 ms of silence | OE line to GND | Above 2.6 V | Do not connect servos until this passes |
 | 7 | PSU on, logic header connected | Pico 3V3 to PSU +V | No connection | The 5.5 V servo rail must never reach the 3.3 V logic |
+| 8 | PSU on, switch on | GP26 to GND | About 2.75 V, never above 3.3 V | Check the two 10 kΩ resistors: the top one goes to the bus +V, the bottom one to GND |
+| 9 | PSU on, switch off | +V lever connector to GND | 0 V | The switch is not in the +V run, or is bridged |
 
 Check 3 is the one decision E1 depends on. With 10 kΩ, the OE line only reaches about 1.1 V, the PCA9685 reads that as low, and the servos would be live at boot.
 
-After all seven pass, connect one servo on J18 (board B channel 1) and run the app against the hand (`docs/calibration.md`) before connecting the rest.
+After all nine pass, connect one servo on J18 (board B channel 1) and run the app against the hand (`docs/calibration.md`) before connecting the rest.
 
 ## 5. Serial protocol (decisions E2)
 

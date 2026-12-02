@@ -354,17 +354,20 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
     assert "grid, not a proof" in ROW and len(re.findall(r"an estimate", ROW)) >= 2 and "Not tried:" in ROW and "shells printed upright" in ROW
     rows = list(csv.DictReader((ROOT / "stl" / "manifest.csv").open()))
     files, prints = len(rows), sum(int(r["qty"]) for r in rows)
-    assert (files, prints) == (53, 69) and f"{files} files and {prints} prints where there were 45 and 59" in ROW
+    assert "53 files and 69 prints where there were 45 and 59" in ROW
+    assert (files, prints) == (53 + 1, 69 + 1)  # decisions E10 added one print since: the clock spring's floor ring
     names = {r["part"]: int(r["qty"]) for r in rows}
     for part, qty in (("wrist_fork_palmar", 1), ("wrist_fork_dorsal", 1), ("wrist_yaw_bracket_radial", 1), ("wrist_yaw_bracket_ulnar", 1), ("wrist_sheave_single", 2), ("wrist_sheave_double", 2)):
         assert names[part] == qty and f"`{part}`" in ROW, part
     assert {n for n in names if n.startswith("forearm_shell")} == set(F.shell_pieces_names())
-    petg = sum(float(r["volume_mm3"]) * int(r["qty"]) for r in rows if r["material"] == "PETG") * P.PETG_DENSITY / 1000.0
+    # M22's own figure is the mass when the bay closed: decisions E10 has since reshaped the roll parts, so read it at the reviewed commit
+    closed = subprocess.run(["git", "show", "1af258f:stl/manifest.csv"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    petg = sum(float(r["volume_mm3"]) * int(r["qty"]) for r in csv.DictReader(closed.splitlines()) if r["material"] == "PETG") * P.PETG_DENSITY / 1000.0
     was = subprocess.run(["git", "show", f"{BEFORE}:stl/manifest.csv"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
     before = sum(float(r["volume_mm3"]) * int(r["qty"]) for r in csv.DictReader(was.splitlines()) if r["material"] == "PETG") * P.PETG_DENSITY / 1000.0
     assert f"{petg:.1f} g where it was {before:.1f}" in ROW and before == pytest.approx(620.4, abs=0.05) and 40.0 < petg - before < 50.0
     old = {r["part"] for r in csv.DictReader(was.splitlines())}
-    assert len(old) == 45 and {n for n in names if n not in old} == {*F.shell_pieces_names(), *B.printed()}
+    assert len(old) == 45 and {n for n in names if n not in old} == {*F.shell_pieces_names(), *B.printed(), "roll_coil_floor"}  # the ring is E10's
     bearings = sum(s.bearings for s in B.sheaves())
     assert bearings == 6 and "six more MF63ZZ (34 where 28)" in ROW
     lengths = sorted({round(s.dowel_length, 1) for s in B.sheaves()})
@@ -382,6 +385,7 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
     unsigned = re.sub(r"(f), [+-]1, ", r"\1, ", now)
     unsigned = unsigned.replace("  float ratio;  // servo degrees per joint degree, always positive\n", "  float ratio;  // servo degrees per joint degree\n")
     unsigned = re.sub(r"  int8_t sign;  //[^\n]*\n", "", unsigned)
+    unsigned = re.sub(r"\n// Servo rail sense \(decisions E11\)\n(#define RAIL_[^\n]*\n)+", "", unsigned)  # E11 added the rail block after the table
     assert before == unsigned, "the wrist's ratios did not change, so neither did the firmware's table"
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
     assert "four wrist ropes have no route" not in opened and "every rope's route to its spool, the four wrist ropes included" in opened

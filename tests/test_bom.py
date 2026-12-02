@@ -61,7 +61,7 @@ def test_every_line_has_link_quantity_and_price():
         assert line.supplier and line.category, line.part
 
 
-READ_DATES = ("2026-11-18", "2026-11-21")  # decisions D10; the supply, rope and servo pages of E6, L4, E8
+READ_DATES = ("2026-11-18", "2026-11-21", "2026-12-01")  # decisions D10; the supply, rope and servo pages of E6, L4, E8
 
 
 def test_every_price_is_dated_or_marked_as_an_estimate():
@@ -184,10 +184,6 @@ def test_heat_set_inserts_match_the_cad_holes(size: str, hole_d: float, hole_dep
     assert number(r"x ([\d.]+) mm", line.part) <= hole_depth
 
 
-def test_pico_is_the_bare_board_for_the_rail_slot():
-    assert "no headers" in one(r"Raspberry Pi Pico").part.lower()
-
-
 def test_spec_and_decisions_agree_with_the_bom():
     """The spec, README and decisions D9 all quote the total bom/total.py computes and
     the ceiling it enforces."""
@@ -251,9 +247,14 @@ def test_bom_buys_what_the_build_uses():
 
     from tools.guide import data
 
-    for pattern in (r"^M4 x 20", r"1\.0 kOhm", r"Perma-Proto", r"USB cable", r"Cyanoacrylate", r"Solder wire", r"AC power cord"):
+    for pattern in (r"^M4 x 20", r"1\.0 kOhm", r"USB cable", r"Cyanoacrylate", r"Solder wire", r"AC power cord"):
         line = one(pattern)
         assert "2026-11-21" in line.note or "Estimate" in line.note, line.part
+    # the electrical build of decisions E10 and E11 (review 2026-12-01, H1E-10)
+    for pattern in (r"10 kOhm", r"Hook-up wire", r"jumper wires", r"male header", r"Stripboard", r"fuses 25 A", r"XT60 power switch", r"lever connectors",
+                    r"fork terminals", r"Heat shrink", r"foam mounting tape", r"Plywood"):
+        line = one(pattern)
+        assert "2026-12-01" in line.note or "Estimate" in line.note, line.part
     hw = data.hardware_totals()
     assert (hw["dowel3"], hw["dowel2"], hw["insert_m3"], hw["bearing"], hw["nut_m3"]) == (28, 10, 22, 34, 18)  # the wrist's four sheaves added 4, 0, 4, 6 and 2 (decisions M22)
     assert one(r"dowel pin 3 x").note.startswith(f"{hw['dowel3']} needed") and one(r"dowel pin 2 x").note.startswith(f"{hw['dowel2']} needed")

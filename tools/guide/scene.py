@@ -277,10 +277,6 @@ def roll_servo_screws() -> list[tuple]:
     return [(_screw("roll_servo"), at((x, y, F.MG996R_TAB_Z + P.MG996R.tab_thickness), (0, 0, 1))) for x, y in F.roll_servo_holes()]
 
 
-def boards() -> list[tuple]:
-    return [(S.pca9685(1), I4), (S.pca9685(-1), I4), (S.pico(), I4)]
-
-
 # --- Tendon paths (model points along the channels the CAD cuts) -------------------
 def _in(link: str, pts) -> np.ndarray:
     return trimesh.transform_points(np.asarray(pts, dtype=float), LINK0[link])

@@ -191,7 +191,7 @@ def hw_thumb(key: str) -> Fig | None:
     elif key == "mg996r":
         mesh = (solids.roll_servo(), np.eye(4))
     elif key == "pca9685":
-        mesh = (solids.pca9685(1), np.eye(4))
+        mesh = (solids.pca9685(), np.eye(4))
     elif key == "pico":
         mesh = (solids.pico(), np.eye(4))
     elif key == "psu":
@@ -287,7 +287,8 @@ def step_height(step: B.Step) -> float:
     rows = len(step.show if step.show is not None else step.printed) + len(step.hw) + len(step.extra)
     figs = ([step.fig] if step.fig else []) + step.more
     wide = step.full or not figs
-    call = (rows * 8.4 + 4.5) if rows else 0.0
+    noted = sum(1 for _, qty in step.extra if qty)  # an extra's quantity is a second line under its name (.row small)
+    call = (rows * 8.4 + noted * 3.0 + 4.5) if rows else 0.0
     per = 84 if wide else 50
     words = (_lines(step.text, per) * 4.05 if step.text else 0) + sum(4.6 + _lines(c.text, per + 6) * 3.7 + 3.2 for c in step.checks) + 4.5
     under = 0.0
@@ -394,7 +395,7 @@ def overview(doc: Doc) -> None:
         ("Thumb", "J13–J15", f"A {P.THUMB_PINION_TEETH}:{P.THUMB_DRIVEN_TEETH} gear turret for opposition, then CMC and MCP flex."),
         ("Wrist", "J16–J17", "A gimbal: base, ring and hand mount, on four pivots."),
         ("Forearm and roll base", "J18", f"A spine with {count['MG90S']} MG90S and two MG996R between two shells, on a hub that an MG996R "
-         "turns in the fixed base. The base holds the Pico and both PCA9685 boards."),
+         "turns in the fixed base. The Pico and both PCA9685 boards sit beside it."),
     ]  # fmt: skip
     side_html = "".join(f"<h2>{g}{' · ' + j if j else ''}</h2><p>{t}</p>" for g, j, t in groups)
     rows = [["Joint", "Name", "Servo", "Range"]] + [[j.code, j.name, j.servo, f"{fmt(j.lo)}° to {fmt(j.hi)}°"] for j in P.JOINTS]
@@ -460,10 +461,12 @@ def tools_page(doc: Doc, steps: list[B.Step]) -> None:
         f"<div class=cols2><div><h2>Printer</h2>{printer}<h2>Computer</h2><p>Install uv and arduino-cli, then from the repo root:</p>"
         f"<pre>{esc(setup.rstrip())}</pre><p style='margin-top:2mm'>The RP2040 core for arduino-cli is installed in [[flash]]. The Pico is "
         "powered and programmed over USB.</p>"
-        f"<h2>Consumables and bench parts</h2>{table(consum, raw=True)}</div>"
+        "</div>"
         f"<div><h2>Hand tools and instruments</h2>{table(rows)}</div></div>"
     )
     doc.page("0", B.STAGES[0], body, anchor="tools")
+    doc.page("0", B.STAGES[0], "<h1>Consumables and bench parts</h1><p class=lead>What the steps use besides the parts in their boxes, "
+             f"with the steps that use each.</p>{table(consum, raw=True)}", anchor="consumables")
 
 
 def estimate_flag(line: BOM.Line) -> str:
@@ -501,27 +504,35 @@ def shopping(doc: Doc) -> None:
         f"<span class=est>part estimate</span>. The BOM's Note column, in the repo, lists alternates and what to reject.</p>"
     )
     del half
-    # Two pages: split the table where it fits.
+    # As many pages as it takes: split the table where each page fits.
     parts = re.findall(r"<tr class=(?:bom|sub|cat|total)>.*?</tr>", rows, re.S)
     assert "".join(parts) == rows, "a row of the shopping list is left out of its pages"
-    first, used = [], 0.0
-    while parts and used < BODY_H - 46:
-        r = parts[0]
-        if "class=bom" not in r:
-            used += 6.0 if "class=cat" in r else 4.6
-        else:
-            used += 7.9 + (3.0 if len(re.sub(r"<[^>]+>", "", r.split("<small>")[0])) > 75 else 0) + (
-                2.9 if len(re.findall(r"https://[^<]+", r)[0]) > 118 else 0)
-        first.append(parts.pop(0))
-    while parts and "class=sub" in parts[0]:  # a subtotal stays under its lines
-        first.append(parts.pop(0))
-    while first and "class=cat" in first[-1]:  # a heading goes over the page with its lines
-        parts.insert(0, first.pop())
-    if parts and "class=bom" in parts[0]:  # a category that runs over the page gets its heading again
-        going = re.findall(r"<tr class=cat><td colspan=6>(.*?)</td></tr>", "".join(first))[-1]
-        parts.insert(0, f"<tr class=cat><td colspan=6>{going}, continued</td></tr>")
-    doc.page("0", B.STAGES[0], f"<h1>Shopping list</h1>{intro}<table class=t>{head}{''.join(first)}</table>", anchor="shopping")
-    doc.page("0", B.STAGES[0], f"<h1>Shopping list, continued</h1><table class=t>{head}{''.join(parts)}</table>")
+    pages_: list[list[str]] = []
+    while parts:
+        page, used = [], 0.0
+        room = BODY_H - (60 if not pages_ else 22)  # the first page also carries the intro
+        while parts and used < room:
+            r = parts[0]
+            if "class=bom" not in r:
+                used += 6.0 if "class=cat" in r else 4.6
+            else:
+                used += 7.9 + (3.0 if len(re.sub(r"<[^>]+>", "", r.split("<small>")[0])) > 75 else 0) + (
+                    2.9 if len(re.findall(r"https://[^<]+", r)[0]) > 118 else 0)
+            page.append(parts.pop(0))
+        while parts and "class=sub" in parts[0]:  # a subtotal stays under its lines
+            page.append(parts.pop(0))
+        subs = [i for i, r in enumerate(page) if "class=sub" in r]
+        if parts and subs and "class=sub" not in page[-1]:  # break at the end of a category where one ends on the page
+            parts[:0], page = page[subs[-1] + 1 :], page[: subs[-1] + 1]
+        while page and "class=cat" in page[-1]:  # a heading goes over the page with its lines
+            parts.insert(0, page.pop())
+        if parts and "class=bom" in parts[0]:  # a category that runs over the page gets its heading again
+            going = re.findall(r"<tr class=cat><td colspan=6>(.*?)</td></tr>", "".join(page))[-1]
+            parts.insert(0, f"<tr class=cat><td colspan=6>{going.removesuffix(', continued')}, continued</td></tr>")
+        pages_.append(page)
+    for i, page in enumerate(pages_):
+        title, lead = ("Shopping list", intro) if i == 0 else ("Shopping list, continued", "")
+        doc.page("0", B.STAGES[0], f"<h1>{title}</h1>{lead}<table class=t>{head}{''.join(page)}</table>", anchor="shopping" if i == 0 else "")
     printed = [["Printed part", "Qty", "Volume, cm³", "Solid, g"]]
     small = lambda v: f"{v:.1f}" if round(v, 1) > 0 else f"{v:.2f}"  # noqa: E731  one decimal, two for a part too small to show in one
     for p in D.PRINTED.values():
@@ -555,6 +566,7 @@ ORIENT = {  # the docs' row for a part group: (CAD axis that points up, which pa
     "Wrist ring, base, hand mount": (2, lambda p: p.group == "wrist"),
     "Roll base": (2, lambda p: p.part == "roll_base"),
     "Roll hub": (2, lambda p: p.part == "roll_hub"),
+    "Roll coil floor": (2, lambda p: p.part == "roll_coil_floor"),
     "Servo spools": (2, lambda p: p.part.endswith("spool")),
     "Wrist forks and yaw brackets": (1, lambda p: p.part.startswith(("wrist_fork", "wrist_yaw_bracket"))),
     "Wrist sheaves": (2, lambda p: p.part.startswith("wrist_sheave")),
@@ -866,32 +878,34 @@ def channel_map_svg() -> str:
     return _svg(w, 46.0, "".join(out))
 
 
-GROUND_BYPASSES = 2  # the first gaps of the power diagram the ground line does not cross: supply to fuse holder, fuse holder to XT60
+GROUND_BYPASSES = ((0, 2), (2, 4))  # (from box, to box): ground runs under the fuse holder and under the switch, which break +V only
 
 
 def power_svg() -> str:
     near = D.doc_num("wiring.md", r"within (\d+) mm of the terminal")
     boxes = [
         (0, f"{P.PSU_MODEL}", f"trimmed to {P.SERVO_BUS_V:.2f} V"), (40, "Fuse holder", f"{fmt(P.SUPPLY_FUSE_A)} A blade fuse"),
-        (80, "XT60", "socket | plug"), (120, "Board A", "V+ and GND block"), (160, "Board B", "V+ and GND block"),
+        (80, "XT60", "socket | plug"), (120, "Switch", "inline, breaks +V"), (160, "Lever connectors", "+V | ground, star point"),
     ]  # fmt: skip
     out = []
     for x, a, b in boxes:
         out.append(f'<rect x="{x}" y="8" width="26" height="14" rx="1.2"/>' + _t(x + 13, 14, a, 2.5, 700, "middle") + _t(x + 13, 18.4, b, 1.9, anchor="middle"))
-    gaps = [x + 26 for x, *_ in boxes[:-1]]  # the gap after each box but the last
-    for k, x in enumerate(gaps):
-        out.append(f'<path d="M{x} 12H{x + 14}" stroke="{ACCENT_DARK}" stroke-width=".7"/>')
-        if k >= GROUND_BYPASSES:  # -V does not pass the fuse holder: it runs under it, straight from the supply to the XT60
-            out.append(f'<path d="M{x} 18H{x + 14}" stroke-width=".7"/>')
-    out.append(f'<path d="M{gaps[0]} 18V27H{boxes[GROUND_BYPASSES][0]}V18" stroke-width=".7"/>')
-    out.append(_t(33, 6, f"+V, within {near} mm", 2.0, anchor="middle") + _t(53, 30.4, "-V, 16 AWG black: the star ground point", 2.0, anchor="middle"))
-    out.append(_t(73, 10.6, "16 AWG red", 1.9, anchor="middle") + _t(113, 10.6, "16 AWG", 1.9, anchor="middle") + _t(153, 10.6, "16 AWG", 1.9, anchor="middle"))
-    out.append(f'<path d="M133 22V34" stroke-width=".7"/>' + _t(131, 31, "V+ and GND rows to the ribbon clock spring", 2.0, anchor="end"))
+    for x, *_ in boxes[:-1]:  # +V crosses every gap
+        out.append(f'<path d="M{x + 26} 12H{x + 40}" stroke="{ACCENT_DARK}" stroke-width=".7"/>')
+    for a, b in GROUND_BYPASSES:  # ground crosses none: it runs under the boxes that only break +V
+        out.append(f'<path d="M{boxes[a][0] + 26} 18V27H{boxes[b][0]}V18" stroke-width=".7"/>')
+    out.append(_t(33, 6, f"+V, within {near} mm", 2.0, anchor="middle") + _t(53, 30.4, "-V, 16 AWG black", 2.0, anchor="middle"))
+    out.append(_t(133, 30.4, "ground, 16 AWG black", 2.0, anchor="middle"))
+    out.append(_t(73, 10.6, "16 AWG red", 1.9, anchor="middle") + _t(153, 10.6, "16 AWG red", 1.9, anchor="middle"))
+    out.append(f'<path d="M173 22V34" stroke-width=".7"/>' + _t(171, 33, "to board B (J18) and the forearm pair (J01–J17)", 2.0, anchor="end"))
     return _svg(186.0, 36.0, "".join(out))
 
 
+RIBBON = "### 3.2 Ribbon clock spring (decisions E7, E10)"
+
+
 def ribbon_svg() -> str:
-    rows = D.md_table("wiring.md", "### Ribbon clock spring (decisions E7)")[1:]
+    rows = D.md_table("wiring.md", RIBBON)[1:]
     total = max(int(r[0].split("–")[1]) for r in rows)
     k = 186.0 / total
     out = []
@@ -926,7 +940,7 @@ def wiring_pages(doc: Doc, steps: list[B.Step]) -> None:
         f"<h2>Pin map: Pico to both boards, one I2C bus</h2>{pin_map_svg()}"
         f"<h2>Servo channels</h2>{channel_map_svg()}"
         f"<h2>Power</h2>{power_svg()}"
-        f"<h2>Ribbon clock spring: {D.md_table('wiring.md', '### Ribbon clock spring (decisions E7)')[-1][0].split('–')[1]} conductors</h2>{ribbon_svg()}"
+        f"<h2>Ribbon clock spring: {D.md_table('wiring.md', RIBBON)[-1][0].split('–')[1]} conductors, signals only</h2>{ribbon_svg()}"
     )
     doc.page("7", "Wiring", f"<h1>Wiring</h1>{first}", anchor="wiring")
     checks = D.md_table("wiring.md", "## 4. Meter checks before the first power-up")
@@ -939,8 +953,8 @@ def wiring_pages(doc: Doc, steps: list[B.Step]) -> None:
         f"{fmt(P.SUPPLY_FUSE_A)} A fuse protects the wiring.</p></div></div>"
     )
     meter = (
-        "<h2 id=meter>Meter checks before the first power-up</h2><p>Meter on DC volts and resistance, no servos connected. Do all seven, "
-        f"in order.</p>{table(checks)}{bench}"
+        "<h2 id=meter>Meter checks before the first power-up</h2><p>Meter on DC volts and resistance, no servos connected. Do all "
+        f"{len(checks) - 1}, in order.</p>{table(checks)}{bench}"
     )
     stage_pages(doc, 7, steps, title="Wiring steps", tail=(meter, 20 + _table_height(table(checks)) + 70))
 
@@ -996,7 +1010,7 @@ def safety_pages(doc: Doc, steps: list[B.Step]) -> None:
          "silence the outputs stay off until `E`.", "wiring 5, safety 4"],
         ["No joint moves, app enabled", "Meter check 5: the OE line must read below 0.3 V after `E`. If not, GP6 is not driving it.".replace(
             "0.3 V", D.doc_num("wiring.md", r"\| Below ([\d.]+ V) \|")), "wiring 4"],
-        ["No joint moves, OE is low", f"The XT60 is connected, the {fmt(P.SUPPLY_FUSE_A)} A fuse is whole and the supply reads "
+        ["No joint moves, OE is low", f"The XT60 is connected, the inline switch is on, the {fmt(P.SUPPLY_FUSE_A)} A fuse is whole and the supply reads "
          f"{P.SERVO_BUS_V:.2f} V (meter check 2).", "wiring 3, 4"],
         ["The app refuses to start", "The firmware's joint limits differ from `cad/parameters.py`. Regenerate `firmware/config.h` and reflash.",
          "calibration 1"],

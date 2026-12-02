@@ -285,7 +285,7 @@ BOM_FOR = {
     "mg90s": r"MG90S", "mg996r": r"MG996R", "bearing": r"MF63ZZ", "dowel3": r"dowel pin 3 x", "dowel2": r"dowel pin 2 x",
     "crimp1": r"#1 crimp", "crimp2": r"#2 crimp", "spring": r"extension spring", "insert_m3": r"insert M3 ",
     "insert_m2": r"insert M2 ", "nut_m3": r"screw kit", "pico": r"^Raspberry Pi Pico", "pca9685": r"PCA9685", "psu": r"LRS-",
-    "fuse": r"fuse holder", "xt60": r"XT60", "ribbon": r"Ribbon cable", "nut_m4": r"^M4 x",
+    "fuse": r"fuse holder", "xt60": r"^XT60 connector", "ribbon": r"Ribbon cable", "nut_m4": r"^M4 x",
 }  # fmt: skip
 
 

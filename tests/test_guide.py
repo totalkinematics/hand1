@@ -641,18 +641,20 @@ def test_every_cross_reference_points_at_the_step_or_page_it_names(steps, commit
 
     assert f"drawn at full size on page {page_of('Screws and pins at 1:1')}" in pages_[page_of("Parts sorting")]
     assert f"in the print plan, from page {page_of('Print plan')}" in pages_[page_of("Tools and equipment")]
-    # The bench rig is the wiring steps less the ribbon, which needs the roll base; the base's own step winds the ribbon.
-    rig, ribbon, hub, on = by_key["rig"], by_key["ribbon"], by_key["hub"], by_key["forearm-on"]
-    first, last = by_key["wire-first"], by_key["wire-last"]
-    assert first.n < by_key["supply"].n < ribbon.n < last.n and hub.n < on.n < first.n
-    assert f"step {first.n} to step {last.n}, but not step {ribbon.n}" in rig.text
+    # The bench rig is the wiring steps less the ribbon and the junction board, which need the roll base and the forearm (decisions E10).
+    rig, ribbon, junction, hub, on = by_key["rig"], by_key["ribbon"], by_key["junction"], by_key["hub"], by_key["forearm-on"]
+    first, last, coil = by_key["wire-first"], by_key["wire-last"], by_key["coil"]
+    assert first.n < by_key["supply"].n < ribbon.n < junction.n < last.n and coil.n < hub.n < on.n < first.n
+    assert f"step {first.n} to step {last.n}, but not step {ribbon.n} or step {junction.n}" in rig.text
     base = by_key["base-wiring"]
     assert f"step {ribbon.n}" in base.text and f"step {last.n}" in base.text and f"step {rig.n}" in base.text and "cup" not in base.text
-    assert by_title["Boards into their rails"].n < base.n < hub.n
-    # The ribbon cannot go through the hub's slot or reach the forearm's leads before those steps: its step says when each happens.
-    assert f"(step {hub.n})" in ribbon.text and f"(step {on.n})" in ribbon.text and "take it up through the hub's slot" not in ribbon.text
-    assert "feed the ribbon's upper lead up through the hub's slot" in hub.text and "with a strip of perfboard" in on.text
-    assert any(k == "perfboard" for k, _ in on.extra) and not any(k == "perfboard" for k, _ in ribbon.extra)
+    assert coil.n < base.n < hub.n and f"step {ribbon.n}" in coil.text and "roll_coil_floor" in coil.printed
+    # The ribbon cannot be wound, go through the hub's slot or reach the junction before those steps: its step says when each happens.
+    for s in (coil, base, hub, on):
+        assert f"(step {s.n})" in ribbon.text or f"at step {s.n}" in ribbon.text, s.title
+    assert "feed the band's upper lead up through the hub's slot and the supply pair through its two power holes" in hub.text
+    assert f"step {junction.n}" in on.text and f"(step {on.n})" in junction.text
+    assert ("stripboard", "1") in junction.extra and not any(k == "stripboard" for k, _ in on.extra) and "perfboard" not in book.EXTRAS
     # The wrist's liners are seated where their step says, and the later steps point back at it.
     rot, hand = by_key["rot-liners"], by_title["Liners into the hand"]
     assert f"step {by_key['wrist-on'].n}" in rot.text and "Trim it" in rot.text and "CA glue" in rot.text and rot.n < hand.n
@@ -700,7 +702,8 @@ def test_part_names_wrap_at_underscores_only_and_tables_keep_their_headers(commi
     flash = next(s for s in steps if s.key == "flash")
     assert "--additional-urls \\\n    https://" in flash.code and flash.code.replace(" \\\n    ", " ") == book.code_blocks("README.md", "### 3. Firmware")[0]
     tools = next(b for b in page_bodies(committed).values() if "<h1>Tools and equipment</h1>" in b)
-    assert "https://" not in tools and f"installed in step {flash.n}" in tools and "<th>In the BOM?</th>" in tools
+    consumables = next(b for b in page_bodies(committed).values() if "<h1>Consumables and bench parts</h1>" in b)
+    assert "https://" not in tools and f"installed in step {flash.n}" in tools and "<th>In the BOM?</th>" in consumables
 
 
 def test_throat_text_says_what_the_cad_table_says(steps):
@@ -795,7 +798,7 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
     assert "cut to" in sheaves.text and {"rotary", "eyes"} <= set(sheaves.tools)
     threads = sorted({s.thread for s in data.SCREWS.values()})
     assert threads == [2, 3, 4] and book.TOOLS["hex"][0] == "Hex keys for M2, M3 and M4 socket screws"
-    base = by_title["Wire the base and bolt it down"]
+    base = by_title["Bolt the base down and wire it"]
     assert {"hex", "spanner", "drill"} <= set(base.tools) and ("board", "1") in base.extra and "drill them to clear an M4 screw" in base.text
     assert data.SCREWS["bench"].thread == 4 and "clears an M4 screw" in book.TOOLS["drill"][0]
     for s in steps:  # the shell ears' nuts sit in traps; the others are held
@@ -803,12 +806,14 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
             assert "spanner" in s.tools, f"step {s.n} has a loose nut and nothing to hold it"
     logic = by_title["Logic wiring"]
     n_logic = len(data.md_table("wiring.md", "### Pico to both PCA9685 boards")) - 1
-    assert ("hookup", f"{2 * n_logic} short lengths") in logic.extra and f"Cut {2 * n_logic} lengths of hookup wire" in logic.text
-    assert not [ln for ln in data.BOM_LINES if re.search(r"hook-?up|jumper wire", ln.part, re.I)], "the BOM now buys hookup wire: say so in the step"
-    for key in ("hookup", "board", "labels"):
-        assert book.EXTRAS[key][1] == "not in the BOM" and key in book.CONSUMABLES
-    tools = next(b for b in page_bodies(committed).values() if "<h1>Tools and equipment</h1>" in b)
-    assert tools.count("<span class=nb>not in the BOM</span>") == 3
+    assert ("hookup", f"{2 * n_logic + 3} short lengths") in logic.extra and f"Cut {2 * n_logic + 3} lengths of hookup wire" in logic.text  # three for the rail divider (E11)
+    # The BOM buys the hookup wire, the jumpers and the bench board since the 2026-12-01 review (H1E-10); only labels are not bought.
+    assert [ln for ln in data.BOM_LINES if re.search(r"hook-?up", ln.part, re.I)] and [ln for ln in data.BOM_LINES if re.search(r"jumper wire", ln.part, re.I)]
+    for key in ("hookup", "board", "jumpers", "stripboard", "headers", "tape", "resistor10k"):
+        assert book.EXTRAS[key][1] == "BOM" and key in book.CONSUMABLES
+    assert book.EXTRAS["labels"][1] == "not in the BOM" and "labels" in book.CONSUMABLES
+    consumables = next(b for b in page_bodies(committed).values() if "<h1>Consumables and bench parts</h1>" in b)
+    assert consumables.count("<span class=nb>not in the BOM</span>") == 1
     firm = "stop when the head seats and the screw turns firm"
     assert firm in by_title["Forearm onto the hub"].text and firm in committed[committed.index("<h1>Screws and pins at 1:1</h1>") :]
 
@@ -822,9 +827,10 @@ def test_troubleshooting_and_pictures_say_what_the_cad_has(steps, built, committ
     assert all(f"{chain}_coupler" in data.PRINTED for chain in L.CHAINS) and "the coupler link alone drives it" in trouble
     assert "every joint on one servo model" in trouble and "in each other's seats" in trouble and "No trim or ratio corrects a direction" in trouble
     assert f"±{P.CAL_TRIM_LIMIT_DEG:g} servo degrees, and within ±{P.WRIST_SERVO_END_MARGIN_DEG:g} for a wrist joint" in trouble
-    # The power diagram: -V runs under the fuse holder, from the supply to the XT60, and crosses no gap before it.
+    # The power diagram: ground runs under the fuse holder and under the switch, which break +V only, and crosses no gap (decisions E10).
     svg = pages.power_svg()
-    assert re.findall(r'd="M(\d+) 18H', svg) == ["106", "146"] and 'd="M26 18V27H80V18"' in svg and svg.count('stroke="#fff"') == 0
+    assert re.findall(r'd="M(\d+) 18H', svg) == [] and 'd="M26 18V27H80V18"' in svg and 'd="M106 18V27H160V18"' in svg
+    assert svg.count('stroke="#fff"') == 0 and "Board A" not in svg and "Switch" in svg and "Lever connectors" in svg
     # The thumb's joints step draws everything its parts box lists.
     chain = figs["s-thumb-chain"]
     said = [m[2] for m in chain.marks if m[0] == "label"]

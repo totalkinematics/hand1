@@ -70,7 +70,10 @@ def test_home_pose_has_designed_gaps(meshes, manager):
         gap = min(pm.min_distance_single(meshes[i.stl], T[i.name]) for i in K.INSTANCES if i.link == child)
         # A coupler link turns on a printed 2 mm journal on its parent's ear: a running fit, like a dowel in its bore.
         designed = (P.PIN_BORE - P.PIVOT_PIN_DIAMETER) / 2 if child.endswith("_coupler") else P.CLEARANCE
-        assert gap >= designed - 0.01, f"{parent} -> {child}: {gap:.3f} mm"
+        # The band's slot splits the base's bore (decisions E10), so its facets no longer line up with the hub's and the meshes
+        # read up to 0.02 mm under the CAD's 0.3 mm: tests/test_buildable.py holds the exact gap on the CAD.
+        slack = 0.02 if (parent, child) == ("base", "forearm") else 0.01
+        assert gap >= designed - slack, f"{parent} -> {child}: {gap:.3f} mm"
 
 
 @pytest.mark.parametrize("joint", P.JOINTS, ids=lambda j: f"{j.code}_{j.name}")
@@ -122,7 +125,7 @@ def test_supply_fits_its_bench_station(forearm_cad):
     datasheet's, it touches nothing fixed, and nothing that turns with J18 comes nearer to
     it than the base does. (clash_check, above, also counts it at every roll angle.)"""
     forearm, parts, items = forearm_cad
-    assert set(forearm.fixed_items(parts)) == {"roll_base", "mg996r", "psu"}  # what clash_check holds still
+    assert set(forearm.fixed_items(parts)) == {"roll_base", "mg996r", "roll_servo_heads", "roll_coil_floor", "clock_spring", "psu"}  # what clash_check holds still
     psu = forearm.fixed_items(parts)["psu"].val()
     bb = psu.BoundingBox()
     assert (bb.xlen, bb.ylen, bb.zlen) == pytest.approx(P.PSU_SIZE)

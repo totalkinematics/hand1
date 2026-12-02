@@ -209,7 +209,9 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
 
 
 # --- No geometry changed with the joint signs (decisions E9) ---------------------------
-REDRAWN: tuple[str, ...] = ()  # files under stl/ a later change means to redraw: name each here, with the decision that redraws it
+# Files under stl/ a later change means to redraw: name each here, with the decision that redraws it. Decisions E10
+# (review 2026-12-01, H1E-01, H1E-02): the roll hub and base for the clock spring's room, and its new floor ring.
+REDRAWN: tuple[str, ...] = ("forearm/roll_hub.stl", "forearm/roll_base.stl", "forearm/roll_coil_floor.stl", "manifest.csv")
 
 
 def test_every_stl_and_the_manifest_are_byte_identical_to_main(fresh_export):
@@ -224,7 +226,7 @@ def test_every_stl_and_the_manifest_are_byte_identical_to_main(fresh_export):
     out, _ = fresh_export
     fresh = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file() and p.relative_to(out).as_posix() not in REDRAWN)
     assert on_main == here == fresh, "a file under stl/ was added, removed or renamed"
-    assert "manifest.csv" in on_main and sum(n.endswith(".stl") for n in on_main) == len(STL_FILES) - sum(n.endswith(".stl") for n in REDRAWN) >= 53
+    assert ("manifest.csv" in on_main) == ("manifest.csv" not in REDRAWN) and sum(n.endswith(".stl") for n in on_main) == len(STL_FILES) - sum(n.endswith(".stl") for n in REDRAWN) >= 50
     for name in on_main:
         want = hashlib.sha256(_on_main(name)).hexdigest()
         assert hashlib.sha256((STL_DIR / name).read_bytes()).hexdigest() == want, f"stl/{name} differs from main"

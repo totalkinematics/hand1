@@ -108,18 +108,15 @@ def _box(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float) -> tr
     return m
 
 
-SLOT_Z0 = F.FLOOR_Z + P.BOARD_RAIL_H - P.BOARD_SLOT_DEPTH  # floor of the board slots in the roll base
+PCB_T = 1.6  # a bare board's thickness, for the shopping list's pictures only
 
 
 @lru_cache(maxsize=None)
-def pca9685(sy: int) -> trimesh.Trimesh:
-    """A PCA9685 board standing on edge in its rail (cad/forearm.py roll_base): sy = +1 is board A."""
-    half, height = P.PCA9685_SIZE[0] / 2, P.PCA9685_SIZE[1]
-    y0, y1 = sorted((sy * P.PCA_BOARD_Y, sy * (P.PCA_BOARD_Y + P.PCB_T)))
-    return _box(P.PCA_BOARD_XC - half, P.PCA_BOARD_XC + half, y0, y1, SLOT_Z0, SLOT_Z0 + height)
+def pca9685() -> trimesh.Trimesh:
+    """A PCA9685 board lying flat: it sits on the bench board beside the roll base (decisions E10)."""
+    return _box(0.0, P.PCA9685_SIZE[0], 0.0, P.PCA9685_SIZE[1], 0.0, PCB_T)
 
 
 @lru_cache(maxsize=None)
 def pico() -> trimesh.Trimesh:
-    half, height = P.PICO_SIZE[0] / 2, P.PICO_SIZE[1]
-    return _box(P.PICO_BOARD_X, P.PICO_BOARD_X + P.PCB_T, -half, half, SLOT_Z0, SLOT_Z0 + height)
+    return _box(0.0, P.PICO_SIZE[0], 0.0, P.PICO_SIZE[1], 0.0, PCB_T)

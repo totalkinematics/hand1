@@ -17,7 +17,7 @@ Print one finger joint first (an intermediate and a distal phalanx) and check th
 
 The MG90S order has five spares and the MG996R order one, and returns are easy, so test every servo before it goes into the forearm and send back any that fail (decisions D10).
 
-1. Wire the supply, the Pico and both PCA9685 boards as in `docs/wiring.md`, loose on the bench, and do its meter checks. Leave out the ribbon clock spring, which needs the roll base (section 10), and lay the supply anywhere on the bench for now.
+1. Wire the supply, the fuse, the switch, the two lever connectors, the Pico and both PCA9685 boards as in `docs/wiring.md`, loose on the bench, and do its meter checks. Leave out the ribbon clock spring, the forearm supply pair and the junction board, which need the roll base and the forearm (section 10), and lay the supply anywhere on the bench for now.
 2. Connect one servo at a time to board B channel 1, the J18 output. J18's range of -90° to +90° drives the servo through its full travel.
 3. Close the app if it is running, because it holds the Pico's serial port. Start `uv run python -i` from the repo root and paste the `hc` and `hold` helper from `docs/calibration.md` section 1, once. Then sweep each servo. The pulse goes 500, 1500, 2500 and back to 1500 µs, so a servo that passes is left at its centre:
 
@@ -31,15 +31,16 @@ hc.stop()
 ```
 
 4. A good servo moves smoothly to each position and stops there, holds still without buzzing or jitter, and travels close to 180°. A unit that keeps turning is a continuous-rotation servo. An MG90S also weighs 13–14 g: a unit near 9 g is a plastic-gear SG90 sold as an MG90S. Mark each servo that passes. Test the MG996R the same way, without the weight.
+   Once for an MG90S and once for an MG996R, after `hc.stop()`, turn the horn gently by hand and write down whether it turns freely or holds. A stop (`docs/safety.md` section 4) turns the pulses off, which releases only a servo that goes limp without them. If a model holds, a stop does not release a jam on it: switch servo power off at the inline switch to release one.
 5. **Which way each servo model turns.** Do this once for an MG90S and once for an MG996R, before any spool is fitted. Look at the horn end-on, with the shaft pointing at you, and watch the two moves of the sweep that lengthen the pulse, 500 to 1500 to 2500 µs. Write down which way the horn turns: counter-clockwise or clockwise. No maker's or seller's page read for this build says which (decisions E9), so `firmware/config.h` is generated for a horn that turns counter-clockwise on both models: `SERVO_PULSE_TURN` in `cad/parameters.py`. Measure both models first. Then, for a model that turns clockwise, set its entry there to -1, run `uv run python firmware/gen_config.py` and reflash: every joint on that model changes sign and nothing else changes. Every servo of a model must turn the same way, so set aside one that does not.
 6. **Tendon wire:** check both ropes, the 0.5 mm and the wrist's 0.8 mm. Under a magnifier, 7x7 rope shows 7 strands, each twisted from 7 wires. If it is 1x7 (seven single wires), return it and use a fallback from the BOM note.
 7. **Wrist crimp tubes:** measure a #2 tube. It must thread the 0.8 mm rope, and be no more than 2.2 mm across, to enter the 3.0 × 2.2 mm slots.
-8. **Pico:** it must be the bare board, with no header pins, to fit the 1.8 mm rail slot.
+8. **MG90S lead:** measure one from the plug to the servo's case. The top tier of MG90S sits 179 mm above the junction board along the forearm (`docs/wiring.md` section 3.4), so a lead shorter than about 220 mm needs an extension lead, which the BOM does not buy (decisions E10).
 9. **Heat-set inserts:** measure the outside diameter: about 4.6 mm for M3 and 3.6 mm for M2.
 
 ## 2. Printing
 
-`stl/manifest.csv` lists every file with its quantity and material: 53 files, 69 prints. 64 prints are PETG, including 15 servo spools, the two wrist spools, the four wrist sheaves and five coupler links. The five fingertip pads are TPU 95A, which needs a direct-drive extruder: a Bowden printer may not feed it. If you cannot print TPU, cut the pads from 1.6 mm rubber sheet (the option in the BOM's TPU line). Print the wrist ring flat with supports: its two pitch sectors stand 14 mm above and 11 mm below the ring.
+`stl/manifest.csv` lists every file with its quantity and material: 54 files, 70 prints. 65 prints are PETG, including 15 servo spools, the two wrist spools, the four wrist sheaves and five coupler links. The five fingertip pads are TPU 95A, which needs a direct-drive extruder: a Bowden printer may not feed it. If you cannot print TPU, cut the pads from 1.6 mm rubber sheet (the option in the BOM's TPU line). Print the wrist ring flat with supports: its two pitch sectors stand 14 mm above and 11 mm below the ring.
 
 | Setting | Value |
 |---|---|
@@ -63,7 +64,8 @@ hc.stop()
 | Thumb pinion and rotor | Gear face down; the rotor's yoke arm needs support |
 | Wrist ring, base, hand mount | Flat face down |
 | Roll base | Floor down |
-| Roll hub | Horn pocket down, posts up; support in the horn pocket |
+| Roll hub | Skirt and spigot down, posts up; support under the disc between the spigot and the skirt |
+| Roll coil floor | Flat |
 | Servo spools | Horn pocket down |
 | Wrist forks and yaw brackets | Foot down, the face that sits on the spine. The forks need no supports; a yaw bracket needs support under its outer cheek |
 | Wrist sheaves | Flat, bearing pocket up |
@@ -221,11 +223,11 @@ The final crimps are made with the servos powered, each holding its centre, in `
 Everything on the roll joint is fastened from above or from outside (decisions M17), in this order:
 
 1. Fit the four M3 inserts on the MG996R tab posts, one under each of the servo's four tab holes. Stand the MG996R between the posts with its shaft on the roll axis and fix it with four M3 × 6 screws.
-2. Slide the two PCA9685 boards and the Pico into their rails.
-3. Finish the wiring as in `docs/wiring.md`. The bench wiring of section 1 stays: check it, and redo whatever had to come off to get a board into its rail. Wind the ribbon clock spring into the base and leave its upper lead free. Do the meter checks there again before the first power-up.
-4. Mark the base's four floor holes on a 12 mm bench board, drill them to clear an M4 screw, and bolt the base down with four M4 × 20 screws and nuts through its floor. This needs a hex key for the M4 screws and a spanner for their nuts.
-5. Fix the round horn in the roll hub's pocket with four screws from the servo bag, from the hub's top face. Fit four M3 inserts into the hub's posts from outside. With the servo centred, feed the ribbon's upper lead up through the hub's slot, fit the hub on the servo spline and fit the horn's M3 centre screw from above.
-6. Join the ribbon's upper lead to the forearm's servo leads with the strip of perfboard (`docs/wiring.md` section 3). Lower the forearm over the hub's four posts and fix it with four M3 × 6 screws, one through each shell wall into a post.
+2. Lay the floor ring on its three ledges, over the servo's tab screws.
+3. Feed the forearm supply pair in through the base's cable hole, under the floor ring and up beside the servo, with at least 35 mm of slack inside the base. Wind the ribbon clock spring onto the ring, its lower lead out through the slot in the wall and its upper lead left free (`docs/wiring.md` sections 3.2 and 3.4).
+4. Mark the base's four floor holes on a 12 mm bench board, drill them to clear an M4 screw, and bolt the base down with four M4 × 20 screws and nuts through its floor. This needs a hex key for the M4 screws and a spanner for their nuts. Stick the Pico, both PCA9685 boards and the two lever connectors onto the board beside the base with foam tape and move the bench wiring of section 1 there. Put the supply pair into the lever connectors and the band's lower lead onto the boards (`docs/wiring.md` section 3.3). Do the meter checks there again before the first power-up.
+5. Fix the round horn in the roll hub with four screws from the servo bag, down the pocket from the hub's top face. Fit four M3 inserts into the hub's posts from outside. With the servo centred, feed the band's upper lead up through the hub's slot and the supply pair through its two power holes, fit the hub on the servo spline and fit the horn's M3 centre screw from above.
+6. Reach into the forearm's open lower end: solder the band's upper lead and the supply pair to the junction board, plug the 17 servo leads onto it, and press it onto the spine (`docs/wiring.md` section 3.4). Lower the forearm over the hub's four posts and fix it with four M3 × 6 screws, one through each shell wall into a post.
 
 ## 11. What is still open
 

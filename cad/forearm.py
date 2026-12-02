@@ -10,8 +10,9 @@ its shaft on the +X side of the axis, under its spool (decisions L2). The yaw MG
 the forearm below it, shaft first through the spine, and four sheaves on forks bring the wrist
 ropes to the two spools (cad/wrist_bay.py; decisions M22). Each shell is printed in two lengths. The
 roll MG996R stands in the roll base with its shaft on the forearm axis and turns the
-roll hub, which carries the shells (J18).
-The PCA9685 boards and the Pico stand in rails in the base, which does not turn.
+roll hub, which carries the shells (J18). Under the hub, the ribbon clock spring that carries the servo signals
+across the roll joint is wound on a floor ring in the base, round the hub's skirt (decisions E10). The Pico and
+the PCA9685 boards are on the bench, not in the base.
 
 Every part is built in the hand frame at the home pose, except the spool, which is
 built in its own frame: axis on Z, z = 0 at the horn face. Every dimension comes from
@@ -40,9 +41,19 @@ BASE_R_IN = BASE_R - P.ROLL_BASE_WALL
 BASE_Z0 = Z_END - P.FOREARM_BASE_LENGTH
 FLOOR_Z = BASE_Z0 + P.ROLL_BASE_FLOOR
 HUB_Z0 = Z_END - P.ROLL_HUB_T
-MG996R_TOP = HUB_Z0 - P.HORN_GAP
+MG996R_TOP = HUB_Z0 - P.ROLL_HUB_SPIGOT - P.HORN_GAP  # the hub's spigot reaches down to the horn (decisions E10)
 MG996R_X = -(P.MG996R.length / 2 - P.MG996R.shaft_offset)  # body centre; shaft on the roll axis
 MG996R_TAB_Z = MG996R_TOP - P.MG996R.height + P.MG996R.tab_height
+# Clock spring (decisions E10): the band, the hub's skirt inside it and the floor ring under it.
+BAND_H = P.RIBBON_LAYER_CONDUCTORS * P.RIBBON_PITCH  # the band stands on its edge in the coil
+BAND_T = P.RIBBON_LAYERS * P.RIBBON_LAYER_T
+SERVO_CORNER_R = math.hypot(abs(MG996R_X) + P.MG996R.length / 2, P.MG996R.width / 2)  # the roll servo's farthest body corner
+SKIRT_R0 = SERVO_CORNER_R + P.ROLL_SKIRT_GAP
+SKIRT_R1 = SKIRT_R0 + P.ROLL_SKIRT_T
+HEADS_TOP = MG996R_TAB_Z + P.MG996R.tab_thickness + P.M3_HEAD_H  # the roll servo's tab screws, heads up
+COIL_FLOOR_Z0 = HEADS_TOP + P.ROLL_COIL_FLOOR_GAP
+COIL_FLOOR_Z1 = COIL_FLOOR_Z0 + P.ROLL_COIL_FLOOR_T
+SKIRT_Z0 = COIL_FLOOR_Z1 + 0.5  # the skirt turns just above the floor ring
 SPOOL_GROOVE_Z = (P.SPOOL_HEIGHT / 3, 2 * P.SPOOL_HEIGHT / 3)  # a servo spool's two grooves, above its horn face
 SEAT_LEN = P.LINER_SEAT_DEPTH + P.LINER_SEAT_FLOOR  # a liner seat along its axis: the hole and its flared floor
 SEAT_W = P.PTFE_BORE / 2 + P.ROW_COMB_WALL  # half width of the sleeve of comb round a seat
@@ -579,32 +590,55 @@ def servo_spool() -> cq.Workplane:
 
 
 # --- Roll joint --------------------------------------------------------------------
+def _at_angle(wp: cq.Workplane, angle: float) -> cq.Workplane:
+    return wp.rotate((0, 0, 0), (0, 0, 1), angle)
+
+
+def _band_box(r0: float, r1: float, z0: float, z1: float) -> cq.Workplane:
+    """A box across the band's path at ROLL_BAND_ANGLE: radial r0..r1, the band's height plus its fit tangentially."""
+    half = BAND_H / 2 + P.ROLL_BAND_SLOT_FIT
+    return _at_angle(_box(r0, r1, -half, half, z0, z1), P.ROLL_BAND_ANGLE)
+
+
 def roll_hub() -> cq.Workplane:
     """Disc on the MG996R horn that runs in the base bore and carries the shells. Every
     fastener is fitted from above or from outside (decisions M17): the horn's four screws and
-    its centre screw from the top face, before the forearm is on, and then one screw through
-    each shell wall into an insert in a post."""
+    its centre screw from the bottom of the pocket in the top face, before the forearm is on, and
+    then one screw through each shell wall into an insert in a post. Under the disc (decisions E10):
+    a spigot that reaches down to the horn, so the roll servo sits ROLL_HUB_SPIGOT lower, and a skirt
+    the clock spring is wound round. The band leaves the coil through the skirt's opening and goes up
+    through a slot inside it; the two supply wires go through two holes."""
+    d = P.ROLL_HUB_SPIGOT
+    horn_z0 = HUB_Z0 - d  # the horn's face
     part = _zcyl(BASE_R_IN - P.ROLL_CLEAR, HUB_Z0, Z_END)
+    part = part.union(_zcyl(P.MG996R_HORN_D / 2 + P.HORN_CLEAR + P.ROLL_HUB_SPIGOT_WALL, horn_z0, Z_END))
+    part = part.union(_zcyl(SKIRT_R1, SKIRT_Z0, HUB_Z0 + 1.0).cut(_zcyl(SKIRT_R0, SKIRT_Z0 - 1.0, HUB_Z0 + 1.0)))
     hc = P.HORN_CLEAR
-    part = part.cut(_zcyl(P.MG996R_HORN_D / 2 + hc, HUB_Z0 - 1.0, HUB_Z0 + P.MG996R_HORN_T + hc))
-    part = part.cut(_zcyl(P.M3_CLEAR / 2, HUB_Z0 - 1.0, Z_END + 1.0))
-    part = part.cut(_zcyl(P.M3_HEAD_D / 2, Z_END - P.M3_HEAD_H, Z_END + 1.0))
+    part = part.cut(_zcyl(P.MG996R_HORN_D / 2 + hc, horn_z0 - 1.0, horn_z0 + P.MG996R_HORN_T + hc))
+    part = part.cut(_zcyl(P.ROLL_HUB_POCKET_R, horn_z0 + P.ROLL_HUB_T, Z_END + 1.0))  # above the horn, as thick as the hub was
+    part = part.cut(_zcyl(P.M3_CLEAR / 2, horn_z0 - 1.0, Z_END + 1.0))
     for k in range(4):  # horn screws, turned 45 degrees so their heads stand clear of the spine's edge
         a = math.radians(45.0 + 90.0 * k)
         x, y = P.MG996R_HORN_SCREW_PCD / 2 * math.cos(a), P.MG996R_HORN_SCREW_PCD / 2 * math.sin(a)
-        part = part.cut(_zcyl(P.MG996R_HORN_SCREW_PILOT / 2, HUB_Z0 - 1.0, Z_END + 1.0, x, y))
+        part = part.cut(_zcyl(P.MG996R_HORN_SCREW_PILOT / 2, horn_z0 - 1.0, Z_END + 1.0, x, y))
     r_post = R_IN - P.HUB_POST_FIT
     ring = _zcyl(r_post, Z_END - 0.5, Z_END + P.SHELL_BOSS_LEN)
     for angle in boss_angles():
         block = _box(r_post - P.HUB_POST_DEPTH, r_post + 1.0, -P.HUB_POST_HALF_W, P.HUB_POST_HALF_W, Z_END - 0.5, Z_END + P.SHELL_BOSS_LEN)
         part = part.union(block.rotate((0, 0, 0), (0, 0, 1), angle).intersect(ring))
         part = part.cut(_radial(angle, P.M3_INSERT_D / 2, r_post - P.M3_INSERT_DEPTH, r_post + 1.0, HUB_SCREW_Z))
-    rs, rw, rt = P.RIBBON_SLOT_R, P.RIBBON_SLOT_W / 2, P.RIBBON_SLOT_T / 2
-    return part.cut(_box(-rw, rw, rs - rt, rs + rt, HUB_Z0 - 1.0, Z_END + 1.0))
+    part = part.cut(_band_box(SKIRT_R0 - 1.0, SKIRT_R1 + 1.0, SKIRT_Z0 - 1.0, HUB_Z0))  # the skirt's opening
+    rs, rt = P.ROLL_BAND_SLOT_R, BAND_T / 2 + P.ROLL_BAND_SLOT_FIT
+    part = part.cut(_band_box(rs - rt, rs + rt, HUB_Z0 - 1.0, Z_END + 1.0))
+    for r, a in P.ROLL_POWER_HOLES:
+        x, y = r * math.cos(math.radians(a)), r * math.sin(math.radians(a))
+        part = part.cut(_zcyl(P.ROLL_POWER_HOLE_D / 2, HUB_Z0 - 1.0, Z_END + 1.0, x, y))
+    return part
 
 
 def roll_base() -> cq.Workplane:
-    """Fixed cup: MG996R tab posts, board rails, cable hole and bench mounting holes."""
+    """Fixed cup: MG996R tab posts, the ledges the clock spring's floor ring rests on, the band's slot in the
+    wall, the cable hole and the bench mounting holes."""
     part = _zcyl(BASE_R, BASE_Z0, Z_END).cut(_zcyl(BASE_R_IN, FLOOR_Z, Z_END + 1.0))
     clip = _zcyl(BASE_R_IN + 0.5, FLOOR_Z - 0.5, Z_END)
     s = P.MG996R
@@ -612,25 +646,15 @@ def roll_base() -> cq.Workplane:
     pw = P.MG996R_POST_W / 2
     for hx in tab_xs:
         part = part.union(_box(hx - pw, hx + pw, -s.width / 2, s.width / 2, FLOOR_Z - 0.5, MG996R_TAB_Z))
-    rail_top = FLOOR_Z + P.BOARD_RAIL_H
-    slot_z0 = rail_top - P.BOARD_SLOT_DEPTH
-    pca_l = P.PCA9685_SIZE[0] / 2
-    xc, yb, sw = P.PCA_BOARD_XC, P.PCA_BOARD_Y, P.BOARD_SLOT_W
-    rails, slots_ = [], []
-    for sy in (1, -1):
-        y0, y1 = sorted((sy * (yb - 2.0), sy * (yb + sw + 2.0)))
-        rails.append(_box(xc - pca_l - 1.5, xc + pca_l + 1.5, y0, y1, FLOOR_Z - 0.5, rail_top))
-        y0, y1 = sorted((sy * yb, sy * (yb + sw)))
-        slots_.append(_box(xc - pca_l - 0.2, xc + pca_l + 0.2, y0, y1, slot_z0, rail_top + 1.0))
-    px, pico_l = P.PICO_BOARD_X, P.PICO_SIZE[0] / 2
-    rails.append(_box(px - 2.0, px + sw + 2.0, -pico_l - 1.5, pico_l + 1.5, FLOOR_Z - 0.5, rail_top))
-    slots_.append(_box(px, px + sw, -pico_l - 0.2, pico_l + 0.2, slot_z0, rail_top + 1.0))
-    rail = rails[0]
-    for r in rails[1:]:
-        rail = rail.union(r)
-    part = part.union(rail.intersect(clip))
-    for sl in slots_:
-        part = part.cut(sl)
+    w, r0 = P.ROLL_COIL_LEDGE_W, BASE_R_IN - P.ROLL_COIL_LEDGE_W
+    for a in P.ROLL_COIL_LEDGE_ANGLES:  # flat on top, 45 degrees underneath, so the cup prints upright without support
+        ledge = (
+            cq.Workplane("XZ")
+            .polyline([(r0, COIL_FLOOR_Z0), (BASE_R_IN + 0.5, COIL_FLOOR_Z0), (BASE_R_IN + 0.5, COIL_FLOOR_Z0 - w - 0.5)])
+            .close()
+            .extrude(5.0, both=True)
+        )
+        part = part.union(_at_angle(ledge, a).intersect(clip))
     for hx, hy in roll_servo_holes():  # one insert under each of the servo's four tab holes
         part = part.cut(_zcyl(P.M3_INSERT_D / 2, MG996R_TAB_Z - P.M3_INSERT_DEPTH, MG996R_TAB_Z + 1.0, hx, hy))
     for a in P.BASE_MOUNT_ANGLES:
@@ -641,7 +665,37 @@ def roll_base() -> cq.Workplane:
         .circle(P.BASE_CABLE_HOLE_D / 2)
         .extrude(P.ROLL_BASE_WALL + 3.0)
     )
-    return part.cut(hole)
+    half = BAND_T / 2 + P.ROLL_BAND_SLOT_FIT + 1.0  # the band turns out through the wall here: room for the bend
+    slot = _at_angle(_box(BASE_R_IN - 1.0, BASE_R + 1.0, -half, half, COIL_FLOOR_Z1, HUB_Z0 - 0.5), P.BASE_BAND_SLOT_ANGLE)
+    return part.cut(hole).cut(slot)
+
+
+def roll_coil_floor() -> cq.Workplane:
+    """Flat ring the clock spring stands on (decisions E10). It drops into the base after the roll servo and
+    rests on the wall's three ledges, ROLL_COIL_FLOOR_GAP over the tab screws' heads; its hole clears the
+    servo's body, and the hub's skirt turns just above its inner edge."""
+    return _zcyl(BASE_R_IN - P.ROLL_CLEAR, COIL_FLOOR_Z0, COIL_FLOOR_Z1).cut(_zcyl(SKIRT_R0, COIL_FLOOR_Z0 - 1.0, COIL_FLOOR_Z1 + 1.0))
+
+
+def clock_spring_envelope() -> cq.Workplane:
+    """Where the band may be, nominal: between the skirt and the base's wall, the floor ring and the hub."""
+    return _zcyl(BASE_R_IN - 0.01, COIL_FLOOR_Z1 + 0.01, HUB_Z0 - 0.01).cut(_zcyl(SKIRT_R1 + 0.01, COIL_FLOOR_Z0, HUB_Z0))
+
+
+def roll_servo_heads() -> cq.Workplane:
+    """The heads of the roll servo's four tab screws, nominal ISO 4762."""
+    z0 = MG996R_TAB_Z + P.MG996R.tab_thickness
+    out = None
+    for x, y in roll_servo_holes():
+        head = _zcyl(P.M3_HEAD_D / 2, z0, HEADS_TOP, x, y)
+        out = head if out is None else out.union(head)
+    return out
+
+
+def junction_envelope() -> cq.Workplane:
+    """The servo-lead junction in the forearm (decisions E10): stripboard, headers and the plugs on them."""
+    (x0, x1), (y0, y1), (z0, z1) = P.JUNCTION_X, P.JUNCTION_Y, P.JUNCTION_Z
+    return _box(x0, x1, T2 + y0, T2 + y1, Z_END + z0, Z_END + z1)
 
 
 def shell_pieces_names() -> tuple[str, ...]:
@@ -659,6 +713,7 @@ def all_parts() -> dict[str, cq.Workplane]:
         **wrist_bay.printed(),
         "roll_hub": roll_hub(),
         "roll_base": roll_base(),
+        "roll_coil_floor": roll_coil_floor(),
     }
 
 
@@ -683,6 +738,7 @@ def forearm_items(parts: dict[str, cq.Workplane] | None = None) -> dict[str, cq.
     parts = parts or all_parts()
     items = {k: parts[k] for k in (*shell_pieces_names(), "forearm_spine", "roll_hub")}
     items["wrist_base"] = wrist_base()
+    items["junction"] = junction_envelope()
     for tier, side, col, z in slots():
         tag = f"t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"
         items[f"mg90s_{tag}"] = mg90s_envelope(side, col, z)
@@ -700,9 +756,11 @@ def forearm_items(parts: dict[str, cq.Workplane] | None = None) -> dict[str, cq.
 
 
 def fixed_items(parts: dict[str, cq.Workplane] | None = None) -> dict[str, cq.Workplane]:
-    """Everything that stays still while J18 turns: the roll base, its servo and the bench supply."""
+    """Everything that stays still while J18 turns: the roll base, its servo and its tab screws' heads, the clock
+    spring's floor ring and the space its band is wound in, and the bench supply."""
     parts = parts or all_parts()
-    return {"roll_base": parts["roll_base"], "mg996r": mg996r_envelope(), "psu": psu_envelope()}
+    return {"roll_base": parts["roll_base"], "mg996r": mg996r_envelope(), "roll_servo_heads": roll_servo_heads(),
+            "roll_coil_floor": parts["roll_coil_floor"], "clock_spring": clock_spring_envelope(), "psu": psu_envelope()}  # fmt: skip
 
 
 def clash_check(parts: dict[str, cq.Workplane] | None = None) -> float:

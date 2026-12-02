@@ -10,13 +10,14 @@ hand1 runs from a mains power supply and moves 18 geared servos that draw up to 
 - Lay the supply flat on the bench, not on the arm, 30 mm from the roll base on the cable-hole side, with its vents clear. It is 215 × 115 × 30 mm and weighs 0.66 kg.
 - The LRS-200-5 cuts its output on overload, between 110% and 140% of its 200 W rating, and on short circuit, and comes back by itself when the fault is gone. At 5.5 V that is 40–51 A. That protects the supply. It does not protect the wiring, which should not carry 40 A.
 - A 25 A blade fuse in the +V lead, within 100 mm of the supply's terminal, protects the wiring (`docs/wiring.md` section 3). It carries the 19.2 A of every servo stalled at once and blows on a short. Never fit a larger fuse and never bridge the holder. Use 16 AWG for every servo power run as the BOM specifies.
+- An inline switch after the XT60 cuts all servo power (`docs/wiring.md` section 3). Keep it within reach whenever the outputs are on.
 
 ## 2. Servo power and stalls
 
 - A stalled MG90S draws about 1 A and a stalled MG996R 1.4 A. A full grasp held against an object draws 8.5–10 A (spec section 4.3), and about 0.4 A more with the wrist holding a load (`docs/wiring.md` section 3.1). Hold a grasp for a few seconds at a time, not minutes, and stop if a servo case feels hot.
 - The supply now covers all 18 servos stalled at once (19.2 A), so it does not cut out when the hand jams. A jammed hand keeps pulling at full current until you stop it (section 4).
 - The 5.5 V servo rail must never reach the Pico's 3.3 V logic. `docs/wiring.md` check 7 confirms this.
-- Disconnect the XT60 before working on the wiring, the servos or the tendons.
+- Switch servo power off and disconnect the XT60 before working on the wiring, the servos or the tendons.
 
 ## 3. Moving parts
 
@@ -32,9 +33,9 @@ hand1 runs from a mains power supply and moves 18 geared servos that draw up to 
 | Close the app, or the host crashes, with the USB cable in | No commands arrive, so the firmware times out and turns every output off (decisions E3) | 300 ms |
 | Unplug the USB cable | The Pico and both PCA9685 chips lose their logic supply together, so the pulses stop | Immediate |
 | Firmware hangs | The hardware watchdog resets the Pico. The outputs come back off and stay off until an `E` | 1 s |
-| Unplug the XT60, or switch off the supply | All servo power removed. The firmware sees the rail go and turns the outputs off, reason `rail`, so nothing restarts when the power returns (decisions E11) | Immediate; outputs off within 30 ms |
+| Inline switch off, or the XT60 unplugged | All servo power removed. The firmware sees the rail go and turns the outputs off, reason `rail`, so nothing restarts when the power returns (decisions E11) | Immediate; outputs off within 30 ms |
 
-With the outputs off, the servos go limp. A finger or the wrist may settle under gravity. That is intended, because it releases a stalled grasp.
+With the outputs off, a servo that goes limp without pulses lets go. A finger or the wrist may settle under gravity. That is intended, because it releases a stalled grasp. A servo that holds its position without pulses keeps pulling: `docs/assembly.md` section 1 checks each model on the bench, and the inline switch releases one that holds (decisions E10).
 
 After any stop, the hand stays off until you press Enable or send `E`. It never re-enables itself, and `E` is refused while the servo supply is off or a board does not answer (decisions E11).
 
@@ -58,7 +59,7 @@ These checks run on the firmware's logic, compiled for the host computer. They h
 1. The roll base is bolted down, and the work area is clear.
 2. The supply's terminal cover is on, its input switch matches your mains, the 25 A fuse is fitted, and the cord is undamaged.
 3. No loose tendon ends, screws or wire offcuts are in the forearm or the roll base.
-4. Start the app first, then connect the XT60. Press Enable only after the app shows the hand's status.
+4. Start the app first, then switch servo power on. Press Enable only after the app shows the hand's status.
 5. Try a slow move (one slider) before running a gesture.
 
 ## 7. Building safely

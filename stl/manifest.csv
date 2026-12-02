@@ -50,5 +50,6 @@ forearm,wrist_yaw_bracket_radial,forearm/wrist_yaw_bracket_radial.stl,1,PETG,12.
 forearm,wrist_yaw_bracket_ulnar,forearm/wrist_yaw_bracket_ulnar.stl,1,PETG,11.01,21.48,24.25,2945
 forearm,wrist_sheave_single,forearm/wrist_sheave_single.stl,2,PETG,15.60,15.60,3.10,431
 forearm,wrist_sheave_double,forearm/wrist_sheave_double.stl,2,PETG,15.60,15.60,3.80,443
-forearm,roll_hub,forearm/roll_hub.stl,1,PETG,80.60,80.60,14.00,40778
-forearm,roll_base,forearm/roll_base.stl,1,PETG,86.00,86.00,60.00,65925
+forearm,roll_hub,forearm/roll_hub.stl,1,PETG,80.60,80.60,28.80,47090
+forearm,roll_base,forearm/roll_base.stl,1,PETG,86.00,86.00,70.00,68157
+forearm,roll_coil_floor,forearm/roll_coil_floor.stl,1,PETG,80.60,80.60,1.60,2775

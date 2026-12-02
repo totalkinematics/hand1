@@ -313,9 +313,9 @@ MG996R_HOLE_PITCH_W = 10.0  # the two holes in each MG996R tab, across the body 
 WRIST_SPOOL_PCD = {"wrist_pitch": 23.5, "wrist_yaw": 20.6}  # tendon pitch circle of each wrist spool
 WRIST_SPOOL_FLANGE, WRIST_SPOOL_WEB = 1.5, 1.2  # flange above the pitch radius; pocket roof, rib and top flange
 WRIST_SERVO_END_MARGIN_DEG = 10.0  # servo travel each wrist servo keeps unused at both ends
-FOREARM_BASE_LENGTH = 60.0  # MG996R roll housing below the forearm envelope
+FOREARM_BASE_LENGTH = 70.0  # MG996R roll housing below the forearm envelope: 60 mm, plus ROLL_HUB_SPIGOT for the clock spring (decisions E10)
 FOREARM_BASE_DIAMETER = 86.0
-RIBBON_SPRING_TURNS = 1.25  # flat ribbon clock spring through the roll joint (decisions E7)
+RIBBON_SPRING_TURNS = 1.25  # flat ribbon clock spring through the roll joint (decisions E7, E10)
 # Forearm layout (decisions M14)
 FOREARM_END_Z = FOREARM_START_Z - FOREARM_SHELL_LENGTH  # proximal end of the shell, z = -273
 SERVO_COLUMN_X = 16.5  # MG90S body centres at x = +/- this on each spine face
@@ -387,11 +387,29 @@ HUB_POST_DEPTH, HUB_POST_HALF_W, HUB_POST_FIT = 7.0, 5.0, 0.1  # post, radial an
 # past the tendon pitch circle across the forearm, this far past the spool's rim along it, and stopping
 # this far from the shell's ends.
 SHELL_WINDOW_SIDE, SHELL_WINDOW_REACH, SHELL_WINDOW_RIM = 1.0, 5.0, 3.0
-RIBBON_SLOT_W, RIBBON_SLOT_T, RIBBON_SLOT_R = 12.0, 2.0, 34.0  # clock-spring ribbon passes the hub here
-PCB_T, BOARD_SLOT_W, BOARD_SLOT_DEPTH, BOARD_RAIL_H = 1.6, 1.8, 4.0, 5.0
-PCA_BOARD_Y, PCA_BOARD_XC = 13.0, -4.0  # the two PCA9685 stand on edge at y = +/-13
-PICO_BOARD_X = 29.0  # the Pico stands on edge at x = 29
-BASE_CABLE_HOLE_D, BASE_CABLE_HOLE_Z = 10.0, FOREARM_END_Z - 44.0  # 6 V and USB enter through the -Y wall
+# Clock spring (decisions E7, E10). Only the 17 servo signals cross the roll joint on the ribbon: two layers of
+# 1.27 mm ribbon stacked face to face, RIBBON_LAYER_CONDUCTORS wide, wound in the roll base between the hub's
+# skirt (which turns) and the base's wall, on a floor ring (roll_coil_floor) that rests on three ledges of the
+# wall. The 5.5 V servo supply crosses beside it on two 16 AWG silicone wires in a free loop inside the skirt.
+# Ribbon thickness per layer is nominal (measure yours).
+RIBBON_PITCH, RIBBON_LAYER_T, RIBBON_LAYERS, RIBBON_LAYER_CONDUCTORS = 1.27, 0.9, 2, 9
+ROLL_HUB_SPIGOT = 10.0  # the hub reaches this far down round the horn, so the roll servo and its tab screws sit lower
+ROLL_HUB_POCKET_R, ROLL_HUB_SPIGOT_WALL = 10.0, 2.8  # the horn's screws go in from the bottom of this pocket
+ROLL_SKIRT_GAP, ROLL_SKIRT_T = 0.5, 1.2  # skirt: clear of the roll servo's farthest body corner; wall
+ROLL_COIL_CLEAR = 1.8  # band edge to the hub's underside and to the floor ring, each
+ROLL_COIL_FLOOR_T, ROLL_COIL_FLOOR_GAP = 1.6, 3.0  # floor ring; and its height over the tab screws' heads
+ROLL_COIL_LEDGE_ANGLES, ROLL_COIL_LEDGE_W = (0.0, 120.0, 240.0), 1.8  # ledges under the ring: never at -X, where the servo's tab reaches r = 38.6
+ROLL_BAND_ANGLE, ROLL_BAND_SLOT_R = 20.0, 31.2  # the band leaves the coil through the skirt here and goes up through the hub inside it
+ROLL_BAND_SLOT_FIT = 0.4  # each side of the band in its slots
+ROLL_POWER_HOLE_D, ROLL_POWER_HOLES = 4.0, ((22.0, 30.0), (22.0, 41.0))  # the two supply wires: (radius, angle) in the hub
+SUPPLY_WIRE_OD = 3.2  # 16 AWG silicone wire over its insulation, nominal (measure yours)
+BASE_BAND_SLOT_ANGLE = -90.0  # the band's lower lead leaves the base through the wall here, at the coil's height
+BASE_CABLE_HOLE_D, BASE_CABLE_HOLE_Z = 10.0, FOREARM_END_Z - 44.0  # supply wires and J18's lead leave through the -Y wall
+# The junction in the forearm (decisions E10): one stripboard against the spine's +Y face over the hub, with a 3-pin
+# header for each of the 17 forearm servos in two columns, its signal strips cut between headers, the band's
+# conductors on the signal strips and the two supply wires on the V+ and GND strips. Box of the board with its
+# headers and the servo plugs on them: x, y (from the spine's face), z (from the hub's top face).
+JUNCTION_X, JUNCTION_Y, JUNCTION_Z = (8.0, 26.0), (0.2, 18.5), (7.0, 32.0)
 BASE_MOUNT_R, BASE_MOUNT_D, BASE_MOUNT_ANGLES = 36.0, 4.4, (60.0, 120.0, 240.0, 300.0)  # M4 to the bench
 # Bench supply (decisions E6): Mean Well LRS-200-5, L x W x H from LRS-200-SPEC (2025-09-12, case 207,
 # tolerance +/-1 mm), read 2026-11-21. It lies flat on the bench on the cable-hole (-Y) side of the
