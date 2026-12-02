@@ -815,7 +815,8 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
             assert "spanner" in s.tools, f"step {s.n} has a loose nut and nothing to hold it"
     logic = by_title["Logic wiring"]
     n_logic = len(data.md_table("wiring.md", "### Pico to both PCA9685 boards")) - 1
-    assert ("hookup", f"{2 * n_logic + 3} short lengths") in logic.extra and f"Cut {2 * n_logic + 3} lengths of hookup wire" in logic.text  # three for the rail divider (E11)
+    assert ("hookup", f"{2 * n_logic + 3} short lengths") in logic.extra and f"Cut {2 * n_logic + 3} lengths of hookup wire" in logic.text  # the divider's lever stub, its wire to GP26 and the Pico's own ground (C19)
+    assert "GND (pin 28) to the ground lever connector" in logic.text and "across GP26 and AGND (pin 33)" in logic.text
     # The BOM buys the hookup wire, the jumpers and the bench board since the 2026-12-01 review (H1E-10); only labels are not bought.
     assert [ln for ln in data.BOM_LINES if re.search(r"hook-?up", ln.part, re.I)] and [ln for ln in data.BOM_LINES if re.search(r"jumper wire", ln.part, re.I)]
     for key in ("hookup", "board", "jumpers", "stripboard", "headers", "tape", "resistor10k"):

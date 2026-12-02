@@ -1330,7 +1330,7 @@ def _roll_base() -> list[Step]:
              checks=[Check(f"Not checked on hardware: the MG996R's tab holes. The posts' inserts are {fmt(P.MG996R.hole_spacing)} mm apart "
                            f"along the tabs and {fmt(P.MG996R_HOLE_PITCH_W)} mm across. Hold your servo over the posts before you press the inserts.")]),
         Step(7, "Floor ring, supply pair and clock spring", f"Lay the floor ring on its {len(P.ROLL_COIL_LEDGE_ANGLES)} ledges, over the servo's "
-             "tab screws. Feed the forearm supply pair, 16 AWG red and black, in through the base's cable hole, under the ring and up beside "
+             "tab screws. Feed the forearm supply pair, 16 AWG red and black twisted together, in through the base's cable hole, under the ring and up beside "
              f"the servo, with at least {slack} mm of slack inside the base. Wind the band of [[ribbon]] {fmt(P.RIBBON_SPRING_TURNS, 2)} turns "
              "on the ring, its lower lead out through the slot in the wall and its upper lead left free.", "assembly 10.2, 10.3, wiring 3.2, 3.4",
              printed=["roll_coil_floor"], extra=[("wire16", "")], fig=s2, key="coil"),
@@ -1376,7 +1376,9 @@ def _wiring() -> list[Step]:
              hw=[("pca9685", len(P.PCA9685_ADDRESSES))], extra=[("solder", "")], tools=["iron"], key="wire-first"),
         Step(7, "Logic wiring", f"Cut {2 * n_logic + 3} lengths of hookup wire. Wire {n_logic} from the Pico to board A's logic header as in the "
              f"pin map, and chain board B from board A's second header with {n_logic} more, pin for pin. Solder one 1 kΩ pull-up from the OE line to 3V3 "
-             "near the Pico. With the last three, wire the rail sense divider: two 10 kΩ resistors in series from the +V lever connector to GND, their middle to GP26.",
+             "near the Pico. With the last three: a stub of at most 30 mm from the +V lever connector to one 10 kΩ resistor, sleeved in heat-shrink; "
+             "a wire from that resistor's other end to GP26 (pin 31); and the Pico's own ground, GND (pin 28) to the ground lever connector. "
+             "Solder the second 10 kΩ straight across GP26 and AGND (pin 33).",
              "wiring 2", hw=[("pico", 1)], extra=[("hookup", f"{2 * n_logic + 3} short lengths"), ("resistor", "1"), ("resistor10k", "2"),
              ("solder", "")], tools=["cutters", "iron", "strippers"]),
         Step(7, "Mains and the supply", f"With the cord unplugged, wire the supply's L, N and earth terminals and fit the terminal cover. "

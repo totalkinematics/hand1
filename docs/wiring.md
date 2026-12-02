@@ -33,19 +33,23 @@ Both boards sit on the same I2C bus. Connect the logic header of board A to the 
 | GP5 (pin 7) | I2C0 SCL | SCL | |
 | GP6 (pin 9) | OE, active low | OE (both boards) | 1 kΩ pull-up from OE to 3V3 (decisions E1) |
 | 3V3 OUT (pin 36) | Logic supply | VCC | Logic only, never servo power |
-| GND (pin 38) | Logic ground | GND | Joins the star ground through the boards |
+| GND (pin 38) | Logic ground | GND | Board A, and board B through it. The Pico also has its own wire to the star point, below |
 
 Board B needs a different address. Bridge its **A0** solder jumper with a small blob of solder, which makes it 0x41. Leave board A's jumpers open (0x40).
 
 Solder the 1 kΩ pull-up between the OE line and 3V3 once, near the Pico, not on each board.
 
+Run one more hookup wire from Pico GND (pin 28) straight to the ground lever connector, the star point. It is the Pico's own ground. Without it the Pico's only ground runs through the logic jumpers and board B's copper, which also carries J18's current to board B's terminal block, and one loose jumper would leave the Pico and board A without a ground.
+
 ### Servo rail sense (decisions E11)
 
 | Pico pin | Signal | Connects to | Notes |
 |---|---|---|---|
-| GP26 (pin 31) | ADC0, servo rail sense | The middle of two 10 kΩ resistors | Top resistor from the servo bus +V, bottom one to GND: half the bus, 2.75 V at 5.5 V |
+| GP26 (pin 31) | ADC0, servo rail sense | The middle of two 10 kΩ resistors | Top resistor at the +V lever connector, bottom one across GP26 and AGND (pin 33): half the bus, 2.75 V at 5.5 V |
 
-Solder the two resistors near the Pico. Fit them on the bench rig too: `E` is refused while GP26 reads the rail below 4.5 V.
+Solder the top resistor to a stub of hookup wire no longer than 30 mm, clamp the stub in the +V lever connector, and sleeve the resistor and both its joints in heat-shrink. Run hookup wire from the resistor's other end to GP26. That long wire is then behind 10 kΩ: pinched to ground anywhere, it passes about 0.55 mA, where a wire straight from the bus would be behind only the 25 A fuse. Solder the bottom resistor straight across the Pico's GP26 (pin 31) and AGND (pin 33) pads, so the divider's ground is the ADC's own. Fit both on the bench rig too: `E` is refused while GP26 reads the rail below 4.5 V.
+
+Switch servo power off before you unplug the Pico's USB cable, and plug the USB cable in before you switch it on. With USB out the RP2040 has no 3.3 V supply, and its data sheet (table 643) allows no pin more than 0.5 V above that supply; with the bus on, the divider pushes about 0.5 mA into GP26's protection diode. Unplugging USB to stop the hand is still right in an emergency: switch servo power off straight after.
 
 ### Servo channels
 
@@ -75,11 +79,12 @@ In the built hand only J18's plug goes onto a board header, board B channel 1. T
 | Switch | +V lever connector | 16 AWG red | Ground runs straight from the XT60 to the ground lever connector, 16 AWG black |
 | Lever connectors | Board B terminal block V+ and GND | 16 AWG | Powers J18's header only |
 | Lever connectors | Junction board in the forearm | 16 AWG red and black, the forearm supply pair | Powers J01–J17 (section 3.4) |
-| Lever connectors | Rail sense divider | Hookup wire | Section 2 |
+| +V lever connector | Rail sense divider's top resistor | A hookup stub, 30 mm at most | Section 2: the long wire to GP26 starts behind the resistor |
+| Ground lever connector | Pico GND (pin 28) | Hookup wire | Section 2: the Pico's own ground |
 
 Board A's terminal block stays empty: none of its headers powers a servo, so no servo current runs through either board's copper but J18's.
 
-The LRS-200-5 has three +V and three -V screw terminals. Each set is one node inside the supply, so use one of each. Crimp an insulated fork terminal onto each lead that goes under a screw and do not tin it: solder under a screw clamp creeps and the joint loosens. The XT60's solder cups are soldered as usual. The ratings of the supply's terminals and of the lever connectors have not been read from their makers. Every ground in the system meets at one point, the ground lever connector: the supply's -V, the forearm supply pair, board B's terminal block, the bottom of the rail sense divider and, through the logic header and board B, the Pico ground (spec section 4.3). Do not add a second ground path from the forearm back to the bench.
+The LRS-200-5 has three +V and three -V screw terminals. Each set is one node inside the supply, so use one of each. Crimp an insulated fork terminal onto each lead that goes under a screw and do not tin it: solder under a screw clamp creeps and the joint loosens. The XT60's solder cups are soldered as usual. The ratings of the supply's terminals and of the lever connectors have not been read from their makers. Every ground in the system meets at one point, the ground lever connector: the supply's -V, the forearm supply pair, board B's terminal block and the Pico's own ground wire, which also returns the rail sense divider through AGND (spec section 4.3). The logic header's ground still joins both boards to the Pico. Do not add a second ground path from the forearm back to the bench.
 
 ### 3.1 Supply current (decisions E6, L2)
 
@@ -119,7 +124,9 @@ Cut nine female-to-female jumpers in half. Solder one half to each of conductors
 
 ### 3.4 The forearm supply pair and the junction board (decisions E10)
 
-The forearm supply pair is 16 AWG, red and black, from the lever connectors into the roll base through its cable hole, under the floor ring, up inside the hub's skirt beside the roll servo and through the hub's two power holes. It hangs from the hub and turns with it: leave at least 35 mm of slack inside the base, the arc a point 22 mm from the axis sweeps in 90°.
+The forearm supply pair is 16 AWG, red and black, from the lever connectors into the roll base through its cable hole, under the floor ring, up inside the hub's skirt beside the roll servo and through the hub's two power holes. It hangs from the hub and turns with it: leave at least 35 mm of slack inside the base, the arc a point 22 mm from the axis sweeps in 90°. Twist the red and black wires together, about one turn every 25 mm, from the lever connectors to the hub: up to 19.6 A of forearm servo current goes out on one and back on the other, and twisting shrinks the loop it makes beside the ribbon's signals.
+
+The 17 signals in the ribbon have no ground wire of their own. Their reference is the forearm pair's black wire, so the servos see each pulse lower by that wire's voltage drop: about 0.1 V at the 9.8 A of a held grasp and 0.2 V with everything stalled, from about 10 mΩ of wire and joints, against a 3.3 V pulse. Once the hand is calibrated, hold a grasp from the app and read DC volts from board B's GND pin to the junction board's ground strip. Expect under 0.2 V. Above 0.5 V, a joint in the pair or at the lever connector is bad: find it before using the hand.
 
 The junction board is a piece of stripboard 7 strips wide and 10 holes long, strips along the forearm. It sits on the spine's +Y face, between 7 and 32 mm above the hub's top and 8 to 26 mm out on the +X side (`JUNCTION_X`, `JUNCTION_Y` and `JUNCTION_Z` in `cad/parameters.py`), where the CAD keeps it clear of every forearm part at roll -90°, 0° and +90°. Lay it out like this:
 
@@ -149,8 +156,8 @@ Do these with the meter on DC volts and resistance, and with no servos connected
 | 4 | GP6 reconnected, firmware running, before any `E` | OE line to GND | Above 2.6 V | Firmware not running, or GP6 on the wrong pin |
 | 5 | After `E` from the app | OE line to GND | Below 0.3 V | GP6 not driving the line |
 | 6 | After `X`, or 300 ms of silence | OE line to GND | Above 2.6 V | Do not connect servos until this passes |
-| 7 | PSU on, logic header connected | Pico 3V3 to PSU +V | No connection | The 5.5 V servo rail must never reach the 3.3 V logic |
-| 8 | PSU on, switch on | GP26 to GND | About 2.75 V, never above 3.3 V | Check the two 10 kΩ resistors: the top one goes to the bus +V, the bottom one to GND |
+| 7 | Everything off: mains cord unplugged, XT60 unplugged, USB out, switch on, logic header connected | Resistance, Pico 3V3 to the +V lever connector | At least 9 kΩ: with the supply unplugged, the divider's top resistor is in every path between them | A wire or solder bridge joins the servo bus to the 3.3 V logic. Find it before any power goes on again |
+| 8 | PSU on, switch on, Pico on USB | DC volts, GP26 to GND, then Pico 3V3 to GND | GP26 about 2.75 V; 3V3 3.2–3.4 V. Never above 3.4 V on either | Check the two 10 kΩ resistors: the top one at the +V lever connector, the bottom one across GP26 and AGND. 3V3 above 3.4 V: switch off at once, the servo rail reaches the logic |
 | 9 | PSU on, switch off | +V lever connector to GND | 0 V | The switch is not in the +V run, or is bridged |
 | 10 | PSU on, switch on, outputs on from the app (`E`) | Pull board B's VCC wire for about a second and push it back; read the app's status | `outputs off (board)` | The firmware is not reading the boards back (decisions E11): do not connect servos |
 

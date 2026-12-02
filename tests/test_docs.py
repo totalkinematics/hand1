@@ -138,6 +138,33 @@ def test_safety_guide_names_the_supply_its_fuse_and_its_input_switch():
     assert f"{low:.0f}–{high:.0f} A" in text  # where the supply's own overload protection acts
 
 
+def test_meter_checks_read_resistance_only_with_everything_off():
+    """Review 2026-12-02, C19: an ohmmeter across a live bus reads nonsense and can be damaged, and the old check 7
+    expected no connection between 3V3 and the bus, where the rail sense divider and GP26's protection diode always
+    join them. The check is now a resistance reading with everything off and a voltage reading with power on."""
+    from tools.guide import data
+
+    rows = data.md_table("wiring.md", "## 4. Meter checks before the first power-up")[1:]
+    for n, setup, measure, *_ in rows:
+        if measure.lower().startswith("resistance"):
+            assert "PSU on" not in setup and "off" in setup.lower(), f"check {n} reads resistance with the power on"
+    assert not any("No connection" in r[3] for r in rows)
+    assert any("3V3" in r[2] and r[2].lower().startswith("resistance") for r in rows)
+    assert any("3V3" in r[2] and "PSU on" in r[1] and not r[2].lower().startswith("resistance") for r in rows)
+
+
+def test_rail_sense_tap_starts_behind_its_resistor_and_the_pico_has_its_own_ground():
+    """Review 2026-12-02, C19: the long wire to GP26 starts behind the top resistor at the +V lever connector, the bottom
+    resistor sits across GP26 and AGND, the Pico has its own wire to the star point, and with USB out and the bus on
+    the divider drives GP26 past the RP2040's rating, so servo power goes off before USB comes out."""
+    text = (DOCS / "wiring.md").read_text()
+    sense = text[text.index("### Servo rail sense") : text.index("### Servo channels")]
+    assert "+V lever connector" in sense and "30 mm" in sense and "AGND (pin 33)" in sense
+    assert "Switch servo power off before you unplug" in sense
+    assert "Pico GND (pin 28)" in text and "through the logic header and board B, the Pico ground" not in text
+    assert "Switch servo power off before you unplug" in (DOCS / "safety.md").read_text()
+
+
 def test_decisions_e6_records_the_supply_with_the_model_numbers():
     from tools import loads as L
 

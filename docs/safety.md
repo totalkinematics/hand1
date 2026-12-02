@@ -16,7 +16,8 @@ hand1 runs from a mains power supply and moves 18 geared servos that draw up to 
 
 - A stalled MG90S draws about 1 A, assumed until measured, and a stalled MG996R 2.3 A. A full grasp held against an object draws 8.5–10 A (spec section 4.3), and about 1.3 A more with the wrist holding a load (`docs/wiring.md` section 3.1). Hold a grasp for a few seconds at a time, not minutes, and stop if a servo case feels hot.
 - The supply now covers all 18 servos stalled at once (21.9 A), so it does not cut out when the hand jams. A jammed hand keeps pulling at full current until you stop it (section 4).
-- The 5.5 V servo rail must never reach the Pico's 3.3 V logic. `docs/wiring.md` check 7 confirms this.
+- The 5.5 V servo rail must never reach the Pico's 3.3 V logic. `docs/wiring.md` checks 7 and 8 confirm this: a resistance reading with everything off, then a voltage reading with power on. Never read resistance on a powered circuit.
+- Switch servo power off before you unplug the Pico's USB cable, and plug USB in before you switch servo power on. With USB out and the bus on, the rail sense divider pushes current into GP26 past the RP2040's rating (`docs/wiring.md` section 2).
 - Switch servo power off and disconnect the XT60 before working on the wiring, the servos or the tendons.
 
 ## 3. Moving parts
@@ -31,7 +32,7 @@ hand1 runs from a mains power supply and moves 18 geared servos that draw up to 
 |---|---|---|
 | STOP button in the app, or `X` | OE goes high, every channel full off. If the app's `X` gets no reply, it sends nothing but `X` until one does, so the firmware's timeout turns the outputs off even if no `X` arrives | One command; 300 ms if the link is down |
 | Close the app, or the host crashes, with the USB cable in | No commands arrive, so the firmware times out and turns every output off (decisions E3) | 300 ms |
-| Unplug the USB cable | The Pico and both PCA9685 chips lose their logic supply together, so the pulses stop | Immediate |
+| Unplug the USB cable | The Pico and both PCA9685 chips lose their logic supply together, so the pulses stop. Switch servo power off straight after | Immediate |
 | Firmware hangs | The hardware watchdog resets the Pico. The outputs come back off and stay off until an `E` | 1 s |
 | Inline switch off, or the XT60 unplugged | All servo power removed. The firmware sees the rail go and turns the outputs off, reason `rail`, so nothing restarts when the power returns (decisions E11) | Immediate; outputs off within 30 ms |
 | A PCA9685 loses its logic supply for a moment, or stops answering | The firmware reads both boards back every control period and turns every output off, reason `board`, so one board never drives on while the other's servos are limp (decisions E11) | Within 10 ms |
