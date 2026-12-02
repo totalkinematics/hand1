@@ -455,4 +455,16 @@ def test_gui_builds_and_drives_the_simulated_hand(tmp_path: Path):
     assert app.canvas.find_withtag("hand")
     assert link.sim.enabled and link.sim.goal[K.JOINT_NAMES.index("middle_mcp_flex")] == 85.0
     assert hc.drops == 0
+    # CH-1: after a stop the sliders are back at the open pose, so the next Enable opens the hand, never re-grasps
+    app.stop()
+    assert app.pose == K.HOME and "open pose" in app.status.get()
+    app.tick()
+    app.enable()
+    assert link.sim.enabled and link.sim.goal[K.JOINT_NAMES.index("middle_mcp_flex")] == K.HOME["middle_mcp_flex"]
+    # the same when the hand stops itself: the app sees enabled go false in a status query
+    app.apply(app.presets["fist"])
+    app.was_enabled, app.last_query = True, 0
+    hc.stop()
+    app.tick()
+    assert app.pose == K.HOME and "open pose" in app.status.get()
     app.close()

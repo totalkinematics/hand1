@@ -1000,7 +1000,7 @@ def safety_pages(doc: Doc, steps: list[B.Step]) -> None:
         "before every session.</p>"
         f"<div class=cols2><div><h2>Before every session</h2>{lst(checklist, 'ol')}<h2>Stopping the hand</h2>{table(stop)}"
         "<p style='margin-top:2mm'>After any stop the hand stays off until you press Enable or send <code>E</code>. With the outputs off the "
-        f"servos go limp.</p><h2>Loads</h2>{table(loads)}{all_stalled}</div>"
+        f"servos go limp. On a stop the app puts its sliders back at the open pose, so its next Enable opens the hand.</p><h2>Loads</h2>{table(loads)}{all_stalled}</div>"
         f"<div><h2>Mains and the supply</h2>{lst(mains)}<h2>Moving parts</h2>{lst(moving)}</div></div>"
     )
     doc.page("S", "Safety", body, anchor="safety")

@@ -37,6 +37,7 @@ HEARTBEAT_MS = 50
 QUERY_MS = 200
 SETTLE_MS = 400  # long enough for a 100 deg move at 360 deg/s
 ENABLE_NOTE = "Enable moved the hand at full servo speed to the slider pose"
+STOP_NOTE = "The stop put the sliders back at the open pose; Enable sends the hand to the sliders"
 
 
 # --- Headless test mode (acceptance check 7.6) ---------------------------------------
@@ -153,7 +154,8 @@ class App:
         self.last_query = 0
         self.view = tk.StringVar(value="iso")
         self.status = tk.StringVar(value="outputs off: press Enable")
-        self.note = ""  # shown with the status while the outputs are on
+        self.note = ""  # shown with the status
+        self.was_enabled = False  # the last status query saw the outputs on
         self.vars: dict[str, tk.DoubleVar] = {}
 
         left = ttk.Frame(root, padding=6)
@@ -243,8 +245,14 @@ class App:
         self.call(go, f"outputs on. {ENABLE_NOTE}")
 
     def stop(self) -> None:
-        self.note = ""
-        self.call(self.hc.stop, "stopped: outputs off")
+        self.call(self.hc.stop, f"stopped: outputs off. {STOP_NOTE}")
+        self.release()
+
+    def release(self) -> None:
+        # after any stop the next Enable must open the hand, never jump back into the grasp it was stopped in
+        self.was_enabled = False
+        self.note = STOP_NOTE
+        self.apply(K.HOME)
 
     def tick(self) -> None:
         if self.closing:
@@ -264,8 +272,11 @@ class App:
             st = self.call(self.hc.query)
             if st is not None:
                 self.shown = st.estimates
+                if self.was_enabled and not st.enabled:  # the hand stopped itself (timeout, fault)
+                    self.release()
+                self.was_enabled = st.enabled
                 state = "on" if st.enabled else f"off ({st.reason})"
-                note = f". {self.note}" if st.enabled and self.note else ""
+                note = f". {self.note}" if self.note else ""
                 self.status.set(f"outputs {state}; comm drops {self.hc.drops}{note}")
                 self.redraw()
         self.root.after(HEARTBEAT_MS, self.tick)
