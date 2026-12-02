@@ -308,6 +308,21 @@ def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
             assert gap >= 2 * P.CLEARANCE, f"ring to hand mount {gap:.2f} mm at pitch {pitch:+.0f} yaw {yaw:+.0f}"
 
 
+def test_the_docs_say_where_a_yaw_rope_meets_its_eyelet_lug():
+    """Review 2026-12-02, C21: nothing at the eyelet turns a yaw rope. Past some pitch the rope bends over the lug's
+    edge, below J16's limit; the lug's 4 mm radius caps any flare at about 32 degrees, so the cure is a redesign and the
+    owner's. Until then the assembly guide and decisions M13 quote the angle the solid gives, so neither claims more."""
+    from cad import wrist as W
+
+    deg = W.yaw_rope_contact_deg()
+    j16 = P.JOINT_BY_NAME["wrist_pitch"]
+    assert 0 < deg < j16.hi  # the defect stands; when a redesign clears it, rewrite this test and both sentences
+    docs = ROOT / "docs"
+    assert f"about {deg:.0f}° of pitch either way" in (docs / "assembly.md").read_text()
+    m13 = next(ln for ln in (docs / "decisions.md").read_text().splitlines() if ln.startswith("| M13 |"))
+    assert f"about {deg:.0f}° of pitch either way" in m13
+
+
 def test_gimbal_clears_at_every_corner_pose():
     """Base, ring, hand mount, palm and thumb base at every corner of J16 x J17: covers
     the pitch sectors, the yaw eyelet lugs and the hand-mount ears with both axes moved."""

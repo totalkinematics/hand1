@@ -180,6 +180,7 @@ The rib across the cavity floor just past the wrist tunnel is the liner comb: 24
 3. Seat the two yaw tendons' crimps in the pockets on top of the hand mount's ears (section 9), then bolt the hand mount to the palm's proximal face with four M3 × 8 screws. The ring covers these screw heads once it is pinned, so the mount goes on the palm first.
 4. Fit the hand mount's yaw cheeks (at ±Y) over the ring and press in the other two dowels (J17).
 5. Move the wrist by hand through pitch ±45° and yaw ±25° together. The hand mount passes the wrist base at 0.52 mm and the ring's anchor lug passes the hand mount at 0.74 mm: neither may rub.
+6. Know where the yaw ropes rub (review 2026-12-02, C21; decisions M13). From about 28° of pitch either way, each yaw rope bends over the edge of its eyelet lug, and at J16's full ±45° it presses into the PETG under up to 98 N at stall. Until the lug is redesigned, do long holds and stall tests with the wrist inside ±25° of pitch. After every session, look at both eyelet lugs for a groove and at both yaw ropes for broken wires beside the lug. If you find either, replace the rope and stop using pitch past 25°.
 
 ## 8. Forearm
 

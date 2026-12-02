@@ -209,6 +209,32 @@ def wrist_base() -> cq.Workplane:
     return part
 
 
+def yaw_rope_contact_deg(reach: float = 6.0, tol: float = 1e-3) -> float:
+    """The pitch angle at which a yaw rope, run straight from its eyelet towards its anchor and turned with the pitch
+    about the pitch axis, first enters its eyelet lug by more than `tol` mm^3 within `reach` mm of the eyelet (review
+    2026-12-02, C21). J16's upper limit if it never does. Both eyelets are mirror images, so one is measured."""
+    base = wrist_base()
+    (x, y), (ax, ay) = yaw_eyelet_xy()[0], yaw_anchor_xy()[0]
+    v = (ax - x, ay - y, P.WRIST_TO_PALM)
+    n = math.sqrt(sum(c * c for c in v))
+    v = tuple(c / n for c in v)
+
+    def touches(deg: float) -> bool:
+        t = math.radians(deg)
+        d = (v[0], v[1] * math.cos(t) - v[2] * math.sin(t), v[1] * math.sin(t) + v[2] * math.cos(t))
+        plane = cq.Plane(origin=(x, y, 0.0), xDir=(0.0, d[2], -d[1]), normal=d)
+        rod = cq.Workplane(plane).circle(P.WRIST_TENDON_WIRE_DIAMETER / 2).extrude(reach)
+        return _overlap(base, rod) > tol
+
+    lo, hi = 0.0, P.JOINT_BY_NAME["wrist_pitch"].hi
+    if not touches(hi):
+        return hi
+    for _ in range(12):
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if touches(mid) else (mid, hi)
+    return hi
+
+
 def wrist_hand_mount() -> cq.Workplane:
     """Plate under the palm's proximal face with the yaw cheeks and the two ears that
     carry the yaw tendon anchors."""
