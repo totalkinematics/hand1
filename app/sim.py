@@ -1,8 +1,8 @@
 """Simulated hand1: the firmware's command protocol and safety rules in Python.
 
 It mirrors firmware/src/controller.cpp and firmware/src/kinematics.cpp (docs/decisions.md
-E2-E5, E8, E9, E11). It has the same commands and replies, joint clamping, each joint's sign
-where its angle becomes a pulse, the 360 deg/s slew limit, the 300 ms command timeout that
+E2-E5, E8, E9, E11, L5). It has the same commands and replies, joint clamping, each joint's sign
+and the PIP's cross term where its angle becomes a pulse, the 360 deg/s slew limit, the 300 ms command timeout that
 turns every output off, the servo rail sense, the check that both PCA9685 boards answer, and
 calibration trims. The rail is present and both boards answer unless a test says otherwise. tests/test_app.py replays one command script
 through this class and through the compiled firmware core and compares the replies and the
@@ -32,9 +32,19 @@ def clamp_joint(j: int, deg: float) -> float:
     return min(max(deg, c.lo), c.hi)
 
 
-def servo_deg(j: int, joint_deg: float, trim: float) -> float:
-    c = JOINTS[j]
-    s = 0.5 * P.SERVO_RANGE_DEG + c.sign * (c.ratio * (clamp_joint(j, joint_deg) - 0.5 * (c.lo + c.hi)) + trim)
+def _mid(j: int) -> float:
+    return 0.5 * (JOINTS[j].lo + JOINTS[j].hi)
+
+
+CROSS_FROM = [JOINTS.index(P.JOINT_BY_NAME[c.cross_from]) if c.cross_from else -1 for c in JOINTS]
+
+
+def servo_deg(j: int, q, trim: float) -> float:
+    c, k = JOINTS[j], CROSS_FROM[j]
+    d = c.ratio * (clamp_joint(j, q[j]) - _mid(j))
+    if k >= 0:
+        d += c.cross * (clamp_joint(k, q[k]) - _mid(k))
+    s = 0.5 * P.SERVO_RANGE_DEG + c.sign * (d + trim)
     if not s > 0.0:
         return 0.0
     return min(s, P.SERVO_RANGE_DEG)
@@ -120,7 +130,7 @@ class SimulatedHand:
 
     def _write_all(self) -> None:
         for j, c in enumerate(JOINTS):
-            self.pulses[(c.board, c.channel)] = pulse_us(servo_deg(j, self.target[j], self.trims[j]))
+            self.pulses[(c.board, c.channel)] = pulse_us(servo_deg(j, self.target, self.trims[j]))
 
     def tick(self, now_ms: int) -> None:
         dt_ms = min(now_ms - self.last_tick, 100)

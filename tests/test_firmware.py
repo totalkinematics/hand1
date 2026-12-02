@@ -26,9 +26,10 @@ FQBN = "rp2040:rp2040:rpipico"
 
 
 def config_rows(text: str) -> list[tuple[str, ...]]:
-    """The joint rows of a config.h: code, name, lo, hi, home, ratio, sign, speed, board, channel, coupled."""
+    """The joint rows of a config.h: code, name, lo, hi, home, ratio, sign, speed, board, channel, coupled, cross, cross_from."""
     return re.findall(
-        r'\{"(J\d\d)", "(\w+)", (-?[\d.]+)f, (-?[\d.]+)f, (-?[\d.]+)f, ([\d.]+)f, ([+-]1), ([\d.]+)f, (\d), (\d+), (\d)\}', text
+        r'\{"(J\d\d)", "(\w+)", (-?[\d.]+)f, (-?[\d.]+)f, (-?[\d.]+)f, ([\d.]+)f, ([+-]1), ([\d.]+)f, (\d), (\d+), (\d), (-?[\d.]+)f, (-?\d+)\}',
+        text,
     )
 
 
@@ -55,13 +56,14 @@ def test_config_h_joint_table_matches_parameters():
     rows = config_rows(text)
     assert len(rows) == len(P.JOINTS) == 18
     for row, j in zip(rows, P.JOINTS):
-        code, name, lo, hi, home, ratio, sign, speed, board, ch, _ = row
+        code, name, lo, hi, home, ratio, sign, speed, board, ch, _, cross, cross_from = row
         assert (code, name) == (j.code, j.name)
         assert (float(lo), float(hi), float(home), float(ratio)) == (j.lo, j.hi, j.home, j.ratio)
         assert float(ratio) > 0 and sign in ("+1", "-1"), f"{j.code}: the ratio is a magnitude and the direction is the sign's (decisions E9)"
         assert int(sign) == j.sign == j.turn * P.SERVO_PULSE_TURN[j.servo], f"{j.code}: the sign (decisions E9)"
         assert float(speed) == P.SERVO_SPEED_DEG_PER_S[j.servo], f"{j.code}: the {j.servo} speed (decisions E8)"
         assert (int(board), int(ch)) == (j.board, j.channel)
+        assert float(cross) == j.cross and int(cross_from) == ([k.name for k in P.JOINTS].index(j.cross_from) if j.cross_from else -1), f"{j.code}: the cross term (decisions L5)"
     assert f"#define COMMAND_TIMEOUT_MS {P.COMMAND_TIMEOUT_MS}" in text
     assert f"#define RAIL_SENSE_PIN {P.RAIL_SENSE_PIN}" in text, "the servo rail sense (decisions E11)"
     assert f"#define RAIL_DIVIDER {float(P.RAIL_DIVIDER)!r}f" in text and f"#define RAIL_MIN_V {float(P.RAIL_MIN_V)!r}f" in text
@@ -148,24 +150,31 @@ def _held_at(hand, pose: dict[str, float], t0: int, ms: int) -> int:
     return t0 + ms
 
 
+def _one(k: int, deg: float) -> list[float]:
+    """Every joint at its mid-range, where no cross term acts (decisions L5), but joint k at deg."""
+    q = [(j.lo + j.hi) / 2 for j in P.JOINTS]
+    q[k] = deg
+    return q
+
+
 def test_simulator_puts_plus_ten_degrees_on_each_joints_side_of_the_centre():
     """app/sim.py mirrors the firmware: from mid-range, +10 degrees at a joint moves its pulse ratio x 10 servo
     degrees to the side its sign names, -10 the same distance to the other side, and a +5 trim the way +10
-    degrees went."""
+    degrees went. With every joint +10 at once, a PIP's and J15's pulse also carries the cross term (decisions L5)."""
     from app import sim
 
     span = (P.SERVO_PULSE_MAX_US - P.SERVO_PULSE_MIN_US) / P.SERVO_RANGE_DEG  # microseconds per servo degree
     for k, j in enumerate(P.JOINTS):
         mid = (j.lo + j.hi) / 2
-        assert sim.pulse_us(sim.servo_deg(k, mid, 0.0)) == 1500, j.code
-        assert sim.servo_deg(k, mid + 10, 0.0) == pytest.approx(90 + j.sign * j.ratio * 10), j.code
-        assert sim.servo_deg(k, mid - 10, 0.0) == pytest.approx(90 - j.sign * j.ratio * 10), j.code
-        up, down = sim.pulse_us(sim.servo_deg(k, mid + 10, 0.0)), sim.pulse_us(sim.servo_deg(k, mid - 10, 0.0))
+        assert sim.pulse_us(sim.servo_deg(k, _one(k, mid), 0.0)) == 1500, j.code
+        assert sim.servo_deg(k, _one(k, mid + 10), 0.0) == pytest.approx(90 + j.sign * j.ratio * 10), j.code
+        assert sim.servo_deg(k, _one(k, mid - 10), 0.0) == pytest.approx(90 - j.sign * j.ratio * 10), j.code
+        up, down = sim.pulse_us(sim.servo_deg(k, _one(k, mid + 10), 0.0)), sim.pulse_us(sim.servo_deg(k, _one(k, mid - 10), 0.0))
         assert (up > 1500 > down) if j.sign > 0 else (up < 1500 < down), f"{j.code}: +10 degrees is on the wrong side"
         assert up == pytest.approx(1500 + j.sign * j.ratio * 10 * span, abs=0.51) and up + down == pytest.approx(3000, abs=1)
-        assert sim.servo_deg(k, mid, 5.0) == pytest.approx(90 + j.sign * 5), f"{j.code}: a trim goes the way the joint rises"
-        assert sim.servo_deg(k, mid + 10, 5.0) == pytest.approx(90 + j.sign * (j.ratio * 10 + 5)), j.code
-        assert sim.servo_deg(k, j.lo, 0.0) + sim.servo_deg(k, j.hi, 0.0) == pytest.approx(P.SERVO_RANGE_DEG), j.code
+        assert sim.servo_deg(k, _one(k, mid), 5.0) == pytest.approx(90 + j.sign * 5), f"{j.code}: a trim goes the way the joint rises"
+        assert sim.servo_deg(k, _one(k, mid + 10), 5.0) == pytest.approx(90 + j.sign * (j.ratio * 10 + 5)), j.code
+        assert sim.servo_deg(k, _one(k, j.lo), 0.0) + sim.servo_deg(k, _one(k, j.hi), 0.0) == pytest.approx(P.SERVO_RANGE_DEG), j.code
     hand = sim.SimulatedHand()
     hand.begin(0)
     assert hand.handle("E", 0)[0]
@@ -175,10 +184,35 @@ def test_simulator_puts_plus_ten_degrees_on_each_joints_side_of_the_centre():
     t = _held_at(hand, {n: a + 10 for n, a in mid.items()}, t, 1000)
     for k, j in enumerate(P.JOINTS):
         us = hand.pulses[(j.board, j.channel)]
-        assert (us > 1500) == (j.sign > 0) and us == sim.pulse_us(90 + j.sign * j.ratio * 10), j.code
+        assert (us > 1500) == (j.sign * (j.ratio + j.cross) > 0) and us == sim.pulse_us(90 + j.sign * (j.ratio + j.cross) * 10), j.code
         assert hand.handle(f"C {j.code} 5", t)[0]
         trimmed = hand.pulses[(j.board, j.channel)]
-        assert (trimmed > us) == (j.sign > 0) and trimmed == sim.pulse_us(90 + j.sign * (j.ratio * 10 + 5)), j.code
+        assert (trimmed > us) == (j.sign > 0) and trimmed == sim.pulse_us(90 + j.sign * ((j.ratio + j.cross) * 10 + 5)), j.code
+
+
+def test_simulator_adds_the_cross_term_from_the_joint_before():
+    """Review 2026-12-01, H1M-1 (decisions L5): app/sim.py mirrors the firmware. A PIP's pair, and J15's, crosses the flex
+    joint before it, so that joint's angle from mid-range moves the servo by cross x the offset, on the joint's sign's
+    side, and the joint's own map is unchanged. Over the joint box with the largest trims it stays inside the pulse range."""
+    from app import sim
+
+    names = [j.name for j in P.JOINTS]
+    crossed = {j.name: j.cross_from for j in P.JOINTS if j.cross_from}
+    assert crossed == {**{f"{f}_pip_flex": f"{f}_mcp_flex" for f in P.FINGER_NAMES}, "thumb_mcp_flex": "thumb_cmc_abd"}
+    assert all(j.cross == 0.0 for j in P.JOINTS if not j.cross_from)
+    for name, before in crossed.items():
+        k, x = names.index(name), names.index(before)
+        j, f = P.JOINTS[k], P.JOINTS[x]
+        q = _one(k, (j.lo + j.hi) / 2)
+        for b in (f.lo, f.hi, f.hi + 50):  # past a limit, clamped like the joint's own angle
+            q[x] = b
+            moved = sim.servo_deg(k, q, 0.0) - 90
+            assert moved == pytest.approx(j.sign * j.cross * (min(b, f.hi) - (f.lo + f.hi) / 2)), name
+        for a in (j.lo, j.hi):
+            for b in (f.lo, f.hi):
+                for trim in (-P.CAL_TRIM_LIMIT_DEG, P.CAL_TRIM_LIMIT_DEG):
+                    q[k], q[x] = a, b
+                    assert P.SERVO_PULSE_MIN_US < sim.pulse_us(sim.servo_deg(k, q, trim)) < P.SERVO_PULSE_MAX_US, (name, a, b, trim)
 
 
 def test_simulated_slew_and_estimate_do_not_see_the_sign(monkeypatch):

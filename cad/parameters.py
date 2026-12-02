@@ -469,6 +469,8 @@ class Joint:
     channel: int
     ratio: float = 1.0  # servo degrees per joint degree: tendon moment arm / spool radius (decisions L3)
     turn: int = 0  # which way its servo's horn turns as the angle rises, seen from the horn: +1 counter-clockwise, -1 clockwise (decisions E9)
+    cross: float = 0.0  # servo degrees per degree of cross_from, signed: CROSS_RATIOS (decisions L5)
+    cross_from: str = ""  # the flex joint this joint's tendon pair crosses before its own, "" for none
 
     @property
     def sign(self) -> int:
@@ -486,6 +488,14 @@ FINGER_RATIOS = {
     "ring": (0.9000, 0.6817, 0.6237),
     "pinky": (0.7571, 0.5859, 0.5352),
 }
+
+# Cross term (decisions L5; review 2026-12-01, H1M-1): a chain's second flex pair (each PIP's, the thumb's J15) runs
+# through the first phalanx in channels at the first pair's offset, so the first flex joint (the MCP, the thumb's J14)
+# winds it on or off by that arm. The firmware adds cross x (that joint's angle - its mid-range) to the second joint's
+# servo, so the second joint holds its angle while the first moves. Servo degrees per degree of the first joint, signed:
+# tools/loads.py cross_ratio(), typed here like the ratios, and tests/test_loads.py fails if one drifts from the model.
+# Negative at the thumb: J14 rises on its extensor (decisions E9), which pays out J15's flexor.
+CROSS_RATIOS = {"index": 0.6803, "middle": 0.7138, "ring": 0.6817, "pinky": 0.5859, "thumb": -0.8340}
 
 
 # Horn turn (decisions E9): which way each joint's servo turns its horn as the joint's angle rises, seen from the
@@ -508,7 +518,7 @@ def _finger(code0: int, name: str, abd: float) -> list[Joint]:
     return [
         Joint(f"J{code0:02d}", f"{name}_mcp_abd", "MG90S", -abd, abd, 0.0, 0, ch, r_abd, t_abd),
         Joint(f"J{code0 + 1:02d}", f"{name}_mcp_flex", "MG90S", 0.0, 90.0, 0.0, 0, ch + 1, r_mcp, t_mcp),
-        Joint(f"J{code0 + 2:02d}", f"{name}_pip_flex", "MG90S", 0.0, 100.0, 0.0, 0, ch + 2, r_pip, t_pip),
+        Joint(f"J{code0 + 2:02d}", f"{name}_pip_flex", "MG90S", 0.0, 100.0, 0.0, 0, ch + 2, r_pip, t_pip, CROSS_RATIOS[name], f"{name}_mcp_flex"),
     ]
 
 
@@ -519,7 +529,7 @@ JOINTS: list[Joint] = [
     *_finger(10, "pinky", 20.0),
     Joint("J13", "thumb_cmc_rot", "MG90S", 0.0, 90.0, 0.0, 0, 12, THUMB_GEAR_RATIO, 1),
     Joint("J14", "thumb_cmc_abd", "MG90S", 0.0, 60.0, 0.0, 0, 13, 0.8340, 1),
-    Joint("J15", "thumb_mcp_flex", "MG90S", 0.0, 80.0, 0.0, 0, 14, 0.7569, -1),
+    Joint("J15", "thumb_mcp_flex", "MG90S", 0.0, 80.0, 0.0, 0, 14, 0.7569, -1, CROSS_RATIOS["thumb"], "thumb_cmc_abd"),
     Joint("J16", "wrist_pitch", "MG996R", -45.0, 45.0, 0.0, 0, 15, 1.7750, -1),  # decisions L2
     Joint("J17", "wrist_yaw", "MG996R", -25.0, 25.0, 0.0, 1, 0, 3.1970, -1),
     Joint("J18", "forearm_roll", "MG996R", -90.0, 90.0, 0.0, 1, 1, 1.0, 1),  # direct drive

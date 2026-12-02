@@ -122,7 +122,7 @@ void Controller::stop(const char *reason) {
 
 void Controller::write_all() {
   for (int j = 0; j < NUM_JOINTS; ++j) {
-    out_.set_pulse(JOINTS[j].board, JOINTS[j].channel, pulse_us(servo_deg(j, target_[j], cal_.trim[j])));
+    out_.set_pulse(JOINTS[j].board, JOINTS[j].channel, pulse_us(servo_deg(j, target_, cal_.trim[j])));
   }
 }
 

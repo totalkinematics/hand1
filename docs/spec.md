@@ -164,6 +164,8 @@ Computed by `tools/loads.py` from `cad/parameters.py` and the STL meshes (docs/d
 | pinky | 4.10 / 3.75 | 65.0 / 43.5 | 1.73 | 0.86 |
 | thumb (CMC / MCP) | 5.84 / 5.30 | 88.0 / 71.2 | 1.82 | 0.91 |
 
+- **Cross term** (decisions L5): each PIP's tendon pair, and the thumb's J15 pair, runs through the phalanx before its joint in channels at that phalanx's offset, so the flex joint before it (the MCP, the thumb's J14) winds the pair on or off by that arm. The firmware adds cross × (that joint's angle − its mid-range) to the servo, in servo degrees per degree: J03 +0.6803 from J02, J06 +0.7138 from J05, J09 +0.6817 from J08, J12 +0.5859 from J11, J15 -0.8340 from J14. Negative at J15: J14 rises on its extensor. Over both joints' ranges the servo travels up to 129.5° (J06) of its 180°.
+
 - **Pinch** (thumb tip against index tip): 1.55 N at stall, 0.78 N continuous.
 - **Whole-hand payload, rough:** 185 g at stall, 93 g continuous (friction grasp, friction coefficient 0.5 assumed, not measured).
 

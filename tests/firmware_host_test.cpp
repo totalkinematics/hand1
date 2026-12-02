@@ -51,6 +51,19 @@ struct Fake : hand1::Output {
 
 static bool near(float a, float b, float tol = 0.01f) { return std::fabs(a - b) <= tol; }
 static bool same_us(uint16_t a, uint16_t b) { return a > b ? a - b <= 1 : b - a <= 1; }  // a half microsecond may round either way
+static float at_mid(int j) { return 0.5f * (JOINTS[j].lo + JOINTS[j].hi); }
+// Joint j's servo angle at deg with every other joint at its mid-range, where no cross term acts (decisions L5).
+static float sd(int j, float deg, float trim) {
+  float q[NUM_JOINTS];
+  for (int k = 0; k < NUM_JOINTS; ++k) q[k] = at_mid(k);
+  q[j] = deg;
+  return hand1::servo_deg(j, q, trim);
+}
+// Joint j's servo angle with every joint at its mid-range plus d: its own ratio and its cross term both act.
+static float all_up_deg(int j, float d, float trim) {
+  const JointConfig &k = JOINTS[j];
+  return 90.0f + (float)k.sign * ((k.ratio + k.cross) * d + trim);
+}
 
 static void test_mapping() {
   using namespace hand1;
@@ -59,14 +72,14 @@ static void test_mapping() {
   CHECK(clamp_joint(17, NAN) == 0.0f);     // NaN goes home
   // J18 is direct, +/-90 over the servo's whole travel. Its sign says which end a rising angle goes to (E9).
   const float s18 = (float)JOINTS[17].sign, s13 = (float)JOINTS[12].sign;
-  CHECK(near(servo_deg(17, -90.0f, 0.0f), 90.0f - s18 * 90.0f));
-  CHECK(near(servo_deg(17, 90.0f, 0.0f), 90.0f + s18 * 90.0f));
-  CHECK(pulse_us(servo_deg(17, -s18 * 90.0f, 0.0f)) == SERVO_PULSE_MIN_US);
-  CHECK(pulse_us(servo_deg(17, s18 * 90.0f, 0.0f)) == SERVO_PULSE_MAX_US);
+  CHECK(near(sd(17, -90.0f, 0.0f), 90.0f - s18 * 90.0f));
+  CHECK(near(sd(17, 90.0f, 0.0f), 90.0f + s18 * 90.0f));
+  CHECK(pulse_us(sd(17, -s18 * 90.0f, 0.0f)) == SERVO_PULSE_MIN_US);
+  CHECK(pulse_us(sd(17, s18 * 90.0f, 0.0f)) == SERVO_PULSE_MAX_US);
   CHECK(pulse_us(90.0f) == 1500);
-  CHECK(near(servo_deg(12, 0.0f, 0.0f), 90.0f - s13 * 67.5f));    // J13 thumb rotation, 1.5 ratio: 67.5 either side of centre
-  CHECK(near(servo_deg(12, 90.0f, 0.0f), 90.0f + s13 * 67.5f));
-  CHECK(near(servo_deg(17, 0.0f, 5.0f), 90.0f + s18 * 5.0f));     // calibration trim adds servo degrees, the way the joint rises
+  CHECK(near(sd(12, 0.0f, 0.0f), 90.0f - s13 * 67.5f));    // J13 thumb rotation, 1.5 ratio: 67.5 either side of centre
+  CHECK(near(sd(12, 90.0f, 0.0f), 90.0f + s13 * 67.5f));
+  CHECK(near(sd(17, 0.0f, 5.0f), 90.0f + s18 * 5.0f));     // calibration trim adds servo degrees, the way the joint rises
   CHECK(near(coupled_deg(2, 100.0f), 70.0f));       // index PIP 100 -> DIP 70
   CHECK(near(coupled_deg(14, 80.0f), 70.0f));       // thumb MCP 80 -> IP 70
   CHECK(coupled_deg(1, 90.0f) == 0.0f);             // MCP flex drives nothing
@@ -83,16 +96,16 @@ static void test_signs() {
     CHECK(c.sign == 1 || c.sign == -1);
     CHECK(c.ratio > 0.0f);
     (c.sign > 0 ? plus : minus) += 1;
-    CHECK(pulse_us(servo_deg(j, mid, 0.0f)) == 1500);                          // mid-range is the centre whatever the sign
-    CHECK(near(servo_deg(j, mid + 10.0f, 0.0f), 90.0f + s * c.ratio * 10.0f)); // +10 joint degrees: ratio x 10, on the sign's side
-    CHECK(near(servo_deg(j, mid - 10.0f, 0.0f), 90.0f - s * c.ratio * 10.0f));
-    CHECK(c.sign > 0 ? pulse_us(servo_deg(j, mid + 10.0f, 0.0f)) > 1500 : pulse_us(servo_deg(j, mid + 10.0f, 0.0f)) < 1500);
-    CHECK(c.sign > 0 ? pulse_us(servo_deg(j, mid - 10.0f, 0.0f)) < 1500 : pulse_us(servo_deg(j, mid - 10.0f, 0.0f)) > 1500);
-    CHECK(near(servo_deg(j, mid, 5.0f), 90.0f + s * 5.0f));                    // a trim is servo degrees, the way the joint rises
-    CHECK(near(servo_deg(j, mid + 10.0f, 5.0f), 90.0f + s * (c.ratio * 10.0f + 5.0f)));
-    CHECK((servo_deg(j, mid, 5.0f) > 90.0f) == (servo_deg(j, mid + 10.0f, 0.0f) > 90.0f));
-    CHECK(servo_deg(j, c.lo, 0.0f) >= 0.0f && servo_deg(j, c.hi, 0.0f) <= SERVO_RANGE_DEG);
-    CHECK(near(servo_deg(j, c.lo, 0.0f) + servo_deg(j, c.hi, 0.0f), SERVO_RANGE_DEG));   // the two limits mirror about the centre
+    CHECK(pulse_us(sd(j, mid, 0.0f)) == 1500);                          // mid-range is the centre whatever the sign
+    CHECK(near(sd(j, mid + 10.0f, 0.0f), 90.0f + s * c.ratio * 10.0f)); // +10 joint degrees: ratio x 10, on the sign's side
+    CHECK(near(sd(j, mid - 10.0f, 0.0f), 90.0f - s * c.ratio * 10.0f));
+    CHECK(c.sign > 0 ? pulse_us(sd(j, mid + 10.0f, 0.0f)) > 1500 : pulse_us(sd(j, mid + 10.0f, 0.0f)) < 1500);
+    CHECK(c.sign > 0 ? pulse_us(sd(j, mid - 10.0f, 0.0f)) < 1500 : pulse_us(sd(j, mid - 10.0f, 0.0f)) > 1500);
+    CHECK(near(sd(j, mid, 5.0f), 90.0f + s * 5.0f));                    // a trim is servo degrees, the way the joint rises
+    CHECK(near(sd(j, mid + 10.0f, 5.0f), 90.0f + s * (c.ratio * 10.0f + 5.0f)));
+    CHECK((sd(j, mid, 5.0f) > 90.0f) == (sd(j, mid + 10.0f, 0.0f) > 90.0f));
+    CHECK(sd(j, c.lo, 0.0f) >= 0.0f && sd(j, c.hi, 0.0f) <= SERVO_RANGE_DEG);
+    CHECK(near(sd(j, c.lo, 0.0f) + sd(j, c.hi, 0.0f), SERVO_RANGE_DEG));   // the two limits mirror about the centre
   }
   CHECK(plus > 0 && minus > 0);  // the spools of a row mirror each other, so both signs are in the table
 }
@@ -133,8 +146,8 @@ static void test_signed_outputs_unsigned_estimate() {
     CHECK(near(c.target(j) - m, slew, 0.001f));
     CHECK(near(c.estimate(j) - m, speed < slew ? speed : slew, 0.001f));       // up, by the same amount, for either sign
     const uint16_t us = f.last_us[k.board][k.channel];
-    CHECK(k.sign > 0 ? us > 1500 : us < 1500);
-    CHECK(same_us(us, hand1::pulse_us(90.0f + (float)k.sign * k.ratio * (c.target(j) - m))));
+    CHECK((float)k.sign * (k.ratio + k.cross) > 0.0f ? us > 1500 : us < 1500);  // the cross term rose too (L5)
+    CHECK(same_us(us, hand1::pulse_us(all_up_deg(j, c.target(j) - m, 0.0f))));
   }
   for (int i = 0; i < 100; ++i) {
     c.tick(t += 10);
@@ -144,7 +157,7 @@ static void test_signed_outputs_unsigned_estimate() {
     const JointConfig &k = JOINTS[j];
     const float m = 0.5f * (k.lo + k.hi);
     CHECK(near(c.target(j), m + 10.0f) && near(c.estimate(j), m + 10.0f, 0.02f));
-    CHECK(same_us(f.last_us[k.board][k.channel], hand1::pulse_us(90.0f + (float)k.sign * k.ratio * 10.0f)));
+    CHECK(same_us(f.last_us[k.board][k.channel], hand1::pulse_us(all_up_deg(j, 10.0f, 0.0f))));
   }
   // A trim of +5 servo degrees moves every pulse the way +10 joint degrees did, and moves no target or estimate.
   for (int j = 0; j < NUM_JOINTS; ++j) {
@@ -154,7 +167,7 @@ static void test_signed_outputs_unsigned_estimate() {
     CHECK(c.handle(cmd.c_str(), t, r, sizeof r));
     const uint16_t after = f.last_us[k.board][k.channel];
     CHECK(k.sign > 0 ? after > before : after < before);
-    CHECK(same_us(after, hand1::pulse_us(90.0f + (float)k.sign * (k.ratio * 10.0f + 5.0f))));
+    CHECK(same_us(after, hand1::pulse_us(all_up_deg(j, 10.0f, 5.0f))));
     CHECK(near(c.target(j), 0.5f * (k.lo + k.hi) + 10.0f));
   }
 }
@@ -246,7 +259,6 @@ static std::string pose_cmd(float (*at)(int)) {
   return s;
 }
 static float at_hi(int j) { return JOINTS[j].hi; }
-static float at_mid(int j) { return 0.5f * (JOINTS[j].lo + JOINTS[j].hi); }
 
 // H1E-05: E sets every target to its goal, the latest pose the host sent, so it never returns the hand to the pose
 // it had when it stopped. S and P while disabled are accepted with their usual replies and set that pose.
@@ -267,9 +279,10 @@ static void test_enable_goes_to_the_latest_goal() {
   CHECK(c.handle("S J02 10", t, r, sizeof r) && std::strcmp(r, "OK S J02 10.00") == 0);
   CHECK(!c.enabled() && !f.oe);
   CHECK(c.handle("E", t, r, sizeof r) && c.enabled());
+  float want[NUM_JOINTS];
+  for (int j = 0; j < NUM_JOINTS; ++j) want[j] = j == 1 ? 10.0f : at_mid(j);
   for (int j = 0; j < NUM_JOINTS; ++j) {
-    const float want = j == 1 ? 10.0f : at_mid(j);
-    CHECK(c.goal(j) == want && c.target(j) == want);  // at once, before any tick
+    CHECK(c.goal(j) == want[j] && c.target(j) == want[j]);  // at once, before any tick
     CHECK(f.last_us[JOINTS[j].board][JOINTS[j].channel] == hand1::pulse_us(hand1::servo_deg(j, want, 0.0f)));
   }
 
@@ -340,6 +353,64 @@ static void test_board_not_answering() {
   CHECK(!c.handle("E", 0, r, sizeof r) && std::strcmp(r, "ERR board A not answering") == 0 && !c.enabled());
 }
 
+// Review 2026-12-01, H1M-1 (decisions L5): each PIP's pair, and J15's, runs through the phalanx before it, so the flex
+// joint before it winds the pair on or off. That joint's angle from its mid-range moves the servo by cross x the offset,
+// so the joint itself holds still. Over the whole joint box, with the largest trims, the servo stays inside its pulse
+// range, and with both joints at the slew limit an MG90S still keeps up, so the open-loop estimate stands (E5, E8).
+static void test_cross_term() {
+  using namespace hand1;
+  int crossed = 0;
+  for (int j = 0; j < NUM_JOINTS; ++j) {
+    const JointConfig &c = JOINTS[j];
+    if (c.cross_from < 0) {
+      CHECK(c.cross == 0.0f);
+      continue;
+    }
+    ++crossed;
+    const int x = c.cross_from;
+    const JointConfig &f = JOINTS[x];
+    CHECK(x == j - 1 && std::strstr(c.name, j == 14 ? "thumb_mcp_flex" : "_pip_flex"));
+    CHECK(std::strstr(f.name, j == 14 ? "thumb_cmc_abd" : "_mcp_flex"));
+    CHECK((c.cross > 0.0f) == (j != 14));  // J14 rises on its extensor, which pays out J15's flexor
+    float q[NUM_JOINTS];
+    for (int k = 0; k < NUM_JOINTS; ++k) q[k] = at_mid(k);
+    const float centre = servo_deg(j, q, 0.0f);
+    q[x] = f.hi;  // the joint before goes to its high limit, this one held at mid-range
+    CHECK(near(servo_deg(j, q, 0.0f) - centre, (float)c.sign * c.cross * (f.hi - at_mid(x))));
+    q[x] = f.lo;
+    CHECK(near(servo_deg(j, q, 0.0f) - centre, (float)c.sign * c.cross * (f.lo - at_mid(x))));
+    q[x] = f.hi + 50.0f;  // clamped like the joint's own angle
+    CHECK(near(servo_deg(j, q, 0.0f) - centre, (float)c.sign * c.cross * (f.hi - at_mid(x))));
+    for (float a : {c.lo, c.hi}) {  // the map is linear, so the box's corners bound it
+      for (float b : {f.lo, f.hi}) {
+        for (float t : {-CAL_TRIM_LIMIT_DEG, CAL_TRIM_LIMIT_DEG}) {
+          q[j] = a;
+          q[x] = b;
+          const uint16_t us = pulse_us(servo_deg(j, q, t));
+          CHECK(us > SERVO_PULSE_MIN_US && us < SERVO_PULSE_MAX_US);
+        }
+      }
+    }
+    CHECK((c.ratio + std::fabs(c.cross)) * SLEW_DEG_PER_S <= c.speed);
+  }
+  CHECK(crossed == 5);
+
+  // On the controller: J02 from 0 to 90 with J03 held at 0 moves J03's pulse by the cross term alone.
+  Fake fk;
+  Controller ctl(fk);
+  char r[REPLY_MAX_LEN];
+  ctl.begin(nullptr, 0);
+  CHECK(ctl.handle("E", 0, r, sizeof r));
+  const JointConfig &pip = JOINTS[2];
+  const float s0 = 90.0f + (float)pip.sign * (pip.ratio * (0.0f - 50.0f) + pip.cross * (0.0f - 45.0f));
+  CHECK(same_us(fk.last_us[pip.board][pip.channel], pulse_us(s0)));
+  CHECK(ctl.handle("S J02 90", 0, r, sizeof r));
+  uint32_t t = 0;
+  for (int i = 0; i < 26; ++i) ctl.tick(t += 10);  // 260 ms: 90 degrees at 360 deg/s
+  CHECK(ctl.target(1) == 90.0f && ctl.target(2) == 0.0f && ctl.estimate(2) == 0.0f);
+  CHECK(same_us(fk.last_us[pip.board][pip.channel], pulse_us(s0 + (float)pip.sign * pip.cross * 90.0f)));
+}
+
 static void test_stored_calibration() {
   hand1::Calibration good;
   hand1::cal_reset(good);
@@ -367,6 +438,7 @@ int main() {
   test_enable_goes_to_the_latest_goal();
   test_rail_sense();
   test_board_not_answering();
+  test_cross_term();
   test_stored_calibration();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;

@@ -1445,6 +1445,7 @@ def _calibration() -> list[Step]:
     within = D.doc_num("calibration.md", r"within (\d+)° at mid-range")
     short = D.doc_num("calibration.md", r"more than (\d+)° short of")
     rise = D.doc_num("calibration.md", r"Command each joint (\d+)° above its mid-range")
+    cross_tol = D.doc_num("calibration.md", r"must read its mid-range angle at both, within (\d+)°")
     cover = S.parts(S.PALM_SIDE) + S.hw(S.palm_inserts_m2())
     s_cover = build("s-cal-cover", cover, [(new(["palm_cover"], (0, 22, 0)), (0, 22, 0)), *each(S.cover_screws(), (0, 18, 0), start=(0, 40, 0))],
                     V_DORSAL, fit=HALF)  # fmt: skip
@@ -1482,6 +1483,11 @@ def _calibration() -> list[Step]:
                            "seats: swap them. No trim or ratio corrects a direction. Stop and leave that joint's tendons loose until it is right."),
                      Check(f"If a servo hums at a limit without moving, lower the command. A stalled MG90S draws about {fmt(P.MG90S_STALL_A)} A, "
                            f"a stalled MG996R {fmt(P.MG996R_STALL_A)} A, and both heat up within seconds.")]),
+        Step(8, "Check the cross term", "Hold each PIP, and J15, at mid-range while the joint before it (the MCP, or J14) goes to its low "
+             f"and its high limit. It must read its mid-range angle at both, within {cross_tol}°. If it reads e degrees more with the joint "
+             "before at its high limit, set its finger's entry in <code>CROSS_RATIOS</code> to cross − e × ratio / the joint before's range, "
+             "regenerate <code>firmware/config.h</code> and reflash. A trim cannot correct this: the term is zero at mid-range.",
+             "calibration 5", tools=["gauge", "computer"], code=code_blocks("calibration.md", "## 5. Check the range and the scale")[1], key="cross"),
         Step(8, "Cover on, trims written down", f"Run each gesture in the app{' but ' + ' and '.join(skip) if skip else ''} and look for rubbing. Fit the palm cover with four "
              f"{_screw_label('cover')}s. Write down <code>hc.trims()</code> with the date.", "calibration 6", printed=["palm_cover"],
              hw=[("screw_cover", len(P.PALM_COVER_SCREWS))], tools=["hex", "computer"], fig=s_cover),

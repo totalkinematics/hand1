@@ -200,7 +200,7 @@ def bench_pulses() -> tuple[int, int, int]:
 
     k = next(i for i, j in enumerate(P.JOINTS) if j.name == "forearm_roll")
     up = float(doc_num("assembly.md", r"up = (\d+) \* P\.JOINT_BY_NAME\[\"forearm_roll\"\]\.sign")) * P.JOINTS[k].sign
-    return tuple(sim.pulse_us(sim.servo_deg(k, a, 0.0)) for a in (-up, 0.0, up))
+    return tuple(sim.pulse_us(sim.servo_deg(k, [a] * len(P.JOINTS), 0.0)) for a in (-up, 0.0, up))  # J18 crosses no joint (decisions L5)
 
 
 def sign_rows() -> list[list[str]]:

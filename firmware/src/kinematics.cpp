@@ -1,6 +1,11 @@
 #include "kinematics.h"
 
 namespace hand1 {
+namespace {
+
+float mid_deg(int j) { return 0.5f * (JOINTS[j].lo + JOINTS[j].hi); }
+
+}  // namespace
 
 float clamp_joint(int j, float deg) {
   const JointConfig &c = JOINTS[j];
@@ -10,10 +15,11 @@ float clamp_joint(int j, float deg) {
   return deg;
 }
 
-float servo_deg(int j, float joint_deg, float trim_deg) {
+float servo_deg(int j, const float q[NUM_JOINTS], float trim_deg) {
   const JointConfig &c = JOINTS[j];
-  const float mid = 0.5f * (c.lo + c.hi);
-  const float s = 0.5f * SERVO_RANGE_DEG + (float)c.sign * (c.ratio * (clamp_joint(j, joint_deg) - mid) + trim_deg);
+  float d = c.ratio * (clamp_joint(j, q[j]) - mid_deg(j));
+  if (c.cross_from >= 0) d += c.cross * (clamp_joint(c.cross_from, q[c.cross_from]) - mid_deg(c.cross_from));
+  const float s = 0.5f * SERVO_RANGE_DEG + (float)c.sign * (d + trim_deg);
   if (!(s > 0.0f)) return 0.0f;
   if (s > SERVO_RANGE_DEG) return SERVO_RANGE_DEG;
   return s;

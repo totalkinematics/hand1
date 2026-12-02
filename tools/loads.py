@@ -23,6 +23,9 @@ Model (docs/decisions.md L1):
   so its arm is constant. The yaw tendon is a straight line from eyelet to anchor.
 - Joint scale (decisions L3): servo degrees per joint degree = tendon travel per radian of
   joint travel / spool radius. joint_ratio() gives it for every joint.
+- Cross term (decisions L5): a chain's second flex pair (each PIP's, the thumb's J15) runs through the
+  first phalanx, so the first flex joint winds it on or off. cross_ratio() gives the servo degrees per
+  degree of that joint, signed.
 - Wrist coupling (decisions M21): none for a finger or thumb tendon, J13 included, because each
   runs in one liner seated at both ends. lined_tendon_wrist_travel_mm() states the assumption.
 - Supply (decisions E6): the supply's limit at the bus voltage must exceed every servo stalled at
@@ -472,6 +475,28 @@ def joint_ratio(name: str) -> float:
     return (cl.arm_mcp if kind == first else cl.arm_pip) / spool_r_mm(name)
 
 
+def cross_ratio(name: str) -> float:
+    """Servo degrees at a joint per degree of the flex joint its tendon pair crosses first (Joint.cross_from),
+    signed, 0 for a joint with none (decisions L5; review 2026-12-01, H1M-1). The pair runs through that joint's
+    phalanx in channels at that phalanx's offset (cad/fingers.py). cad/kinematics.py turns the crossed joint at
+    mid-range, as tools/turns.py does for a joint's own pair, and the travel of the tendon a rise of this joint
+    takes in is the arm: positive if the crossed joint's rise takes that tendon in too."""
+    j = P.JOINT_BY_NAME[name]
+    if not j.cross_from:
+        return 0.0
+    from tools import turns as T  # turns imports this module
+
+    chain, i = T.chain_joint(name)
+    if T.chain_joint(j.cross_from) != (chain, 0) or i != 1:
+        raise ValueError(f"{name}: its pair does not cross {j.cross_from}")
+    t = T.pulls(name)[T.raises(name)]
+    link = T.pulls(j.cross_from)[0].link
+    through = T.Pull(t.tendon, link, (t.anchor[0], T.side(t.tendon) * channel_offset_mm(chain, 0), 0.0), t.along)
+    f = P.JOINT_BY_NAME[j.cross_from]
+    arm = T.taken_in(j.cross_from, through, (f.lo + f.hi) / 2) / math.sin(math.radians(T.STEP_DEG))
+    return arm / spool_r_mm(name)
+
+
 def safety_factors() -> dict[str, float]:
     out = {}
     for jn in WRIST_JOINTS:
@@ -510,6 +535,19 @@ def render() -> str:
             f"| {name} | {cl.arm_mcp:.2f} / {cl.arm_pip:.2f} | {cl.lever_mcp:.1f} / {cl.lever_pip:.1f} | "
             f"{cl.tip_stall:.2f} | {cl.tip_cont:.2f} |"
         )
+    crossed = [j for j in P.JOINTS if j.cross_from]
+    travel = {j.code: j.ratio * (j.hi - j.lo) + abs(cross_ratio(j.name)) * (P.JOINT_BY_NAME[j.cross_from].hi - P.JOINT_BY_NAME[j.cross_from].lo) for j in crossed}
+    widest = max(travel, key=travel.get)
+    out += [
+        "",
+        "- **Cross term** (decisions L5): each PIP's tendon pair, and the thumb's J15 pair, runs through the phalanx before "
+        "its joint in channels at that phalanx's offset, so the flex joint before it (the MCP, the thumb's J14) winds the "
+        "pair on or off by that arm. The firmware adds cross × (that joint's angle − its mid-range) to the servo, in servo "
+        "degrees per degree: "
+        + ", ".join(f"{j.code} {cross_ratio(j.name):+.4f} from {P.JOINT_BY_NAME[j.cross_from].code}" for j in crossed)
+        + f". Negative at J15: J14 rises on its extensor. Over both joints' ranges the servo travels up to "
+        f"{travel[widest]:.1f}° ({widest}) of its {P.SERVO_RANGE_DEG:.0f}°.",
+    ]
     out += [
         "",
         f"- **Pinch** (thumb tip against index tip): {pinch_n():.2f} N at stall, {pinch_n(True):.2f} N continuous.",

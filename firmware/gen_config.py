@@ -2,8 +2,8 @@
 
 Usage: uv run python firmware/gen_config.py [--check]
 
-The joint map, joint limits, servo ratios, signs and speeds, PWM timing and the firmware rules
-(docs/decisions.md E1-E5, E8, E9, E11) live in cad/parameters.py, which the CAD, the app and the tests
+The joint map, joint limits, servo ratios, cross ratios, signs and speeds, PWM timing and the firmware rules
+(docs/decisions.md E1-E5, E8, E9, E11, L5) live in cad/parameters.py, which the CAD, the app and the tests
 also read. The firmware gets them from config.h, which this script writes, so the
 firmware's limits cannot drift from everything else (decisions E4). With --check it
 writes nothing and exits 1 if config.h is out of date; tests/test_firmware.py runs that.
@@ -30,7 +30,10 @@ def _f(v: float) -> str:
 
 def _validate() -> None:
     for j in P.JOINTS:
-        span = j.ratio * (j.hi - j.lo)
+        f = P.JOINT_BY_NAME[j.cross_from] if j.cross_from else None
+        if j.cross and f is None:
+            raise ValueError(f"{j.code}: cross ratio {j.cross} names no joint")
+        span = j.ratio * (j.hi - j.lo) + (abs(j.cross) * (f.hi - f.lo) if f else 0.0)  # the servo's travel over the joint box
         if span > P.SERVO_RANGE_DEG:
             raise ValueError(f"{j.code}: servo span {span} deg exceeds {P.SERVO_RANGE_DEG}")
         if not 0 <= j.board < len(P.PCA9685_ADDRESSES) or not 0 <= j.channel < 16:
@@ -99,15 +102,18 @@ def render() -> str:
         "  float speed;  // the servo model's no-load speed at the bus voltage, servo degrees per second (decisions E8)",
         "  uint8_t board, channel;  // PCA9685 index and output (decisions E1)",
         "  uint8_t coupled;  // 1: PIP drives DIP, 2: thumb MCP drives IP, 0: none",
+        "  float cross;  // servo degrees per degree of joint cross_from, signed (decisions L5)",
+        "  int8_t cross_from;  // the joint whose angle adds cross x (angle - its mid-range) to this servo, -1 for none",
         "};",
         "",
         "static const JointConfig JOINTS[NUM_JOINTS] = {",
     ]
     for j in P.JOINTS:
         coupled = 1 if j.name.endswith("_pip_flex") else 2 if j.name == "thumb_mcp_flex" else 0
+        cross_from = P.JOINTS.index(P.JOINT_BY_NAME[j.cross_from]) if j.cross_from else -1
         out.append(
             f'    {{"{j.code}", "{j.name}", {_f(j.lo)}, {_f(j.hi)}, {_f(j.home)}, {_f(j.ratio)}, {j.sign:+d}, '
-            f"{_f(P.SERVO_SPEED_DEG_PER_S[j.servo])}, {j.board}, {j.channel}, {coupled}}},"
+            f"{_f(P.SERVO_SPEED_DEG_PER_S[j.servo])}, {j.board}, {j.channel}, {coupled}, {_f(j.cross)}, {cross_from}}},"
         )
     out += ["};", ""]
     return "\n".join(out)

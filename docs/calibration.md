@@ -89,6 +89,8 @@ For the joint the loop names, while it holds:
 
 The firmware drives all 18 outputs whenever they are on, so while one joint is crimped every other servo holds its centre too. That moves nothing: a joint already crimped was crimped at that angle, and the spool of one not yet crimped stays on its mark. A servo whose lead is unplugged is simply left out.
 
+Each PIP pair, and J15's, also runs through the joint before it (the MCP, the thumb's J14), so the firmware adds a cross term for that joint's angle to the PIP's servo (section 5). The term is zero with that joint at mid-range, which is where the loop holds it, so a pair crimped here is right at every angle of the joint before.
+
 ## 4. Trim each joint
 
 A trim adds servo degrees at a joint, within ±20° (`CAL_TRIM_LIMIT_DEG`). For each joint:
@@ -101,7 +103,7 @@ hc.set_pose(MID)
 hold_until_enter(hc, "measure it again, then press Enter")
 ```
 
-A positive trim raises the joint's angle and a negative one lowers it, on every joint, whichever way its servo turns (decisions E9). If the joint measures `e` degrees past its commanded angle, set its trim to `-e` × ratio, with the joint's ratio from the table in section 5. A wrist servo has 10° of travel spare at each end, so keep a wrist trim within ±10°. Repeat until each joint is within 1° at mid-range. Then save the trims to the Pico's flash and confirm they survive a power cycle:
+A positive trim raises the joint's angle and a negative one lowers it, on every joint, whichever way its servo turns (decisions E9). Trim with every joint at mid-range, as the code does: there no cross term acts (section 5), so a PIP's trim does not depend on its MCP. If the joint measures `e` degrees past its commanded angle, set its trim to `-e` × ratio, with the joint's ratio from the table in section 5. A wrist servo has 10° of travel spare at each end, so keep a wrist trim within ±10°. Repeat until each joint is within 1° at mid-range. Then save the trims to the Pico's flash and confirm they survive a power cycle:
 
 ```python
 hc.save_trims()
@@ -170,6 +172,19 @@ The horn turn is seen from the horn, with the shaft pointing at you. A sign of +
 J13 is the thumb's 1:1.5 gear and J18 is driven directly. The finger and thumb ratios use the tendon channel's offset at full extension, which is an approximation at large flexion. The wrist yaw ratio is the average over ±25°: between the centre and the ends the joint sits up to 0.5° from the command.
 
 A trim shifts a joint but cannot change how far it travels. If a joint travels more than 5° short of or past a limit at both ends, its real moment arm differs from the model's. Multiply its ratio in `cad/parameters.py` by commanded travel / measured travel, note the measured value beside it (the ratio test will then fail until the model is corrected too), regenerate `firmware/config.h` and reflash. These ratios are computed. None has been measured on a built hand yet.
+
+**Then the cross term.** Each PIP pair, and J15's, runs through the phalanx before its joint, so the joint before it (the MCP, the thumb's J14) winds the pair on or off as it moves (decisions L5). The firmware adds the joint before's angle from its mid-range, times the joint's cross ratio (`Joint.cross`, from `CROSS_RATIOS` in `cad/parameters.py`), to the joint's servo, so the joint holds its angle while the joint before moves. The PIP's servo therefore turns further than the table's travel, which is for the joint alone. Hold each of these joints at mid-range and take the joint before to its low and its high limit:
+
+```python
+for j in FITTED:
+    if j.cross_from in MID:  # the four PIPs and J15
+        for a in (P.JOINT_BY_NAME[j.cross_from].lo, P.JOINT_BY_NAME[j.cross_from].hi):
+            hc.set_pose({**MID, j.cross_from: a})
+            hold_until_enter(hc, f"{j.code} {j.name} with {j.cross_from} at {a:g}: measure {j.code}, then press Enter")
+hc.stop()
+```
+
+The joint must read its mid-range angle at both, within 2°. If it reads `e` degrees more with the joint before at its high limit than at its low one, set its finger's entry in `CROSS_RATIOS` to cross − `e` × ratio / sweep, with the joint's ratio from the table above and sweep the joint before's range (90° for an MCP, 60° for J14); `e` is negative if the joint opened. The cross ratio is the MCP's own ratio (J14's, negative, for the thumb), because both pairs cross that joint in the same channels, so if the range check changed the MCP's ratio, scale its cross ratio by the same factor first. Note the measured value beside it (the cross ratio test will then fail until the model is corrected too), regenerate `firmware/config.h` and reflash. A trim cannot correct the cross term: it is zero at mid-range, where the trims are set.
 
 If a servo hums at a limit without moving, the joint is at a hard stop. Press Enter at once, so the next pose moves it off, then lower the command or check the tendon routing. Don't leave it there: a stalled MG90S draws about 1 A, a stalled wrist MG996R 1.4 A, and both heat up within seconds.
 

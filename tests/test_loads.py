@@ -237,3 +237,26 @@ def test_joint_ratio_model_reads_the_cad_arms():
     for joint in L.WRIST_JOINTS:
         assert L.joint_ratio(joint) == pytest.approx(L.wrist_tendon_mm(joint)[0] / (P.WRIST_SPOOL_PCD[joint] / 2))
     assert not any(j.ratio == 1.0 for j in P.JOINTS if j.name != "forearm_roll")  # no tendon joint is left unscaled
+
+
+# --- Cross term (decisions L5; review 2026-12-01, H1M-1) ---------------------------------
+@pytest.mark.parametrize("joint", P.JOINTS, ids=lambda j: f"{j.code}_{j.name}")
+def test_cross_ratio_is_the_models_arm_over_spool(joint):
+    """Every Joint.cross the firmware is given equals the model's, to the four decimals typed in cad/parameters.py:
+    the travel the crossed joint's turn gives the tendon a rise of this joint takes in, over the spool radius."""
+    assert joint.cross == pytest.approx(L.cross_ratio(joint.name), abs=5e-5)
+
+
+def test_each_pip_pair_crosses_its_mcp_at_the_mcp_pairs_arm():
+    """Each PIP pair, and the thumb's J15 pair, runs through the first phalanx at the same offset as that phalanx's own
+    pair, so the cross arm is the first joint's own arm. Its sign is the same where both rises take in the flexor, and
+    the other way at the thumb, whose J14 rises on its extensor (decisions E9)."""
+    crossed = {j.name: j.cross_from for j in P.JOINTS if j.cross_from}
+    assert crossed == {**{f"{f}_pip_flex": f"{f}_mcp_flex" for f in P.FINGER_NAMES}, "thumb_mcp_flex": "thumb_cmc_abd"}
+    assert all(L.cross_ratio(j.name) == 0.0 for j in P.JOINTS if not j.cross_from)
+    for name, before in crossed.items():
+        chain = name.split("_", 1)[0]
+        arm = L.chain_load(chain).arm_mcp
+        assert abs(L.cross_ratio(name)) == pytest.approx(arm / L.spool_r_mm(name), rel=1e-6), name
+        assert abs(L.cross_ratio(name)) == pytest.approx(L.joint_ratio(before), rel=1e-6), name
+        assert (L.cross_ratio(name) > 0) == (chain != "thumb"), name
