@@ -53,7 +53,10 @@ class PoseStore:
         self.path = Path(path)
         self.poses: dict[str, dict[str, float]] = {}
         if self.path.exists():
-            raw = json.loads(self.path.read_text())
+            try:
+                raw = json.loads(self.path.read_text())
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{self.path}: not valid JSON ({exc}); fix or delete the file") from exc
             if not isinstance(raw, dict):
                 raise ValueError(f"{self.path}: expected an object of named poses; fix or delete the file")
             for k, v in raw.items():

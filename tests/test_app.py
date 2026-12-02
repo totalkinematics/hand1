@@ -764,10 +764,10 @@ def test_save_pose_keeps_the_pose_from_when_save_was_pressed_and_ignores_a_blank
     app.close()
 
 
-@pytest.mark.parametrize("text", ["[1, 2]", '{"wave": 5}', '{"wave": [1, 2]}'])
+@pytest.mark.parametrize("text", ["[1, 2]", '{"wave": 5}', '{"wave": [1, 2]}', '{"wave": {"index_mcp_flex": 1'])
 def test_pose_store_refuses_a_file_that_is_not_named_poses(tmp_path: Path, text: str):
     """hand1 minor: a user_poses.json holding a list, or a pose that is not an object, failed with an AttributeError
-    that named neither the file nor the pose."""
+    that named neither the file nor the pose, and a file cut short with a JSON error that did not name the file."""
     path = tmp_path / "user_poses.json"
     path.write_text(text)
     with pytest.raises(ValueError, match="fix or delete"):
