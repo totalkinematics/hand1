@@ -285,7 +285,8 @@ None of this has been tried on a built hand (review 2026-12-01, H1M-11). Switch 
 1. Take off that length: its ear bolts, and its two M3 × 8 screws into the wrist base (a wrist-end length) or its two M3 × 6 screws into the hub's posts (a hub-end length). The wrist-end length laps over the hub-end one, so it comes off first.
 2. Tape the spool's two ropes to the spool, so their turns stay in the grooves, take out the horn screw and lift the spool off with the ropes still wound.
 3. Undo the servo's two tab screws, unplug its lead at the junction board and draw the servo out towards its own face, past the outer liners of the rows behind it, which lie just over its spool.
-4. Bench-test the new servo and leave it at its centre (section 1), fix it as in section 8, step 3, put the spool back with its witness mark lined up, and refit the shell. Then retrim the joint (`docs/calibration.md` section 4).
+4. Bench-test the new servo and leave it at its centre (section 1), fix it as in section 8, step 3, put the spool back with its witness mark lined up, and refit the shell.
+5. The Pico still holds the old servo's trim for that joint, up to ±20 servo degrees. In the helper of `docs/calibration.md` section 1, with the outputs off, zero it before anything moves: `hc.set_trim("index_mcp_flex", 0.0)` with that joint's name, then `hc.save_trims()`. Then trim that joint alone as in `docs/calibration.md` section 4 (review 2026-12-02, M17).
 
 **Replacing a snapped finger or thumb rope.** Take the palm cover off (four M2 screws), thread a new rope from its anchor seat down its channel, across the palm and down its liner as in section 9, then wind it and crimp it through the shell window as in `docs/calibration.md` section 3. An MCP extensor also needs its backlash spring refitted (section 9, step 6). No shell comes off.
 

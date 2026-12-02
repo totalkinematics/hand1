@@ -540,6 +540,31 @@ def test_forearm_pair_slack_is_measured_over_the_whole_roll_range():
     assert f"{grow:.1f} mm" in text and f"{shrink:.0f} mm" in text and f"{slack + shrink:.0f} mm of loop" in text
 
 
+def test_range_check_reaches_each_limit_from_halfway_and_a_stall_is_cut_at_once():
+    """Review 2026-12-02, M17 and the calibration.md:189 minor: the range check sent each joint from 10 degrees above
+    mid-range straight to a limit before its ratio was checked, told the builder to answer a humming servo with Enter
+    (the next pose drove it further), and quoted the MG996R's stall as 1.4 A; a replaced servo kept the old one's trim."""
+    text = (DOCS / "calibration.md").read_text()
+    section = text[text.index("## 5. Check the range and the scale") : text.index("## 6. Finish")]
+    code = re.search(r"```python\n(.*?)```", section, re.S).group(1)
+    assert "finally:" in code
+    hand = _RecordingHand()
+    fitted = [j for j in P.JOINTS if j.name not in P.UNROUTED_JOINTS]
+    mid = {j.name: (j.lo + j.hi) / 2 for j in fitted}
+    exec(code, {"hc": hand, "hold_until_enter": lambda hc, prompt: None, "FITTED": fitted, "MID": mid})  # noqa: S102  the doc's own code
+    for j in fitted:
+        seq = [p[j.name] for p in hand.poses if p[j.name] != mid[j.name] and all(p[k] == mid[k] for k in mid if k != j.name)]
+        for limit in (j.lo, j.hi):
+            i = seq.index(limit)
+            assert i > 0 and seq[i - 1] == pytest.approx((mid[j.name] + limit) / 2), f"{j.code} goes to {limit:g} from {seq[i - 1] if i else 'nowhere'}"
+    assert "Press Ctrl-C at once" in section and "Press Enter at once" not in section
+    assert f"a stalled wrist MG996R {P.MG996R_STALL_A} A" in section and "1.4 A" not in text
+    finish = text[text.index("## 6. Finish") :]
+    assert "`docs/assembly.md` section 12" in finish and "redo sections 2–4 for that joint only" not in finish
+    service = (DOCS / "assembly.md").read_text().split("## 12. Service")[1]
+    assert "`hc.set_trim(" in service and ", 0.0)`" in service
+
+
 def test_decisions_l3_is_applied_with_every_ratio():
     row = next(ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| L3 |"))
     assert "**applied 2026-11-21**" in row and "not applied" not in row

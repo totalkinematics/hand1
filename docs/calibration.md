@@ -118,17 +118,22 @@ print(hc.trims())   # after unplugging and reconnecting USB
 
 ## 5. Check the range and the scale
 
-Command each joint 10° above its mid-range, then to its low and its high limit, and watch or measure it each time:
+Command each joint 10° above its mid-range, then to its low and its high limit, and watch or measure it each time. Each limit is reached from a pose halfway to it, so a ratio that is wrong shows at the halfway pose, before the joint is driven into a stop (review 2026-12-02, M17):
 
 ```python
-for j in FITTED:
-    for a in (MID[j.name] + 10, j.lo, j.hi):
-        hc.set_pose({**MID, j.name: a})
-        hold_until_enter(hc, f"{j.code} {j.name} at {a}: measure, then press Enter")
-hc.stop()
+try:
+    for j in FITTED:
+        for a in (MID[j.name] + 10, j.lo, j.hi):
+            if a in (j.lo, j.hi):  # halfway first: measure it, and stop here if it is already far off
+                hc.set_pose({**MID, j.name: (MID[j.name] + a) / 2})
+                hold_until_enter(hc, f"{j.code} {j.name} halfway to {a}: measure, then press Enter")
+            hc.set_pose({**MID, j.name: a})
+            hold_until_enter(hc, f"{j.code} {j.name} at {a}: measure, then press Enter")
+finally:
+    hc.stop()
 ```
 
-The joint is held by its servo while you measure it. Between poses it moves at the firmware's slew limit, 360°/s, except on the loop's first pose, where the outputs come on and the hand goes there at full servo speed.
+The joint is held by its servo while you measure it. Between poses it moves at the firmware's slew limit, 360°/s, except on the loop's first pose, where the outputs come on and the hand goes there at full servo speed. If a joint at its halfway pose is more than a quarter of the way off what was commanded, press Ctrl-C and correct its ratio (below) before you take it to the limit.
 
 **Direction first.** On each joint's first move, from mid-range to 10° above it, the joint must move the way its angle rises:
 
@@ -190,10 +195,10 @@ hc.stop()
 
 The joint must read its mid-range angle at both, within 2°. If it reads `e` degrees more with the joint before at its high limit than at its low one, set its finger's entry in `CROSS_RATIOS` to cross − `e` × ratio / sweep, with the joint's ratio from the table above and sweep the joint before's range (90° for an MCP, 60° for J14); `e` is negative if the joint opened. The cross ratio is the MCP's own ratio (J14's, negative, for the thumb), because both pairs cross that joint in the same channels, so if the range check changed the MCP's ratio, scale its cross ratio by the same factor first. Note the measured value beside it (the cross ratio test will then fail until the model is corrected too), regenerate `firmware/config.h` and reflash. A trim cannot correct the cross term: it is zero at mid-range, where the trims are set.
 
-If a servo hums at a limit without moving, the joint is at a hard stop. Press Enter at once, so the next pose moves it off, then lower the command or check the tendon routing. Don't leave it there: a stalled MG90S draws about 1 A, a stalled wrist MG996R 1.4 A, and both heat up within seconds.
+If a servo hums at a limit without moving, the joint is at a hard stop. Press Ctrl-C at once: the outputs go off and the servo lets go, where Enter would send the next pose and could drive it further. Then lower the command or check the tendon routing. Don't leave it there: a stalled MG90S draws about 1.0 A, a stalled wrist MG996R 2.3 A, and both heat up within seconds.
 
 ## 6. Finish
 
 1. Run each gesture in the app (`fist`, `point`, `pinch`, `wrist_wave` and the rest). The presets are checked for clashes on the CAD meshes (`tests/test_app.py`). On the real hand, look for any rubbing.
 2. Fit the palm cover with its four M2 screws.
-3. Write down the trims from `hc.trims()` with the date. If a servo is ever replaced, redo sections 2–4 for that joint only.
+3. Write down the trims from `hc.trims()` with the date. If a servo is ever replaced, follow `docs/assembly.md` section 12: its old trim is zeroed first, and only that joint is trimmed again.

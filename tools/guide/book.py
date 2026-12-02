@@ -1490,7 +1490,7 @@ def _calibration() -> list[Step]:
                            "every joint on one servo model goes the other way, that model turns the other way from what the firmware was "
                            "generated for, or was not reflashed: redo [[bench]]. If one joint alone does, its two tendons are in each other's "
                            "seats: swap them. No trim or ratio corrects a direction. Stop and leave that joint's tendons loose until it is right."),
-                     Check(f"If a servo hums at a limit without moving, lower the command. A stalled MG90S draws about {fmt(P.MG90S_STALL_A)} A, "
+                     Check(f"If a servo hums at a limit without moving, press Ctrl-C at once, then lower the command. A stalled MG90S draws about {fmt(P.MG90S_STALL_A)} A, "
                            f"a stalled MG996R {fmt(P.MG996R_STALL_A)} A, and both heat up within seconds.")]),
         Step(8, "Check the cross term", "Hold each PIP, and J15, at mid-range while the joint before it (the MCP, or J14) goes to its low "
              f"and its high limit. It must read its mid-range angle at both, within {cross_tol}°. If it reads e degrees more with the joint "
