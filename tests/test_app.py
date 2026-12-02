@@ -640,3 +640,85 @@ def test_hold_until_enter_reports_any_heartbeat_failure(monkeypatch, capsys):
     with pytest.raises(OSError):
         hold_until_enter(hc, "measure")
     assert "the joint is limp" in capsys.readouterr().out
+
+
+# --- Review 2026-12-02, M18: the serial link and hand tracking ----------------------------------
+def test_serial_waits_fit_inside_the_firmware_timeout(monkeypatch):
+    """M18: a lost reply used to hold the Tk thread 0.5 s, past the 300 ms timeout, and a write had no limit at all.
+    Now a tick that loses its command and its status query still fits inside the timeout, and only C S, which erases
+    flash, waits longer."""
+    import serial
+
+    from app.client import SAVE_TIMEOUT_S
+
+    made = {}
+
+    class Port(_LatePort):
+        def __init__(self, port, baud, **kw) -> None:
+            super().__init__()
+            self.late = False
+            self.timeout = kw["timeout"]
+            self.waits: list[float] = []
+            made.update(kw)
+
+        def readline(self) -> bytes:
+            self.waits.append(self.timeout)
+            return super().readline()
+
+    monkeypatch.setattr(serial, "Serial", Port)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    link = SerialLink("/dev/null")
+    assert made["write_timeout"] is not None and made["write_timeout"] <= made["timeout"]
+    assert 2 * made["timeout"] * 1000 < P.COMMAND_TIMEOUT_MS
+    hc = HandClient(link)
+    hc.heartbeat()
+    hc.save_trims()
+    hc.heartbeat()
+    assert link.ser.waits == [made["timeout"], SAVE_TIMEOUT_S, made["timeout"]]
+
+
+def test_a_command_with_a_line_end_in_it_is_refused():
+    """M18: a name or line holding a line end used to go out as two commands and leave every later reply one behind."""
+    link = _RecordingLink(ManualClock())
+    hc = HandClient(link)
+    for bad in ("index_mcp_flex\nX", "J02\rE", "J02 é"):
+        with pytest.raises(ValueError):
+            hc.set_joint(bad, 10.0)
+    assert link.sent == []
+
+
+def test_hand_tracking_uses_metric_landmarks_and_takes_either_hand():
+    """M18: the image landmarks are fractions of the frame's width and height; the world landmarks are metres. MediaPipe
+    names hands as if the frame were mirrored: on a webcam its "Left" is the operator's right hand, and its "Right" (the
+    left hand) is mirrored into a right hand."""
+    from types import SimpleNamespace as NS
+
+    rng = np.random.default_rng(11)
+    truth = {"index_mcp_flex": 40.0, "middle_pip_flex": 60.0, "ring_mcp_abd": -8.0, "thumb_cmc_rot": 50.0, "thumb_mcp_flex": 30.0}
+    world = teleop.landmarks_from_pose(truth, scale=0.001, rotation=_rotation(rng))  # metres
+    image = np.c_[world[:, 0] * 2.0 + 0.5, world[:, 1] * 3.5 + 0.5, world[:, 2]]  # stretched, as on a 16:9 frame
+
+    def result(points, label):
+        hand = lambda pts: NS(landmark=[NS(x=float(a), y=float(b), z=float(c)) for a, b, c in pts])  # noqa: E731
+        return NS(multi_hand_landmarks=[hand(image)], multi_hand_world_landmarks=[hand(points)],
+                  multi_handedness=[NS(classification=[NS(label=label)])])  # fmt: skip
+
+    right = teleop.hand_from_result(result(world, "Left"))
+    assert np.allclose(right, world)
+    left = teleop.hand_from_result(result(world * [-1.0, 1.0, 1.0], "Right"))
+    assert np.allclose(left, world)
+    for pts in (right, left):
+        q = teleop.retarget(pts)
+        for n, v in truth.items():
+            assert q[n] == pytest.approx(v, abs=0.05), n
+    assert teleop.hand_from_result(NS(multi_hand_world_landmarks=None, multi_handedness=None)) is None
+
+
+def test_an_abduction_the_camera_cannot_see_keeps_the_sliders_value():
+    """M18: past about 78 degrees of MCP flex a finger's abduction cannot be read from the landmarks. It used to snap to
+    0, a sideways jump of up to 20 degrees as the finger closed; it now keeps the base pose's value."""
+    truth = {"index_mcp_flex": 85.0, "index_mcp_abd": 10.0, "middle_mcp_flex": 30.0, "middle_mcp_abd": 5.0}
+    lm = teleop.landmarks_from_pose(truth, scale=0.004)
+    q = teleop.retarget(lm, base={"index_mcp_abd": 10.0, "middle_mcp_abd": -7.0})
+    assert q["index_mcp_abd"] == 10.0  # unobservable: the base pose's value
+    assert q["middle_mcp_abd"] == pytest.approx(5.0, abs=0.05)  # observable: the camera wins

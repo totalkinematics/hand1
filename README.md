@@ -91,7 +91,7 @@ uv pip install opencv-python mediapipe
 uv run python app/main.py --camera 0
 ```
 
-Hand landmarks drive the 15 hand joints, and only while the outputs are on: Enable sends the sliders, the tracked pose then reaches the hand through the slew limit, and a stop drops it. The wrist and forearm roll keep their slider values (decisions A2).
+Hand landmarks (MediaPipe's world landmarks, in metres; a left hand is mirrored into a right one) drive the 15 hand joints, and only while the outputs are on: Enable sends the sliders, the tracked pose then reaches the hand through the slew limit, and a stop drops it. The wrist and forearm roll keep their slider values (decisions A2).
 
 ## Acceptance checks
 

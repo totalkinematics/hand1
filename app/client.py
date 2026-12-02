@@ -44,6 +44,9 @@ def monotonic_ms() -> int:
     return int(time.monotonic() * 1000)
 
 
+SAVE_TIMEOUT_S = 1.0  # C S erases a 4 KB flash sector: up to 0.4 s on the Pico's flash, past the usual reply wait
+
+
 class SimLink:
     """In-process link to a SimulatedHand. The hand ticks every CONTROL_PERIOD_MS of clock time."""
 
@@ -59,7 +62,7 @@ class SimLink:
             self._last += P.CONTROL_PERIOD_MS
             self.sim.tick(self._last)
 
-    def request(self, line: str) -> str:
+    def request(self, line: str, timeout_s: float | None = None) -> str:
         self.poll()
         return self.sim.handle(line, self.clock())[1]
 
@@ -70,21 +73,32 @@ class SimLink:
 class SerialLink:
     """USB CDC serial link to the Pico (115200 baud, one reply line per command)."""
 
-    def __init__(self, port: str, baud: int = P.SERIAL_BAUD, timeout_s: float = 0.5) -> None:
+    def __init__(self, port: str, baud: int = P.SERIAL_BAUD, timeout_s: float = 0.1) -> None:
         import serial  # pyserial, imported here so the simulator needs no serial port
 
-        self.ser = serial.Serial(port, baud, timeout=timeout_s)
+        # A reply takes a few milliseconds. 0.1 s for the read and for the write means a tick that loses both its
+        # command and its status query still fits inside the firmware's 300 ms timeout, and a Pico that stops reading
+        # cannot hold the app's window (review 2026-12-02, M18).
+        self.timeout_s = timeout_s
+        self.ser = serial.Serial(port, baud, timeout=timeout_s, write_timeout=timeout_s)
         time.sleep(0.1)
         self.ser.reset_input_buffer()
 
     def poll(self) -> None:
         pass
 
-    def request(self, line: str) -> str:
+    def request(self, line: str, timeout_s: float | None = None) -> str:
         try:
             self.ser.reset_input_buffer()  # a reply that came after its request timed out must not answer this one
             self.ser.write((line + "\n").encode("ascii"))
-            raw = self.ser.readline()
+            if timeout_s is None:
+                raw = self.ser.readline()
+            else:  # one slow command (C S) waits longer
+                self.ser.timeout = timeout_s
+                try:
+                    raw = self.ser.readline()
+                finally:
+                    self.ser.timeout = self.timeout_s
         except OSError as exc:  # serial.SerialException: the cable pulled, the Pico reset, a write that timed out
             raise LinkError(f"{line!r}: {exc}") from exc
         reply = raw.decode("ascii", "replace").strip()
@@ -120,16 +134,18 @@ class HandClient:
         self.link = link
         self.drops = 0  # requests that got no reply
 
-    def request(self, line: str) -> str:
+    def request(self, line: str, timeout_s: float | None = None) -> str:
+        if "\n" in line or "\r" in line or not line.isascii():  # one command, one line (review 2026-12-02, M18)
+            raise ValueError(f"not a single ASCII command line: {line!r}")
         try:
-            return self.link.request(line)
+            return self.link.request(line) if timeout_s is None else self.link.request(line, timeout_s)
         except LinkError:
             self.drops += 1
             raise
 
-    def _ok(self, line: str, prefix: str | None = None) -> str:
+    def _ok(self, line: str, prefix: str | None = None, timeout_s: float | None = None) -> str:
         """Send a command and check its reply starts with prefix, by default OK and the command's letter."""
-        reply = self.request(line)
+        reply = self.request(line, timeout_s)
         if not reply.startswith(prefix or f"OK {line.split()[0]}"):
             raise HandError(f"{line!r} -> {reply!r}")
         return reply
@@ -197,7 +213,7 @@ class HandClient:
         self._ok(f"C {name} {deg:.2f}")
 
     def save_trims(self) -> None:
-        self._ok("C S")
+        self._ok("C S", timeout_s=SAVE_TIMEOUT_S)
 
     def reset_trims(self) -> None:
         self._ok("C R")

@@ -89,6 +89,8 @@ def similarity(src: np.ndarray, dst: np.ndarray) -> tuple[float, np.ndarray, np.
         D[2, 2] = -1.0
     R = U @ D @ Vt
     s = float(np.trace(np.diag(S) @ D)) / var
+    if not s > 1e-12:
+        raise ValueError("palm landmarks give no scale")
     return s, R, mu_d - s * R @ mu_s
 
 
@@ -110,9 +112,10 @@ def _finger_angles(f: str, pts: np.ndarray) -> tuple[float, float | None, float]
     return flex, abd, bend
 
 
-def to_hand_frame(landmarks: np.ndarray) -> tuple[np.ndarray, dict[str, float]]:
-    """Landmarks in the hand frame, and the MCP abductions used for the palm fit."""
-    abd = {f"{f}_mcp_abd": 0.0 for f in P.FINGER_NAMES}
+def to_hand_frame(landmarks: np.ndarray, start: Mapping[str, float] | None = None) -> tuple[np.ndarray, dict[str, float]]:
+    """Landmarks in the hand frame, and the MCP abductions used for the palm fit. An abduction the landmarks cannot show
+    (its finger flexed past about 78 degrees) keeps its value from `start`, or 0 (review 2026-12-02, M18)."""
+    abd = {f"{f}_mcp_abd": float((start or {}).get(f"{f}_mcp_abd", 0.0)) for f in P.FINGER_NAMES}
     pts = landmarks
     for _ in range(PALM_ITERS):
         s, R, t = similarity(landmarks[list(PALM_IDS)], _palm_model(abd))
@@ -161,7 +164,7 @@ def retarget(landmarks, base: Mapping[str, float] | None = None) -> dict[str, fl
     if not np.all(np.isfinite(lm)):
         raise ValueError("landmarks contain NaN or inf")
     out = K.clamp(base or {})
-    pts, abd = to_hand_frame(lm)
+    pts, abd = to_hand_frame(lm, out)
     out.update(abd)
     for f in P.FINGER_NAMES:
         flex, _, bend = _finger_angles(f, pts)
@@ -174,8 +177,24 @@ def retarget(landmarks, base: Mapping[str, float] | None = None) -> dict[str, fl
     return q
 
 
+def hand_from_result(res) -> np.ndarray | None:
+    """The first hand in a MediaPipe Hands result as 21 landmarks of a right hand, or None.
+
+    It takes the world landmarks, in metres and the same scale on every axis: the image landmarks are fractions of the
+    image's width and height, which stretches one axis against the other on any frame that is not square. Their axes
+    (x right, y down, z away from the camera) are right-handed, so a right hand stays a right hand. MediaPipe names the
+    hand as if the frame were mirrored, so on a webcam frame its "Right" is the operator's left hand: that one is
+    mirrored into a right hand, which the right-hand model can fit (review 2026-12-02, M18)."""
+    if not res.multi_hand_world_landmarks:
+        return None
+    pts = np.array([[p.x, p.y, p.z] for p in res.multi_hand_world_landmarks[0].landmark], dtype=float)
+    if res.multi_handedness and res.multi_handedness[0].classification[0].label == "Right":
+        pts[:, 0] = -pts[:, 0]
+    return pts
+
+
 def camera_landmarks(camera: int = 0) -> Iterator[np.ndarray]:
-    """Yield right-hand landmarks from a webcam. Needs the optional `opencv-python` and
+    """Yield right-hand landmarks from a webcam (hand_from_result). Needs the optional `opencv-python` and
     `mediapipe` packages (decisions D6); they are not project dependencies."""
     try:
         import cv2
@@ -183,15 +202,17 @@ def camera_landmarks(camera: int = 0) -> Iterator[np.ndarray]:
     except ImportError as exc:
         raise RuntimeError("webcam teleoperation needs: uv pip install opencv-python mediapipe") from exc
     cap = cv2.VideoCapture(camera)
+    if not cap.isOpened():
+        cap.release()
+        raise RuntimeError(f"camera {camera} did not open")
     try:
         with mp.solutions.hands.Hands(max_num_hands=1) as hands:
             while cap.isOpened():
                 ok, frame = cap.read()
                 if not ok:
                     break
-                res = hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                if res.multi_hand_landmarks:
-                    pts = res.multi_hand_landmarks[0].landmark
-                    yield np.array([[p.x, p.y, p.z] for p in pts])
+                pts = hand_from_result(hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+                if pts is not None:
+                    yield pts
     finally:
         cap.release()
