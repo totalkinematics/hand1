@@ -1,9 +1,10 @@
 """Simulated hand1: the firmware's command protocol and safety rules in Python.
 
 It mirrors firmware/src/controller.cpp and firmware/src/kinematics.cpp (docs/decisions.md
-E2-E5, E8, E9). It has the same commands and replies, joint clamping, each joint's sign
+E2-E5, E8, E9, E11). It has the same commands and replies, joint clamping, each joint's sign
 where its angle becomes a pulse, the 360 deg/s slew limit, the 300 ms command timeout that
-turns every output off, and calibration trims. tests/test_app.py replays one command script
+turns every output off, the servo rail sense, the check that both PCA9685 boards answer, and
+calibration trims. The rail is present and both boards answer unless a test says otherwise. tests/test_app.py replays one command script
 through this class and through the compiled firmware core and compares the replies and the
 pulses, so the simulation cannot drift from the firmware.
 Times are integer milliseconds supplied by the caller, so runs are deterministic.
@@ -98,6 +99,9 @@ class SimulatedHand:
         self.pulses: dict[tuple[int, int], int] = {}  # (board, channel) -> pulse in us
         self.last_cmd = 0
         self.last_tick = 0
+        self.rail_v = P.SERVO_BUS_V  # the servo rail the Pico reads on GP26, volts
+        self.boards_answer = [True] * len(P.PCA9685_ADDRESSES)  # False: that board does not answer on I2C
+        self.low_rail = 0
 
     def begin(self, now_ms: int, trims=None) -> None:
         self.trims = list(trims) if trims is not None and trims_ok(trims) else [0.0] * N
@@ -110,8 +114,7 @@ class SimulatedHand:
 
     def _stop(self, reason: str) -> None:
         self.enabled = False
-        self.reason = reason
-        self.goal = list(self.target)  # no hidden jump on the next E
+        self.reason = reason  # the goals stay: the next E goes to the latest pose the host sent (H1E-05)
         self.oe = False
         self.pulses.clear()
 
@@ -127,6 +130,13 @@ class SimulatedHand:
         if now_ms - self.last_cmd > P.COMMAND_TIMEOUT_MS:
             self._stop("timeout")
             return
+        if not self.rail_v >= P.RAIL_MIN_V:
+            self.low_rail += 1
+            if self.low_rail >= P.RAIL_LOW_PERIODS:
+                self._stop("rail")
+                return
+        else:
+            self.low_rail = 0
         dt = dt_ms / 1000.0
         for j, c in enumerate(JOINTS):
             self.target[j] = approach(self.target[j], self.goal[j], P.SLEW_DEG_PER_S * dt)
@@ -156,7 +166,14 @@ class SimulatedHand:
         if cmd == "V" and nt == 1:
             return True, f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION}"
         if cmd == "E" and nt == 1:
-            self.enabled, self.reason, self.last_cmd, self.oe = True, "none", now_ms, True
+            dead = next((b for b, answers in enumerate(self.boards_answer) if not answers), None)
+            if dead is not None:
+                return False, f"ERR board {chr(ord('A') + dead)} not answering"
+            if not self.rail_v >= P.RAIL_MIN_V:
+                return False, f"ERR no servo power: rail {fixed2(self.rail_v)} V, needs {fixed2(P.RAIL_MIN_V)} V"
+            if not self.enabled:
+                self.target = list(self.goal)  # straight to the latest pose sent, never back to the pose at the stop
+            self.enabled, self.low_rail, self.reason, self.last_cmd, self.oe = True, 0, "none", now_ms, True
             self._write_all()
             return True, "OK E"
         if cmd == "X" and nt == 1:

@@ -31,6 +31,12 @@
 #define LINE_MAX_LEN 256
 #define REPLY_MAX_LEN 1536
 
+// Servo rail sense (decisions E11)
+#define RAIL_SENSE_PIN 26
+#define RAIL_DIVIDER 2.0f
+#define RAIL_MIN_V 4.5f
+#define RAIL_LOW_PERIODS 3
+
 // Coupled joints (decisions M5, M12)
 #define PIP_DIP_RATIO 0.7f
 #define THUMB_IP_RATIO 0.875f

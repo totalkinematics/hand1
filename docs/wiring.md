@@ -33,6 +33,14 @@ Board B needs a different address. Bridge its **A0** solder jumper with a small 
 
 Solder the 1 kΩ pull-up between the OE line and 3V3 once, near the Pico, not on each board.
 
+### Servo rail sense (decisions E11)
+
+| Pico pin | Signal | Connects to | Notes |
+|---|---|---|---|
+| GP26 (pin 31) | ADC0, servo rail sense | The middle of two 10 kΩ resistors | Top resistor from the servo bus +V, bottom one to GND: half the bus, 2.75 V at 5.5 V |
+
+Solder the two resistors near the Pico. Fit them on the bench rig too: `E` is refused while GP26 reads the rail below 4.5 V.
+
 ### Servo channels
 
 | Joint | Name | Board | Channel |
@@ -120,7 +128,7 @@ USB CDC at 115200 baud. One command per line, ending in `\n` or `\r`. One reply 
 
 | Command | Meaning | Reply |
 |---|---|---|
-| `E` | Enable outputs (OE low). Needed after boot, `X` or a timeout | `OK E` |
+| `E` | Enable outputs (OE low). Needed after boot, `X`, a timeout or a rail stop. From off, every servo goes at full speed to the last pose sent (E11) | `OK E`, or `ERR board A not answering` (or B), or `ERR no servo power: rail 4.40 V, needs 4.50 V` |
 | `X` | Stop: OE high, every channel full off | `OK X` |
 | `H` | Heartbeat | `OK H` |
 | `S <joint> <deg>` | Set one joint goal | `OK S J02 45.00` (adds `clamped` if outside the limits) |
@@ -137,5 +145,6 @@ Any error starts with `ERR`. The rules the firmware enforces:
 - **Timeout (E3):** with no accepted command for 300 ms while enabled, the outputs go off and stay off until the next `E`. Send `H` every 50–100 ms when nothing else is sent. The app does this for you.
 - **Slew (E5):** targets move towards goals at 360°/s at most.
 - **Watchdog (E3):** a hung firmware loop resets the Pico after 1 s, and the outputs come back off.
+- **Rail (E11):** with the servo bus below 4.5 V for three control periods while enabled, the outputs go off, stop reason `rail`. Its return does not re-enable the hand.
 
 Because of the timeout, a hand-typed terminal session only keeps the servos on for 300 ms after each command. Use the app, or `app/client.py` from Python, which sends the heartbeat.

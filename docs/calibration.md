@@ -1,6 +1,6 @@
 # hand1 calibration guide
 
-Calibration happens in this order: centre the servos, set the tendons, trim each joint so the commanded angle matches the measured one, then check the full range. Do the meter checks in `docs/wiring.md` section 4 first, and read `docs/safety.md`.
+Calibration happens in this order: centre the servos and mark the spools, crimp the tendons with each servo holding its centre, trim each joint so the commanded angle matches the measured one, then check the full range. Do the meter checks in `docs/wiring.md` section 4 first, and read `docs/safety.md`.
 
 You need the hand wired and the firmware flashed (README, Firmware), a protractor or a printed angle gauge, and the Python environment (`uv sync`).
 
@@ -18,7 +18,7 @@ The firmware turns the outputs off 300 ms after the last command (decisions E3).
 
 ```python
 import time
-from app.client import HandClient, SerialLink
+from app.client import HandClient, SerialLink, hold_until_enter
 from cad import parameters as P
 
 hc = HandClient(SerialLink("/dev/cu.usbmodem1101"))
@@ -33,19 +33,25 @@ FITTED = [j for j in P.JOINTS if j.name not in P.UNROUTED_JOINTS]
 MID = {j.name: (j.lo + j.hi) / 2 for j in FITTED}
 ```
 
+`hold(seconds)` keeps the hand on for a set time, for a move you only watch. `hold_until_enter(hc, prompt)`, from `app/client.py`, turns the outputs on and keeps them on, with heartbeats from a thread, until you press Enter. Every step where you crimp or measure uses it, so the joint stays held by its servo for as long as you take, and never goes limp under the gauge. If a heartbeat fails it says so at once, and raises the error when you press Enter: measure that joint again.
+
+Turning the outputs on (`E`) sends every servo straight to the last pose sent, at full servo speed: the firmware does not know where a limp joint is, so this one move is not slew-limited (decisions E11). Every step below sends its pose first and then turns the outputs on. Keep your hands clear of the hand at that moment. The firmware also reads the servo rail: `E` is refused with `ERR no servo power` while the supply is off, and the outputs go off with reason `rail` if it goes while they are on. Switch the supply on before each step, and turn the outputs on again after it comes back.
+
 Run it with `uv run python -i` from the repo root. Close the app first: it holds the serial port, and the helper opens the same one. Close the Python session before you start the app again.
 
 `FITTED` is every joint whose tendons are on. `UNROUTED_JOINTS` in `cad/parameters.py` is empty, so that is all 18. If a joint's tendons are ever taken off, name it there: these steps then leave it alone, and its lead should be unplugged.
 
-## 2. Centre the servos (before fitting spools)
+## 2. Centre the servos and mark the spools
 
-The firmware maps the middle of each joint's range to the servo's centre, which is a 1500 µs pulse. Command every joint to its mid-range:
+The firmware maps the middle of each joint's range to the servo's centre, which is a 1500 µs pulse. Every servo was centred on the bench before its spool went on (`docs/assembly.md` section 8, step 2), and every tendon pair still has its second crimp open, so nothing pulls on a spool yet. Command every joint to its mid-range and hold it there:
 
 ```python
-hc.enable(); hc.set_pose(MID); hold(3); hc.stop()
+hc.set_pose(MID)
+hold_until_enter(hc, "every servo at its centre: mark each spool, then press Enter")
+hc.stop()
 ```
 
-Every servo now sits at its centre. The shafts stay put with the power off, so fit each spool (`docs/assembly.md` section 8) without turning the shaft.
+While the hand holds, draw a witness mark on each spool through its shell window: one straight line with a fine paint pen across the spool's rim and on to its servo's case. The two halves line up only while the spool sits where its servo centres it. A servo with no power can be turned by hand or by a rope being wound tight, and the mark is how you see in section 3 that a spool has turned. J18 drives the roll hub directly and has no spool to mark.
 
 The mid-range angles each joint must be set to by hand in section 3:
 
@@ -61,23 +67,38 @@ The mid-range angles each joint must be set to by hand in section 3:
 
 ## 3. Set the tendons
 
-Do one tendon pair at a time, with the power off and the servo centred.
+Each pair is crimped with its servo powered and holding its centre, so the spool cannot turn while you pull the rope tight. Do one joint at a time. The loop below holds the hand at mid-range for one joint, waits while you crimp, and turns the outputs off before the next:
 
-1. Set the joint to its mid-range angle from the table, using the angle gauge.
-2. Pull both halves of the pair taut by hand. The joint must not move while you do this.
-3. Close the second crimp tube against the spool's ferrule seat. The wrist pairs are set the same way, with #2 tubes in the wrist spools' slots: the pitch pair through the dorsal shell's last window, the yaw pair through the palmar shell's.
-4. Fit the finger's backlash spring on the MCP extensor (`docs/assembly.md` section 9, step 6).
+```python
+for j in FITTED:
+    if j.name == "forearm_roll":
+        continue  # driven directly: no tendons
+    hc.set_pose(MID)
+    hold_until_enter(hc, f"{j.code} {j.name}: crimp it at {MID[j.name]:g} degrees, then press Enter")
+    hc.stop()
+```
 
-When all pairs are crimped, each joint should hold its mid-range angle with the power off, with less than 2° of play.
+For the joint the loop names, while it holds:
+
+1. Check the joint's witness mark. If its halves no longer line up, the spool has turned on its shaft or the servo is not holding: press Enter, find out why, and do not crimp that pair until the mark lines up again.
+2. Set the joint to its mid-range angle from the table in section 2, using the angle gauge.
+3. Pull both halves of the pair taut by hand. The joint must not move, and the witness mark must stay lined up, while you do this.
+4. Close the second crimp tube against the spool's ferrule seat. The wrist pairs are set the same way, with #2 tubes in the wrist spools' slots: the pitch pair through the dorsal shell's last window, the yaw pair through the palmar shell's.
+5. Fit the finger's backlash spring on the MCP extensor (`docs/assembly.md` section 9, step 6).
+6. Rock the joint gently by hand. It should hold its mid-range angle with less than 2° of play.
+
+The firmware drives all 18 outputs whenever they are on, so while one joint is crimped every other servo holds its centre too. That moves nothing: a joint already crimped was crimped at that angle, and the spool of one not yet crimped stays on its mark. A servo whose lead is unplugged is simply left out.
 
 ## 4. Trim each joint
 
 A trim adds servo degrees at a joint, within ±20° (`CAL_TRIM_LIMIT_DEG`). For each joint:
 
 ```python
-hc.enable(); hc.set_pose(MID); hold(5)       # measure the joint while it holds
+hc.set_pose(MID)
+hold_until_enter(hc, "measure the joint, then press Enter")
 hc.set_trim("index_mcp_flex", -2.0)          # servo degrees
-hc.enable(); hc.set_pose(MID); hold(5)       # measure again
+hc.set_pose(MID)
+hold_until_enter(hc, "measure it again, then press Enter")
 ```
 
 A positive trim raises the joint's angle and a negative one lowers it, on every joint, whichever way its servo turns (decisions E9). If the joint measures `e` degrees past its commanded angle, set its trim to `-e` × ratio, with the joint's ratio from the table in section 5. A wrist servo has 10° of travel spare at each end, so keep a wrist trim within ±10°. Repeat until each joint is within 1° at mid-range. Then save the trims to the Pico's flash and confirm they survive a power cycle:
@@ -96,10 +117,12 @@ Command each joint 10° above its mid-range, then to its low and its high limit,
 ```python
 for j in FITTED:
     for a in (MID[j.name] + 10, j.lo, j.hi):
-        hc.enable(); hc.set_pose({**MID, j.name: a}); hold(2)
-        input(f"{j.code} {j.name} at {a}: measure, then press Enter")
+        hc.set_pose({**MID, j.name: a})
+        hold_until_enter(hc, f"{j.code} {j.name} at {a}: measure, then press Enter")
 hc.stop()
 ```
+
+The joint is held by its servo while you measure it. Between poses it moves at the firmware's slew limit, 360°/s, except on the loop's first pose, where the outputs come on and the hand goes there at full servo speed.
 
 **Direction first.** On each joint's first move, from mid-range to 10° above it, the joint must move the way its angle rises:
 
@@ -148,7 +171,7 @@ J13 is the thumb's 1:1.5 gear and J18 is driven directly. The finger and thumb r
 
 A trim shifts a joint but cannot change how far it travels. If a joint travels more than 5° short of or past a limit at both ends, its real moment arm differs from the model's. Multiply its ratio in `cad/parameters.py` by commanded travel / measured travel, note the measured value beside it (the ratio test will then fail until the model is corrected too), regenerate `firmware/config.h` and reflash. These ratios are computed. None has been measured on a built hand yet.
 
-If a servo hums at a limit without moving, the joint is at a hard stop. Lower the command, or check the tendon routing. Don't leave it there: a stalled MG90S draws about 1 A, a stalled wrist MG996R 1.4 A, and both heat up within seconds.
+If a servo hums at a limit without moving, the joint is at a hard stop. Press Enter at once, so the next pose moves it off, then lower the command or check the tendon routing. Don't leave it there: a stalled MG90S draws about 1 A, a stalled wrist MG996R 1.4 A, and both heat up within seconds.
 
 ## 6. Finish
 

@@ -24,9 +24,11 @@ bool Pca9685::begin(uint16_t freq_hz) {
   if (p < 4) p = 4;
   if (p > 256) p = 256;
   prescale_ = (uint8_t)(p - 1);
-  ok_ = write8(REG_MODE1, MODE1_SLEEP) && write8(REG_PRESCALE, prescale_) && write8(REG_MODE1, MODE1_AI);
-  delay(1);  // oscillator start-up, 500 us max
-  ok_ = ok_ && write8(REG_MODE1, MODE1_RESTART | MODE1_AI) && write8(REG_MODE2, MODE2_OUTDRV) && all_off();
+  ok_ = true;  // every write clears it if the board does not answer
+  if (write8(REG_MODE1, MODE1_SLEEP) && write8(REG_PRESCALE, prescale_) && write8(REG_MODE1, MODE1_AI)) {
+    delay(1);  // oscillator start-up, 500 us max
+    if (write8(REG_MODE1, MODE1_RESTART | MODE1_AI) && write8(REG_MODE2, MODE2_OUTDRV)) all_off();
+  }
   return ok_;
 }
 
@@ -48,7 +50,9 @@ bool Pca9685::write8(uint8_t reg, uint8_t value) {
   wire_.beginTransmission(address_);
   wire_.write(reg);
   wire_.write(value);
-  return wire_.endTransmission() == 0;
+  if (wire_.endTransmission() == 0) return true;
+  ok_ = false;
+  return false;
 }
 
 bool Pca9685::write_led(uint8_t reg, uint16_t on, uint16_t off) {
@@ -58,7 +62,9 @@ bool Pca9685::write_led(uint8_t reg, uint16_t on, uint16_t off) {
   wire_.write((uint8_t)(on >> 8));
   wire_.write((uint8_t)(off & 0xFF));
   wire_.write((uint8_t)(off >> 8));
-  return wire_.endTransmission() == 0;
+  if (wire_.endTransmission() == 0) return true;
+  ok_ = false;
+  return false;
 }
 
 }  // namespace hand1

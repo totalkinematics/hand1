@@ -214,7 +214,7 @@ The wrist tendons differ (decisions L2, L4, M13):
 - **Yaw (J17):** seat each crimp in the pocket on top of a hand-mount ear, before the palm goes on. Take the wire down through the ear and through the eyelet lug on the pitch cheek below it. Its liner comes up through the base hole under (±34, 0) mm, leaning the way the rope does, and ends inside the lug.
 - **Down the forearm:** each of the four liners is a short guide glued into its hole in the wrist base, ending 15 mm below the base's flange; a yaw liner's tail lies in the recut corner of the spine. A pitch liner starts flush with the top of the flange and a yaw liner inside its eyelet lug, on the pitch axis; the build guide gives both lengths. From there each rope runs bare, round its sheaves, to its spool: it is led there while the forearm is open (section 8, step 8). With the shells closed, wind each pitch rope round its groove through the dorsal shell's last window and each yaw rope through the palmar shell's, and thread a #2 crimp tube onto each for the spool's slot. Leave those crimps loose until calibration.
 
-Tension and the final crimps are done with the servos powered, in `docs/calibration.md` section 4.
+The final crimps are made with the servos powered, each holding its centre, in `docs/calibration.md` section 3.
 
 ## 10. Roll base and electronics
 

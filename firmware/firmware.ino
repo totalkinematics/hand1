@@ -1,6 +1,6 @@
 // hand1 firmware: Raspberry Pi Pico (RP2040) driving 18 servos through two PCA9685 boards.
 // Build: arduino-cli compile -b rp2040:rp2040:rpipico firmware   (docs/decisions.md D4)
-// Protocol: src/controller.h and docs/wiring.md. Safety rules: docs/decisions.md E1-E5.
+// Protocol: src/controller.h and docs/wiring.md. Safety rules: docs/decisions.md E1-E5, E11.
 #include <Arduino.h>
 #include <EEPROM.h>
 #include <Wire.h>
@@ -29,6 +29,8 @@ class PcaOutput : public hand1::Output {
     EEPROM.put(0, c);
     return EEPROM.commit();
   }
+  bool board_ready(uint8_t board) override { return boards[board].ok() || boards[board].begin(PWM_FREQUENCY_HZ); }
+  float rail_volts() override { return analogRead(RAIL_SENSE_PIN) * (3.3f / 4095.0f) * RAIL_DIVIDER; }  // 12-bit ADC, 3.3 V reference
 };
 
 static PcaOutput output;
@@ -40,8 +42,9 @@ static char reply_buf[REPLY_MAX_LEN];
 static uint32_t last_tick_ms = 0;
 
 void setup() {
+  digitalWrite(OE_PIN, HIGH);  // level first, so the pin never drives low: outputs disabled until an explicit E
   pinMode(OE_PIN, OUTPUT);
-  digitalWrite(OE_PIN, HIGH);  // outputs disabled until an explicit E
+  analogReadResolution(12);
   Serial.begin(SERIAL_BAUD);
   Wire.setSDA(I2C_SDA_PIN);
   Wire.setSCL(I2C_SCL_PIN);

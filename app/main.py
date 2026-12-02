@@ -36,6 +36,7 @@ TITLE = P.FIRMWARE_NAME  # "hand1"
 HEARTBEAT_MS = 50
 QUERY_MS = 200
 SETTLE_MS = 400  # long enough for a 100 deg move at 360 deg/s
+ENABLE_NOTE = "Enable moved the hand at full servo speed to the slider pose"
 
 
 # --- Headless test mode (acceptance check 7.6) ---------------------------------------
@@ -152,6 +153,7 @@ class App:
         self.last_query = 0
         self.view = tk.StringVar(value="iso")
         self.status = tk.StringVar(value="outputs off: press Enable")
+        self.note = ""  # shown with the status while the outputs are on
         self.vars: dict[str, tk.DoubleVar] = {}
 
         left = ttk.Frame(root, padding=6)
@@ -175,6 +177,13 @@ class App:
         mid.grid(row=0, column=1, sticky="nsew")
         self.canvas = tk.Canvas(mid, width=420, height=640, background="white", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
+        self.estimate_label = ttk.Label(
+            mid,
+            text="Estimate, not measured: each joint moving towards its target at its servo's no-load speed. "
+            "Nothing senses where the hand is, so a blocked joint is drawn where it was sent.",
+            wraplength=420,
+        )
+        self.estimate_label.pack()
         views = ttk.Frame(mid)
         views.pack()
         for v in visualizer.VIEWS:
@@ -226,10 +235,15 @@ class App:
         self.dirty = True
 
     def enable(self) -> None:
-        self.call(self.hc.enable, "outputs on")
-        self.dirty = True
+        def go() -> None:
+            self.hc.set_pose(self.pose)  # E goes to the last pose sent: the sliders, never the pose at the last stop
+            self.hc.enable()
+            self.note = ENABLE_NOTE
+
+        self.call(go, f"outputs on. {ENABLE_NOTE}")
 
     def stop(self) -> None:
+        self.note = ""
         self.call(self.hc.stop, "stopped: outputs off")
 
     def tick(self) -> None:
@@ -251,7 +265,8 @@ class App:
             if st is not None:
                 self.shown = st.estimates
                 state = "on" if st.enabled else f"off ({st.reason})"
-                self.status.set(f"outputs {state}; comm drops {self.hc.drops}")
+                note = f". {self.note}" if st.enabled and self.note else ""
+                self.status.set(f"outputs {state}; comm drops {self.hc.drops}{note}")
                 self.redraw()
         self.root.after(HEARTBEAT_MS, self.tick)
 

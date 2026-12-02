@@ -527,6 +527,10 @@ FIRMWARE_NAME, FIRMWARE_VERSION = "hand1", "0.1.0"
 PCA9685_ADDRESSES = (0x40, 0x41)  # board index 0, 1 (E1)
 I2C_SDA_PIN, I2C_SCL_PIN, I2C_HZ = 4, 5, 400_000  # Pico I2C0 on GP4 / GP5 (E1)
 PCA_OE_PIN = 6  # PCA9685 OE, active low, 1 kOhm pull-up to 3V3 so outputs are off at boot (E1)
+# Servo rail sense (decisions E11): the bus after the switch, through a 10 kOhm over 10 kOhm divider, on GP26 (ADC0,
+# Pico pin 31). Below RAIL_MIN_V the rail counts as off: E is refused, and an enabled hand stops with reason "rail".
+RAIL_SENSE_PIN, RAIL_DIVIDER, RAIL_MIN_V = 26, 2.0, 4.5
+RAIL_LOW_PERIODS = 3  # control periods in a row below RAIL_MIN_V before the stop: a shorter dip is ridden out
 SERIAL_BAUD = 115200  # USB CDC (E2)
 COMMAND_TIMEOUT_MS = 300  # no valid command or heartbeat for this long: every output off (E3)
 WATCHDOG_MS = 1000  # RP2040 hardware watchdog (E3)

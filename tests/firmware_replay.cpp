@@ -1,7 +1,8 @@
 // Replays a command script through the hardware-free firmware core and prints one reply
 // per command. tests/test_app.py runs the same script through app/sim.py and compares.
 // Script lines: "T <ms>" ticks the controller; "C <ms> <command>" handles a command; "O" prints the pulse on
-// every joint's output, in joint order, in microseconds (0: off).
+// every joint's output, in joint order, in microseconds (0: off); "R <volts>" sets the servo rail; "B <board> <0|1>"
+// says whether that PCA9685 answers.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,10 +11,14 @@
 
 struct Fake : hand1::Output {
   uint16_t us[NUM_BOARDS][16] = {};
+  float rail = 5.5f;
+  bool dead[NUM_BOARDS] = {};
   void set_pulse(uint8_t b, uint8_t ch, uint16_t v) override { us[b][ch] = v; }
   void all_off() override { std::memset(us, 0, sizeof us); }
   void enable_outputs() override {}
   bool save_calibration(const hand1::Calibration &) override { return true; }
+  bool board_ready(uint8_t b) override { return !dead[b]; }
+  float rail_volts() override { return rail; }
 };
 
 int main() {
@@ -29,6 +34,12 @@ int main() {
       std::printf("O");
       for (int j = 0; j < NUM_JOINTS; ++j) std::printf(" %u", (unsigned)f.us[JOINTS[j].board][JOINTS[j].channel]);
       std::printf("\n");
+    } else if (line[0] == 'R') {
+      f.rail = std::strtof(line + 2, nullptr);
+    } else if (line[0] == 'B') {
+      char *end = nullptr;
+      const unsigned long b = std::strtoul(line + 2, &end, 10);
+      if (b < NUM_BOARDS) f.dead[b] = std::strtoul(end, nullptr, 10) == 0;
     } else if (line[0] == 'T') {
       c.tick((uint32_t)std::strtoul(line + 2, nullptr, 10));
     } else if (line[0] == 'C') {

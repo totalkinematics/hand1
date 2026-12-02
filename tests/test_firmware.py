@@ -63,6 +63,9 @@ def test_config_h_joint_table_matches_parameters():
         assert float(speed) == P.SERVO_SPEED_DEG_PER_S[j.servo], f"{j.code}: the {j.servo} speed (decisions E8)"
         assert (int(board), int(ch)) == (j.board, j.channel)
     assert f"#define COMMAND_TIMEOUT_MS {P.COMMAND_TIMEOUT_MS}" in text
+    assert f"#define RAIL_SENSE_PIN {P.RAIL_SENSE_PIN}" in text, "the servo rail sense (decisions E11)"
+    assert f"#define RAIL_DIVIDER {float(P.RAIL_DIVIDER)!r}f" in text and f"#define RAIL_MIN_V {float(P.RAIL_MIN_V)!r}f" in text
+    assert f"#define RAIL_LOW_PERIODS {P.RAIL_LOW_PERIODS}" in text
     assert '#define HAND1_NAME "hand1"' in text
     assert "SERVO_SPEED_DEG_PER_S" not in text, "one speed for every servo is the MG90S figure (decisions E8)"
 

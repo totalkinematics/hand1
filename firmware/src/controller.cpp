@@ -97,7 +97,7 @@ bool is_word(const char *s, char c) { return toupper((unsigned char)s[0]) == c &
 
 }  // namespace
 
-Controller::Controller(Output &out) : out_(out), enabled_(false), reason_("boot"), last_cmd_ms_(0), last_tick_ms_(0) {
+Controller::Controller(Output &out) : out_(out), enabled_(false), low_rail_(0), reason_("boot"), last_cmd_ms_(0), last_tick_ms_(0) {
   cal_reset(cal_);
   for (int j = 0; j < NUM_JOINTS; ++j) goal_[j] = target_[j] = est_[j] = JOINTS[j].home;
 }
@@ -116,8 +116,7 @@ void Controller::begin(const Calibration *stored, uint32_t now_ms) {
 
 void Controller::stop(const char *reason) {
   enabled_ = false;
-  reason_ = reason;
-  for (int j = 0; j < NUM_JOINTS; ++j) goal_[j] = target_[j];  // no hidden jump on the next E
+  reason_ = reason;  // the goals stay: the next E goes to the latest pose the host sent (H1E-05)
   out_.all_off();
 }
 
@@ -135,6 +134,14 @@ void Controller::tick(uint32_t now_ms) {
   if (now_ms - last_cmd_ms_ > COMMAND_TIMEOUT_MS) {
     stop("timeout");
     return;
+  }
+  if (!(out_.rail_volts() >= RAIL_MIN_V)) {
+    if (++low_rail_ >= RAIL_LOW_PERIODS) {
+      stop("rail");
+      return;
+    }
+  } else {
+    low_rail_ = 0;
   }
   const float dt = (float)dt_ms / 1000.0f;
   for (int j = 0; j < NUM_JOINTS; ++j) {
@@ -178,13 +185,36 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
     w.put("V " HAND1_NAME " " HAND1_VERSION);
     ok = true;
   } else if (cmd == 'E' && nt == 1) {
-    enabled_ = true;
-    reason_ = "none";
-    last_cmd_ms_ = now_ms;
-    out_.enable_outputs();
-    write_all();
-    w.put("OK E");
-    ok = true;
+    int dead = -1;
+    for (int b = 0; b < NUM_BOARDS && dead < 0; ++b) {
+      if (!out_.board_ready((uint8_t)b)) dead = b;
+    }
+    const float rail = out_.rail_volts();
+    if (dead >= 0) {
+      w.put("ERR board ");
+      w.ch((char)('A' + dead));
+      w.put(" not answering");
+    } else if (!(rail >= RAIL_MIN_V)) {
+      w.put("ERR no servo power: rail ");
+      w.fixed2(rail);
+      w.put(" V, needs ");
+      w.fixed2(RAIL_MIN_V);
+      w.put(" V");
+    } else {
+      if (!enabled_) {
+        // The servos go straight to the latest pose the host sent, never back to the pose at the stop (H1E-05).
+        // Already enabled, the targets keep slewing.
+        for (int j = 0; j < NUM_JOINTS; ++j) target_[j] = goal_[j];
+      }
+      enabled_ = true;
+      low_rail_ = 0;
+      reason_ = "none";
+      last_cmd_ms_ = now_ms;
+      out_.enable_outputs();
+      write_all();
+      w.put("OK E");
+      ok = true;
+    }
   } else if (cmd == 'X' && nt == 1) {
     stop("host");
     w.put("OK X");

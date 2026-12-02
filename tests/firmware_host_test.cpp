@@ -23,6 +23,12 @@ struct Fake : hand1::Output {
   int pulses = 0, offs = 0, saves = 0;
   bool oe = false;
   uint16_t last_us[NUM_BOARDS][16] = {};
+  float rail = 5.5f;              // the servo rail, present
+  bool answers[NUM_BOARDS] = {};  // which boards answer on I2C, set in the constructor
+  int readies[NUM_BOARDS] = {};   // how often the controller asked each board to be ready
+  Fake() {
+    for (bool &a : answers) a = true;
+  }
   void set_pulse(uint8_t b, uint8_t ch, uint16_t us) override {
     ++pulses;
     last_us[b][ch] = us;
@@ -36,6 +42,11 @@ struct Fake : hand1::Output {
     ++saves;
     return true;
   }
+  bool board_ready(uint8_t b) override {
+    ++readies[b];
+    return answers[b];
+  }
+  float rail_volts() override { return rail; }
 };
 
 static bool near(float a, float b, float tol = 0.01f) { return std::fabs(a - b) <= tol; }
@@ -206,7 +217,7 @@ static void test_protocol_and_safety() {
   const int pulses = f.pulses;
   for (int i = 0; i < 20; ++i) c.tick(t += 10);
   CHECK(f.pulses == pulses && c.target(1) == held);                // stays off until E
-  CHECK(c.goal(1) == held);                                        // no jump when re-enabled
+  CHECK(c.goal(1) == 90.0f);                                       // a stop keeps the host's goal: the next E goes there
   CHECK(c.handle("Q", t, r, sizeof r) && std::strncmp(r, "Q 0 timeout", 11) == 0);
 
   // X stops at once.
@@ -223,6 +234,110 @@ static void test_protocol_and_safety() {
   std::string longline(LINE_MAX_LEN + 10, 'H');
   CHECK(!c.handle(longline.c_str(), t, r, sizeof r));
   CHECK(c.handle("L", t, r, sizeof r) && std::strstr(r, "J18 forearm_roll -90.00 90.00 0.00"));
+}
+
+static std::string pose_cmd(float (*at)(int)) {
+  std::string s = "P";
+  char num[32];
+  for (int j = 0; j < NUM_JOINTS; ++j) {
+    std::snprintf(num, sizeof num, " %.2f", (double)at(j));
+    s += num;
+  }
+  return s;
+}
+static float at_hi(int j) { return JOINTS[j].hi; }
+static float at_mid(int j) { return 0.5f * (JOINTS[j].lo + JOINTS[j].hi); }
+
+// H1E-05: E sets every target to its goal, the latest pose the host sent, so it never returns the hand to the pose
+// it had when it stopped. S and P while disabled are accepted with their usual replies and set that pose.
+static void test_enable_goes_to_the_latest_goal() {
+  Fake f;
+  hand1::Controller c(f);
+  char r[REPLY_MAX_LEN];
+  c.begin(nullptr, 0);
+  uint32_t t = 0;
+  CHECK(c.handle("E", t, r, sizeof r));
+  CHECK(c.handle(pose_cmd(at_hi).c_str(), t, r, sizeof r));  // close every joint
+  for (int i = 0; i < 10; ++i) c.tick(t += 10);               // 100 ms: stopped part way, short of the goals
+  CHECK(c.handle("X", t, r, sizeof r) && !c.enabled());
+  CHECK(c.target(1) < JOINTS[1].hi);
+
+  // A pose sent while disabled is accepted as always, and E goes straight to it.
+  CHECK(c.handle(pose_cmd(at_mid).c_str(), t, r, sizeof r) && std::strcmp(r, "OK P clamped=0") == 0);
+  CHECK(c.handle("S J02 10", t, r, sizeof r) && std::strcmp(r, "OK S J02 10.00") == 0);
+  CHECK(!c.enabled() && !f.oe);
+  CHECK(c.handle("E", t, r, sizeof r) && c.enabled());
+  for (int j = 0; j < NUM_JOINTS; ++j) {
+    const float want = j == 1 ? 10.0f : at_mid(j);
+    CHECK(c.goal(j) == want && c.target(j) == want);  // at once, before any tick
+    CHECK(f.last_us[JOINTS[j].board][JOINTS[j].channel] == hand1::pulse_us(hand1::servo_deg(j, want, 0.0f)));
+  }
+
+  // Stopped again part way, with no new pose: E goes to the goals, not to the pose at the stop.
+  CHECK(c.handle(pose_cmd(at_hi).c_str(), t, r, sizeof r));
+  c.tick(t += 10);
+  CHECK(c.handle("X", t, r, sizeof r));
+  CHECK(c.target(1) < JOINTS[1].hi);
+  CHECK(c.handle("E", t, r, sizeof r));
+  for (int j = 0; j < NUM_JOINTS; ++j) CHECK(c.target(j) == JOINTS[j].hi);
+
+  // Already enabled, E does not jump: a new goal is still slewed to.
+  CHECK(c.handle(pose_cmd(at_mid).c_str(), t, r, sizeof r));
+  CHECK(c.handle("E", t, r, sizeof r));
+  CHECK(c.target(1) == JOINTS[1].hi);
+  c.tick(t += 10);
+  CHECK(near(c.target(1), JOINTS[1].hi - SLEW_DEG_PER_S * 0.01f, 0.001f));
+}
+
+// H1E-05 item 4: the servo rail below RAIL_MIN_V for three control periods while enabled stops the hand with reason
+// rail; its return does not re-enable it; E is refused while it is low.
+static void test_rail_sense() {
+  Fake f;
+  hand1::Controller c(f);
+  char r[REPLY_MAX_LEN];
+  c.begin(nullptr, 0);
+  uint32_t t = 0;
+  CHECK(c.handle("E", t, r, sizeof r) && c.enabled());
+  f.rail = 4.4f;  // a dip of two periods is ridden out
+  c.tick(t += 10);
+  c.tick(t += 10);
+  f.rail = 5.5f;
+  c.tick(t += 10);
+  CHECK(c.enabled());
+  f.rail = 0.0f;  // the supply off or its plug pulled
+  c.tick(t += 10);
+  c.tick(t += 10);
+  CHECK(c.enabled());
+  c.tick(t += 10);
+  CHECK(!c.enabled() && std::strcmp(c.stop_reason(), "rail") == 0 && !f.oe);
+  CHECK(c.handle("Q", t, r, sizeof r) && std::strncmp(r, "Q 0 rail ", 9) == 0);
+  f.rail = 5.5f;  // the rail back: still off, no pulses
+  const int pulses = f.pulses;
+  for (int i = 0; i < 10; ++i) c.tick(t += 10);
+  CHECK(!c.enabled() && std::strcmp(c.stop_reason(), "rail") == 0 && f.pulses == pulses && !f.oe);
+  f.rail = 4.4f;  // E with no servo power is refused and names it
+  CHECK(!c.handle("E", t, r, sizeof r) && !c.enabled() && !f.oe);
+  CHECK(std::strcmp(r, "ERR no servo power: rail 4.40 V, needs 4.50 V") == 0);
+  f.rail = 5.5f;
+  CHECK(c.handle("E", t, r, sizeof r) && c.enabled() && f.oe);
+}
+
+// H1E-12: E is refused while a PCA9685 does not answer, after asking it to set up again, so a board that comes back
+// works; the outputs-off direction does not ask the boards.
+static void test_board_not_answering() {
+  Fake f;
+  hand1::Controller c(f);
+  char r[REPLY_MAX_LEN];
+  c.begin(nullptr, 0);
+  f.answers[1] = false;  // board B unplugged
+  CHECK(!c.handle("E", 0, r, sizeof r) && std::strcmp(r, "ERR board B not answering") == 0);
+  CHECK(!c.enabled() && !f.oe && f.pulses == 0 && f.readies[1] == 1);
+  CHECK(c.handle("X", 0, r, sizeof r) && f.offs == 2);
+  f.answers[1] = true;  // plugged back in: the next E sets it up and goes on
+  CHECK(c.handle("E", 0, r, sizeof r) && c.enabled() && f.oe && f.readies[1] == 2 && f.pulses == NUM_JOINTS);
+  CHECK(c.handle("X", 0, r, sizeof r));
+  f.answers[0] = false;
+  CHECK(!c.handle("E", 0, r, sizeof r) && std::strcmp(r, "ERR board A not answering") == 0 && !c.enabled());
 }
 
 static void test_stored_calibration() {
@@ -249,6 +364,9 @@ int main() {
   test_signs();
   test_signed_outputs_unsigned_estimate();
   test_protocol_and_safety();
+  test_enable_goes_to_the_latest_goal();
+  test_rail_sense();
+  test_board_not_answering();
   test_stored_calibration();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;

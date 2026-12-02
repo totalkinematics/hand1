@@ -29,13 +29,16 @@ hand1 runs from a mains power supply and moves 18 geared servos that draw up to 
 | Way to stop | What happens | How fast |
 |---|---|---|
 | STOP button in the app, or `X` | OE goes high, every channel full off | One command |
-| Close the app, unplug USB, or the host crashes | No commands arrive, so the firmware times out and turns every output off (decisions E3) | 300 ms |
+| Close the app, or the host crashes, with the USB cable in | No commands arrive, so the firmware times out and turns every output off (decisions E3) | 300 ms |
+| Unplug the USB cable | The Pico and both PCA9685 chips lose their logic supply together, so the pulses stop | Immediate |
 | Firmware hangs | The hardware watchdog resets the Pico. The outputs come back off and stay off until an `E` | 1 s |
-| Unplug the XT60, or switch off the supply | All servo power removed | Immediate |
+| Unplug the XT60, or switch off the supply | All servo power removed. The firmware sees the rail go and turns the outputs off, reason `rail`, so nothing restarts when the power returns (decisions E11) | Immediate; outputs off within 30 ms |
 
 With the outputs off, the servos go limp. A finger or the wrist may settle under gravity. That is intended, because it releases a stalled grasp.
 
-After any stop, the hand stays off until you press Enable or send `E`. It never re-enables itself.
+After any stop, the hand stays off until you press Enable or send `E`. It never re-enables itself, and `E` is refused while the servo supply is off or a board does not answer (decisions E11).
+
+Enable sends every servo straight to the last pose sent, the app's sliders, at full servo speed, because the firmware cannot know where a limp joint is (decisions E11). Keep your hands clear of the fingers, the thumb, the wrist and the roll joint when you press it.
 
 ## 5. What the firmware enforces
 

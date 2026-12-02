@@ -20,7 +20,7 @@ import pytest
 import trimesh
 
 from app import teleop, visualizer
-from app.client import HandClient, ManualClock, SimLink
+from app.client import HandClient, HandError, LinkError, ManualClock, SerialLink, SimLink, hold_until_enter
 from app.poses import PoseStore, load_presets
 from app.sim import SimulatedHand
 from cad import kinematics as K
@@ -68,6 +68,20 @@ def _script(seed: int = 3) -> list[tuple[str, int, str]]:
     for cmd in fixed:
         out.append(("C", t, cmd))
         tick()
+        out.append(("O", t, ""))
+    # The servo rail and the boards (H1E-05, H1E-12): a dip of two periods is ridden out and one of three stops the
+    # hand; the rail's return does not re-enable it; E is refused with no rail, and while board B does not answer.
+    rail = [("C", "E"), ("C", "P " + " ".join(["20"] * N)), ("R", "4.49"), ("T", 2), ("R", "5.5"), ("C", "Q"),
+            ("R", "0"), ("T", 3), ("C", "Q"), ("R", "5.5"), ("C", "Q"), ("R", "4.2"), ("C", "E"), ("R", "5.5"),
+            ("B", "1 0"), ("C", "E"), ("C", "Q"), ("B", "1 1"), ("C", "P " + " ".join(["-5"] * N)), ("C", "E")]  # fmt: skip
+    for kind, arg in rail:
+        if kind == "T":
+            tick(arg)
+        elif kind == "C":
+            out.append(("C", t, arg))
+            tick()
+        else:
+            out.append((kind, t, arg))
         out.append(("O", t, ""))
     for k in range(300):
         r = rng.random()
@@ -128,7 +142,7 @@ def _build_replay(tmp_path: Path, fw: Path = FW) -> Path:
 
 def _replayed(exe: Path, script) -> list[str]:
     """One line per command and per 'O' of a script, from the compiled firmware core."""
-    text = "".join(f"T {t}\n" if k == "T" else "O\n" if k == "O" else f"C {t} {c}\n" for k, t, c in script)
+    text = "".join(f"T {t}\n" if k == "T" else "O\n" if k == "O" else f"{k} {c}\n" if k in "RB" else f"C {t} {c}\n" for k, t, c in script)
     run = subprocess.run([str(exe)], input=text, capture_output=True, text=True, timeout=120)
     assert run.returncode == 0
     return run.stdout.splitlines()
@@ -144,6 +158,11 @@ def _simulated(script) -> list[str]:
             sim.tick(t)
         elif kind == "O":
             py.append("O " + " ".join(str(sim.pulses.get((j.board, j.channel), 0)) for j in P.JOINTS))
+        elif kind == "R":
+            sim.rail_v = float(cmd)
+        elif kind == "B":
+            board, answers = cmd.split()
+            sim.boards_answer[int(board)] = answers == "1"
         else:
             ok, reply = sim.handle(cmd, t)
             py.append(f"{int(ok)} {reply}")
@@ -160,6 +179,8 @@ def test_simulated_hand_matches_firmware_core(tmp_path: Path):
     bad = [(i, f, p) for i, (f, p) in enumerate(zip(fw, py)) if not _same(f, p)]
     assert not bad, bad[:5]
     assert any(line.startswith("1 Q 0 timeout") for line in py), "script never exercised the timeout"
+    for said in ("1 Q 1 none", "1 Q 0 rail", "0 ERR no servo power: rail 4.20 V, needs 4.50 V", "0 ERR board B not answering"):
+        assert any(line.startswith(said) for line in py), f"script never showed {said!r}"
     pulses = [[int(v) for v in line.split()[1:]] for line in py if line.startswith("O")]
     assert len(pulses) > 300 and all(len(row) == N for row in pulses)
     live = [row for row in pulses if any(row)]
@@ -212,6 +233,103 @@ def test_firmware_for_servos_that_turn_the_other_way_only_mirrors_their_pulses(t
     assert build.returncode == 0, build.stderr
     run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
     assert run.returncode == 0 and " 0 failures" in run.stdout, run.stdout
+
+
+def test_enable_goes_to_the_pose_sent_while_stopped_and_a_lost_rail_stops_the_hand():
+    """H1E-05: the simulated hand, like the firmware, takes a pose sent while it is stopped with its usual reply and goes
+    straight to it on E. A rail lost for three control periods stops it with reason rail, and E is refused until the
+    rail is back."""
+    clock = ManualClock()
+    link = SimLink(clock=clock)
+    hc = HandClient(link)
+    fist = load_presets()["fist"]
+    hc.set_pose(fist)
+    hc.enable()
+    hc.stop()
+    assert hc.set_pose(K.HOME) == 0  # accepted while stopped: OK P clamped=0
+    hc.enable()
+    assert link.sim.target == link.sim.goal == [K.HOME[n] for n in K.JOINT_NAMES]
+    link.sim.rail_v = 0.0
+    clock.advance(3 * P.CONTROL_PERIOD_MS)
+    st = hc.query()
+    assert not st.enabled and st.reason == "rail" and not link.sim.oe
+    with pytest.raises(HandError, match="no servo power"):
+        hc.enable()
+    link.sim.rail_v = P.SERVO_BUS_V
+    hc.enable()
+    assert hc.query().enabled
+
+
+class _LatePort:
+    """A serial port whose reply to the first command arrives just after the client has given up on it."""
+
+    def __init__(self) -> None:
+        self.inbox: list[bytes] = []
+        self.late = True
+
+    def write(self, data: bytes) -> None:
+        self.reply = b"OK " + data.strip() + b"\r\n"
+
+    def readline(self) -> bytes:
+        if self.late:  # the timeout passes, then the reply turns up
+            self.late = False
+            self.inbox.append(self.reply)
+            return b""
+        self.inbox.append(self.reply)
+        return self.inbox.pop(0)
+
+    def reset_input_buffer(self) -> None:
+        self.inbox.clear()
+
+
+def test_a_late_reply_does_not_answer_the_next_command():
+    """H1E-13: after a command times out, its reply must not be read as the reply to every command after it."""
+    link = SerialLink.__new__(SerialLink)
+    link.ser = _LatePort()
+    with pytest.raises(LinkError):
+        link.request("H")
+    assert [link.request(c) for c in ("E", "X", "H")] == ["OK E", "OK X", "OK H"]
+
+
+def test_a_reply_cut_short_by_the_timeout_is_a_comm_drop():
+    class Cut(_LatePort):
+        def readline(self) -> bytes:
+            return b"Q 1 no"
+
+    link = SerialLink.__new__(SerialLink)
+    link.ser = Cut()
+    with pytest.raises(LinkError):
+        link.request("Q")
+
+
+def test_hold_until_enter_keeps_the_hand_enabled_until_enter(monkeypatch):
+    """H1E-09: calibration's measure and crimp steps hold the hand enabled for as long as the builder takes, here three
+    command timeouts, then let it time out once Enter is pressed."""
+    import time
+
+    link = SimLink()  # the real clock: the heartbeat thread has to beat the firmware's timeout
+    hc = HandClient(link)
+    hc.set_pose(load_presets()["point"])
+    monkeypatch.setattr("builtins.input", lambda _prompt: time.sleep(3 * P.COMMAND_TIMEOUT_MS / 1000))
+    hold_until_enter(hc, "measure, then press Enter")
+    st = hc.query()
+    assert st.enabled and st.reason == "none"
+    time.sleep(2 * P.COMMAND_TIMEOUT_MS / 1000)
+    assert hc.query().reason == "timeout"
+
+
+def test_hold_until_enter_says_when_the_heartbeat_failed(monkeypatch, capsys):
+    import time
+
+    class Dropping(HandClient):
+        def heartbeat(self) -> None:
+            raise LinkError("no reply to 'H'")
+
+    hc = Dropping(SimLink())
+    monkeypatch.setattr("builtins.input", lambda _prompt: time.sleep(0.2))
+    with pytest.raises(LinkError):
+        hold_until_enter(hc, "measure")
+    assert "the joint is limp" in capsys.readouterr().out
 
 
 def test_heartbeats_keep_hand_enabled_and_silence_stops_it():
@@ -325,7 +443,10 @@ def test_gui_builds_and_drives_the_simulated_hand(tmp_path: Path):
     hc = HandClient(link)
     app = App(root, hc, link, store=PoseStore(tmp_path / "p.json"))
     app.apply(app.presets["point"])
-    app.enable()
+    app.enable()  # sends the sliders, then E: the hand goes straight there (H1E-05)
+    assert link.sim.enabled and link.sim.target == link.sim.goal
+    assert "Enable moved the hand at full servo speed to the slider pose" in app.status.get()
+    assert "Estimate, not measured" in str(app.estimate_label.cget("text"))
     for _ in range(5):
         root.update()
         app.tick()

@@ -9,6 +9,7 @@ the tests.
 from __future__ import annotations
 
 import math
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -80,9 +81,11 @@ class SerialLink:
         pass
 
     def request(self, line: str) -> str:
+        self.ser.reset_input_buffer()  # a reply that came after its request timed out must not answer this one
         self.ser.write((line + "\n").encode("ascii"))
-        reply = self.ser.readline().decode("ascii", "replace").strip()
-        if not reply:
+        raw = self.ser.readline()
+        reply = raw.decode("ascii", "replace").strip()
+        if not reply or not raw.endswith(b"\n"):  # nothing, or a line the timeout cut short
             raise LinkError(f"no reply to {line!r}")
         return reply
 
@@ -93,7 +96,7 @@ class SerialLink:
 @dataclass(frozen=True)
 class Status:
     enabled: bool
-    reason: str  # boot, none, host or timeout
+    reason: str  # boot, none, host, timeout or rail
     since_ms: int  # since the last accepted command
     targets: dict[str, float]  # slew-limited targets
     estimates: dict[str, float]  # open-loop position estimate
@@ -189,3 +192,33 @@ class HandClient:
 
     def reset_trims(self) -> None:
         self._ok("C R")
+
+
+def hold_until_enter(hc: HandClient, prompt: str) -> None:
+    """Enable the hand and keep it enabled until the builder presses Enter (docs/calibration.md). Send the pose first:
+    E takes every servo straight to it. A thread sends the heartbeat every 50 ms while input() waits, inside the
+    firmware's 300 ms timeout, so a joint being crimped or measured stays held by its servo. If a heartbeat fails, the
+    outputs go off within 300 ms: that is printed at once and raised after Enter, so a joint measured limp is not
+    taken for one measured held."""
+    hc.enable()
+    done = threading.Event()
+    failed: list[Exception] = []
+
+    def beat() -> None:
+        while not done.wait(0.05):
+            try:
+                hc.heartbeat()
+            except (HandError, LinkError) as exc:
+                failed.append(exc)
+                print(f"\nheartbeat failed ({exc}): the outputs are off and the joint is limp", flush=True)
+                return
+
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    try:
+        input(prompt)
+    finally:
+        done.set()
+        thread.join()
+    if failed:
+        raise failed[0]

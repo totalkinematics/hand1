@@ -3,7 +3,7 @@
 Usage: uv run python firmware/gen_config.py [--check]
 
 The joint map, joint limits, servo ratios, signs and speeds, PWM timing and the firmware rules
-(docs/decisions.md E1-E5, E8, E9) live in cad/parameters.py, which the CAD, the app and the tests
+(docs/decisions.md E1-E5, E8, E9, E11) live in cad/parameters.py, which the CAD, the app and the tests
 also read. The firmware gets them from config.h, which this script writes, so the
 firmware's limits cannot drift from everything else (decisions E4). With --check it
 writes nothing and exits 1 if config.h is out of date; tests/test_firmware.py runs that.
@@ -77,6 +77,12 @@ def render() -> str:
         f"#define CAL_TRIM_LIMIT_DEG {_f(P.CAL_TRIM_LIMIT_DEG)}",
         f"#define LINE_MAX_LEN {P.LINE_MAX_LEN}",
         f"#define REPLY_MAX_LEN {P.REPLY_MAX_LEN}",
+        "",
+        "// Servo rail sense (decisions E11)",
+        f"#define RAIL_SENSE_PIN {P.RAIL_SENSE_PIN}",
+        f"#define RAIL_DIVIDER {_f(P.RAIL_DIVIDER)}",
+        f"#define RAIL_MIN_V {_f(P.RAIL_MIN_V)}",
+        f"#define RAIL_LOW_PERIODS {P.RAIL_LOW_PERIODS}",
         "",
         "// Coupled joints (decisions M5, M12)",
         f"#define PIP_DIP_RATIO {_f(P.PIP_DIP_RATIO)}",

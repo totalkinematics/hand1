@@ -13,7 +13,7 @@ class Pca9685 {
   bool set_pulse_us(uint8_t channel, uint16_t us);
   bool full_off(uint8_t channel);
   bool all_off();
-  bool ok() const { return ok_; }
+  bool ok() const { return ok_; }  // false from the first write the board did not answer until begin() succeeds
 
  private:
   bool write8(uint8_t reg, uint8_t value);
