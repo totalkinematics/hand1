@@ -516,6 +516,30 @@ def test_tendons_are_crimped_with_the_outputs_on_throughout():
     assert [j.code for j in tendon_joints][-2:] == ["J16", "J17"]  # the wrist pairs are crimped last
 
 
+def test_forearm_pair_slack_is_measured_over_the_whole_roll_range():
+    """Review 2026-12-02, M17: the slack was justified by the arc a point 22 mm out sweeps in 90 degrees, but J18 turns
+    +/-90. What matters is how far the plan distance from the base's cable hole to each hub power hole changes over the
+    whole range: the slack must cover the most it grows from roll 0, and the doc says how much loop lies loose at worst."""
+    import math
+
+    from cad import forearm as F
+
+    j18 = P.JOINT_BY_NAME["forearm_roll"]
+    hole = (0.0, -(F.BASE_R_IN - 1.0))  # the cable hole's inner mouth, on the -Y wall
+    grow = shrink = 0.0
+    for r, a0 in P.ROLL_POWER_HOLES:
+        d = {}
+        for roll in range(int(j18.lo), int(j18.hi) + 1):
+            a = math.radians(a0 + roll)
+            d[roll] = math.hypot(r * math.cos(a) - hole[0], r * math.sin(a) - hole[1])
+        grow, shrink = max(grow, max(d.values()) - d[0]), max(shrink, d[0] - min(d.values()))
+    text = (DOCS / "wiring.md").read_text()
+    slack = int(re.search(r"leave at least (\d+) mm of slack", text).group(1))
+    assert slack >= grow + 5.0, "the slack does not cover the pair's pull over the roll range"
+    assert "sweeps in 90°" not in text
+    assert f"{grow:.1f} mm" in text and f"{shrink:.0f} mm" in text and f"{slack + shrink:.0f} mm of loop" in text
+
+
 def test_decisions_l3_is_applied_with_every_ratio():
     row = next(ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| L3 |"))
     assert "**applied 2026-11-21**" in row and "not applied" not in row
