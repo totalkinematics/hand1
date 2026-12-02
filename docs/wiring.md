@@ -12,7 +12,7 @@ Only the roll servo, J18, is in the roll base. The Pico, both PCA9685 boards and
 |---|---|---|
 | Mean Well LRS-200-5 | Flat on the bench, 30 mm from the roll base on the cable-hole side | Output trimmed to 5.5 V, and the 115/230 V input switch set to your mains (decisions E6) |
 | Inline blade fuse holder | In the supply's +V lead, within 100 mm of the terminal | 25 A blade fuse (decisions E6) |
-| Inline XT60 switch | After the XT60, within reach of the bench | Cuts all servo power (decisions E10) |
+| Inline XT60 switch | After the XT60, within reach of the bench | Cuts all servo power (decisions E10). Buy one rated 30 A DC or more: one rated only for AC, or not rated, can weld shut breaking a stalled hand's current |
 | Two lever connectors | On the bench board, beside the roll base | The servo bus: one for +V, one for ground, which is the star point (decisions E10) |
 | Raspberry Pi Pico | On the bench board, on foam tape | Powered from USB |
 | PCA9685 board A, 0x40 | On the bench board, on foam tape | Signals for J01–J16, no servo power |
@@ -103,7 +103,7 @@ The supply must cover every servo stalled at once with at least 10% to spare (de
 
 The LRS-200-5 is rated 40 A at 5 V, which is 200 W. Trimmed to 5.5 V, the 200 W rating allows 36.4 A, which is 66% more than every servo stalled at once. The LRS-100-5 it replaces allowed 16.4 A, so all 18 servos stalled would have tripped it.
 
-The supply's own overload protection acts between 110% and 140% of its rated power, which is 40–51 A at 5.5 V. That is more than the 16 AWG leads and the lever connectors should carry, so a 25 A blade fuse sits in the +V lead. It holds the 21.9 A of every servo stalled at once and blows well before the supply would cut out. It protects the 16 AWG runs, the lever connectors and the forearm pair, not a servo lead or a junction strip: a shorted servo draws through its own thin lead, which can burn open before the fuse blows. No per-servo fuse is fitted. The ratings of the 16 AWG wire and of the lever connectors have not been read from their makers.
+The supply's own overload protection acts between 110% and 140% of its rated power, which is 40–51 A at 5.5 V. That is more than the 16 AWG leads and the lever connectors should carry, so a 25 A blade fuse sits in the +V lead. It holds the 21.9 A of every servo stalled at once. Above 40 A the supply's own protection acts first, within milliseconds, and comes back by itself, so on a dead short the supply cuts out and retries and the fuse may never blow. The fuse acts on a sustained overload between 25 and 40 A, and a blade fuse takes seconds to minutes to open there, while the 16 AWG runs warm: if the supply clicks off and on, or a wire or connector feels warm, switch off at the inline switch and find the fault (review 2026-12-02, M17). It protects the 16 AWG runs, the lever connectors and the forearm pair, not a servo lead or a junction strip: a shorted servo draws through its own thin lead, which can burn open before the fuse blows. No per-servo fuse is fitted. The ratings of the 16 AWG wire and of the lever connectors have not been read from their makers.
 
 Each MG996R plugs onto a 3-pin header like any other servo, J16 and J17 on the junction board and J18 on board B: 2.3 A is within a 0.1 inch header pin's rating.
 

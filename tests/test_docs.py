@@ -565,6 +565,18 @@ def test_range_check_reaches_each_limit_from_halfway_and_a_stall_is_cut_at_once(
     assert "`hc.set_trim(" in service and ", 0.0)`" in service
 
 
+def test_fuse_and_switch_claims_match_what_the_supply_does():
+    """Review 2026-12-02, M17: the docs said the 25 A fuse blows well before the supply cuts out. Above 40 A the supply's
+    own protection acts first and recovers by itself, so the fuse acts only on a sustained overload below that, and
+    slowly; and the inline switch must be rated for DC, which a 30 A figure on a listing may not be."""
+    wiring, safety = (DOCS / "wiring.md").read_text(), (DOCS / "safety.md").read_text()
+    assert "blows well before the supply would cut out" not in wiring and "blows on a short" not in safety
+    for text in (wiring, safety):
+        assert "between 25 and 40 A" in text
+    switch = next(ln for ln in (ROOT / "bom" / "bom.csv").read_text().splitlines() if ln.startswith("Inline XT60 power switch"))
+    assert "DC" in switch and "rated 30 A DC" in wiring
+
+
 def test_decisions_l3_is_applied_with_every_ratio():
     row = next(ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| L3 |"))
     assert "**applied 2026-11-21**" in row and "not applied" not in row
