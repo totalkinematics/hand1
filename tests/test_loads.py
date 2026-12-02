@@ -146,7 +146,7 @@ def test_supply_covers_every_servo_stalled_at_once():
     exceeds every servo stalled at once by at least 10 %. The spec's peak figure is lower
     than that worst case, so covering the peak alone is not enough."""
     stalled = sum({"MG90S": P.MG90S_STALL_A, "MG996R": P.MG996R_STALL_A}[j.servo] for j in P.JOINTS)
-    assert stalled == pytest.approx(15 * 1.0 + 3 * 1.4)
+    assert stalled == pytest.approx(15 * 1.0 + 3 * 2.3)  # the MG996R sheet's 2.5 A at 6 V, scaled to 5.5 V (review 2026-12-01, H1E-08)
     assert L.all_stalled_a() == pytest.approx(stalled)
     assert L.supply_limit_a() == pytest.approx(min(P.PSU_RATED_A, P.PSU_RATED_W / P.SERVO_BUS_V))
     assert P.SUPPLY_MARGIN_MIN >= 0.10

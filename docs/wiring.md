@@ -87,20 +87,20 @@ The supply must cover every servo stalled at once with at least 10% to spare (de
 
 | Servo at the 5.5 V bus | Stall | Running, no load | Idle | Source |
 |---|---|---|---|---|
-| MG90S (15, J01–J15) | about 1.0 A | not stated | not stated | spec section 2.1 |
-| MG996R (3, J16–J18) | 1.4 A | 0.17 A | 0.01 A | TowerPro MG996R page, read 2026-11-21. The page gives no voltage for these currents |
+| MG90S (15, J01–J15) | about 1.0 A | not stated | not stated | Assumed: no sheet for the bought clones was read, and clone sheets give 0.70–0.90 A at 6 V. Measure on the bench |
+| MG996R (3, J16–J18) | 2.3 A | 0.17 A | 0.01 A | Stall: the TowerPro MG996R data sheet's 2.5 A at 6 V, scaled to 5.5 V. Running and idle: TowerPro's MG996R page, read 2026-11-21, which gives 1.4 A stall and no voltage for any of its currents |
 
 | Case | Current | Against |
 |---|---|---|
-| Every servo stalled at once | 19.2 A: 15 MG90S at 1.0 A and 3 MG996R at 1.4 A | 36.4 A supply limit |
-| Peak stall, under 500 ms | 16.3 A: the spec's 15.5 A plus 0.4 A for each wrist servo | 36.4 A supply limit |
-| Continuous grasp, low end | 8.9 A: the spec's 8.5 A plus 0.2 A for each wrist servo held at half its stall current | 36.4 A supply limit |
+| Every servo stalled at once | 21.9 A: 15 MG90S at 1.0 A and 3 MG996R at 2.3 A | 36.4 A supply limit |
+| Peak stall, under 500 ms | 18.1 A: the spec's 15.5 A plus 1.3 A for each wrist servo | 36.4 A supply limit |
+| Continuous grasp, low end | 9.8 A: the spec's 8.5 A plus 0.65 A for each wrist servo held at half its stall current | 36.4 A supply limit |
 
-The LRS-200-5 is rated 40 A at 5 V, which is 200 W. Trimmed to 5.5 V, the 200 W rating allows 36.4 A, which is 89% more than every servo stalled at once. The LRS-100-5 it replaces allowed 16.4 A, so all 18 servos stalled would have tripped it.
+The LRS-200-5 is rated 40 A at 5 V, which is 200 W. Trimmed to 5.5 V, the 200 W rating allows 36.4 A, which is 66% more than every servo stalled at once. The LRS-100-5 it replaces allowed 16.4 A, so all 18 servos stalled would have tripped it.
 
-The supply's own overload protection acts between 110% and 140% of its rated power, which is 40–51 A at 5.5 V. That is more than the 16 AWG leads and the lever connectors should carry, so a 25 A blade fuse sits in the +V lead. It holds the 19.2 A of every servo stalled at once and blows well before the supply would cut out. The ratings of the 16 AWG wire and of the lever connectors have not been read from their makers.
+The supply's own overload protection acts between 110% and 140% of its rated power, which is 40–51 A at 5.5 V. That is more than the 16 AWG leads and the lever connectors should carry, so a 25 A blade fuse sits in the +V lead. It holds the 21.9 A of every servo stalled at once and blows well before the supply would cut out. It protects the 16 AWG runs, the lever connectors and the forearm pair, not a servo lead or a junction strip: a shorted servo draws through its own thin lead, which can burn open before the fuse blows. No per-servo fuse is fitted. The ratings of the 16 AWG wire and of the lever connectors have not been read from their makers.
 
-Each MG996R plugs onto a 3-pin header like any other servo, J16 and J17 on the junction board and J18 on board B: 1.4 A is within a 0.1 inch header pin's rating.
+Each MG996R plugs onto a 3-pin header like any other servo, J16 and J17 on the junction board and J18 on board B: 2.3 A is within a 0.1 inch header pin's rating.
 
 ### 3.2 Ribbon clock spring (decisions E7, E10)
 

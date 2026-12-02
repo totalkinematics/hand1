@@ -87,7 +87,7 @@
 | **Actuators** | 17 micro + 1 standard servo | 7 standard/mini servos | 5 hobby servos | Forearm motors (spec UNKNOWN) | **15x MG90S micro + 3x MG996R standard servo** (wrist pitch, wrist yaw and forearm roll; docs/decisions.md L2) |
 | **Sensing** | Open-loop servo pots | Open-loop servo pots | Open-loop servo pots | TMR magnets (tested) / open-loop | **Open-loop Jacobian estimator + TMR/Hall sensor pockets** |
 | **Controller** | Arduino Pro Micro + PWM board | Raspberry Pi RP2040 | Arduino Uno | Proprietary DSP/FPGA | **RP2040 Pico + 2x PCA9685 I2C PWM drivers** |
-| **Power System** | Split-finger ribbon clock spring | 6 V bench PSU + common ground | Standard USB/battery | 48/72 V bus (hand UNKNOWN) | **Enclosed 6 V 16.6 A PSU + ribbon clock spring + star ground** |
+| **Power System** | Split-finger ribbon clock spring | 6 V bench PSU + common ground | Standard USB/battery | 48/72 V bus (hand UNKNOWN) | **LRS-200-5 trimmed to 5.5 V + signal-only ribbon clock spring + star ground** (decisions E6, E10) |
 | **Cost** | ~$300 USD | UNKNOWN | UNKNOWN | UNKNOWN (industrial) | **$529.48 USD total BOM** (real prices checked 2026-11-18, 2026-11-21 and 2026-12-01; ceiling $600, docs/decisions.md D9) |
 | **Licensing** | Proprietary / Patent pending | Proprietary / Unreleased | Proprietary / Unreleased | Proprietary | **100% Original Geometry (All prior designs inspiration only)** |
 
@@ -98,7 +98,7 @@
 4. **Actuators (18 Total)**: 15x TowerPro MG90S metal-gear micro servos (fingers and thumb) + 3x MG996R metal-gear standard servos (wrist pitch, wrist yaw and forearm roll). The wrist moved from MG90S to MG996R because an MG90S could not hold the hand with 200 g at the fingertips (docs/decisions.md L2). Stocked globally, metal gears resist stripping, compact 13.4 g footprint for the MG90S, 11 kg·cm from an MG996R at 6 V. Cost: $68.00 in the original estimate of 17 + 1.
 5. **Sensing & Estimation**: Open-loop forward kinematics and tendon Jacobian state estimator (Foundation Robotics) in firmware; 4x2 mm knuckle pockets for modular AS5600 / TMR magnetic encoders; co-printed 95A TPU high-friction fingertip pads. Robust baseline with zero-cost upgrade path. Cost: $0 electrical ($15.00 allocated for 0.5 kg TPU spool).
 6. **Electronics & Drivers**: Raspberry Pi Pico (RP2040, 133 MHz dual-core, 2 MB Flash) over I2C to 2x PCA9685 16-channel 12-bit PWM drivers. High compute for kinematics, 32 hardware PWM channels, isolated servo power. Cost: $11.00.
-7. **Power Supply & Cabling**: Mean Well LRS-100-6 (6.0 V, 16.6 A, 100 W) with split-finger ribbon cable clock spring and strict star-ground topology. Handles 15 A peak stall transients without voltage drops; eliminates ground bounce and jitter. Cost: $30.00.
+7. **Power Supply & Cabling**: as built, a Mean Well LRS-200-5 trimmed to 5.5 V (36.4 A), since the LRS-100-6 the spec named (6.0 V, 16.6 A) does not exist (decisions E6); a signal-only ribbon cable clock spring with a separate 16 AWG power pair across the roll joint (E10); strict star-ground topology. Every servo stalled at once draws 21.9 A, so the supply covers stall transients with room to spare. Cost: $30.00 in the original estimate; the BOM has the real price.
 
 ---
 
@@ -124,7 +124,7 @@
 - **Current**: Quiescent: 0.35 A (2.1 W); Nominal (6–8 active servos): 3.5–5.0 A (21–30 W); Max continuous grasp (5-finger grip): 8.5–10.0 A (51–60 W); Peak dynamic stall: 15.5 A (<500 ms, 93 W).
 - **PSU Rating**: Mean Well LRS-100-6 delivers 6.0 V @ 16.6 A (99.6 W continuous, >105% trip protection).
 - **Grounding**: 16 AWG silicone DC bus; star ground connecting PSU DC COM, PCA9685 ground planes, and RP2040 GND.
-- **As built** (docs/decisions.md E6, L2): the figures above are the original budget for 17 MG90S and one MG996R on an LRS-100-6, which Mean Well does not make. The bus is 5.5 V from an LRS-200-5 (36.4 A at 5.5 V), and with MG996R on the wrist every servo stalled at once draws 19.2 A. Section 4.5 has the computed currents.
+- **As built** (docs/decisions.md E6, L2): the figures above are the original budget for 17 MG90S and one MG996R on an LRS-100-6, which Mean Well does not make. The bus is 5.5 V from an LRS-200-5 (36.4 A at 5.5 V), and with MG996R on the wrist every servo stalled at once draws 21.9 A. Section 4.5 has the computed currents.
 
 ### 4.4 Key Dimensions & Named CAD Parameters
 Centralized parameter file (`cad/parameters.py`):
@@ -182,7 +182,7 @@ Computed by `tools/loads.py` from `cad/parameters.py` and the STL meshes (docs/d
 | wrist_pitch | MG996R | 0.8 | 578 | 86.2 | 6.71 |
 | wrist_yaw | MG996R | 0.8 | 578 | 98.4 | 5.88 |
 
-- **Supply current:** peak stall 16.3 A (spec section 4.3's 15.5 A with the two wrist MG90S at 1.0 A swapped for MG996R at 1.4 A) and 8.9 A in a continuous grasp. Every servo stalled at once draws 19.2 A (15 MG90S at 1.0 A, 3 MG996R at 1.4 A). The LRS-200-5 delivers 36.4 A (200 W at 5.5 V, rated 40 A), which is 89% more than every servo stalled at once, against the 10% required (decisions E6). A 25 A fuse in the +V lead protects the wiring.
+- **Supply current:** peak stall 18.1 A (spec section 4.3's 15.5 A with the two wrist MG90S at 1.0 A swapped for MG996R at 2.3 A) and 9.8 A in a continuous grasp. Every servo stalled at once draws 21.9 A (15 MG90S at 1.0 A, 3 MG996R at 2.3 A). The LRS-200-5 delivers 36.4 A (200 W at 5.5 V, rated 40 A), which is 66% more than every servo stalled at once, against the 10% required (decisions E6). A 25 A fuse in the +V lead protects the wiring.
 
 <!-- loads:end -->
 

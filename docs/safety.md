@@ -1,6 +1,6 @@
 # hand1 safety guide
 
-hand1 runs from a mains power supply and moves 18 geared servos that draw up to 19.2 A when every one of them is stalled. Read this guide before the first power-up, and go through the checklist in section 6 before every session.
+hand1 runs from a mains power supply and moves 18 geared servos that draw up to 21.9 A when every one of them is stalled. Read this guide before the first power-up, and go through the checklist in section 6 before every session.
 
 ## 1. Mains and the power supply
 
@@ -9,13 +9,13 @@ hand1 runs from a mains power supply and moves 18 geared servos that draw up to 
 - Never adjust the +V ADJ. trimmer or touch the terminals with the cord plugged in. Set the output to 5.5 V once (`docs/wiring.md`, check 2), then leave it.
 - Lay the supply flat on the bench, not on the arm, 30 mm from the roll base on the cable-hole side, with its vents clear. It is 215 × 115 × 30 mm and weighs 0.66 kg.
 - The LRS-200-5 cuts its output on overload, between 110% and 140% of its 200 W rating, and on short circuit, and comes back by itself when the fault is gone. At 5.5 V that is 40–51 A. That protects the supply. It does not protect the wiring, which should not carry 40 A.
-- A 25 A blade fuse in the +V lead, within 100 mm of the supply's terminal, protects the wiring (`docs/wiring.md` section 3). It carries the 19.2 A of every servo stalled at once and blows on a short. Never fit a larger fuse and never bridge the holder. Use 16 AWG for every servo power run as the BOM specifies.
+- A 25 A blade fuse in the +V lead, within 100 mm of the supply's terminal, protects the wiring (`docs/wiring.md` section 3). It carries the 21.9 A of every servo stalled at once and blows on a short in the 16 AWG wiring. It does not protect a servo lead: a shorted servo or a pinched lead in the forearm draws through its own thin lead until that lead burns open. Never fit a larger fuse and never bridge the holder. Use 16 AWG for every servo power run as the BOM specifies.
 - An inline switch after the XT60 cuts all servo power (`docs/wiring.md` section 3). Keep it within reach whenever the outputs are on.
 
 ## 2. Servo power and stalls
 
-- A stalled MG90S draws about 1 A and a stalled MG996R 1.4 A. A full grasp held against an object draws 8.5–10 A (spec section 4.3), and about 0.4 A more with the wrist holding a load (`docs/wiring.md` section 3.1). Hold a grasp for a few seconds at a time, not minutes, and stop if a servo case feels hot.
-- The supply now covers all 18 servos stalled at once (19.2 A), so it does not cut out when the hand jams. A jammed hand keeps pulling at full current until you stop it (section 4).
+- A stalled MG90S draws about 1 A, assumed until measured, and a stalled MG996R 2.3 A. A full grasp held against an object draws 8.5–10 A (spec section 4.3), and about 1.3 A more with the wrist holding a load (`docs/wiring.md` section 3.1). Hold a grasp for a few seconds at a time, not minutes, and stop if a servo case feels hot.
+- The supply now covers all 18 servos stalled at once (21.9 A), so it does not cut out when the hand jams. A jammed hand keeps pulling at full current until you stop it (section 4).
 - The 5.5 V servo rail must never reach the Pico's 3.3 V logic. `docs/wiring.md` check 7 confirms this.
 - Switch servo power off and disconnect the XT60 before working on the wiring, the servos or the tendons.
 

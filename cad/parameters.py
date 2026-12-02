@@ -577,8 +577,8 @@ def _speed_at_bus(table) -> float:
 
 # Used by the open-loop position estimate, per servo model (decisions E8): 687.5 and 364.9 at 5.5 V.
 SERVO_SPEED_DEG_PER_S = {model: _speed_at_bus(table) for model, table in SERVO_S_PER_60DEG.items()}
-MG90S_STALL_A = 1.0  # about 1 A per micro servo (spec section 2.1)
-MG996R_STALL_A = 1.4  # TowerPro MG996R page, "Stall current draw 1400mA", voltage not stated, read 2026-11-21
+MG90S_STALL_A = 1.0  # assumed, to be measured on the bench: no sheet for the bought clones was read; clone sheets give 0.70-0.90 A at 6 V (review 2026-12-01, H1E-16)
+MG996R_STALL_A = 2.3  # TowerPro MG996R data sheet: "Stall Current 2.5 A (6V)", scaled to the 5.5 V bus. The page's 1400 mA gives no voltage (review 2026-12-01, H1E-08)
 SPEC_PEAK_STALL_A = 15.5  # peak dynamic stall with 17 MG90S and one MG996R (spec section 4.3)
 # Mean Well LRS-200-5 (decisions E6), LRS-200-SPEC 2025-09-12, read 2026-11-21: rated current and power,
 # output adjustment range (volts), mass, and the band of rated power where overload protection trips.
