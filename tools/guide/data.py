@@ -189,6 +189,19 @@ def dowel_len(chain: str, i: int) -> float:
     return min(joint_width(chain, i), bom_number(rf"{d} x (\d+) mm", f"dowel pin {d} x"))
 
 
+def horn_plastic() -> dict[str, float]:
+    """Plastic between the horn and the head of the centre screw on each horn-driven part, mm (review 2026-12-01, H1M-6)."""
+    from cad import forearm as F
+
+    mg996r = P.MG996R_HORN_T + P.HORN_CLEAR
+    return {
+        "an MG90S spool": round(P.SPOOL_HEIGHT - P.HORN_SCREW_HEAD_H - (P.MG90S_HORN_HUB_H + P.HORN_CLEAR), 2),
+        "the pitch spool": round(F.wrist_spool_height("wrist_pitch") - P.M3_HEAD_H - mg996r, 2),
+        "the yaw spool": round(F.wrist_spool_height("wrist_yaw") - P.M3_HEAD_H - mg996r, 2),
+        "the roll hub": round(P.ROLL_HUB_T - mg996r, 2),
+    }
+
+
 def stall_kgcm(servo: str) -> float:
     return L.interp(L.STALL_KGCM[servo], P.SERVO_BUS_V)
 

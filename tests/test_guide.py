@@ -867,3 +867,11 @@ def test_a_joint_wider_than_its_dowel_takes_the_whole_pin():
     text = (ROOT / "docs" / "assembly.md").read_text()
     assert f"The thumb's CMC is {w:g} mm across, wider than the {stock:g} mm dowel" in text
     assert f"{(w - stock) / 2:g} mm inside each cheek's outer face" in text
+
+
+def test_the_horn_screw_check_gives_the_cads_plastic():
+    """Review 2026-12-01, H1M-6: assembly section 1 gives the plastic each horn-driven part puts between the horn and the
+    centre screw's head, as the CAD has it."""
+    text = (ROOT / "docs" / "assembly.md").read_text()
+    for part, mm in data.horn_plastic().items():
+        assert f"{mm:g} mm on {part}" in text, part

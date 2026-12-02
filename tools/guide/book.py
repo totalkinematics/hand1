@@ -406,7 +406,7 @@ def _stage0() -> list[Step]:
                      Check(f"If your meter reads frequency, put it on a board's PWM pin while a servo holds: it should read "
                            f"{P.PWM_FREQUENCY_HZ} Hz. Every pulse scales with the PCA9685's clock, which the firmware takes as exactly what "
                            "NXP gives only as typical. Write the reading down with the ends.")]),
-        Step(0, "Check the rope, crimp tubes, servo leads and inserts", "", "assembly 1", tools=["magnifier", "calipers"],
+        Step(0, "Check the rope, crimp tubes, servo leads, inserts and horn screws", "", "assembly 1", tools=["magnifier", "calipers"],
              table="<table class='t'><tr><th>Part</th><th>Check</th><th>If not</th></tr>"
              f"<tr><td>Both ropes, {fmt(P.TENDON_WIRE_DIAMETER)} mm and {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm</td><td>7 strands, each twisted from "
              "7 wires (7x7)</td><td>1x7 rope: return it, use a fallback from the BOM note</td></tr>"
@@ -415,7 +415,10 @@ def _stage0() -> list[Step]:
              f"<tr><td>MG90S lead</td><td>At least {D.doc_num('assembly.md', r'shorter than about (\d+) mm')} mm from the plug to the case</td>"
              "<td>It will not reach the junction board from the top tier: it needs an extension lead, which the BOM does not buy</td></tr>"
              f"<tr><td>Heat-set inserts</td><td>About {fmt(m3_od)} mm outside for M3, {fmt(m2_od)} mm for M2</td>"
-             f"<td>They will not hold in the {fmt(P.M3_INSERT_D)} mm and {fmt(P.M2_INSERT_D)} mm holes</td></tr></table>"),
+             f"<td>They will not hold in the {fmt(P.M3_INSERT_D)} mm and {fmt(P.M2_INSERT_D)} mm holes</td></tr>"
+             f"<tr><td>Horn centre screws, once per model</td><td>The shaft's thread depth and the bag's screw: a kit screw longer by the part's "
+             f"plastic over the horn ({fmt(min(D.horn_plastic().values()))}–{fmt(max(D.horn_plastic().values()))} mm) and 1 mm short of the "
+             "thread's bottom</td><td>Write the numbers down before any spool is printed: the counterbores may need deepening</td></tr></table>"),
     ]  # fmt: skip
 
 

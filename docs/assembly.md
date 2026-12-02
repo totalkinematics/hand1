@@ -55,6 +55,7 @@ hc.stop()
 7. **Wrist crimp tubes:** measure a #2 tube. It must thread the 0.8 mm rope, and be no more than 2.2 mm across, to enter the 3.0 × 2.2 mm slots.
 8. **MG90S lead:** measure one from the plug to the servo's case. The top tier of MG90S sits 179 mm above the junction board along the forearm (`docs/wiring.md` section 3.4), so a lead shorter than about 220 mm needs an extension lead, which the BOM does not buy (decisions E10).
 9. **Heat-set inserts:** measure the outside diameter: about 4.6 mm for M3 and 3.6 mm for M2.
+10. **Horn screws (review 2026-12-01, H1M-6).** The screw that holds each spool and the roll hub on its servo's shaft passes plastic before it reaches the horn: 1.8 mm on an MG90S spool, 3.6 mm on the pitch spool, 5.35 mm on the yaw spool and 5.3 mm on the roll hub. A centre screw from the servo bag is sized for the horn alone, so it reaches that much less far into the shaft and may not hold. Once per model, with the horn off, measure how deep the shaft's thread goes (a wire marked at the shaft's face will do) and the thread and length under the head of the bag's centre screw; an MG90S's must be M2 to pass the spool's 2.4 mm hole. For each part, take a screw from the kit longer than the stock one by at least that part's plastic and at least 1 mm short of the bottom of the thread. If the kit has none that does both, write the numbers down before any spool is printed: they decide whether the counterbores are deepened instead.
 
 ## 2. Printing
 
@@ -77,7 +78,7 @@ hc.stop()
 | Palm | Palmar face down; support under the thenar pocket and under the arch |
 | Palm cover | Flat |
 | Spine | On its long -X edge, so the plate, the throat and the row combs on both faces print upright; support under the plate's edge between the ears it stands on. It is 251 mm long, longer than the bed: turn it 45° on the bed, where it needs a square of 205.2 mm |
-| Forearm shells | Each shell is two lengths, 106 to 144 mm long (decisions M22). Split face down, no supports, along the bed |
+| Forearm shells | Each shell is two lengths, 106 to 144 mm long (decisions M22). Split face down, along the bed, with support only under the bars between the windows where they cross the arch's crown: unsupported, they sag towards the spools, which have 0.5 mm of headroom |
 | Thumb base | Proximal face down, so the gear plate's bearing pockets are vertical; support under the gear plate |
 | Thumb pinion and rotor | Gear face down; the rotor's yoke arm needs support |
 | Wrist ring, base, hand mount | Flat face down |
@@ -187,7 +188,7 @@ The rib across the cavity floor just past the wrist tunnel is the liner comb: 24
 hc.enable(); hc.set_joint("forearm_roll", 0); hold(1.5); hc.stop()  # the J18 output at its centre
 ```
 
-3. Drop each servo through its spine cutout from its face and fix it by its tabs with two M2 self-tapping screws from the servo bag. The slot order from the wrist end is in `cad/forearm.py` (`slots()`); J01 takes the first slot. One slot stays empty as a spare.
+3. Drop each servo through its spine cutout from its face and fix it by its tabs with two M2 self-tapping screws from the servo bag. Drive each once, gently: the spine is printed on its edge, so a tab screw lies in the plane of its layers, close to the cutout's edge, and an overdriven one splits them. The slot order from the wrist end is in `cad/forearm.py` (`slots()`); J01 takes the first slot. One slot stays empty as a spare.
 4. Trim each single-arm horn to 4.5 mm from its centre, fit it in a spool's horn pocket, and fix the spool to the servo with the horn screw.
 5. Wrist servos (decisions L2, M22): drop J16 through the large cutout that lies across the spine, from the +Y face, with its shaft on the +X side. Put J17 in from the +Y face too, shaft first, through the long cutout below it: it lies along the forearm with its shaft at the hub end, and its gear tower comes through to the -Y face. Fix each by its tabs with four M3 × 10 screws through the spine and four M3 nuts on the -Y face. Fix a round horn in the pocket of each wrist spool with four screws from the servo bag: `wrist_pitch_spool` (26.5 mm across) goes on J16, on the +Y face, and `wrist_yaw_spool` (24.8 mm across, and the taller of the two) on J17, on the -Y face. Fit each spool on its centred servo with the M3 horn screw.
 6. Sheaves (decisions M22). The wrist ropes turn on four sheaves, each on a 3 mm dowel pressed through two cheeks, like a finger joint.
@@ -243,7 +244,7 @@ Everything on the roll joint is fastened from above or from outside (decisions M
 1. Fit the four M3 inserts on the MG996R tab posts, one under each of the servo's four tab holes. Stand the MG996R between the posts with its shaft on the roll axis and fix it with four M3 × 6 screws.
 2. Lay the floor ring on its three ledges, over the servo's tab screws.
 3. Feed the forearm supply pair in through the base's cable hole, under the floor ring and up beside the servo, with at least 35 mm of slack inside the base. Wind the ribbon clock spring onto the ring, its lower lead out through the slot in the wall and its upper lead left free (`docs/wiring.md` sections 3.2 and 3.4).
-4. Mark the base's four floor holes on a 12 mm bench board, drill them to clear an M4 screw, and bolt the base down with four M4 × 20 screws and nuts through its floor. This needs a hex key for the M4 screws and a spanner for their nuts. Stick the Pico, both PCA9685 boards and the two lever connectors onto the board beside the base with foam tape and move the bench wiring of section 1 there. Put the supply pair into the lever connectors and the band's lower lead onto the boards (`docs/wiring.md` section 3.3). Do the meter checks there again before the first power-up.
+4. Mark the base's four floor holes on a 12 mm bench board, drill them to clear an M4 screw, and bolt the base down with four M4 × 20 screws and nuts through its floor. This needs a hex key for the M4 screws and a spanner for their nuts. Stick the Pico, both PCA9685 boards and the two lever connectors onto the board beside the base with foam tape and move the bench wiring of section 1 there. Put the supply pair into the lever connectors and the band's lower lead onto the boards (`docs/wiring.md` section 3.3). Do the meter checks there again before the first power-up. Keep the base upright, floor down on a level bench: the roll hub has no bearing of its own, so the forearm's weight and any knock on the hand go into the roll servo's shaft (review 2026-12-01, H1M-5).
 5. Fix the round horn in the roll hub with four screws from the servo bag, down the pocket from the hub's top face. Fit four M3 inserts into the hub's posts from outside. With the servo centred, feed the band's upper lead up through the hub's slot and the supply pair through its two power holes, fit the hub on the servo spline and fit the horn's M3 centre screw from above.
 6. Reach into the forearm's open lower end: solder the band's upper lead and the supply pair to the junction board, plug the 17 servo leads onto it, and press it onto the spine (`docs/wiring.md` section 3.4). Lower the forearm over the hub's four posts and fix it with four M3 × 6 screws, one through each shell wall into a post.
 
@@ -262,3 +263,19 @@ The CAD now has the coupler links, the fingertip pads, the magnet pockets, the l
 - **The pinky's coupler.** Its slot leaves 0.73 mm of dorsal skin and its link's smallest moment arm is 0.73 mm with the finger straight. Print the pinky first and check that the link moves the tip both ways.
 - **Hardware checks before power** (section 1 and the build guide): which way each servo model turns for a longer pulse, the 295 N crimp pull test, the #2 crimp tube's width, the rope's strand count, the MG996R's fit and tab holes, both horn fits, that each wrist sheave spins, and the supply's input switch, trim and fuse.
 - **Prices and data not read on a page.** The TPU's shore hardness and price, the springs', the M4 screws' and the CA glue's prices, and the screw kit's list of lengths are marked as estimates or unread in `bom/bom.csv`.
+
+
+## 12. Service
+
+None of this has been tried on a built hand (review 2026-12-01, H1M-11). Switch servo power off at the inline switch first.
+
+**Replacing a finger or thumb servo.** The window over a row is too narrow to pass a servo or reach its outer tab screw, so the shell length over it comes off.
+
+1. Take off that length: its ear bolts, and its two M3 × 8 screws into the wrist base (a wrist-end length) or its two M3 × 6 screws into the hub's posts (a hub-end length). The wrist-end length laps over the hub-end one, so it comes off first.
+2. Tape the spool's two ropes to the spool, so their turns stay in the grooves, take out the horn screw and lift the spool off with the ropes still wound.
+3. Undo the servo's two tab screws, unplug its lead at the junction board and draw the servo out towards its own face, past the outer liners of the rows behind it, which lie just over its spool.
+4. Bench-test the new servo and leave it at its centre (section 1), fix it as in section 8, step 3, put the spool back with its witness mark lined up, and refit the shell. Then retrim the joint (`docs/calibration.md` section 4).
+
+**Replacing a snapped finger or thumb rope.** Take the palm cover off (four M2 screws), thread a new rope from its anchor seat down its channel, across the palm and down its liner as in section 9, then wind it and crimp it through the shell window as in `docs/calibration.md` section 3. An MCP extensor also needs its backlash spring refitted (section 9, step 6). No shell comes off.
+
+**Re-tensioning a pair.** There is no adjuster: with the joint held at mid-range as in `docs/calibration.md` section 3, close a new crimp nearer the hand with the pair taut, then cut the old one off.
