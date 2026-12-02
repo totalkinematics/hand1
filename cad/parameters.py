@@ -409,7 +409,15 @@ BASE_CABLE_HOLE_D, BASE_CABLE_HOLE_Z = 10.0, FOREARM_END_Z - 44.0  # supply wire
 # header for each of the 17 forearm servos in two columns, its signal strips cut between headers, the band's
 # conductors on the signal strips and the two supply wires on the V+ and GND strips. Box of the board with its
 # headers and the servo plugs on them: x, y (from the spine's face), z (from the hub's top face).
-JUNCTION_X, JUNCTION_Y, JUNCTION_Z = (8.0, 26.0), (0.2, 18.5), (7.0, 32.0)
+# The box must hold the board (review 2026-12-02, C22): JUNCTION_HOLES strips across by holes along at STRIPBOARD_PITCH,
+# and JUNCTION_STACK off the spine: foam tape, the 16 AWG cores and solder on the copper side, the board, a header's
+# plastic base and a servo plug's housing. Those five are typical sizes, not read from a maker: measure a header with
+# a plug on a scrap of board (docs/wiring.md section 3.4). The CAD sweep is clear to 21.5 mm deep and 33.5 mm long;
+# at 22.5 mm deep the box enters the dorsal shell.
+STRIPBOARD_PITCH = 2.54
+JUNCTION_HOLES = (7, 10)
+JUNCTION_STACK = (1.0, 2.0, 1.6, 2.5, 14.0)
+JUNCTION_X, JUNCTION_Y, JUNCTION_Z = (8.0, 26.0), (0.2, 21.5), (7.0, 33.0)
 BASE_MOUNT_R, BASE_MOUNT_D, BASE_MOUNT_ANGLES = 36.0, 4.4, (60.0, 120.0, 240.0, 300.0)  # M4 to the bench
 # Bench supply (decisions E6): Mean Well LRS-200-5, L x W x H from LRS-200-SPEC (2025-09-12, case 207,
 # tolerance +/-1 mm), read 2026-11-21. It lies flat on the bench on the cable-hole (-Y) side of the

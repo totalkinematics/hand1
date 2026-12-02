@@ -128,7 +128,7 @@ The forearm supply pair is 16 AWG, red and black, from the lever connectors into
 
 The 17 signals in the ribbon have no ground wire of their own. Their reference is the forearm pair's black wire, so the servos see each pulse lower by that wire's voltage drop: about 0.1 V at the 9.8 A of a held grasp and 0.2 V with everything stalled, from about 10 mΩ of wire and joints, against a 3.3 V pulse. Once the hand is calibrated, hold a grasp from the app and read DC volts from board B's GND pin to the junction board's ground strip. Expect under 0.2 V. Above 0.5 V, a joint in the pair or at the lever connector is bad: find it before using the hand.
 
-The junction board is a piece of stripboard 7 strips wide and 10 holes long, strips along the forearm. It sits on the spine's +Y face, between 7 and 32 mm above the hub's top and 8 to 26 mm out on the +X side (`JUNCTION_X`, `JUNCTION_Y` and `JUNCTION_Z` in `cad/parameters.py`), where the CAD keeps it clear of every forearm part at roll -90°, 0° and +90°. Lay it out like this:
+The junction board is a piece of stripboard 7 strips wide and 10 holes long, strips along the forearm. It sits on the spine's +Y face, between 7 and 33 mm above the hub's top, 8 to 26 mm out on the +X side and up to 21.5 mm off the spine's face (`JUNCTION_X`, `JUNCTION_Y` and `JUNCTION_Z` in `cad/parameters.py`), where the CAD keeps it clear of every forearm part at roll -90°, 0° and +90°. That room is the board with everything on it: about 1 mm of foam tape, 2 mm of 16 AWG core and solder, the 1.6 mm board, a header's 2.5 mm base and a servo plug's 14 mm housing, 21.1 mm in all (`JUNCTION_STACK`). Those are typical sizes, not read from a maker: before you cut the board, push a servo plug onto one header soldered in a scrap of stripboard and measure from the copper side to the top of the plug. Over 20 mm leaves no room for the tape and cores: stop and tell the CAD's owner, because at 22.5 mm the board meets the dorsal shell. Lay it out like this:
 
 | Strips | Use |
 |---|---|
@@ -138,9 +138,10 @@ The junction board is a piece of stripboard 7 strips wide and 10 holes long, str
 | 7 | Signals J10–J17, rows 1–8. Cut the track between every pair of holes |
 
 1. Solder nine 3-pin headers across strips 1–3 in rows 1–9 (J01–J09, signal on strip 1), and eight across strips 5–7 in rows 1–8 (J10–J17, signal on strip 7).
-2. Solder a bare core of 16 AWG along each of strips 2, 3, 5 and 6, on the copper side: one strip carries up to nine servos' current, which a stripboard track alone cannot. In row 10, bridge strips 3, 4 and 5 with solder and join strips 2 and 6 with an insulated link on the component side.
-3. Solder the ribbon's upper lead to the signal pins on the copper side, each conductor to the pin of its joint, and the supply pair to row 10: red on strip 2, black on strip 4.
-4. Plug each forearm servo onto its header, signal wire on the signal strip, and press the board onto the spine with foam tape.
+2. Solder a bare core of 16 AWG along each of strips 2, 3, 5 and 6, on the copper side: one strip carries up to nine servos' current, which a stripboard track alone cannot. In row 10, solder a short piece of the same bare core across strips 3, 4 and 5, the ground tie, and join strips 2 and 6 with a 16 AWG insulated link on the component side. The ground tie carries the return of all 17 servos, up to 19.6 A with every one stalled, and the link the 10.6 A of J10–J17: a blob of solder or a 22 AWG hookup wire would carry it through a few tenths of a millimetre of copper.
+3. Before you solder the supply pair on, look along both gaps between a +V core and a ground core, strips 2 and 3 and strips 5 and 6, under a magnifier: they are only about 1.25 mm apart. Remove any stray strand or solder bridge. With no servo plugged, read resistance from strip 2 to strip 3: above 1 kΩ.
+4. Solder the ribbon's upper lead to the signal pins on the copper side, each conductor to the pin of its joint, and the supply pair to the cores in row 10: red to strip 2's core, black to the ground tie on strip 4.
+5. Plug each forearm servo onto its header, signal wire on the signal strip, and press the board onto the spine with foam tape.
 
 The servo leads' path down the forearm is not drawn in the CAD (decisions E10). The top tier of MG90S sits 179 mm above the junction board along the forearm, so measure a lead on arrival (`docs/assembly.md` section 1).
 

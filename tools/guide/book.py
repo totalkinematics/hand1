@@ -1404,10 +1404,11 @@ def _wiring() -> list[Step]:
         Step(7, "Junction board", f"Cut a piece of stripboard {strips} strips wide and {holes} holes long, strips along the forearm, and lay it "
              "out as the junction table on the wiring page gives it. Cut the track between every pair of holes on the two signal strips. Solder "
              f"{first} 3-pin headers across the first three strips and {n_fore - first} across the last three, a bare core of 16 AWG along each "
-             "power strip, a solder bridge across the ground strips and an insulated link between the +V strips in the last row. Skip this "
+             "power strip, a piece of the same core across the ground strips and a 16 AWG insulated link between the +V strips in the last row. "
+             "Check every gap between a +V and a ground core for a stray strand or solder, then read above 1 kΩ from +V to ground. Skip this "
              "step on the bench rig of [[rig]]: the band and the supply pair are soldered on when the forearm goes on ([[forearm-on]]).",
-             "wiring 3.4", extra=[("stripboard", "1"), ("headers", str(n_fore)), ("wire16", ""), ("hookup", "1 link"), ("solder", "")],
-             tools=["knife", "iron", "cutters", "strippers"], key="junction"),
+             "wiring 3.4", extra=[("stripboard", "1"), ("headers", str(n_fore)), ("wire16", ""), ("solder", "")],
+             tools=["knife", "iron", "cutters", "strippers", "meter"], key="junction"),
         Step(7, "Flash the firmware", "Install the RP2040 core, generate the configuration and compile. Hold BOOTSEL while connecting the "
              "Pico by USB, then copy <code>build/firmware/firmware.ino.uf2</code> to the drive that appears.", "README 3",
              extra=[("usb", "1")], tools=["computer"], code=shell_lines(flash), key="flash"),

@@ -153,6 +153,24 @@ def test_meter_checks_read_resistance_only_with_everything_off():
     assert any("3V3" in r[2] and "PSU on" in r[1] and not r[2].lower().startswith("resistance") for r in rows)
 
 
+def test_junction_room_holds_the_board_and_its_power_runs_are_16_awg():
+    """Review 2026-12-02, C22: the CAD's junction box is the board with its tape, cores, headers and plugs, not less, so
+    the clash check sees the real board; the junction's ground tie and +V link are 16 AWG, not a solder bridge carrying
+    every forearm servo's return and a 22 AWG hookup link carrying eight servos' current."""
+    (x0, x1), (y0, y1), (z0, z1) = P.JUNCTION_X, P.JUNCTION_Y, P.JUNCTION_Z
+    strips, holes = P.JUNCTION_HOLES
+    assert x1 - x0 >= strips * P.STRIPBOARD_PITCH - 1e-9 and z1 - z0 >= holes * P.STRIPBOARD_PITCH - 1e-9
+    assert y1 - y0 >= sum(P.JUNCTION_STACK) - 1e-9
+    text = (DOCS / "wiring.md").read_text()
+    assert f"stripboard {strips} strips wide and {holes} holes long" in text
+    assert f"between {z0:g} and {z1:g} mm above the hub's top" in text and f"up to {y1:g} mm off the spine's face" in text
+    section = text[text.index("### 3.4 ") : text.index("## 4. ")]
+    assert "with solder" not in section and "16 AWG insulated link" in section
+    assert "Before you solder the supply pair on" in section
+    hookup = next(ln for ln in (ROOT / "bom" / "bom.csv").read_text().splitlines() if ln.startswith("Hook-up wire"))
+    assert "junction" not in hookup
+
+
 def test_rail_sense_tap_starts_behind_its_resistor_and_the_pico_has_its_own_ground():
     """Review 2026-12-02, C19: the long wire to GP26 starts behind the top resistor at the +V lever connector, the bottom
     resistor sits across GP26 and AGND, the Pico has its own wire to the star point, and with USB out and the bus on
