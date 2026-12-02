@@ -854,3 +854,16 @@ def test_troubleshooting_and_pictures_say_what_the_cad_has(steps, built, committ
     loads = text_of(next(b for b in page_bodies(committed).values() if "<h1>Safety</h1>" in b))
     assert f"every servo stalled at once the bus carries {L.all_stalled_a():.1f} A, against the supply's limit of {L.supply_limit_a():.1f} A" in loads
     assert "215 × 115 × 30 mm" in loads and "215 x 115" not in doc
+
+
+def test_a_joint_wider_than_its_dowel_takes_the_whole_pin():
+    """Review 2026-12-01, H1M-9: the thumb's CMC is wider than the 18 mm stock pin, so the cut list, the CMC step and the
+    assembly table fit that pin whole and centred, and no dowel is cut longer than its pin."""
+    stock = data.bom_number(r"3 x (\d+) mm", r"dowel pin 3 x")
+    chains = (*P.FINGER_NAMES, "thumb")
+    assert [(c, i) for c in chains for i in range(2) if data.joint_width(c, i) > stock] == [("thumb", 0)]
+    assert all(data.dowel_len(c, i) == min(data.joint_width(c, i), stock) for c in chains for i in range(2))
+    w = data.joint_width("thumb", 0)
+    text = (ROOT / "docs" / "assembly.md").read_text()
+    assert f"The thumb's CMC is {w:g} mm across, wider than the {stock:g} mm dowel" in text
+    assert f"{(w - stock) / 2:g} mm inside each cheek's outer face" in text

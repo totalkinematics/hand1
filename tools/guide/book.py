@@ -627,7 +627,8 @@ def _thumb() -> list[Step]:
                  ("dowel2", 1, f"cut to {coupler.pin_length('thumb')} mm")], extra=[("ca", "")],
              tools=["rotary", "press", "drills", "eyes", "gloves"], fig=s5),
         Step(3, "Thumb onto the rotor (CMC)", f"Fit the metacarpal tongue between the rotor's yoke cheeks and press a {fmt(P.BEARING_AXLE_D)} × "
-             f"{fmt(w[0])} mm dowel through.", "assembly 6.3", hw=[("dowel3", 1, f"cut to {fmt(w[0])} mm")],
+             f"{fmt(D.dowel_len('thumb', 0))} mm dowel through, uncut, so it sits {fmt((w[0] - D.dowel_len('thumb', 0)) / 2)} mm inside each "
+             "cheek's outer face.", "assembly 6.3", hw=[("dowel3", 1, "uncut")],
              tools=["rotary", "press", "eyes"], fig=s6),
     ]  # fmt: skip
 

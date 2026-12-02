@@ -182,6 +182,13 @@ def joint_width(chain: str, i: int) -> float:
     return section(chain, sum(P.FINGER_LENGTHS[chain][:i]))[0]
 
 
+def dowel_len(chain: str, i: int) -> float:
+    """The dowel at joint i: cut to the joint's width, or the whole stock pin, centred, where the joint is wider than the
+    pin (the thumb's CMC, 19 mm across an 18 mm pin: review 2026-12-01, H1M-9)."""
+    d = 3 if i < 2 else 2
+    return min(joint_width(chain, i), bom_number(rf"{d} x (\d+) mm", f"dowel pin {d} x"))
+
+
 def stall_kgcm(servo: str) -> float:
     return L.interp(L.STALL_KGCM[servo], P.SERVO_BUS_V)
 

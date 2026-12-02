@@ -95,7 +95,7 @@ All parts fit a 220 × 220 × 250 mm bed (checked by `cad/build_all.py`). A fore
 | Feature | Size | Fit | Hardware |
 |---|---|---|---|
 | Bearing pockets in joint tongues, the thumb gear plate and the wrist sheaves | 6.1 mm | Press fit | MF63ZZ, flange outward |
-| Cheek bores at MCP, PIP, CMC and thumb MCP | 3.0 mm | Press fit | 3 mm dowel, cut to the joint width |
+| Cheek bores at MCP, PIP, CMC and thumb MCP | 3.0 mm | Press fit | 3 mm dowel, cut to the joint width. The thumb's CMC is 19 mm across, wider than the 18 mm dowel: press that one in whole, centred, 0.5 mm inside each cheek's outer face |
 | Wrist cheek bores | 3.0 mm | Press fit | 3 mm dowel cut to 14 mm |
 | Sheave cheek bores | 3.0 mm | Press fit | 3 mm dowel cut to 10.8 mm (forks), 10.1 mm (yaw brackets) |
 | DIP cheek bores | 2.0 mm | Press fit | 2 mm dowel, cut to width |

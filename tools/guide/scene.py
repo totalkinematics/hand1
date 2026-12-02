@@ -80,7 +80,7 @@ def joint_bearings(chain: str, i: int) -> list[tuple]:
 
 def joint_dowel(chain: str, i: int) -> list[tuple]:
     """The dowel through the cheeks at joint i, cut to the joint's width."""
-    return [(S.dowel(FINGER_JOINTS[i].cheek_bore, D.joint_width(chain, i)), LINK0[CHAIN[chain][i]] @ to((1, 0, 0)))]
+    return [(S.dowel(FINGER_JOINTS[i].cheek_bore, D.dowel_len(chain, i)), LINK0[CHAIN[chain][i]] @ to((1, 0, 0)))]
 
 
 def coupler_dowel(chain: str) -> list[tuple]:

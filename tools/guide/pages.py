@@ -807,7 +807,8 @@ def one_to_one(doc: Doc) -> None:
     for chain in L.CHAINS:
         joints = ("CMC", "MCP", "IP") if chain == "thumb" else ("MCP", "PIP", "DIP")
         for i, jn in enumerate(joints):
-            cuts.append((d2 if i == 2 else d3, D.joint_width(chain, i), f"{names[chain]} {jn}"))
+            n = D.dowel_len(chain, i)
+            cuts.append((d2 if i == 2 else d3, n, f"{names[chain]} {jn}" + (", uncut, centred" if n < D.joint_width(chain, i) else "")))
         cuts.append((d2, float(coupler.pin_length(chain)), f"{names[chain]} coupler"))
     yy = [y, y, y]
     cols = [0.0, w / 3, 2 * w / 3]
