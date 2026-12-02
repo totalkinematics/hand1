@@ -34,6 +34,7 @@ hand1 runs from a mains power supply and moves 18 geared servos that draw up to 
 | Unplug the USB cable | The Pico and both PCA9685 chips lose their logic supply together, so the pulses stop | Immediate |
 | Firmware hangs | The hardware watchdog resets the Pico. The outputs come back off and stay off until an `E` | 1 s |
 | Inline switch off, or the XT60 unplugged | All servo power removed. The firmware sees the rail go and turns the outputs off, reason `rail`, so nothing restarts when the power returns (decisions E11) | Immediate; outputs off within 30 ms |
+| A PCA9685 loses its logic supply for a moment, or stops answering | The firmware reads both boards back every control period and turns every output off, reason `board`, so one board never drives on while the other's servos are limp (decisions E11) | Within 10 ms |
 
 With the outputs off, a servo that goes limp without pulses lets go. A finger or the wrist may settle under gravity. That is intended, because it releases a stalled grasp. A servo that holds its position without pulses keeps pulling: `docs/assembly.md` section 1 checks each model on the bench, and the inline switch releases one that holds (decisions E10).
 
@@ -48,6 +49,7 @@ Enable sends every servo straight to the last pose sent, the app's sliders, at f
 | Outputs off at power-up: the 1 kΩ pull-up holds OE high, and every channel is set full off | E1 | `docs/wiring.md` checks 3–4 (by meter), `tests/firmware_host_test.cpp` |
 | Every goal clamped to the joint's limits, and the limits match `cad/parameters.py` | E4 | `tests/test_firmware.py` |
 | 300 ms command timeout turns every output off | E3 | `tests/firmware_host_test.cpp`, `tests/test_app.py` |
+| Enable writes every channel before OE goes low; a board that does not take a write, or reads back reset, stops the hand | E11 | `tests/firmware_host_test.cpp`, `tests/test_app.py` replay, `docs/wiring.md` check 10 |
 | Joint motion limited to 360°/s | E5 | `tests/firmware_host_test.cpp` |
 | Calibration trims limited to ±20° | `docs/calibration.md` | `tests/firmware_host_test.cpp` |
 | Plain decimal angles only: no hex, `nan` or `inf` | A1 | `tests/test_app.py` replay |

@@ -152,10 +152,11 @@ Do these with the meter on DC volts and resistance, and with no servos connected
 | 7 | PSU on, logic header connected | Pico 3V3 to PSU +V | No connection | The 5.5 V servo rail must never reach the 3.3 V logic |
 | 8 | PSU on, switch on | GP26 to GND | About 2.75 V, never above 3.3 V | Check the two 10 kΩ resistors: the top one goes to the bus +V, the bottom one to GND |
 | 9 | PSU on, switch off | +V lever connector to GND | 0 V | The switch is not in the +V run, or is bridged |
+| 10 | PSU on, switch on, outputs on from the app (`E`) | Pull board B's VCC wire for about a second and push it back; read the app's status | `outputs off (board)` | The firmware is not reading the boards back (decisions E11): do not connect servos |
 
 Check 3 is the one decision E1 depends on. With 10 kΩ, the OE line only reaches about 1.1 V, the PCA9685 reads that as low, and the servos would be live at boot.
 
-After all nine pass, connect one servo on J18 (board B channel 1) and run the app against the hand (`docs/calibration.md`) before connecting the rest.
+After all ten pass, connect one servo on J18 (board B channel 1) and run the app against the hand (`docs/calibration.md`) before connecting the rest.
 
 ## 5. Serial protocol (decisions E2)
 
@@ -163,7 +164,7 @@ USB CDC at 115200 baud. One command per line, ending in `\n` or `\r`. One reply 
 
 | Command | Meaning | Reply |
 |---|---|---|
-| `E` | Enable outputs (OE low). Needed after boot, `X`, a timeout or a rail stop. From off, every servo goes at full speed to the last pose sent (E11) | `OK E`, or `ERR board A not answering` (or B), or `ERR no servo power: rail 4.40 V, needs 4.50 V` |
+| `E` | Enable outputs (OE low). Needed after boot, `X`, a timeout, a rail stop or a board stop. From off, both PCA9685 are set up again and read back and every channel is written before OE goes low; every servo then goes at full speed to the last pose sent (E11) | `OK E`, or `ERR board A not answering` (or B), or `ERR no servo power: rail 4.40 V, needs 4.50 V` |
 | `X` | Stop: OE high, every channel full off | `OK X` |
 | `H` | Heartbeat | `OK H` |
 | `S <joint> <deg>` | Set one joint goal | `OK S J02 45.00` (adds `clamped` if outside the limits) |
@@ -181,5 +182,6 @@ Any error starts with `ERR`. The rules the firmware enforces:
 - **Slew (E5):** targets move towards goals at 360°/s at most.
 - **Watchdog (E3):** a hung firmware loop resets the Pico after 1 s, and the outputs come back off.
 - **Rail (E11):** with the servo bus below 4.5 V for three control periods while enabled, the outputs go off, stop reason `rail`. Its return does not re-enable the hand.
+- **Boards (E11):** while enabled, both PCA9685 are read back every control period. A write a board does not acknowledge, or a board that reads back asleep or at the wrong clock (what a dip in its supply leaves), turns the outputs off, stop reason `board`. An `E` sent while enabled reads the boards and the rail back and stops the hand if either fails.
 
 Because of the timeout, a hand-typed terminal session only keeps the servos on for 300 ms after each command. Use the app, or `app/client.py` from Python, which sends the heartbeat.

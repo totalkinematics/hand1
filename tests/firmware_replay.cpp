@@ -1,8 +1,8 @@
 // Replays a command script through the hardware-free firmware core and prints one reply
 // per command. tests/test_app.py runs the same script through app/sim.py and compares.
 // Script lines: "T <ms>" ticks the controller; "C <ms> <command>" handles a command; "O" prints the pulse on
-// every joint's output, in joint order, in microseconds (0: off); "R <volts>" sets the servo rail; "B <board> <0|1>"
-// says whether that PCA9685 answers.
+// every joint's output, in joint order, in microseconds (0: off); "R <volts>" sets the servo rail; "B <board> <0|1|2>"
+// says whether that PCA9685 answers (0: no, 1: yes, 2: yes, but it lost its setup).
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,11 +13,20 @@ struct Fake : hand1::Output {
   uint16_t us[NUM_BOARDS][16] = {};
   float rail = 5.5f;
   bool dead[NUM_BOARDS] = {};
-  void set_pulse(uint8_t b, uint8_t ch, uint16_t v) override { us[b][ch] = v; }
+  bool reset[NUM_BOARDS] = {};
+  bool set_pulse(uint8_t b, uint8_t ch, uint16_t v) override {
+    if (dead[b]) return false;
+    us[b][ch] = v;
+    return true;
+  }
   void all_off() override { std::memset(us, 0, sizeof us); }
   void enable_outputs() override {}
   bool save_calibration(const hand1::Calibration &) override { return true; }
-  bool board_ready(uint8_t b) override { return !dead[b]; }
+  bool board_setup(uint8_t b) override {
+    if (!dead[b]) reset[b] = false;
+    return !dead[b];
+  }
+  bool board_check(uint8_t b) override { return !dead[b] && !reset[b]; }
   float rail_volts() override { return rail; }
 };
 
@@ -39,7 +48,11 @@ int main() {
     } else if (line[0] == 'B') {
       char *end = nullptr;
       const unsigned long b = std::strtoul(line + 2, &end, 10);
-      if (b < NUM_BOARDS) f.dead[b] = std::strtoul(end, nullptr, 10) == 0;
+      const unsigned long s = std::strtoul(end, nullptr, 10);
+      if (b < NUM_BOARDS) {
+        f.dead[b] = s == 0;
+        f.reset[b] = s == 2;
+      }
     } else if (line[0] == 'T') {
       c.tick((uint32_t)std::strtoul(line + 2, nullptr, 10));
     } else if (line[0] == 'C') {

@@ -96,7 +96,7 @@ class SerialLink:
 @dataclass(frozen=True)
 class Status:
     enabled: bool
-    reason: str  # boot, none, host, timeout or rail
+    reason: str  # boot, none, host, timeout, rail or board
     since_ms: int  # since the last accepted command
     targets: dict[str, float]  # slew-limited targets
     estimates: dict[str, float]  # open-loop position estimate

@@ -120,10 +120,12 @@ void Controller::stop(const char *reason) {
   out_.all_off();
 }
 
-void Controller::write_all() {
+int Controller::write_all() {
   for (int j = 0; j < NUM_JOINTS; ++j) {
-    out_.set_pulse(JOINTS[j].board, JOINTS[j].channel, pulse_us(servo_deg(j, target_, cal_.trim[j])));
+    const JointConfig &c = JOINTS[j];
+    if (!out_.set_pulse(c.board, c.channel, pulse_us(servo_deg(j, target_, cal_.trim[j])))) return c.board;
   }
+  return -1;
 }
 
 void Controller::tick(uint32_t now_ms) {
@@ -148,7 +150,13 @@ void Controller::tick(uint32_t now_ms) {
     target_[j] = approach(target_[j], goal_[j], SLEW_DEG_PER_S * dt);
     est_[j] = approach(est_[j], target_[j], JOINTS[j].speed * dt / JOINTS[j].ratio);  // joint space: the ratio is a magnitude, the sign is not in it (E9)
   }
-  write_all();
+  // A write the board did not take, or a board that reads back reset (its supply dipped: asleep, no pulses), stops
+  // the whole hand, so one board never drives on alone (review 2026-12-02, C16).
+  int dead = write_all();
+  for (int b = 0; b < NUM_BOARDS && dead < 0; ++b) {
+    if (!out_.board_check((uint8_t)b)) dead = b;
+  }
+  if (dead >= 0) stop("board");
 }
 
 bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t cap) {
@@ -185,33 +193,39 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
     w.put("V " HAND1_NAME " " HAND1_VERSION);
     ok = true;
   } else if (cmd == 'E' && nt == 1) {
+    // From off, each board is set up from scratch and read back; the outputs are off, so that moves nothing. While on,
+    // the boards are only read back: setting one up would put it to sleep with its outputs live (review 2026-12-02, C16).
     int dead = -1;
     for (int b = 0; b < NUM_BOARDS && dead < 0; ++b) {
-      if (!out_.board_ready((uint8_t)b)) dead = b;
+      if (!(enabled_ ? out_.board_check((uint8_t)b) : out_.board_setup((uint8_t)b))) dead = b;
     }
     const float rail = out_.rail_volts();
+    if (dead < 0 && rail >= RAIL_MIN_V && !enabled_) {
+      // The servos go straight to the latest pose the host sent, never back to the pose at the stop (H1E-05). Every
+      // channel is written while OE is still high, so no output starts on an old or half-written value (review
+      // 2026-12-02, C17).
+      for (int j = 0; j < NUM_JOINTS; ++j) target_[j] = goal_[j];
+      dead = write_all();
+      if (dead >= 0) out_.all_off();
+    }
     if (dead >= 0) {
+      if (enabled_) stop("board");  // a redundant E that finds a board gone stops the hand (review 2026-12-02, M16)
       w.put("ERR board ");
       w.ch((char)('A' + dead));
       w.put(" not answering");
     } else if (!(rail >= RAIL_MIN_V)) {
+      if (enabled_) stop("rail");
       w.put("ERR no servo power: rail ");
       w.fixed2(rail);
       w.put(" V, needs ");
       w.fixed2(RAIL_MIN_V);
       w.put(" V");
     } else {
-      if (!enabled_) {
-        // The servos go straight to the latest pose the host sent, never back to the pose at the stop (H1E-05).
-        // Already enabled, the targets keep slewing.
-        for (int j = 0; j < NUM_JOINTS; ++j) target_[j] = goal_[j];
-      }
+      if (!enabled_) out_.enable_outputs();  // already on, nothing changes and the targets keep slewing
       enabled_ = true;
       low_rail_ = 0;
       reason_ = "none";
       last_cmd_ms_ = now_ms;
-      out_.enable_outputs();
-      write_all();
       w.put("OK E");
       ok = true;
     }
@@ -298,7 +312,7 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
     ok = true;
   } else if (cmd == 'C' && nt == 2 && is_word(tok[1], 'R')) {
     cal_reset(cal_);
-    if (enabled_) write_all();
+    if (enabled_ && write_all() >= 0) stop("board");
     w.put("OK C R");
     ok = true;
   } else if (cmd == 'C' && nt == 2 && is_word(tok[1], 'S')) {
@@ -319,7 +333,7 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
       w.put("ERR trim outside +/-");
       w.fixed2(CAL_TRIM_LIMIT_DEG);
     } else {
-      if (enabled_) write_all();
+      if (enabled_ && write_all() >= 0) stop("board");
       w.put("OK C ");
       w.put(JOINTS[j].code);
       w.ch(' ');

@@ -71,9 +71,15 @@ def _script(seed: int = 3) -> list[tuple[str, int, str]]:
         out.append(("O", t, ""))
     # The servo rail and the boards (H1E-05, H1E-12): a dip of two periods is ridden out and one of three stops the
     # hand; the rail's return does not re-enable it; E is refused with no rail, and while board B does not answer.
+    # Review 2026-12-02, C16: a board that dips (answers, lost its setup) or stops answering while on stops the hand
+    # with reason board; a redundant E that finds one gone, or the rail low, stops it too.
     rail = [("C", "E"), ("C", "P " + " ".join(["20"] * N)), ("R", "4.49"), ("T", 2), ("R", "5.5"), ("C", "Q"),
             ("R", "0"), ("T", 3), ("C", "Q"), ("R", "5.5"), ("C", "Q"), ("R", "4.2"), ("C", "E"), ("R", "5.5"),
-            ("B", "1 0"), ("C", "E"), ("C", "Q"), ("B", "1 1"), ("C", "P " + " ".join(["-5"] * N)), ("C", "E")]  # fmt: skip
+            ("B", "1 0"), ("C", "E"), ("C", "Q"), ("B", "1 1"), ("C", "P " + " ".join(["-5"] * N)), ("C", "E"),
+            ("B", "0 2"), ("T", 1), ("C", "Q"), ("C", "P " + " ".join(["5"] * N)), ("C", "E"), ("T", 2),
+            ("B", "1 0"), ("T", 1), ("C", "Q"), ("B", "1 1"), ("C", "P " + " ".join(["-5"] * N)), ("C", "E"),
+            ("B", "0 0"), ("C", "E"), ("C", "Q"), ("B", "0 1"), ("C", "P " + " ".join(["0"] * N)), ("C", "E"),
+            ("R", "4.0"), ("C", "E"), ("C", "Q"), ("R", "5.5"), ("C", "P " + " ".join(["10"] * N)), ("C", "E")]  # fmt: skip
     for kind, arg in rail:
         if kind == "T":
             tick(arg)
@@ -161,8 +167,9 @@ def _simulated(script) -> list[str]:
         elif kind == "R":
             sim.rail_v = float(cmd)
         elif kind == "B":
-            board, answers = cmd.split()
-            sim.boards_answer[int(board)] = answers == "1"
+            board, state = cmd.split()
+            sim.boards_answer[int(board)] = state != "0"
+            sim.boards_reset[int(board)] = state == "2"
         else:
             ok, reply = sim.handle(cmd, t)
             py.append(f"{int(ok)} {reply}")
@@ -179,7 +186,8 @@ def test_simulated_hand_matches_firmware_core(tmp_path: Path):
     bad = [(i, f, p) for i, (f, p) in enumerate(zip(fw, py)) if not _same(f, p)]
     assert not bad, bad[:5]
     assert any(line.startswith("1 Q 0 timeout") for line in py), "script never exercised the timeout"
-    for said in ("1 Q 1 none", "1 Q 0 rail", "0 ERR no servo power: rail 4.20 V, needs 4.50 V", "0 ERR board B not answering"):
+    for said in ("1 Q 1 none", "1 Q 0 rail", "0 ERR no servo power: rail 4.20 V, needs 4.50 V", "0 ERR board B not answering",
+                 "1 Q 0 board", "0 ERR board A not answering", "0 ERR no servo power: rail 4.00 V, needs 4.50 V"):
         assert any(line.startswith(said) for line in py), f"script never showed {said!r}"
     pulses = [[int(v) for v in line.split()[1:]] for line in py if line.startswith("O")]
     assert len(pulses) > 300 and all(len(row) == N for row in pulses)

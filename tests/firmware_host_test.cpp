@@ -8,6 +8,7 @@
 #include "src/calibration.hpp"
 #include "src/controller.h"
 #include "src/kinematics.h"
+#include "src/pca9685_regs.h"
 
 static int failures = 0, checks = 0;
 #define CHECK(cond)                                              \
@@ -21,30 +22,44 @@ static int failures = 0, checks = 0;
 
 struct Fake : hand1::Output {
   int pulses = 0, offs = 0, saves = 0;
+  int pulses_at_enable = -1;  // pulses written when OE last went low
   bool oe = false;
   uint16_t last_us[NUM_BOARDS][16] = {};
   float rail = 5.5f;              // the servo rail, present
   bool answers[NUM_BOARDS] = {};  // which boards answer on I2C, set in the constructor
-  int readies[NUM_BOARDS] = {};   // how often the controller asked each board to be ready
+  bool set_up[NUM_BOARDS] = {};   // false: the board answers but lost its setup (its supply dipped)
+  int setups[NUM_BOARDS] = {};    // how often the controller set each board up from scratch
+  int checks[NUM_BOARDS] = {};    // how often it read each board back
   Fake() {
     for (bool &a : answers) a = true;
+    for (bool &s : set_up) s = true;
   }
-  void set_pulse(uint8_t b, uint8_t ch, uint16_t us) override {
+  bool set_pulse(uint8_t b, uint8_t ch, uint16_t us) override {
+    if (!answers[b]) return false;
     ++pulses;
     last_us[b][ch] = us;
+    return true;
   }
   void all_off() override {
     ++offs;
     oe = false;
   }
-  void enable_outputs() override { oe = true; }
+  void enable_outputs() override {
+    oe = true;
+    pulses_at_enable = pulses;
+  }
   bool save_calibration(const hand1::Calibration &) override {
     ++saves;
     return true;
   }
-  bool board_ready(uint8_t b) override {
-    ++readies[b];
+  bool board_setup(uint8_t b) override {
+    ++setups[b];
+    if (answers[b]) set_up[b] = true;
     return answers[b];
+  }
+  bool board_check(uint8_t b) override {
+    ++checks[b];
+    return answers[b] && set_up[b];
   }
   float rail_volts() override { return rail; }
 };
@@ -183,6 +198,7 @@ static void test_protocol_and_safety() {
   CHECK(c.handle("V", 10, r, sizeof r) && std::strcmp(r, "V hand1 " HAND1_VERSION) == 0);
   CHECK(c.handle("E", 10, r, sizeof r) && c.enabled() && f.oe);
   CHECK(f.pulses == NUM_JOINTS);                                   // E writes every channel
+  CHECK(f.pulses_at_enable == NUM_JOINTS);                         // all of them before OE goes low (review 2026-12-02, C17)
 
   // Limits (E4): out-of-range goals are clamped and reported.
   CHECK(c.handle("S J01 40", 10, r, sizeof r) && std::strstr(r, "clamped"));
@@ -344,13 +360,74 @@ static void test_board_not_answering() {
   c.begin(nullptr, 0);
   f.answers[1] = false;  // board B unplugged
   CHECK(!c.handle("E", 0, r, sizeof r) && std::strcmp(r, "ERR board B not answering") == 0);
-  CHECK(!c.enabled() && !f.oe && f.pulses == 0 && f.readies[1] == 1);
+  CHECK(!c.enabled() && !f.oe && f.pulses == 0 && f.setups[1] == 1);
   CHECK(c.handle("X", 0, r, sizeof r) && f.offs == 2);
   f.answers[1] = true;  // plugged back in: the next E sets it up and goes on
-  CHECK(c.handle("E", 0, r, sizeof r) && c.enabled() && f.oe && f.readies[1] == 2 && f.pulses == NUM_JOINTS);
+  CHECK(c.handle("E", 0, r, sizeof r) && c.enabled() && f.oe && f.setups[1] == 2 && f.pulses == NUM_JOINTS);
   CHECK(c.handle("X", 0, r, sizeof r));
   f.answers[0] = false;
   CHECK(!c.handle("E", 0, r, sizeof r) && std::strcmp(r, "ERR board A not answering") == 0 && !c.enabled());
+}
+
+// Review 2026-12-02, C16 (CH-5): a PCA9685 whose supply dipped comes back asleep, still acknowledging every write. E
+// from off sets both boards up from scratch every time, whatever the last write said; while on, both are read back
+// every control period, and a write not taken or a board read back reset stops the whole hand with reason board. A
+// redundant E reads the boards back without setting one up under live outputs, and stops the hand if one is gone.
+static void test_board_fault_stops_the_hand() {
+  Fake f;
+  hand1::Controller c(f);
+  char r[REPLY_MAX_LEN];
+  c.begin(nullptr, 0);
+  uint32_t t = 0;
+  f.set_up[0] = false;  // board A dipped while the outputs were off: it still answers
+  CHECK(c.handle("E", t, r, sizeof r) && c.enabled() && f.set_up[0] && f.setups[0] == 1 && f.setups[1] == 1);
+  c.tick(t += 10);
+  CHECK(c.enabled() && f.checks[0] == 1 && f.checks[1] == 1);  // read back every period
+  f.set_up[1] = false;  // board B dips while the hand is on: J17 and J18 go limp
+  c.tick(t += 10);
+  CHECK(!c.enabled() && !f.oe && std::strcmp(c.stop_reason(), "board") == 0);
+  CHECK(c.handle("Q", t, r, sizeof r) && std::strncmp(r, "Q 0 board ", 10) == 0);
+  CHECK(c.handle(pose_cmd(at_mid).c_str(), t, r, sizeof r));
+  CHECK(c.handle("E", t, r, sizeof r) && c.enabled() && f.set_up[1] && f.setups[1] == 2);
+  CHECK(f.pulses_at_enable == f.pulses);  // every channel written again before OE went low
+
+  f.answers[0] = false;  // board A stops taking writes mid-motion
+  c.tick(t += 10);
+  CHECK(!c.enabled() && !f.oe && std::strcmp(c.stop_reason(), "board") == 0);
+  f.answers[0] = true;
+  CHECK(c.handle(pose_cmd(at_mid).c_str(), t, r, sizeof r) && c.handle("E", t, r, sizeof r) && c.enabled());
+
+  const int setups = f.setups[0];
+  CHECK(c.handle("E", t, r, sizeof r) && c.enabled() && f.setups[0] == setups);  // already on: read back only
+  f.answers[1] = false;
+  CHECK(!c.handle("E", t, r, sizeof r) && std::strcmp(r, "ERR board B not answering") == 0);
+  CHECK(!c.enabled() && !f.oe && std::strcmp(c.stop_reason(), "board") == 0 && f.setups[1] == setups);
+  f.answers[1] = true;
+  CHECK(c.handle(pose_cmd(at_mid).c_str(), t, r, sizeof r) && c.handle("E", t, r, sizeof r) && c.enabled());
+  f.rail = 4.0f;  // a redundant E that reads the rail low stops the hand too
+  CHECK(!c.handle("E", t, r, sizeof r) && !c.enabled() && !f.oe && std::strcmp(c.stop_reason(), "rail") == 0);
+}
+
+// The PCA9685 register rules the driver uses (firmware/src/pca9685_regs.h).
+static void test_pca9685_rules() {
+  using namespace hand1::pca;
+  const uint8_t p50 = prescale_for(50);
+  CHECK(p50 == 121);                        // 25 MHz / (4096 x 50 Hz) = 122.07, so 121 in the register
+  CHECK(prescale_for(0) == 255);            // no division by zero: the slowest clock
+  CHECK(prescale_for(5000) == 3);           // held to the chip's fastest
+  CHECK(still_set_up(MODE1_AI, p50, p50));
+  CHECK(still_set_up(MODE1_AI | MODE1_RESTART, p50, p50));
+  CHECK(!still_set_up(0x11, 0x1E, p50));    // power-on reset: asleep, auto-increment off, 200 Hz
+  CHECK(!still_set_up(MODE1_AI | MODE1_SLEEP, p50, p50));
+  CHECK(!still_set_up(0x00, p50, p50));     // auto-increment off: a channel write would land in one register
+  CHECK(!still_set_up(MODE1_AI, 0x1E, p50));
+  CHECK(ticks_for(1500, p50) == 307);       // 1500 us x 25 / 122 = 307.4
+  CHECK(ticks_for(2500, p50) == 512);       // 512.3
+  CHECK(ticks_for(500, p50) == 102);        // 102.46
+  CHECK(ticks_for(2490, p50) == 510);       // 510.2
+  CHECK(ticks_for(1001, p50) == 205);       // 205.1
+  CHECK(ticks_for(1003, p50) == 206);       // 205.5 rounds up
+  CHECK(ticks_for(60000, 3) == 4095);       // held to the counter
 }
 
 // Review 2026-12-01, H1M-1 (decisions L5): each PIP's pair, and J15's, runs through the phalanx before it, so the flex
@@ -438,6 +515,8 @@ int main() {
   test_enable_goes_to_the_latest_goal();
   test_rail_sense();
   test_board_not_answering();
+  test_board_fault_stops_the_hand();
+  test_pca9685_rules();
   test_cross_term();
   test_stored_calibration();
   std::printf("%d checks, %d failures\n", checks, failures);

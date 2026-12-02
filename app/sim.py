@@ -3,7 +3,7 @@
 It mirrors firmware/src/controller.cpp and firmware/src/kinematics.cpp (docs/decisions.md
 E2-E5, E8, E9, E11, L5). It has the same commands and replies, joint clamping, each joint's sign
 and the PIP's cross term where its angle becomes a pulse, the 360 deg/s slew limit, the 300 ms command timeout that
-turns every output off, the servo rail sense, the check that both PCA9685 boards answer, and
+turns every output off, the servo rail sense, the check that both PCA9685 boards answer and are still set up, and
 calibration trims. The rail is present and both boards answer unless a test says otherwise. tests/test_app.py replays one command script
 through this class and through the compiled firmware core and compares the replies and the
 pulses, so the simulation cannot drift from the firmware.
@@ -111,6 +111,7 @@ class SimulatedHand:
         self.last_tick = 0
         self.rail_v = P.SERVO_BUS_V  # the servo rail the Pico reads on GP26, volts
         self.boards_answer = [True] * len(P.PCA9685_ADDRESSES)  # False: that board does not answer on I2C
+        self.boards_reset = [False] * len(P.PCA9685_ADDRESSES)  # True: it answers but lost its setup (its supply dipped)
         self.low_rail = 0
 
     def begin(self, now_ms: int, trims=None) -> None:
@@ -128,9 +129,21 @@ class SimulatedHand:
         self.oe = False
         self.pulses.clear()
 
-    def _write_all(self) -> None:
+    def _write_all(self) -> int | None:
+        """Write every channel in joint order. Returns None, or the board of the first write that was not taken."""
         for j, c in enumerate(JOINTS):
+            if not self.boards_answer[c.board]:
+                return c.board
             self.pulses[(c.board, c.channel)] = pulse_us(servo_deg(j, self.target, self.trims[j]))
+        return None
+
+    def _board_setup(self, b: int) -> bool:
+        if self.boards_answer[b]:
+            self.boards_reset[b] = False
+        return self.boards_answer[b]
+
+    def _board_check(self, b: int) -> bool:
+        return self.boards_answer[b] and not self.boards_reset[b]
 
     def tick(self, now_ms: int) -> None:
         dt_ms = min(now_ms - self.last_tick, 100)
@@ -151,7 +164,11 @@ class SimulatedHand:
         for j, c in enumerate(JOINTS):
             self.target[j] = approach(self.target[j], self.goal[j], P.SLEW_DEG_PER_S * dt)
             self.estimate[j] = approach(self.estimate[j], self.target[j], P.SERVO_SPEED_DEG_PER_S[c.servo] * dt / c.ratio)  # joint space: no sign (E9)
-        self._write_all()
+        dead = self._write_all()
+        if dead is None:
+            dead = next((b for b in range(len(self.boards_answer)) if not self._board_check(b)), None)
+        if dead is not None:
+            self._stop("board")
 
     def handle(self, line: str, now_ms: int) -> tuple[bool, str]:
         """Handle one command line. Returns (accepted, reply without newline)."""
@@ -176,15 +193,23 @@ class SimulatedHand:
         if cmd == "V" and nt == 1:
             return True, f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION}"
         if cmd == "E" and nt == 1:
-            dead = next((b for b, answers in enumerate(self.boards_answer) if not answers), None)
-            if dead is not None:
-                return False, f"ERR board {chr(ord('A') + dead)} not answering"
-            if not self.rail_v >= P.RAIL_MIN_V:
-                return False, f"ERR no servo power: rail {fixed2(self.rail_v)} V, needs {fixed2(P.RAIL_MIN_V)} V"
-            if not self.enabled:
+            ready = self._board_check if self.enabled else self._board_setup
+            dead = next((b for b in range(len(self.boards_answer)) if not ready(b)), None)
+            rail_ok = self.rail_v >= P.RAIL_MIN_V
+            if dead is None and rail_ok and not self.enabled:
                 self.target = list(self.goal)  # straight to the latest pose sent, never back to the pose at the stop
+                dead = self._write_all()  # every channel written before OE goes low
+                if dead is not None:
+                    self.pulses.clear()
+            if dead is not None:
+                if self.enabled:
+                    self._stop("board")
+                return False, f"ERR board {chr(ord('A') + dead)} not answering"
+            if not rail_ok:
+                if self.enabled:
+                    self._stop("rail")
+                return False, f"ERR no servo power: rail {fixed2(self.rail_v)} V, needs {fixed2(P.RAIL_MIN_V)} V"
             self.enabled, self.low_rail, self.reason, self.last_cmd, self.oe = True, 0, "none", now_ms, True
-            self._write_all()
             return True, "OK E"
         if cmd == "X" and nt == 1:
             self._stop("host")
@@ -220,8 +245,8 @@ class SimulatedHand:
             return True, "C" + "".join(" " + fixed2(t) for t in self.trims)
         if cmd == "C" and nt == 2 and tok[1].upper() == "R":
             self.trims = [0.0] * N
-            if self.enabled:
-                self._write_all()
+            if self.enabled and self._write_all() is not None:
+                self._stop("board")
             return True, "OK C R"
         if cmd == "C" and nt == 2 and tok[1].upper() == "S":
             self.saved_trims = list(self.trims)
@@ -235,7 +260,7 @@ class SimulatedHand:
             if not -P.CAL_TRIM_LIMIT_DEG <= v <= P.CAL_TRIM_LIMIT_DEG:
                 return False, f"ERR trim outside +/-{fixed2(P.CAL_TRIM_LIMIT_DEG)}"
             self.trims[j] = v
-            if self.enabled:
-                self._write_all()
+            if self.enabled and self._write_all() is not None:
+                self._stop("board")
             return True, f"OK C {JOINTS[j].code} {fixed2(v)}"
         return False, "ERR unknown command or wrong arguments"

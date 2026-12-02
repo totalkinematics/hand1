@@ -5,17 +5,20 @@
 //   S <joint> <deg>     set one joint goal (joint: J01..J18, 1..18 or its name)
 //   P <18 x deg>        set every joint goal at once (all-or-nothing)
 //   H                   heartbeat
-//   E                   enable outputs (required after boot, X, a timeout or a lost rail). Every target jumps to
-//                       its goal, the latest pose the host sent, so send the pose first. Refused while a PCA9685
-//                       does not answer or the servo rail is below RAIL_MIN_V.
+//   E                   enable outputs (required after boot, X, a timeout, a lost rail or a board fault). Every target
+//                       jumps to its goal, the latest pose the host sent, so send the pose first. From off, both
+//                       PCA9685 are set up again and read back, and every channel is written before OE goes low.
+//                       Refused while a PCA9685 does not answer or the servo rail is below RAIL_MIN_V. While on, E
+//                       only reads the boards and the rail back, and a failure stops the hand.
 //   X                   stop: every output off, OE high
 //   Q                   query: enabled, stop reason, ms since last command, targets | estimates
 //   L                   list joint limits
 //   C <joint> <trim>    set a calibration trim; C ? lists, C R resets, C S saves to flash
 //   V                   firmware name and version
 // Goals are clamped to the joint limits. Targets slew towards goals at SLEW_DEG_PER_S.
-// With no valid command for COMMAND_TIMEOUT_MS while enabled, or the servo rail below RAIL_MIN_V for
-// RAIL_LOW_PERIODS control periods, every output goes off and stays off until the next E.
+// With no valid command for COMMAND_TIMEOUT_MS while enabled, the servo rail below RAIL_MIN_V for
+// RAIL_LOW_PERIODS control periods, or a PCA9685 that does not take a write or no longer reads back as set up
+// (checked every control period), every output goes off and stays off until the next E.
 #pragma once
 
 #include <stddef.h>
@@ -29,11 +32,12 @@ namespace hand1 {
 class Output {
  public:
   virtual ~Output() {}
-  virtual void set_pulse(uint8_t board, uint8_t channel, uint16_t us) = 0;
+  virtual bool set_pulse(uint8_t board, uint8_t channel, uint16_t us) = 0;  // false if the board did not take it
   virtual void all_off() = 0;         // OE high, then every channel full off
   virtual void enable_outputs() = 0;  // OE low
   virtual bool save_calibration(const Calibration &c) = 0;
-  virtual bool board_ready(uint8_t board) = 0;  // true if the board answers; one that failed is set up again first
+  virtual bool board_setup(uint8_t board) = 0;  // set up from scratch, every channel off, and read back; only with OE high
+  virtual bool board_check(uint8_t board) = 0;  // read back, writing nothing: true if the board is still as set up
   virtual float rail_volts() = 0;               // the servo rail, volts
 };
 
@@ -56,7 +60,7 @@ class Controller {
 
  private:
   void stop(const char *reason);
-  void write_all();
+  int write_all();  // -1, or the board of the first write that was not taken
 
   Output &out_;
   Calibration cal_;
