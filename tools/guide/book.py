@@ -617,8 +617,9 @@ def _thumb() -> list[Step]:
         Step(3, "Thumb base into the palm", f"Bolt the thumb base into the thenar pocket with two {_screw_label('thumb')}s from the palmar "
              f"face, tightened to {fmt(D.INSERT_TORQUE_NM, 2)} N·m. The base goes on before the gears: the rotor's hub sits in the hex key's "
              "path to both screws.", "assembly 6.2, 3", hw=[("screw_thumb", len(P.THUMB_MOUNT_Z))], tools=["hex"], fig=s2),
-        Step(3, "Pinion and rotor", f"Fit the pinion and the rotor on {fmt(P.BEARING_AXLE_D)} × {fmt(S.AXLE_LEN)} mm dowels, uncut, through the "
-             f"plate bearings. The {P.THUMB_PINION_TEETH}- and {P.THUMB_DRIVEN_TEETH}-tooth gears must turn smoothly with a little backlash.",
+        Step(3, "Pinion and rotor", f"Press a {fmt(P.BEARING_AXLE_D)} × {fmt(S.AXLE_LEN)} mm dowel, uncut, into each gear's blind axle bore "
+             "until it stops, then fit each gear with its dowel down through the plate's two bearings: the dowel's end sits flush with the "
+             f"plate's lower face. The {P.THUMB_PINION_TEETH}- and {P.THUMB_DRIVEN_TEETH}-tooth gears must turn smoothly with a little backlash.",
              "assembly 6.2", printed=["thumb_pinion", "thumb_rotor"], hw=[("dowel3", 2, "uncut")], tools=["press"], fig=s3),
         Step(3, "Bearings into the thumb tongues", "Press two MF63ZZ into the metacarpal tongue and two into the proximal tongue, as for a "
              "finger.", "assembly 6.3", printed=["thumb_metacarpal", "thumb_proximal"], hw=[("bearing", 4)], tools=["press"], fig=s4),

@@ -183,6 +183,10 @@ THUMB_GEAR_CENTRES = THUMB_GEAR_MODULE * (THUMB_PINION_TEETH + THUMB_DRIVEN_TEET
 THUMB_HUB_R, THUMB_HUB_LEN = 6.0, 10.0  # rotor hub radius; hub length above the gear
 THUMB_YOKE_DEG = 80.0  # CMC yoke arm tilt from +Z towards +X at J13 = 0
 THUMB_YOKE_ARM = 6.0  # yoke body length before the CMC cheeks
+# Each gear turns on a stock 3 mm dowel, uncut (the BOM's 3 x 18 mm pin). Its bore in the gear is blind and ends where
+# the dowel, pushed home, sits flush with the plate's lower face, so it runs through both plate bearings; in the rotor
+# that also keeps it clear of the two yoke tendon bores that cross the axle's line at gear z 16.6 (review 2026-12-02, C20).
+THUMB_AXLE_LEN = 18.0
 THUMB_SPLAY_MIN_DEG = 15.0  # metacarpal splay from +Z at J14 = 0; J14 = 60 gives 75
 
 # --- Wrist and forearm -------------------------------------------------------------

@@ -68,7 +68,7 @@ def palm_cad() -> dict[str, cq.Workplane]:
 
 @pytest.fixture(scope="module")
 def thumb_cad() -> dict[str, cq.Workplane]:
-    return {"thumb_rotor": thumb.thumb_rotor(), "thumb_base": thumb.thumb_base()}
+    return {"thumb_rotor": thumb.thumb_rotor(), "thumb_base": thumb.thumb_base(), "thumb_pinion": thumb.thumb_pinion()}
 
 
 @pytest.fixture(scope="module")
@@ -185,6 +185,31 @@ def test_palm_comb_seats_every_finger_liner(palm_cad):
 
 
 # The forearm ends of the liners are in the row combs and the throat (decisions M21): tests/test_routes.py.
+
+
+# --- Thumb gear axles (review 2026-12-02, C20) ----------------------------------------------
+def test_thumb_gear_axles_reach_both_plate_bearings_and_miss_the_yoke_bores(thumb_cad):
+    """Each gear's 3 mm axle is a stock dowel, uncut. Its bore in the gear is blind and ends where that dowel, pushed
+    home, sits flush with the plate's lower face, so it runs through both plate bearings; and in the rotor it stops
+    short of the two yoke tendon bores that cross the axle's line, with at least 0.3 mm of wall."""
+    plate_bottom = -(P.THUMB_PLATE_T + P.THUMB_STACK_GAP)
+    top = plate_bottom + P.THUMB_AXLE_LEN
+    dowel = next(ln for ln in (ROOT / "bom" / "bom.csv").read_text().splitlines() if ln.startswith("Stainless dowel pin 3 x"))
+    assert f"3 x {P.THUMB_AXLE_LEN:g} mm" in dowel
+    assert 0.0 < top < thumb.GEAR_TOP  # it ends inside the gear, past the stack gap
+
+    def rod(r: float, z0: float, z1: float) -> cq.Workplane:
+        return cq.Workplane("XY", origin=(0, 0, z0)).circle(r).extrude(z1 - z0)
+
+    for name in ("thumb_pinion", "thumb_rotor"):
+        part = thumb_cad[name]
+        assert overlap(part, rod(P.BEARING_AXLE_D / 2 - 0.05, -1.0, top - 0.05)) == pytest.approx(0.0, abs=1e-6), f"{name}: the dowel does not go home"
+        assert overlap(part, rod(P.BEARING_AXLE_D / 2 - 0.05, top + 0.05, top + 0.5)) > 0.1, f"{name}: nothing stops the dowel at its depth"
+    pin = rod(P.BEARING_AXLE_D / 2 + 0.3, plate_bottom, top)
+    _, _, z_end, _ = thumb.yoke_dims()
+    for x, y in thumb.yoke_bore_xy():
+        bore = cq.Workplane("XY", origin=(x, y, thumb.YOKE_BORE_START)).circle(P.TENDON_BORE / 2).extrude(z_end - thumb.YOKE_BORE_START)
+        assert overlap(pin, thumb.place_yoke(bore)) == pytest.approx(0.0, abs=1e-6), f"the axle comes within 0.3 mm of the yoke bore at ({x}, {y:.1f})"
 
 
 # --- Thumb rotor (decisions M16) ---------------------------------------------------------

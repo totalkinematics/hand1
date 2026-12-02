@@ -28,6 +28,7 @@ from cad.palm import _box, _y_cyl
 DRUM_LAYER = P.THUMB_DRUM_H + P.THUMB_STACK_GAP  # gear layer starts here (gear frame)
 GEAR_TOP = DRUM_LAYER + P.THUMB_GEAR_FACE_W
 HUB_TOP = GEAR_TOP + P.THUMB_HUB_LEN
+AXLE_TOP = P.THUMB_AXLE_LEN - P.THUMB_PLATE_T - P.THUMB_STACK_GAP  # blind end of each gear's axle bore: the dowel's end is flush with the plate's lower face
 PINION_PHASE_DEG = 180.0 / P.THUMB_PINION_TEETH  # half a pitch, so a gap faces the rotor
 DRUM_GROOVE_Z = (P.THUMB_DRUM_H / 3, 2 * P.THUMB_DRUM_H / 3)  # the drum's two tendon grooves (gear frame)
 DRUM_ROOT_R = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2  # groove floor: the rope's centre runs at SERVO_SPOOL_PCD / 2
@@ -160,7 +161,7 @@ def thumb_pinion() -> cq.Workplane:
             .rotate((0, 0, 0), (0, 0, 1), 180.0 * k)
         )
         part = part.cut(seat)
-    return part.cut(_zcyl(P.BEARING_AXLE_D / 2, -1.0, GEAR_TOP + 1.0))
+    return part.cut(_zcyl(P.BEARING_AXLE_D / 2, -1.0, AXLE_TOP))
 
 
 def thumb_rotor() -> cq.Workplane:
@@ -171,7 +172,7 @@ def thumb_rotor() -> cq.Workplane:
     w, t, z_end, z_axis = yoke_dims()
     yoke = _box(-w / 2, w / 2, -t / 2, t / 2, -2.0, z_end).union(_cheeks(BEARING_JOINT, w, z_axis, z_end, t / 2))
     part = part.union(place_yoke(yoke))
-    part = part.cut(_zcyl(P.BEARING_AXLE_D / 2, -1.0, HUB_TOP - 3.0))
+    part = part.cut(_zcyl(P.BEARING_AXLE_D / 2, -1.0, AXLE_TOP))
     solid = part.solids().val()
     for x, y in yoke_bore_xy():
         # The bore runs the whole way out of the rotor: two leave by the yoke's back face, two cross the

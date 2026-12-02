@@ -56,7 +56,6 @@ from cad import parameters as P  # noqa: E402
 from cad.fingers import FINGER_JOINTS, PHALANX_NAMES, section  # noqa: E402
 from cad import coupler  # noqa: E402
 from cad.palm import abd_anchor_x, abd_point, comb_z, knuckle_dims, liner_seats, stub_length  # noqa: E402
-from cad.thumb import GEAR_TOP  # noqa: E402
 from cad.wrist import pitch_anchor_xy, yaw_tendon  # noqa: E402
 
 G = 9.80665
@@ -272,7 +271,7 @@ def hardware(T: dict[str, np.ndarray]) -> list[tuple[str, float, np.ndarray]]:
             items.append((link, _cyl_g(kind.cheek_bore, width, P.STEEL_DENSITY), p))
             if kind.pocket_d:
                 items.append((link, 2 * b, p))
-    axle = P.THUMB_PLATE_T + P.THUMB_STACK_GAP + GEAR_TOP
+    axle = P.THUMB_AXLE_LEN  # each gear's stock dowel, uncut, home in its blind bore (review 2026-12-02, C20)
     for link in ("thumb_rotor", "thumb_pinion"):
         p = T[link][:3, 3]
         items += [("hand", 2 * b, p), ("hand", _cyl_g(P.BEARING_AXLE_D, axle, P.STEEL_DENSITY), p)]

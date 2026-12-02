@@ -169,7 +169,7 @@ The rib across the cavity floor just past the wrist tunnel is the liner comb: 24
 
 1. Press two MF63ZZ into each of the two gear plate pockets on the thumb base (top and bottom faces).
 2. Bolt the thumb base into the palm's thenar pocket with two M3 × 20 screws, tightened to 0.6 N·m (section 3). Do this before the gears go on: the rotor's hub sits in the hex key's path to both screws.
-3. Fit the pinion and the rotor on their 3 mm axles through the plate bearings, and check that the 16- and 24-tooth gears turn smoothly with a little backlash.
+3. Press a 3 × 18 mm dowel, uncut, into each gear's axle bore from the gear's lower face until it stops: the bore is blind, so the dowel stands 18 mm proud of the bottom of the bore. Then fit each gear with its dowel down through the plate's two bearings. The dowel's end sits flush with the plate's lower face; if it stands proud or sits short, the dowel is not home. Check that the 16- and 24-tooth gears turn smoothly with a little backlash. Nothing yet holds a gear down on the plate along its axle (review 2026-12-02, C20): until that is settled, check after every session that both gears still sit on their bearings.
 4. Assemble the metacarpal, proximal and distal phalanges as in section 4, with their coupler link and pad. The link couples the IP to the MCP at 70/80.
 5. Fit the metacarpal tongue in the rotor's yoke cheeks and press a 3 mm dowel through (CMC).
 
