@@ -195,6 +195,8 @@ hc.stop()
 
 The joint must read its mid-range angle at both, within 2°. If it reads `e` degrees more with the joint before at its high limit than at its low one, set its finger's entry in `CROSS_RATIOS` to cross − `e` × ratio / sweep, with the joint's ratio from the table above and sweep the joint before's range (90° for an MCP, 60° for J14); `e` is negative if the joint opened. The cross ratio is the MCP's own ratio (J14's, negative, for the thumb), because both pairs cross that joint in the same channels, so if the range check changed the MCP's ratio, scale its cross ratio by the same factor first. Note the measured value beside it (the cross ratio test will then fail until the model is corrected too), regenerate `firmware/config.h` and reflash. A trim cannot correct the cross term: it is zero at mid-range, where the trims are set.
 
+**Abduction and the PIP.** Each finger's PIP pair also passes its MCP abduction joint 1.6 mm off the abduction axis, and nothing compensates for that (review 2026-12-02, hand1 minors). With every joint at mid-range, take each finger's abduction to both its limits from the app and measure that finger's PIP each time. Write down how far it moves. A change of more than 5° goes to the design's owner with the numbers: it needs a tensioner or a new channel, not a trim.
+
 If a servo hums at a limit without moving, the joint is at a hard stop. Press Ctrl-C at once: the outputs go off and the servo lets go, where Enter would send the next pose and could drive it further. Then lower the command or check the tendon routing. Don't leave it there: a stalled MG90S draws about 1.0 A, a stalled wrist MG996R 2.3 A, and both heat up within seconds.
 
 ## 6. Finish

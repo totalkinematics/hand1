@@ -241,7 +241,7 @@ def test_screw_lengths_are_in_the_bom_and_the_assembly_guide():
 
 
 def test_ribbon_note_peels_the_bands_the_clock_spring_uses():
-    """Review 2026-12-02, M19 (check-tkhand CH-7): since decisions E10 the clock spring is one 50 cm length peeled into
+    """Review 2026-12-02, M19 (and CH-7 of the 2026-12-01 check): since decisions E10 the clock spring is one 50 cm length peeled into
     RIBBON_LAYERS bands of RIBBON_LAYER_CONDUCTORS, but the BOM still said to cut two lengths and peel each to 34."""
     note = one(r"Ribbon cable 40-conductor").note
     wiring = (ROOT / "docs" / "wiring.md").read_text()
