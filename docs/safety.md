@@ -46,10 +46,9 @@ Enable sends every servo straight to the last pose sent, the app's sliders, at f
 
 | Rule | Decision | Checked by |
 |---|---|---|
-| Outputs off at power-up: the 1 kΩ pull-up holds OE high, and every channel is set full off | E1 | `docs/wiring.md` checks 3–4 (by meter), `tests/firmware_host_test.cpp` |
+| Outputs off at power-up (the 1 kΩ pull-up holds OE high) and on Enable until every channel is written; a board fault stops the hand | E1, E11 | `docs/wiring.md` checks 3–4 and 10, `tests/firmware_host_test.cpp` |
 | Every goal clamped to the joint's limits, and the limits match `cad/parameters.py` | E4 | `tests/test_firmware.py` |
 | 300 ms command timeout turns every output off | E3 | `tests/firmware_host_test.cpp`, `tests/test_app.py` |
-| Enable writes every channel before OE goes low; a board that does not take a write, or reads back reset, stops the hand | E11 | `tests/firmware_host_test.cpp`, `tests/test_app.py` replay, `docs/wiring.md` check 10 |
 | Joint motion limited to 360°/s | E5 | `tests/firmware_host_test.cpp` |
 | Calibration trims limited to ±20° | `docs/calibration.md` | `tests/firmware_host_test.cpp` |
 | Plain decimal angles only: no hex, `nan` or `inf` | A1 | `tests/test_app.py` replay |
