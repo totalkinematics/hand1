@@ -468,6 +468,54 @@ def test_end_finder_never_waits_with_a_servo_stalled_and_never_jumps():
             assert {P.SERVO_PULSE_MIN_US, P.SERVO_PULSE_MAX_US} <= seen
 
 
+def test_tendons_are_crimped_with_the_outputs_on_throughout():
+    """Review 2026-12-02, M17: the crimping loop stopped the outputs after each joint and sent E again for the next, and
+    an E from off sends every servo to the pose at full servo speed, so every joint that had sagged snapped back to
+    mid-range while the builder's hands were in the hand. The outputs now come on once and stay on until the last joint
+    is crimped: an E while on changes no target."""
+    from app import sim
+
+    text = (DOCS / "calibration.md").read_text()
+    code = re.search(r"```python\n(.*?)```", text[text.index("## 3. Set the tendons") :], re.S).group(1)
+    hand = sim.SimulatedHand()
+    hand.begin(0)
+    hand.handle("X", 0)  # section 2 ends on a stop
+    t, came_on, held = [0], [], []
+
+    def send(line):
+        ok, reply = hand.handle(line, t[0])
+        assert ok, (line, reply)
+
+    class HC:
+        def enable(self):
+            was = hand.enabled
+            send("E")
+            came_on.append(not was)
+
+        def stop(self):
+            send("X")
+
+        def set_pose(self, pose):
+            send("P " + " ".join(f"{pose.get(j.name, j.home):.2f}" for j in P.JOINTS))
+
+    def hold_until_enter(hc, prompt):
+        hc.enable()
+        held.append(hand.enabled)
+        for _ in range(10):  # the builder crimps: heartbeats while input() waits
+            t[0] += P.CONTROL_PERIOD_MS
+            send("H")
+            hand.tick(t[0])
+
+    fitted = [j for j in P.JOINTS if j.name not in P.UNROUTED_JOINTS]
+    mid = {j.name: (j.lo + j.hi) / 2 for j in fitted}
+    exec(code, {"P": P, "hc": HC(), "hold_until_enter": hold_until_enter, "FITTED": fitted, "MID": mid})  # noqa: S102  the doc's own code
+    tendon_joints = [j for j in fitted if j.name != "forearm_roll"]
+    assert len(held) == len(tendon_joints) and all(held), "a joint was crimped with the outputs off"
+    assert sum(came_on) == 1, f"the outputs came on from off {sum(came_on)} times: each one snaps every sagged joint"
+    assert not hand.enabled, "the outputs are left on after the last joint"
+    assert [j.code for j in tendon_joints][-2:] == ["J16", "J17"]  # the wrist pairs are crimped last
+
+
 def test_decisions_l3_is_applied_with_every_ratio():
     row = next(ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| L3 |"))
     assert "**applied 2026-11-21**" in row and "not applied" not in row

@@ -67,14 +67,17 @@ The mid-range angles each joint must be set to by hand in section 3:
 
 ## 3. Set the tendons
 
-Each pair is crimped with its servo powered and holding its centre, so the spool cannot turn while you pull the rope tight. Do one joint at a time. The loop below holds the hand at mid-range for one joint, waits while you crimp, and turns the outputs off before the next:
+Each pair is crimped with its servo powered and holding its centre, so the spool cannot turn while you pull the rope tight. Do one joint at a time. The code below turns the outputs on once, with every joint already at the mid-range pose of section 2, and keeps them on from the first joint to the last, so nothing moves between joints. Keep your hands clear of the hand while the outputs come on at the start. Turning the outputs off and on again between joints would send every servo back to mid-range at full speed, past any joint that had sagged and past your fingers (review 2026-12-02, M17). Ctrl-C, or the last joint, turns them off:
 
 ```python
-for j in FITTED:
-    if j.name == "forearm_roll":
-        continue  # driven directly: no tendons
-    hc.set_pose(MID)
-    hold_until_enter(hc, f"{j.code} {j.name}: crimp it at {MID[j.name]:g} degrees, then press Enter")
+hc.set_pose(MID)  # where section 2 left every joint
+hc.enable()  # on once; an E while on changes nothing
+try:
+    for j in FITTED:
+        if j.name == "forearm_roll":
+            continue  # driven directly: no tendons
+        hold_until_enter(hc, f"{j.code} {j.name}: crimp it at {MID[j.name]:g} degrees, then press Enter")
+finally:
     hc.stop()
 ```
 
@@ -87,7 +90,7 @@ For the joint the loop names, while it holds:
 5. Fit the finger's backlash spring on the MCP extensor (`docs/assembly.md` section 9, step 6).
 6. Rock the joint gently by hand. It should hold its mid-range angle with less than 2° of play.
 
-The firmware drives all 18 outputs whenever they are on, so while one joint is crimped every other servo holds its centre too. That moves nothing: a joint already crimped was crimped at that angle, and the spool of one not yet crimped stays on its mark. A servo whose lead is unplugged is simply left out.
+The firmware drives all 18 outputs whenever they are on, so while one joint is crimped every other servo holds its centre too. That moves nothing: a joint already crimped was crimped at that angle, and the spool of one not yet crimped stays on its mark. A servo whose lead is unplugged is simply left out. The wrist pairs, J16 and J17, come last in the loop: until then their crimps are open and their MG996R hold spools that pull on nothing, but keep your fingers off the wrist and the roll hub all the same. If a heartbeat fails, the outputs go off: start the code again from `hc.set_pose(MID)` with your hands clear.
 
 Each PIP pair, and J15's, also runs through the joint before it (the MCP, the thumb's J14), so the firmware adds a cross term for that joint's angle to the PIP's servo (section 5). The term is zero with that joint at mid-range, which is where the loop holds it, so a pair crimped here is right at every angle of the joint before.
 
