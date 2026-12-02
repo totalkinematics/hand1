@@ -193,7 +193,8 @@ def test_each_wrist_spool_turns_clockwise_seen_from_its_horn_as_its_angle_rises(
     # The pitch spool's horn is on the dorsal side and the yaw spool's on the palmar one, so the two shafts turn opposite ways in the hand's frame.
     assert B.pitch_spool()[2][0] > B.pitch_spool()[0][1] and B.yaw_spool()[2][0] < B.yaw_spool()[0][1]
     firmware = (ROOT / "firmware" / "src" / "kinematics.cpp").read_text()
-    assert all(j.ratio > 0 for j in P.JOINTS) and "(float)c.sign * (c.ratio * (clamp_joint(j, joint_deg) - mid) + trim_deg)" in firmware
+    assert all(j.ratio > 0 for j in P.JOINTS) and "float d = c.ratio * (clamp_joint(j, q[j]) - mid_deg(j));" in firmware
+    assert "(float)c.sign * (d + trim_deg)" in firmware  # the cross term (decisions L5) is added to d, inside the sign
     for name in P.WRIST_SERVO_JOINTS:
         j = P.JOINT_BY_NAME[name]
         assert j.turn == B.spool_turn(name) == -1 and j.sign == -P.SERVO_PULSE_TURN["MG996R"], name
@@ -386,6 +387,8 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
     unsigned = unsigned.replace("  float ratio;  // servo degrees per joint degree, always positive\n", "  float ratio;  // servo degrees per joint degree\n")
     unsigned = re.sub(r"  int8_t sign;  //[^\n]*\n", "", unsigned)
     unsigned = re.sub(r"\n// Servo rail sense \(decisions E11\)\n(#define RAIL_[^\n]*\n)+", "", unsigned)  # E11 added the rail block after the table
+    unsigned = re.sub(r"  (float cross|int8_t cross_from);  //[^\n]*\n", "", unsigned)  # L5 added the cross term's two columns
+    unsigned = re.sub(r", -?[\d.]+f, -?\d+\},", "},", unsigned)
     assert before == unsigned, "the wrist's ratios did not change, so neither did the firmware's table"
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
     assert "four wrist ropes have no route" not in opened and "every rope's route to its spool, the four wrist ropes included" in opened
