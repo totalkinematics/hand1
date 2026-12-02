@@ -24,6 +24,26 @@ from tools import wrist_gate as G
 ROOT = Path(__file__).resolve().parents[1]
 ROW = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| M22 |"))
 BEFORE = "e24b38c"  # the commit the wrist bay was built on: what M22's "where it was" figures are read from
+CLOSED = "1af258f"  # the reviewed commit at which the bay closed
+# What M22 quotes from those two commits, recorded here so the suite runs in a shallow clone or an export, where neither
+# commit exists (review 2026-12-02, M17). test_recorded_history_matches_git checks them against git when it can.
+CLOSED_PETG_G = 666.48076  # PETG mass of stl/manifest.csv at CLOSED
+BEFORE_PETG_G = 620.35817  # and at BEFORE
+BEFORE_PARTS = frozenset((
+    "forearm_shell_dorsal", "forearm_shell_palmar", "forearm_spine", "index_coupler", "index_distal", "index_intermediate", "index_pad",
+    "index_proximal", "knuckle_index", "knuckle_middle", "knuckle_pinky", "knuckle_ring", "middle_coupler", "middle_distal",
+    "middle_intermediate", "middle_pad", "middle_proximal", "palm", "palm_cover", "pinky_coupler", "pinky_distal", "pinky_intermediate",
+    "pinky_pad", "pinky_proximal", "ring_coupler", "ring_distal", "ring_intermediate", "ring_pad", "ring_proximal", "roll_base", "roll_hub",
+    "servo_spool", "thumb_base", "thumb_coupler", "thumb_distal", "thumb_metacarpal", "thumb_pad", "thumb_pinion", "thumb_proximal",
+    "thumb_rotor", "wrist_base", "wrist_hand_mount", "wrist_pitch_spool", "wrist_ring", "wrist_yaw_spool",
+))  # stl/manifest.csv's parts at BEFORE
+BEFORE_CONFIG_SHA256 = "f9561bf86f8ba9e11e3b2be746ffa319ba5590c11f366a81d4f04b34537b4284"  # firmware/config.h at BEFORE
+
+
+def _manifest_petg_g(text: str) -> float:
+    import csv
+
+    return sum(float(r["volume_mm3"]) * int(r["qty"]) for r in csv.DictReader(text.splitlines()) if r["material"] == "PETG") * P.PETG_DENSITY / 1000.0
 
 
 def test_gate_holds_a_rope_and_a_part_to_their_own_rules():
@@ -348,7 +368,6 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
     """The wrist is routed: the docs say so in every place a builder reads, and M22's account of what option (C)
     changed is the manifest's, the load model's and the BOM's."""
     import csv
-    import subprocess
 
     assert "**closed: option (C) is built**" in ROW and "`UNROUTED_JOINTS` is empty" in ROW and P.UNROUTED_JOINTS == ()
     assert "Neither of those two passed" in ROW and "commit c4d3e72" in ROW and "(A) failed, (B) failed on the bed alone, and **(C) passed and is built**" in ROW
@@ -361,13 +380,11 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
     for part, qty in (("wrist_fork_palmar", 1), ("wrist_fork_dorsal", 1), ("wrist_yaw_bracket_radial", 1), ("wrist_yaw_bracket_ulnar", 1), ("wrist_sheave_single", 2), ("wrist_sheave_double", 2)):
         assert names[part] == qty and f"`{part}`" in ROW, part
     assert {n for n in names if n.startswith("forearm_shell")} == set(F.shell_pieces_names())
-    # M22's own figure is the mass when the bay closed: decisions E10 has since reshaped the roll parts, so read it at the reviewed commit
-    closed = subprocess.run(["git", "show", "1af258f:stl/manifest.csv"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
-    petg = sum(float(r["volume_mm3"]) * int(r["qty"]) for r in csv.DictReader(closed.splitlines()) if r["material"] == "PETG") * P.PETG_DENSITY / 1000.0
-    was = subprocess.run(["git", "show", f"{BEFORE}:stl/manifest.csv"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
-    before = sum(float(r["volume_mm3"]) * int(r["qty"]) for r in csv.DictReader(was.splitlines()) if r["material"] == "PETG") * P.PETG_DENSITY / 1000.0
+    # M22's own figure is the mass when the bay closed: decisions E10 has since reshaped the roll parts, so it is the
+    # reviewed commit's, recorded above (test_recorded_history_matches_git checks the record against git)
+    petg, before = CLOSED_PETG_G, BEFORE_PETG_G
     assert f"{petg:.1f} g where it was {before:.1f}" in ROW and before == pytest.approx(620.4, abs=0.05) and 40.0 < petg - before < 50.0
-    old = {r["part"] for r in csv.DictReader(was.splitlines())}
+    old = BEFORE_PARTS
     assert len(old) == 45 and {n for n in names if n not in old} == {*F.shell_pieces_names(), *B.printed(), "roll_coil_floor"}  # the ring is E10's
     bearings = sum(s.bearings for s in B.sheaves())
     assert bearings == 6 and "six more MF63ZZ (34 where 28)" in ROW
@@ -380,19 +397,39 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
     assert [P.JOINT_BY_NAME[n].ratio for n in P.WRIST_SERVO_JOINTS] == [1.775, 3.197] and "the ratios of L3 and `firmware/config.h` are as they were" in ROW
     # The bay left the firmware's table as it was. Since decisions E9 each row also carries the joint's sign, after its
     # ratio, and the struct two lines for it: take those out and config.h is still the file the bay was built on.
-    before = subprocess.run(["git", "show", f"{BEFORE}:firmware/config.h"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    import hashlib
+
     now = (ROOT / "firmware" / "config.h").read_text()
-    assert len(re.findall(r"f, [+-]1, ", now)) == len(P.JOINTS) and not re.search(r"f, [+-]1, ", before)
+    assert len(re.findall(r"f, [+-]1, ", now)) == len(P.JOINTS)
     unsigned = re.sub(r"(f), [+-]1, ", r"\1, ", now)
     unsigned = unsigned.replace("  float ratio;  // servo degrees per joint degree, always positive\n", "  float ratio;  // servo degrees per joint degree\n")
     unsigned = re.sub(r"  int8_t sign;  //[^\n]*\n", "", unsigned)
     unsigned = re.sub(r"\n// Servo rail sense \(decisions E11\)\n(#define RAIL_[^\n]*\n)+", "", unsigned)  # E11 added the rail block after the table
     unsigned = re.sub(r"  (float cross|int8_t cross_from);  //[^\n]*\n", "", unsigned)  # L5 added the cross term's two columns
     unsigned = re.sub(r", -?[\d.]+f, -?\d+\},", "},", unsigned)
-    assert before == unsigned, "the wrist's ratios did not change, so neither did the firmware's table"
+    assert hashlib.sha256(unsigned.encode()).hexdigest() == BEFORE_CONFIG_SHA256, "the wrist's ratios did not change, so neither did the firmware's table"
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
     assert "four wrist ropes have no route" not in opened and "every rope's route to its spool, the four wrist ropes included" in opened
     for figure in ("0.33 mm from the shell", "0.37 mm under the pitch servo's body", "0.38 mm from a fork's foot", "0.39 mm from the dorsal shell", "3.7° out of the groove's plane", "1.18 to 1.99"):
         assert figure in opened, figure
     readme = (ROOT / "README.md").read_text()
     assert "decisions M22" in readme and "calibration skips J16 and J17" not in readme and "as little as 0.03 mm" in readme
+
+
+def test_recorded_history_matches_git():
+    """The figures recorded above are git's at those commits. A shallow clone or an export has neither commit: skip."""
+    import csv
+    import hashlib
+    import subprocess
+
+    def show(rev: str, path: str) -> str | None:
+        out = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        return out.stdout if out.returncode == 0 else None
+
+    closed, was, config = show(CLOSED, "stl/manifest.csv"), show(BEFORE, "stl/manifest.csv"), show(BEFORE, "firmware/config.h")
+    if None in (closed, was, config):
+        pytest.skip(f"{CLOSED} or {BEFORE} is not in this clone")
+    assert _manifest_petg_g(closed) == pytest.approx(CLOSED_PETG_G, abs=1e-4)
+    assert _manifest_petg_g(was) == pytest.approx(BEFORE_PETG_G, abs=1e-4)
+    assert {r["part"] for r in csv.DictReader(was.splitlines())} == BEFORE_PARTS
+    assert hashlib.sha256(config.encode()).hexdigest() == BEFORE_CONFIG_SHA256
