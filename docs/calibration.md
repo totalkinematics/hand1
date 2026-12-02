@@ -93,7 +93,7 @@ Each PIP pair, and J15's, also runs through the joint before it (the MCP, the th
 
 ## 4. Trim each joint
 
-A trim adds servo degrees at a joint, within ±20° (`CAL_TRIM_LIMIT_DEG`). For each joint:
+A trim adds servo degrees at a joint, within ±20° (`CAL_TRIM_LIMIT_DEG`). One set while the outputs are on is slewed in at 360 servo degrees per second, so the horn never jumps. For each joint:
 
 ```python
 hc.set_pose(MID)
@@ -106,6 +106,7 @@ hold_until_enter(hc, "measure it again, then press Enter")
 A positive trim raises the joint's angle and a negative one lowers it, on every joint, whichever way its servo turns (decisions E9). Trim with every joint at mid-range, as the code does: there no cross term acts (section 5), so a PIP's trim does not depend on its MCP. If the joint measures `e` degrees past its commanded angle, set its trim to `-e` × ratio, with the joint's ratio from the table in section 5. A wrist servo has 10° of travel spare at each end, so keep a wrist trim within ±10°. Repeat until each joint is within 1° at mid-range. Then save the trims to the Pico's flash and confirm they survive a power cycle:
 
 ```python
+hc.stop()           # the firmware refuses to write flash while the outputs are on
 hc.save_trims()
 print(hc.trims())   # after unplugging and reconnecting USB
 ```

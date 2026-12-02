@@ -117,7 +117,10 @@ LineReader::Result LineReader::feed(char c) {
 
 Controller::Controller(Output &out) : out_(out), enabled_(false), need_pose_(false), low_rail_(0), reason_("boot"), last_cmd_ms_(0), last_tick_ms_(0) {
   cal_reset(cal_);
-  for (int j = 0; j < NUM_JOINTS; ++j) goal_[j] = target_[j] = est_[j] = JOINTS[j].home;
+  for (int j = 0; j < NUM_JOINTS; ++j) {
+    goal_[j] = target_[j] = est_[j] = JOINTS[j].home;
+    trim_now_[j] = 0.0f;
+  }
 }
 
 void Controller::begin(const Calibration *stored, uint32_t now_ms) {
@@ -126,7 +129,10 @@ void Controller::begin(const Calibration *stored, uint32_t now_ms) {
   } else {
     cal_reset(cal_);
   }
-  for (int j = 0; j < NUM_JOINTS; ++j) goal_[j] = target_[j] = est_[j] = JOINTS[j].home;
+  for (int j = 0; j < NUM_JOINTS; ++j) {
+    goal_[j] = target_[j] = est_[j] = JOINTS[j].home;
+    trim_now_[j] = cal_.trim[j];
+  }
   last_cmd_ms_ = last_tick_ms_ = now_ms;
   enabled_ = true;  // so stop() runs its full shutdown path
   stop("boot");
@@ -143,7 +149,7 @@ void Controller::stop(const char *reason) {
 int Controller::write_all() {
   for (int j = 0; j < NUM_JOINTS; ++j) {
     const JointConfig &c = JOINTS[j];
-    if (!out_.set_pulse(c.board, c.channel, pulse_us(servo_deg(j, target_, cal_.trim[j])))) return c.board;
+    if (!out_.set_pulse(c.board, c.channel, pulse_us(servo_deg(j, target_, trim_now_[j])))) return c.board;
   }
   return -1;
 }
@@ -168,6 +174,7 @@ void Controller::tick(uint32_t now_ms) {
   const float dt = (float)dt_ms / 1000.0f;
   for (int j = 0; j < NUM_JOINTS; ++j) {
     target_[j] = approach(target_[j], goal_[j], SLEW_DEG_PER_S * dt);
+    trim_now_[j] = approach(trim_now_[j], cal_.trim[j], SLEW_DEG_PER_S * dt);  // servo degrees: a new trim never jumps the horn
     est_[j] = approach(est_[j], target_[j], JOINTS[j].speed * dt / JOINTS[j].ratio);  // joint space: the ratio is a magnitude, the sign is not in it (E9)
   }
   // A write the board did not take, or a board that reads back reset (its supply dipped: asleep, no pulses), stops
@@ -224,7 +231,10 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
       // The servos go straight to the latest pose the host sent, never back to the pose at the stop (H1E-05). Every
       // channel is written while OE is still high, so no output starts on an old or half-written value (review
       // 2026-12-02, C17).
-      for (int j = 0; j < NUM_JOINTS; ++j) target_[j] = goal_[j];
+      for (int j = 0; j < NUM_JOINTS; ++j) {
+        target_[j] = goal_[j];
+        trim_now_[j] = cal_.trim[j];
+      }
       dead = write_all();
       if (dead >= 0) out_.all_off();
     }
@@ -336,12 +346,15 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
     }
     ok = true;
   } else if (cmd == 'C' && nt == 2 && is_word(tok[1], 'R')) {
-    cal_reset(cal_);
-    if (enabled_ && write_all() >= 0) stop("board");
+    cal_reset(cal_);  // while on, tick() slews the pulses to it
     w.put("OK C R");
     ok = true;
   } else if (cmd == 'C' && nt == 2 && is_word(tok[1], 'S')) {
-    if (out_.save_calibration(cal_)) {
+    if (enabled_) {
+      // Writing flash stops interrupts and the other core for tens of milliseconds: not with the servos live
+      // (review 2026-12-02, M16).
+      w.put("ERR stop first: C S writes flash");
+    } else if (out_.save_calibration(cal_)) {
       w.put("OK C S");
       ok = true;
     } else {
@@ -357,8 +370,7 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
     } else if (!cal_set(cal_, j, v)) {
       w.put("ERR trim outside +/-");
       w.fixed2(CAL_TRIM_LIMIT_DEG);
-    } else {
-      if (enabled_ && write_all() >= 0) stop("board");
+    } else {  // while on, tick() slews the pulse to it
       w.put("OK C ");
       w.put(JOINTS[j].code);
       w.ch(' ');

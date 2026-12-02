@@ -99,6 +99,7 @@ class SimulatedHand:
 
     def __init__(self) -> None:
         self.trims = [0.0] * N
+        self.trim_now = [0.0] * N  # the trims the pulses use: while on they slew to self.trims (review 2026-12-02, M16)
         self.saved_trims: list[float] | None = None
         self.goal = [c.home for c in JOINTS]
         self.target = list(self.goal)
@@ -117,6 +118,7 @@ class SimulatedHand:
 
     def begin(self, now_ms: int, trims=None) -> None:
         self.trims = list(trims) if trims is not None and trims_ok(trims) else [0.0] * N
+        self.trim_now = list(self.trims)
         self.goal = [c.home for c in JOINTS]
         self.target = list(self.goal)
         self.estimate = list(self.goal)
@@ -137,7 +139,7 @@ class SimulatedHand:
         for j, c in enumerate(JOINTS):
             if not self.boards_answer[c.board]:
                 return c.board
-            self.pulses[(c.board, c.channel)] = pulse_us(servo_deg(j, self.target, self.trims[j]))
+            self.pulses[(c.board, c.channel)] = pulse_us(servo_deg(j, self.target, self.trim_now[j]))
         return None
 
     def _board_setup(self, b: int) -> bool:
@@ -166,6 +168,7 @@ class SimulatedHand:
         dt = dt_ms / 1000.0
         for j, c in enumerate(JOINTS):
             self.target[j] = approach(self.target[j], self.goal[j], P.SLEW_DEG_PER_S * dt)
+            self.trim_now[j] = approach(self.trim_now[j], self.trims[j], P.SLEW_DEG_PER_S * dt)
             self.estimate[j] = approach(self.estimate[j], self.target[j], P.SERVO_SPEED_DEG_PER_S[c.servo] * dt / c.ratio)  # joint space: no sign (E9)
         dead = self._write_all()
         if dead is None:
@@ -202,6 +205,7 @@ class SimulatedHand:
             rail_ok = self.rail_v >= P.RAIL_MIN_V
             if dead is None and rail_ok and not self.enabled and not self.need_pose:
                 self.target = list(self.goal)  # straight to the latest pose sent, never back to the pose at the stop
+                self.trim_now = list(self.trims)
                 dead = self._write_all()  # every channel written before OE goes low
                 if dead is not None:
                     self.pulses.clear()
@@ -251,11 +255,11 @@ class SimulatedHand:
         if cmd == "C" and nt == 2 and tok[1] == "?":
             return True, "C" + "".join(" " + fixed2(t) for t in self.trims)
         if cmd == "C" and nt == 2 and tok[1].upper() == "R":
-            self.trims = [0.0] * N
-            if self.enabled and self._write_all() is not None:
-                self._stop("board")
+            self.trims = [0.0] * N  # while on, tick() slews the pulses to it
             return True, "OK C R"
         if cmd == "C" and nt == 2 and tok[1].upper() == "S":
+            if self.enabled:
+                return False, "ERR stop first: C S writes flash"
             self.saved_trims = list(self.trims)
             return True, "OK C S"
         if cmd == "C" and nt == 3:
@@ -266,8 +270,6 @@ class SimulatedHand:
                 return False, "ERR bad trim"
             if not -P.CAL_TRIM_LIMIT_DEG <= v <= P.CAL_TRIM_LIMIT_DEG:
                 return False, f"ERR trim outside +/-{fixed2(P.CAL_TRIM_LIMIT_DEG)}"
-            self.trims[j] = v
-            if self.enabled and self._write_all() is not None:
-                self._stop("board")
+            self.trims[j] = v  # while on, tick() slews the pulse to it
             return True, f"OK C {JOINTS[j].code} {fixed2(v)}"
         return False, "ERR unknown command or wrong arguments"

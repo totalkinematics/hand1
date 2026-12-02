@@ -174,17 +174,36 @@ static void test_signed_outputs_unsigned_estimate() {
     CHECK(near(c.target(j), m + 10.0f) && near(c.estimate(j), m + 10.0f, 0.02f));
     CHECK(same_us(f.last_us[k.board][k.channel], hand1::pulse_us(all_up_deg(j, 10.0f, 0.0f))));
   }
-  // A trim of +5 servo degrees moves every pulse the way +10 joint degrees did, and moves no target or estimate.
+  // A trim of +5 servo degrees moves every pulse the way +10 joint degrees did, and moves no target or estimate. Set
+  // while on, it is slewed in at SLEW_DEG_PER_S servo degrees per second, so no horn jumps (review 2026-12-02, M16).
+  uint16_t before[NUM_JOINTS];
   for (int j = 0; j < NUM_JOINTS; ++j) {
     const JointConfig &k = JOINTS[j];
-    const uint16_t before = f.last_us[k.board][k.channel];
+    before[j] = f.last_us[k.board][k.channel];
     std::string cmd = std::string("C ") + k.code + " 5";
-    CHECK(c.handle(cmd.c_str(), t, r, sizeof r));
+    CHECK(c.handle(cmd.c_str(), t, r, sizeof r) && near(c.trim(j), 5.0f));
+    CHECK(f.last_us[k.board][k.channel] == before[j]);  // nothing moves until the next tick
+  }
+  c.tick(t += 10);
+  for (int j = 0; j < NUM_JOINTS; ++j) {  // 3.6 of the 5 servo degrees in the first 10 ms
+    const JointConfig &k = JOINTS[j];
+    CHECK(same_us(f.last_us[k.board][k.channel], hand1::pulse_us(all_up_deg(j, 10.0f, SLEW_DEG_PER_S * 0.01f))));
+  }
+  CHECK(c.handle("H", t, r, sizeof r));
+  c.tick(t += 10);
+  for (int j = 0; j < NUM_JOINTS; ++j) {
+    const JointConfig &k = JOINTS[j];
     const uint16_t after = f.last_us[k.board][k.channel];
-    CHECK(k.sign > 0 ? after > before : after < before);
+    CHECK(k.sign > 0 ? after > before[j] : after < before[j]);
     CHECK(same_us(after, hand1::pulse_us(all_up_deg(j, 10.0f, 5.0f))));
     CHECK(near(c.target(j), 0.5f * (k.lo + k.hi) + 10.0f));
   }
+  // Saving to flash stops the Pico's interrupts for tens of milliseconds: refused while on.
+  CHECK(!c.handle("C S", t, r, sizeof r) && std::strcmp(r, "ERR stop first: C S writes flash") == 0 && c.enabled());
+  CHECK(c.handle("C R", t, r, sizeof r) && c.trim(0) == 0.0f);
+  c.tick(t += 10);
+  const JointConfig &k0 = JOINTS[0];
+  CHECK(same_us(f.last_us[k0.board][k0.channel], hand1::pulse_us(all_up_deg(0, 10.0f, 5.0f - SLEW_DEG_PER_S * 0.01f))));
 }
 
 static void test_protocol_and_safety() {

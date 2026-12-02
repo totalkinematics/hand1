@@ -14,7 +14,8 @@
 //   X                   stop: every output off, OE high
 //   Q                   query: enabled, stop reason, ms since the last H, S, P or E, targets | estimates
 //   L                   list joint limits
-//   C <joint> <trim>    set a calibration trim; C ? lists, C R resets, C S saves to flash
+//   C <joint> <trim>    set a calibration trim (while on, the pulse moves to it at SLEW_DEG_PER_S servo degrees per
+//                       second); C ? lists, C R resets, C S saves to flash (refused while on)
 //   V                   firmware name and version
 // Goals are clamped to the joint limits. Targets slew towards goals at SLEW_DEG_PER_S.
 // With no accepted H, S, P or E for COMMAND_TIMEOUT_MS while enabled (other commands do not count), the servo rail below RAIL_MIN_V for
@@ -92,6 +93,7 @@ class Controller {
   float goal_[NUM_JOINTS];
   float target_[NUM_JOINTS];
   float est_[NUM_JOINTS];
+  float trim_now_[NUM_JOINTS];  // the trims the pulses use: while on they slew to the set ones (review 2026-12-02, M16)
   bool enabled_;
   bool need_pose_;  // a stop since the last P: the goals may be the pose the hand was stopped in
   uint8_t low_rail_;  // control periods in a row with the rail below RAIL_MIN_V

@@ -186,6 +186,8 @@ def test_simulator_puts_plus_ten_degrees_on_each_joints_side_of_the_centre():
         us = hand.pulses[(j.board, j.channel)]
         assert (us > 1500) == (j.sign * (j.ratio + j.cross) > 0) and us == sim.pulse_us(90 + j.sign * (j.ratio + j.cross) * 10), j.code
         assert hand.handle(f"C {j.code} 5", t)[0]
+        assert hand.pulses[(j.board, j.channel)] == us, f"{j.code}: a trim set while on is slewed in, never jumped (review 2026-12-02, M16)"
+        t = _held_at(hand, {n: a + 10 for n, a in mid.items()}, t, 20)
         trimmed = hand.pulses[(j.board, j.channel)]
         assert (trimmed > us) == (j.sign > 0) and trimmed == sim.pulse_us(90 + j.sign * ((j.ratio + j.cross) * 10 + 5)), j.code
 
