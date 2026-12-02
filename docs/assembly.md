@@ -18,11 +18,11 @@ Print one finger joint first (an intermediate and a distal phalanx) and check th
 The MG90S order has five spares and the MG996R order one, and returns are easy, so test every servo before it goes into the forearm and send back any that fail (decisions D10).
 
 1. Wire the supply, the fuse, the switch, the two lever connectors, the Pico and both PCA9685 boards as in `docs/wiring.md`, loose on the bench, and do its meter checks. Leave out the ribbon clock spring, the forearm supply pair and the junction board, which need the roll base and the forearm (section 10), and lay the supply anywhere on the bench for now.
-2. Connect one servo at a time to board B channel 1, the J18 output. J18's range of -90° to +90° drives the servo through its full travel.
-3. Close the app if it is running, because it holds the Pico's serial port. Start `uv run python -i` from the repo root and paste the `hc` and `hold` helper from `docs/calibration.md` section 1, once. Then sweep each servo. The pulse goes 500, 1500, 2500 and back to 1500 µs, so a servo that passes is left at its centre:
+2. Connect one servo at a time to board B channel 1, the J18 output. J18's ratio is 1, so its command is the servo's own angle from its centre.
+3. Close the app if it is running, because it holds the Pico's serial port. Start `uv run python -i` from the repo root and paste the `hc` and `hold` helper from `docs/calibration.md` section 1, once. Then sweep each servo. The pulse goes 1000, 1500, 2000 and back to 1500 µs, a quarter of the pulse range each way, so no servo is driven into an end it may not reach, and a servo that passes is left at its centre:
 
 ```python
-up = 90 * P.JOINT_BY_NAME["forearm_roll"].sign  # the command that gives the longest pulse
+up = 45 * P.JOINT_BY_NAME["forearm_roll"].sign  # a quarter turn on the side of the longer pulse
 hc.enable()
 for a in (-up, 0, up, 0):
     hc.set_joint("forearm_roll", a)
@@ -30,9 +30,27 @@ for a in (-up, 0, up, 0):
 hc.stop()
 ```
 
-4. A good servo moves smoothly to each position and stops there, holds still without buzzing or jitter, and travels close to 180°. A unit that keeps turning is a continuous-rotation servo. An MG90S also weighs 13–14 g: a unit near 9 g is a plastic-gear SG90 sold as an MG90S. Mark each servo that passes. Test the MG996R the same way, without the weight.
+4. A good servo moves smoothly to each position and stops there, holds still without buzzing or jitter, and turns about 90° between the two ends of the sweep. A unit that keeps turning is a continuous-rotation servo. An MG90S also weighs 13–14 g: a unit near 9 g is a plastic-gear SG90 sold as an MG90S. Mark each servo that passes. Test the MG996R the same way, without the weight.
    Once for an MG90S and once for an MG996R, after `hc.stop()`, turn the horn gently by hand and write down whether it turns freely or holds. A stop (`docs/safety.md` section 4) turns the pulses off, which releases only a servo that goes limp without them. If a model holds, a stop does not release a jam on it: switch servo power off at the inline switch to release one.
-5. **Which way each servo model turns.** Do this once for an MG90S and once for an MG996R, before any spool is fitted. Look at the horn end-on, with the shaft pointing at you, and watch the two moves of the sweep that lengthen the pulse, 500 to 1500 to 2500 µs. Write down which way the horn turns: counter-clockwise or clockwise. No maker's or seller's page read for this build says which (decisions E9), so `firmware/config.h` is generated for a horn that turns counter-clockwise on both models: `SERVO_PULSE_TURN` in `cad/parameters.py`. Measure both models first. Then, for a model that turns clockwise, set its entry there to -1, run `uv run python firmware/gen_config.py` and reflash: every joint on that model changes sign and nothing else changes. Every servo of a model must turn the same way, so set aside one that does not.
+   **Where each model's ends are.** Once for an MG90S and once for an MG996R, with the angle gauge behind the horn, step out from the sweep's ends 100 µs (9°) at a time, and press Ctrl-C at the first step where the horn does not move:
+
+```python
+s = P.JOINT_BY_NAME["forearm_roll"].sign
+for end in (s, -s):  # the longer-pulse side first: 2100 to 2500 µs, then 900 down to 500 µs
+    try:
+        for a in range(54, 99, 9):
+            hc.set_joint("forearm_roll", end * a)
+            hold_until_enter(hc, f"{end * a:+d} degrees: Enter if the horn moved, Ctrl-C if not ")
+    except KeyboardInterrupt:
+        pass  # this end is reached: the last command that moved the horn is the servo's end
+    hc.set_joint("forearm_roll", 0)
+    hold(1.5)
+hc.stop()
+```
+
+   Write down, for each model, the last command that moved the horn at each end and the angle between them. The firmware maps 500–2500 µs to 180° on both models (`SERVO_PULSE_MIN_US`, `SERVO_PULSE_MAX_US` and `SERVO_RANGE_DEG` in `cad/parameters.py`), and no maker's page read for this build gives either model's pulse range (decisions E9). J18 uses the whole 180° and each wrist servo all but 10° at each end. If a model stops short of ±90° or turns more or less than 180° over it, those joints would drive it into its own stop: do not fit that model until the three numbers are set for it. One set serves both models today.
+   If your meter reads frequency, put it on a board's PWM pin while a servo holds: it should read 50 Hz. The firmware takes the PCA9685's internal clock as exactly 25 MHz, which NXP gives only as typical, and every pulse scales with it: 52 Hz means every pulse is 4% long, about 7° at the centre. Write it down with the ends.
+5. **Which way each servo model turns.** Do this once for an MG90S and once for an MG996R, before any spool is fitted. Look at the horn end-on, with the shaft pointing at you, and watch the two moves of the sweep that lengthen the pulse, 1000 to 1500 to 2000 µs. Write down which way the horn turns: counter-clockwise or clockwise. No maker's or seller's page read for this build says which (decisions E9), so `firmware/config.h` is generated for a horn that turns counter-clockwise on both models: `SERVO_PULSE_TURN` in `cad/parameters.py`. Measure both models first. Then, for a model that turns clockwise, set its entry there to -1, run `uv run python firmware/gen_config.py` and reflash: every joint on that model changes sign and nothing else changes. Every servo of a model must turn the same way, so set aside one that does not.
 6. **Tendon wire:** check both ropes, the 0.5 mm and the wrist's 0.8 mm. Under a magnifier, 7x7 rope shows 7 strands, each twisted from 7 wires. If it is 1x7 (seven single wires), return it and use a fallback from the BOM note.
 7. **Wrist crimp tubes:** measure a #2 tube. It must thread the 0.8 mm rope, and be no more than 2.2 mm across, to enter the 3.0 × 2.2 mm slots.
 8. **MG90S lead:** measure one from the plug to the servo's case. The top tier of MG90S sits 179 mm above the junction board along the forearm (`docs/wiring.md` section 3.4), so a lead shorter than about 220 mm needs an extension lead, which the BOM does not buy (decisions E10).

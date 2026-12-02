@@ -290,16 +290,19 @@ def test_calibration_gives_every_joints_sign_and_a_check_that_it_moves_the_comma
 def test_bench_sweep_always_goes_shortest_centre_longest_and_measures_each_servo_model(monkeypatch):
     """Decisions E9: no page states which way an MG90S or an MG996R turns for a longer pulse, so assembly
     section 1 measures it on the bench. The sweep runs on J18's output, and its code takes J18's sign from
-    cad/parameters.py, so the pulses are 500, 1500, 2500 and 1500 µs whichever way the MG996R turns."""
+    cad/parameters.py, so the pulses are 1000, 1500, 2000 and 1500 µs whichever way the MG996R turns: a quarter range short
+    of each end, which is found stepwise once per model (review 2026-12-01, H1E-07)."""
     from app import sim
     from tools.guide import data
 
     text = (DOCS / "assembly.md").read_text()
     arrival = text[text.index("### Check the parts on arrival") : text.index("## 2. Printing")]
     code = re.search(r"```python\n(.*?)```", arrival, re.S).group(1)
-    assert 'up = 90 * P.JOINT_BY_NAME["forearm_roll"].sign' in code and "for a in (-up, 0, up, 0):" in code
+    assert 'up = 45 * P.JOINT_BY_NAME["forearm_roll"].sign' in code and "for a in (-up, 0, up, 0):" in code
     roll = P.JOINT_BY_NAME["forearm_roll"]
-    assert (roll.lo, roll.hi, roll.ratio) == (-90.0, 90.0, 1.0), "the sweep's 90 is J18's limit, and J18 is direct"
+    assert (roll.lo, roll.hi, roll.ratio) == (-90.0, 90.0, 1.0), "the sweep's 45 is half J18's limit, and J18 is direct"
+    ends = re.findall(r"```python\n(.*?)```", arrival, re.S)[1]
+    assert "for a in range(54, 99, 9):" in ends and "except KeyboardInterrupt:" in ends and 90 in range(54, 99, 9)  # out to J18's limit, 9° a step
 
     class Hand:
         def __init__(self):
@@ -326,8 +329,9 @@ def test_bench_sweep_always_goes_shortest_centre_longest_and_measures_each_servo
         monkeypatch.setitem(P.SERVO_PULSE_TURN, "MG996R", way)
         hand = Hand()
         exec(code, {"P": P, "hc": hand, "hold": hold})  # noqa: S102  the doc's own code
-        assert hand.seen == [P.SERVO_PULSE_MIN_US, 1500, P.SERVO_PULSE_MAX_US, 1500], way
-        assert data.bench_pulses() == (P.SERVO_PULSE_MIN_US, 1500, P.SERVO_PULSE_MAX_US)
+        quarter = (P.SERVO_PULSE_MAX_US - P.SERVO_PULSE_MIN_US) // 4  # the sweep stays a quarter range short of each end (review 2026-12-01, H1E-07)
+        assert hand.seen == [P.SERVO_PULSE_MIN_US + quarter, 1500, P.SERVO_PULSE_MAX_US - quarter, 1500], way
+        assert data.bench_pulses() == (P.SERVO_PULSE_MIN_US + quarter, 1500, P.SERVO_PULSE_MAX_US - quarter)
     monkeypatch.undo()
     lo, mid, hi = data.bench_pulses()
     assert f"The pulse goes {lo}, {mid}, {hi} and back to {mid} µs" in arrival and f"lengthen the pulse, {lo} to {mid} to {hi} µs" in arrival

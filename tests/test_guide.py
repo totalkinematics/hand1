@@ -519,12 +519,16 @@ def test_bench_test_measures_each_servo_model_and_gives_the_sign_table(steps):
     bench = by_title["Bench-test every servo"]
     said = " ".join(c.text for c in bench.checks)
     lo, mid, hi = data.bench_pulses()
-    assert (lo, mid, hi) == (P.SERVO_PULSE_MIN_US, 1500, P.SERVO_PULSE_MAX_US) and f"The sweep's pulses are {lo}, {mid}, {hi} and {mid} µs" in said
+    quarter = (P.SERVO_PULSE_MAX_US - P.SERVO_PULSE_MIN_US) // 4  # a quarter range short of each end (H1E-07)
+    assert (lo, mid, hi) == (P.SERVO_PULSE_MIN_US + quarter, 1500, P.SERVO_PULSE_MAX_US - quarter) and f"The sweep's pulses are {lo}, {mid}, {hi} and {mid} µs" in said
     assert "once for an MG90S and once for an MG996R, before any spool is fitted" in said and "With the shaft pointing at you" in said
     assert "No maker's or seller's page read says which (decisions E9)" in said and "Measure both models first" in said
     assert f"is generated for a horn that turns {data.reference_turn()}" in said and data.reference_turn() == "counter-clockwise on both models"
     assert "<code>SERVO_PULSE_TURN</code> in <code>cad/parameters.py</code>" in said and "<code>uv run python firmware/gen_config.py</code> and reflash" in said
-    assert 'up = 90 * P.JOINT_BY_NAME["forearm_roll"].sign' in bench.code and "no sign for a joint" not in said
+    assert 'up = 45 * P.JOINT_BY_NAME["forearm_roll"].sign' in bench.code and "no sign for a joint" not in said
+    ends = by_title["Find each model's ends"]  # the ends are found once per model, stepwise (review 2026-12-01, H1E-07)
+    assert "for a in range(54, 99, 9):" in ends.code and "Ctrl-C" in ends.text and "One set serves both models today" in ends.checks[0].text
+    assert "range(54, 99, 9)" not in bench.code and ends.n == bench.n + 1
     cells = [re.findall(r"<td[^>]*>(.*?)</td>", tr) for tr in re.findall(r"<tr>(.*?)</tr>", bench.table)]
     rows = [c for c in cells if c]
     assert rows == data.sign_rows() == [[j.code, j.servo, {1: "counter-clockwise", -1: "clockwise"}[j.turn], f"{j.sign:+d}"] for j in P.JOINTS]
@@ -580,11 +584,11 @@ def test_the_sign_table_follows_the_servo_model_when_the_guide_is_built(monkeypa
     assert "is generated for a horn that turns clockwise on the MG90S and counter-clockwise on the MG996R" in said
     assert f"<td>{P.JOINTS[0].code}</td><td>MG90S</td><td>clockwise</td><td>+1</td>" in bench.table
     monkeypatch.setitem(P.SERVO_PULSE_TURN, "MG996R", -1)
-    assert data.reference_turn() == "clockwise on both models" and data.bench_pulses() == (P.SERVO_PULSE_MIN_US, 1500, P.SERVO_PULSE_MAX_US)
+    assert data.reference_turn() == "clockwise on both models" and data.bench_pulses() == (1000, 1500, 2000)
     monkeypatch.setattr(P, "SERVO_PULSE_MIN_US", 600)  # the pulses in the step's text are the simulator's, not typed
-    assert data.bench_pulses() == (600, 1550, P.SERVO_PULSE_MAX_US)
+    assert data.bench_pulses() == (1075, 1550, 2025)
     bench = next(s for s in book._stage0() if s.title == "Bench-test every servo")
-    assert f"The sweep's pulses are 600, 1550, {P.SERVO_PULSE_MAX_US} and 1550 µs" in " ".join(c.text for c in bench.checks)
+    assert "The sweep's pulses are 1075, 1550, 2025 and 1550 µs" in " ".join(c.text for c in bench.checks)
 
 
 # --- The proofread of 2026-11-22: order, cross-references, plates, lengths ---------------------
@@ -621,7 +625,7 @@ def test_python_helper_is_set_up_before_any_step_uses_it(steps):
     assert f"step {bench.n}" in centre.text and f"step {rig.n}" in centre.text
     # The weight test is the MG90S's, and the bench step explains the J18 output it uses.
     assert "An MG90S must also weigh" in bench.text and "Test every MG996R the same way, without the weight" in bench.text
-    assert f"the {j18.code} output" in bench.text and f"{j18.lo:g}° to +{j18.hi:g}°" in bench.text
+    assert f"the {j18.code} output" in bench.text and "whose command is the servo's own angle" in bench.text
     connect_text = connect.text
     assert connect_text.index("close the app") < connect_text.index("paste the helper"), "the app and the helper would hold the same port"
 

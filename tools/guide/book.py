@@ -347,7 +347,8 @@ def _fits_table() -> str:
 def _stage0() -> list[Step]:
     tol = D.doc_num("assembly.md", r"vary by about ±([\d.]+) mm")
     good, fake = D.doc_num("assembly.md", r"weighs (\d+–\d+) g"), D.doc_num("assembly.md", r"near (\d+) g")
-    sweep = code_blocks("assembly.md", "### Check the parts on arrival")[0]
+    sweep, ends = code_blocks("assembly.md", "### Check the parts on arrival")[:2]
+    step_us = D.doc_num("assembly.md", r"step out from the sweep's ends (\d+) µs")
     helper = code_blocks("calibration.md", "## 1. Connect")[1]
     pulses = D.bench_pulses()
     j18 = P.JOINT_BY_NAME["forearm_roll"]
@@ -375,9 +376,9 @@ def _stage0() -> list[Step]:
              checks=[Check(f"This needs the wiring and the {N_METER} meter checks done on the bench, before anything is built. The same wiring "
                            "goes into the roll base in [[base-wiring]].")]),
         Step(0, "Bench-test every servo", f"Plug one servo at a time into board {'AB'[j18.board]} channel {j18.channel}, the {j18.code} output, "
-             f"whose range of {fmt(j18.lo)}° to +{fmt(j18.hi)}° drives a servo through its full travel, and sweep it with the code below. "
-             f"Keep a servo that moves smoothly to each position, "
-             f"holds without buzzing and travels close to {fmt(P.SERVO_RANGE_DEG)}°. An MG90S must also weigh {good} g: one near {fake} g is a "
+             "whose command is the servo's own angle, and sweep it with the code below: a quarter of the pulse range each way, so no servo "
+             f"is driven into an end it may not reach. Keep a servo that moves smoothly to each position, "
+             f"holds without buzzing and turns about {fmt(P.SERVO_RANGE_DEG / 2)}° between the sweep's ends. An MG90S must also weigh {good} g: one near {fake} g is a "
              f"plastic-gear SG90. Return one that keeps turning. Test every MG996R the same way, without the weight.",
              "assembly 1", hw=[], tools=["scale", "computer"], code=sweep, key="bench",
              code_note="In the Python session of [[rig]], once for each servo.", code_first=True, table=_sign_table(),
@@ -394,6 +395,17 @@ def _stage0() -> list[Step]:
                      Check("Once for an MG90S and once for an MG996R, after <code>hc.stop()</code>, turn the horn gently by hand and write down "
                            "whether it turns freely or holds. A stop turns the pulses off, which releases only a servo that goes limp without them: "
                            "if a model holds, release a jam on it with the inline switch (safety 4).")]),
+        Step(0, "Find each model's ends", f"Once for an MG90S and once for an MG996R, with the angle gauge behind the horn, step out from "
+             f"the sweep's ends, {pulses[2]} and {pulses[0]} µs, {step_us} µs at a time with the code below. Press Ctrl-C at the first step "
+             "where the horn does not move, and write down the last command that moved it at each end and the angle between.",
+             "assembly 1", tools=["computer", "gauge"], code=ends, key="ends", code_note="In the Python session of [[rig]].",
+             checks=[Check(f"The firmware maps {P.SERVO_PULSE_MIN_US}–{P.SERVO_PULSE_MAX_US} µs to {fmt(P.SERVO_RANGE_DEG)}° on both models "
+                           "(decisions E9). If a model stops short of either end or turns more or less, J18 and the wrist would drive it into "
+                           "its own stop: set <code>SERVO_PULSE_MIN_US</code>, <code>SERVO_PULSE_MAX_US</code> and <code>SERVO_RANGE_DEG</code> "
+                           "for it first. One set serves both models today."),
+                     Check(f"If your meter reads frequency, put it on a board's PWM pin while a servo holds: it should read "
+                           f"{P.PWM_FREQUENCY_HZ} Hz. Every pulse scales with the PCA9685's clock, which the firmware takes as exactly what "
+                           "NXP gives only as typical. Write the reading down with the ends.")]),
         Step(0, "Check the rope, crimp tubes, servo leads and inserts", "", "assembly 1", tools=["magnifier", "calipers"],
              table="<table class='t'><tr><th>Part</th><th>Check</th><th>If not</th></tr>"
              f"<tr><td>Both ropes, {fmt(P.TENDON_WIRE_DIAMETER)} mm and {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm</td><td>7 strands, each twisted from "
