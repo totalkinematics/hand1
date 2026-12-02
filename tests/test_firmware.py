@@ -50,6 +50,23 @@ def test_config_h_is_generated_from_parameters():
     assert r.returncode == 0, r.stdout + r.stderr
 
 
+@pytest.mark.parametrize("fault", ["shared output", "crosses itself"])
+def test_the_generator_refuses_a_joint_table_that_cannot_be_right(monkeypatch, fault):
+    """Review 2026-12-02, minors: two joints on one PCA9685 output, or a joint whose cross term names itself, stop the
+    generator instead of reaching the firmware."""
+    import dataclasses
+
+    joints = list(P.JOINTS)
+    if fault == "shared output":
+        joints[16] = dataclasses.replace(joints[16], board=joints[17].board, channel=joints[17].channel)
+    else:
+        joints[2] = dataclasses.replace(joints[2], cross_from=joints[2].name)
+    monkeypatch.setattr(P, "JOINTS", joints)
+    monkeypatch.setattr(P, "JOINT_BY_NAME", {j.name: j for j in joints})
+    with pytest.raises(ValueError, match="already|names itself"):
+        gen_config().render()
+
+
 def test_config_h_joint_table_matches_parameters():
     """Decisions E4: the firmware's limits are the same as the CAD's and the app's."""
     text = (FW / "config.h").read_text()

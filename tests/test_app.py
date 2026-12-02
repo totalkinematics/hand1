@@ -81,7 +81,7 @@ def _script(seed: int = 3) -> list[tuple[str, int, str]]:
             ("B", "0 0"), ("C", "E"), ("C", "Q"), ("B", "0 1"), ("C", "P " + " ".join(["0"] * N)), ("C", "E"),
             ("R", "4.0"), ("C", "E"), ("C", "Q"), ("R", "5.5"), ("C", "P " + " ".join(["10"] * N)), ("C", "E"),
             ("C", "X"), ("C", "E"), ("C", "S J02 30"), ("C", "E"), ("C", "Q"), ("C", "P " + " ".join(["15"] * N)),
-            ("C", "E"), ("T", 2)]  # fmt: skip
+            ("C", "E"), ("T", 2), ("R", "nan"), ("C", "E"), ("R", "5.5"), ("C", "P " + " ".join(["0"] * N)), ("C", "E")]  # fmt: skip
     for kind, arg in rail:
         if kind == "T":
             tick(arg)
@@ -190,7 +190,7 @@ def test_simulated_hand_matches_firmware_core(tmp_path: Path):
     assert any(line.startswith("1 Q 0 timeout") for line in py), "script never exercised the timeout"
     for said in ("1 Q 1 none", "1 Q 0 rail", "0 ERR no servo power: rail 4.20 V, needs 4.50 V", "0 ERR board B not answering",
                  "1 Q 0 board", "0 ERR board A not answering", "0 ERR no servo power: rail 4.00 V, needs 4.50 V",
-                 "0 ERR send P first: after a stop E needs a new pose"):
+                 "0 ERR send P first: after a stop E needs a new pose", "0 ERR no servo power: rail nan V, needs 4.50 V"):
         assert any(line.startswith(said) for line in py), f"script never showed {said!r}"
     pulses = [[int(v) for v in line.split()[1:]] for line in py if line.startswith("O")]
     assert len(pulses) > 300 and all(len(row) == N for row in pulses)

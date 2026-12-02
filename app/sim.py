@@ -67,6 +67,8 @@ def approach(a: float, b: float, step: float) -> float:
 
 # --- controller.cpp helpers ----------------------------------------------------------
 def fixed2(v: float) -> str:
+    if not -2.0e7 < v < 2.0e7:  # NaN, inf or too large, as the firmware prints them
+        return "nan"
     c = int(v * 100.0 + (0.5 if v >= 0.0 else -0.5))
     return f"{'-' if c < 0 else ''}{abs(c) // 100}.{abs(c) % 100:02d}"
 

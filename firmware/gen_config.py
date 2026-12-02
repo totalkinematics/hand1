@@ -29,10 +29,16 @@ def _f(v: float) -> str:
 
 
 def _validate() -> None:
+    outputs: dict[tuple[int, int], str] = {}
     for j in P.JOINTS:
         f = P.JOINT_BY_NAME[j.cross_from] if j.cross_from else None
         if j.cross and f is None:
             raise ValueError(f"{j.code}: cross ratio {j.cross} names no joint")
+        if j.cross_from == j.name:
+            raise ValueError(f"{j.code}: its cross term names itself")
+        if (j.board, j.channel) in outputs:  # two servos on one output would both follow one joint
+            raise ValueError(f"{j.code}: board {j.board} channel {j.channel} is already {outputs[(j.board, j.channel)]}'s")
+        outputs[(j.board, j.channel)] = j.code
         span = j.ratio * (j.hi - j.lo) + (abs(j.cross) * (f.hi - f.lo) if f else 0.0)  # the servo's travel over the joint box
         if span > P.SERVO_RANGE_DEG:
             raise ValueError(f"{j.code}: servo span {span} deg exceeds {P.SERVO_RANGE_DEG}")

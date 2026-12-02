@@ -25,15 +25,19 @@ class Writer {
     }
   }
   void num(unsigned long v) {
-    char t[12];
+    char t[24];  // 20 digits hold a 64-bit unsigned long on the host
     int n = 0;
     do {
       t[n++] = (char)('0' + v % 10);
       v /= 10;
-    } while (v && n < 12);
+    } while (v && n < 24);
     while (n) ch(t[--n]);
   }
   void fixed2(float v) {
+    if (!(v > -2.0e7f && v < 2.0e7f)) {  // NaN, inf or too large: converting it to long is undefined
+      put("nan");
+      return;
+    }
     long c = (long)(v * 100.0f + (v >= 0.0f ? 0.5f : -0.5f));
     if (c < 0) {
       ch('-');

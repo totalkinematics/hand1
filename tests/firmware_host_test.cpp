@@ -386,6 +386,8 @@ static void test_rail_sense() {
   f.rail = 4.4f;  // E with no servo power is refused and names it
   CHECK(!c.handle("E", t, r, sizeof r) && !c.enabled() && !f.oe);
   CHECK(std::strcmp(r, "ERR no servo power: rail 4.40 V, needs 4.50 V") == 0);
+  f.rail = NAN;  // a reading that is not a number is refused and printed as such, not as whatever (long)NaN gives
+  CHECK(!c.handle("E", t, r, sizeof r) && std::strcmp(r, "ERR no servo power: rail nan V, needs 4.50 V") == 0);
   f.rail = 5.5f;
   CHECK(!c.handle("E", t, r, sizeof r) && std::strcmp(r, "ERR send P first: after a stop E needs a new pose") == 0);  // the rail stop was a stop
   CHECK(c.handle(pose_cmd(at_mid).c_str(), t, r, sizeof r));
@@ -575,6 +577,24 @@ static void test_stored_calibration() {
   CHECK(!hand1::cal_valid(bad));
   CHECK(!hand1::cal_set(good, NUM_JOINTS, 1.0f));
   CHECK(!hand1::cal_set(good, 0, NAN));
+
+  // Review 2026-12-02, minors: the checksum carries the joint table, so trims saved under other signs, ratios or
+  // cross terms are ignored after a reflash. A record checksummed over the trims alone is not valid.
+  hand1::Calibration old = good;
+  old.checksum = hand1::fnv1a(2166136261UL, &old, offsetof(hand1::Calibration, checksum));
+  CHECK(!hand1::cal_valid(old));
+  JointConfig other[NUM_JOINTS];
+  for (int j = 0; j < NUM_JOINTS; ++j) other[j] = JOINTS[j];
+  const uint32_t mine = hand1::joint_table_hash(other, NUM_JOINTS);
+  CHECK(mine == hand1::joint_table_hash(JOINTS, NUM_JOINTS));
+  other[16].sign = (int8_t)-other[16].sign;  // the bench test finds the MG996R turns the other way
+  CHECK(hand1::joint_table_hash(other, NUM_JOINTS) != mine);
+  other[16] = JOINTS[16];
+  other[2].cross *= 1.1f;  // calibration 5 changes a cross ratio
+  CHECK(hand1::joint_table_hash(other, NUM_JOINTS) != mine);
+  other[2] = JOINTS[2];
+  other[10].ratio *= 1.05f;
+  CHECK(hand1::joint_table_hash(other, NUM_JOINTS) != mine);
 
   Fake f;
   hand1::Controller c(f);

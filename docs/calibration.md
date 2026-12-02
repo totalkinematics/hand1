@@ -111,7 +111,7 @@ hc.save_trims()
 print(hc.trims())   # after unplugging and reconnecting USB
 ```
 
-`hc.reset_trims()` clears them, and the firmware ignores a saved record that is out of range or fails its checksum.
+`hc.reset_trims()` clears them, and the firmware ignores a saved record that is out of range or fails its checksum. The checksum covers each joint's sign, ratio and cross ratio too, so after a reflash that changed any of them (the bench test's turn, section 5's corrections) the old trims are dropped: redo section 4.
 
 ## 5. Check the range and the scale
 
