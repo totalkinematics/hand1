@@ -347,7 +347,7 @@ def test_bench_sweep_always_goes_shortest_centre_longest_and_measures_each_servo
     roll = P.JOINT_BY_NAME["forearm_roll"]
     assert (roll.lo, roll.hi, roll.ratio) == (-90.0, 90.0, 1.0), "the sweep's 45 is half J18's limit, and J18 is direct"
     ends = re.findall(r"```python\n(.*?)```", arrival, re.S)[1]
-    assert "for a in range(54, 99, 9):" in ends and "except KeyboardInterrupt:" in ends and 90 in range(54, 99, 9)  # out to J18's limit, 9° a step
+    assert "for a in range(54, 99, 9):" in ends and 90 in range(54, 99, 9)  # out to J18's limit, 9° a step
 
     class Hand:
         def __init__(self):
@@ -401,6 +401,71 @@ def test_bench_sweep_always_goes_shortest_centre_longest_and_measures_each_servo
     minus = [j.code for j in P.JOINTS if j.sign < 0]
     assert f"-1 at {', '.join(minus[:-1])} and {minus[-1]} and +1 at the other {['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'][18 - len(minus)]}" in row
     assert f"({P.JOINT_BY_NAME['wrist_yaw'].ratio * P.CAL_TRIM_LIMIT_DEG:.0f} servo degrees at J17)" in row
+
+
+def test_end_finder_never_waits_with_a_servo_stalled_and_never_jumps():
+    """Review 2026-12-02, M17: the end finder held each step live until Ctrl-C, so a servo on its own stop stalled at up
+    to 2.3 A while the builder looked, and its first step jumped 54 degrees unslewed. Now the outputs are off at every
+    question, and no pulse changes by more than one 9 degree step at once, an Enable included."""
+    from app import sim
+
+    text = (DOCS / "assembly.md").read_text()
+    arrival = text[text.index("### Check the parts on arrival") : text.index("## 2. Printing")]
+    code = re.findall(r"```python\n(.*?)```", arrival, re.S)[1]
+    assert "KeyboardInterrupt" not in code and "hold_until_enter" not in code and "finally:" in code
+    assert "press Ctrl-C at the first step" not in arrival
+    roll = P.JOINT_BY_NAME["forearm_roll"]
+    us_per_deg = (P.SERVO_PULSE_MAX_US - P.SERVO_PULSE_MIN_US) / P.SERVO_RANGE_DEG
+    for stop_at in (72, 99):  # a servo whose ends are 72 degrees out, and one that reaches J18's limits
+        hand = sim.SimulatedHand()
+        hand.begin(0)
+        state = {"t": 0, "last": 1500, "worst": 0.0}  # the sweep left the horn at its centre
+        seen, asked = set(), []
+
+        def look():
+            p = hand.pulses.get((roll.board, roll.channel))
+            if p is not None:
+                state["worst"] = max(state["worst"], abs(p - state["last"]))
+                state["last"] = p
+                seen.add(p)
+
+        def send(line):
+            ok, reply = hand.handle(line, state["t"])
+            look()
+            assert ok, (line, reply)
+
+        class HC:
+            def enable(self):
+                send("E")
+
+            def stop(self):
+                send("X")
+
+            def heartbeat(self):
+                send("H")
+
+            def set_pose(self, pose):
+                send("P " + " ".join(f"{pose.get(j.name, j.home):.2f}" for j in P.JOINTS))
+
+        def hold(seconds):
+            for _ in range(int(seconds * 1000 / P.CONTROL_PERIOD_MS)):
+                state["t"] += P.CONTROL_PERIOD_MS
+                send("H")
+                hand.tick(state["t"])
+                look()
+
+        def answer(prompt):
+            asked.append(hand.enabled)
+            a = int(re.search(r"([+-]\d+) degrees", prompt).group(1))
+            return "" if abs(a) <= stop_at else "n"
+
+        mid = {j.name: (j.lo + j.hi) / 2 for j in P.JOINTS}
+        exec(code, {"P": P, "hc": HC(), "hold": hold, "MID": mid, "input": answer, "print": lambda *a, **k: None})  # noqa: S102  the doc's own code
+        assert asked and not any(asked), "a question was asked with the outputs on"
+        assert state["worst"] <= 9 * us_per_deg + 1, f"a pulse jumped {state['worst']} us"
+        assert not hand.enabled and len(asked) == (2 * 4 if stop_at == 72 else 2 * 5)  # 54, 63, 72 and the 81 that did not move; or all five
+        if stop_at == 99:
+            assert {P.SERVO_PULSE_MIN_US, P.SERVO_PULSE_MAX_US} <= seen
 
 
 def test_decisions_l3_is_applied_with_every_ratio():

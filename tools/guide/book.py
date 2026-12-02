@@ -396,8 +396,9 @@ def _stage0() -> list[Step]:
                            "whether it turns freely or holds. A stop turns the pulses off, which releases only a servo that goes limp without them: "
                            "if a model holds, release a jam on it with the inline switch (safety 4).")]),
         Step(0, "Find each model's ends", f"Once for an MG90S and once for an MG996R, with the angle gauge behind the horn, step out from "
-             f"the sweep's ends, {pulses[2]} and {pulses[0]} µs, {step_us} µs at a time with the code below. Press Ctrl-C at the first step "
-             "where the horn does not move, and write down the last command that moved it at each end and the angle between.",
+             f"the sweep's ends, {pulses[2]} and {pulses[0]} µs, {step_us} µs at a time with the code below. Each step holds 0.6 s and "
+             "turns the outputs off before it asks, so no servo waits stalled on its stop. Type n at the first step where the horn did not "
+             "move, and write down the last command that moved it at each end and the angle between.",
              "assembly 1", tools=["computer", "gauge"], code=ends, key="ends", code_note="In the Python session of [[rig]].",
              checks=[Check(f"The firmware maps {P.SERVO_PULSE_MIN_US}–{P.SERVO_PULSE_MAX_US} µs to {fmt(P.SERVO_RANGE_DEG)}° on both models "
                            "(decisions E9). If a model stops short of either end or turns more or less, J18 and the wrist would drive it into "

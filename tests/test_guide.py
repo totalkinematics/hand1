@@ -527,7 +527,8 @@ def test_bench_test_measures_each_servo_model_and_gives_the_sign_table(steps):
     assert "<code>SERVO_PULSE_TURN</code> in <code>cad/parameters.py</code>" in said and "<code>uv run python firmware/gen_config.py</code> and reflash" in said
     assert 'up = 45 * P.JOINT_BY_NAME["forearm_roll"].sign' in bench.code and "no sign for a joint" not in said
     ends = by_title["Find each model's ends"]  # the ends are found once per model, stepwise (review 2026-12-01, H1E-07)
-    assert "for a in range(54, 99, 9):" in ends.code and "Ctrl-C" in ends.text and "One set serves both models today" in ends.checks[0].text
+    assert "for a in range(54, 99, 9):" in ends.code and "turns the outputs off before it asks" in ends.text and "One set serves both models today" in ends.checks[0].text
+    assert "KeyboardInterrupt" not in ends.code and "Ctrl-C" not in ends.text  # review 2026-12-02, M17: never stalled waiting for a key
     assert "range(54, 99, 9)" not in bench.code and ends.n == bench.n + 1
     cells = [re.findall(r"<td[^>]*>(.*?)</td>", tr) for tr in re.findall(r"<tr>(.*?)</tr>", bench.table)]
     rows = [c for c in cells if c]
