@@ -155,7 +155,8 @@ class App:
         self.view = tk.StringVar(value="iso")
         self.status = tk.StringVar(value="outputs off: press Enable")
         self.note = ""  # shown with the status
-        self.was_enabled = False  # the last status query saw the outputs on
+        self.was_enabled = False  # the outputs are on, as far as the app knows: set by Enable and by each status query
+        self.stop_pending = False  # STOP pressed and X not yet taken: nothing that keeps the hand on goes out
         self.vars: dict[str, tk.DoubleVar] = {}
 
         left = ttk.Frame(root, padding=6)
@@ -241,29 +242,60 @@ class App:
             self.hc.set_pose(self.pose)  # E goes to the last pose sent: the sliders, never the pose at the last stop
             self.hc.enable()
             self.note = ENABLE_NOTE
+            # On from now, not from the next status query, so a stop the hand reports before that query still puts the
+            # sliders back at the open pose (review 2026-12-02, C18).
+            self.was_enabled = True
+            self.stop_pending = False
 
         self.call(go, f"outputs on. {ENABLE_NOTE}")
 
     def stop(self) -> None:
-        self.call(self.hc.stop, f"stopped: outputs off. {STOP_NOTE}")
+        self.stop_pending = True
         self.release()
+        self.send_stop()
+
+    def send_stop(self) -> None:
+        """Send X until the hand takes it. Until then tick() sends no P and no H, the commands that keep the hand on, so
+        the firmware's timeout turns the outputs off even if X never gets through (review 2026-12-02, C18)."""
+        try:
+            self.hc.stop()
+        except (HandError, LinkError) as exc:
+            self.status.set(
+                f"STOP not confirmed ({exc}): sending only X, so the hand turns its outputs off by itself within "
+                f"{P.COMMAND_TIMEOUT_MS} ms. {STOP_NOTE}"
+            )
+            return
+        self.stop_pending = False
+        self.status.set(f"stopped: outputs off. {STOP_NOTE}")
 
     def release(self) -> None:
         # after any stop the next Enable must open the hand, never jump back into the grasp it was stopped in
         self.was_enabled = False
+        self.teleop_pose = None  # a camera frame from before the stop must not replace the open pose
         self.note = STOP_NOTE
         self.apply(K.HOME)
 
     def tick(self) -> None:
         if self.closing:
             return
-        if self.teleop_pose is not None:
-            self.apply(self.teleop_pose)
-            self.teleop_pose = None
+        try:
+            self.step()
+        finally:  # an error in one tick must not end the heartbeat, the status or the STOP retries
+            if not self.closing:
+                self.root.after(HEARTBEAT_MS, self.tick)
+
+    def step(self) -> None:
+        pose, self.teleop_pose = self.teleop_pose, None
+        if pose is not None and self.was_enabled and not self.stop_pending:
+            # Hand tracking moves the sliders only while the outputs are on, so Enable always sends the sliders and a
+            # tracked pose then reaches the hand through the slew limit (review 2026-12-02, C18).
+            self.apply(pose)
         self.link.poll()
-        if self.dirty:
-            self.dirty = False
-            self.call(lambda: self.hc.set_pose(self.pose))
+        if self.stop_pending:
+            self.send_stop()
+        elif self.dirty:
+            if self.call(lambda: self.hc.set_pose(self.pose)) is not None:
+                self.dirty = False  # a P that did not get through is sent again next tick (review 2026-12-02, M18)
         else:
             self.call(self.hc.heartbeat)
         now = monotonic_ms()
@@ -274,12 +306,13 @@ class App:
                 self.shown = st.estimates
                 if self.was_enabled and not st.enabled:  # the hand stopped itself (timeout, fault)
                     self.release()
+                if not st.enabled:
+                    self.stop_pending = False  # already off: nothing left to stop
                 self.was_enabled = st.enabled
                 state = "on" if st.enabled else f"off ({st.reason})"
                 note = f". {self.note}" if self.note else ""
                 self.status.set(f"outputs {state}; comm drops {self.hc.drops}{note}")
                 self.redraw()
-        self.root.after(HEARTBEAT_MS, self.tick)
 
     def redraw(self) -> None:
         self.vis.draw(self.canvas, self.shown, self.view.get())
@@ -316,7 +349,7 @@ class App:
                 if self.closing:
                     break
                 try:
-                    self.teleop_pose = teleop.retarget(lm, base=self.pose)
+                    self.teleop_pose = teleop.retarget(lm, base=dict(self.pose))  # a copy: the Tk thread edits self.pose
                 except ValueError:
                     continue  # keep the last good pose
         except RuntimeError as exc:

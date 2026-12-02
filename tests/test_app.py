@@ -485,3 +485,158 @@ def test_gui_builds_and_drives_the_simulated_hand(tmp_path: Path):
     app.tick()
     assert app.pose == K.HOME and "open pose" in app.status.get()
     app.close()
+
+
+# --- Review 2026-12-02, C18: the app's stop paths ----------------------------------------------
+def _gui(tmp_path: Path, link):
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+    from app.main import App
+
+    root.withdraw()
+    hc = HandClient(link)
+    return root, hc, App(root, hc, link, store=PoseStore(tmp_path / "p.json"))
+
+
+class _RecordingLink(SimLink):
+    """A simulated link that records every command line and can drop chosen commands as comm failures."""
+
+    def __init__(self, clock) -> None:
+        super().__init__(clock=clock)
+        self.sent: list[str] = []
+        self.drop: set[str] = set()
+
+    def request(self, line: str) -> str:
+        self.sent.append(line)
+        if line.split()[0] in self.drop:
+            raise LinkError(f"no reply to {line!r}")
+        return super().request(line)
+
+
+def test_tracked_pose_waits_for_enable_and_a_stop_drops_it(tmp_path: Path):
+    """C18: a webcam frame from before a stop must not put the grasp back on the sliders, or Enable would drive the hand
+    into it at full speed. Tracking moves the sliders only while the outputs are on."""
+    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    fist = K.clamp(load_presets()["fist"])
+    app.teleop_pose = dict(fist)  # a frame arrives before Enable: the sliders stay put
+    app.tick()
+    assert app.pose == K.HOME
+    app.enable()
+    app.teleop_pose = dict(fist)
+    app.tick()
+    assert app.pose == fist  # outputs on: tracking drives the sliders
+    app.teleop_pose = dict(fist)  # a frame queued just before STOP
+    app.stop()
+    app.tick()
+    assert app.pose == K.HOME and app.teleop_pose is None
+    app.close()
+
+
+def test_a_stop_reported_before_the_first_status_query_still_opens_the_sliders(tmp_path: Path):
+    """C18: Enable marks the outputs on at once. A rail or timeout stop inside the first 200 ms used to leave the sliders
+    on the grasp, so the next Enable went straight back into it."""
+    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    app.apply(app.presets["fist"])
+    app.enable()
+    assert app.was_enabled
+    hc.stop()  # the hand stops itself before the app's first query
+    app.last_query = 0
+    app.tick()
+    assert app.pose == K.HOME and "open pose" in app.status.get()
+    app.close()
+
+
+def test_a_stop_that_did_not_get_through_sends_nothing_that_keeps_the_hand_on(tmp_path: Path):
+    """C18: if X is lost, the app retries X and sends no P and no H, so the firmware's 300 ms timeout turns the outputs
+    off; before, the next tick sent P (the open pose) and then H every 50 ms and kept a jammed hand powered."""
+    clock = ManualClock()
+    link = _RecordingLink(clock)
+    root, hc, app = _gui(tmp_path, link)
+    app.apply(app.presets["fist"])
+    app.enable()
+    link.drop.add("X")
+    app.stop()
+    assert app.stop_pending and "STOP not confirmed" in app.status.get()
+    start = len(link.sent)
+    for _ in range(4):  # 200 ms of ticks
+        clock.advance(50)
+        app.tick()
+    after = [ln.split()[0] for ln in link.sent[start:]]
+    assert "X" in after and not {"P", "H", "E"} & set(after), after
+    assert link.sim.enabled  # the X never arrived
+    for _ in range(3):  # past the timeout: the firmware stops itself, and the next query sees it
+        clock.advance(50)
+        app.last_query = 0
+        app.tick()
+    assert not link.sim.enabled and link.sim.reason == "timeout" and not app.stop_pending
+    link.drop.clear()
+    app.tick()
+    assert link.sim.goal == [K.HOME[n] for n in K.JOINT_NAMES]  # the open pose goes out once the stop is settled
+    app.close()
+
+
+def test_a_failed_tick_is_rescheduled(tmp_path: Path):
+    """C18: an error inside one tick must not end the heartbeat, the status queries or the STOP retries."""
+    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    root.tk.call("after", "cancel", *root.tk.splitlist(root.tk.call("after", "info")))
+
+    def boom() -> None:
+        raise RuntimeError("bad frame")
+
+    app.step = boom
+    with pytest.raises(RuntimeError):
+        app.tick()
+    assert root.tk.splitlist(root.tk.call("after", "info")), "tick did not reschedule itself"
+    app.close()
+
+
+def test_serial_and_parse_errors_are_link_and_hand_errors():
+    """C18: a pulled cable raises serial.SerialException (an OSError) and a garbled reply used to raise IndexError or
+    ValueError; both now reach the app as LinkError or HandError, which it shows instead of dying."""
+
+    class Gone(_LatePort):
+        def write(self, data: bytes) -> None:
+            raise OSError("device disconnected")
+
+    link = SerialLink.__new__(SerialLink)
+    link.ser = Gone()
+    with pytest.raises(LinkError, match="disconnected"):
+        link.request("H")
+
+    class Replies:
+        def __init__(self, reply: str) -> None:
+            self.reply = reply
+
+        def request(self, line: str) -> str:
+            return self.reply
+
+    with pytest.raises(HandError):
+        HandClient(Replies("OK H")).set_pose(K.HOME)  # a late heartbeat reply answering P
+    with pytest.raises(HandError):
+        HandClient(Replies("OK P clamped=x")).set_pose(K.HOME)
+    with pytest.raises(HandError):
+        HandClient(Replies("OK X")).enable()  # the reply to another command
+    q = "Q 1 none 1x" + " 0.00" * N + " |" + " 0.00" * N
+    with pytest.raises(HandError):
+        HandClient(Replies(q)).query()
+    with pytest.raises(HandError):
+        HandClient(Replies("L J01 index_mcp_abd -15.00 15.0x 0.00")).limits()
+
+
+def test_hold_until_enter_reports_any_heartbeat_failure(monkeypatch, capsys):
+    """C18: a heartbeat that fails with an error other than LinkError or HandError used to end the thread silently, and
+    a joint measured limp was taken for one held."""
+    import time
+
+    class Broken(HandClient):
+        def heartbeat(self) -> None:
+            raise OSError("port closed")
+
+    hc = Broken(SimLink())
+    monkeypatch.setattr("builtins.input", lambda _prompt: time.sleep(0.2))
+    with pytest.raises(OSError):
+        hold_until_enter(hc, "measure")
+    assert "the joint is limp" in capsys.readouterr().out

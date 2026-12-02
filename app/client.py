@@ -81,9 +81,12 @@ class SerialLink:
         pass
 
     def request(self, line: str) -> str:
-        self.ser.reset_input_buffer()  # a reply that came after its request timed out must not answer this one
-        self.ser.write((line + "\n").encode("ascii"))
-        raw = self.ser.readline()
+        try:
+            self.ser.reset_input_buffer()  # a reply that came after its request timed out must not answer this one
+            self.ser.write((line + "\n").encode("ascii"))
+            raw = self.ser.readline()
+        except OSError as exc:  # serial.SerialException: the cable pulled, the Pico reset, a write that timed out
+            raise LinkError(f"{line!r}: {exc}") from exc
         reply = raw.decode("ascii", "replace").strip()
         if not reply or not raw.endswith(b"\n"):  # nothing, or a line the timeout cut short
             raise LinkError(f"no reply to {line!r}")
@@ -102,12 +105,12 @@ class Status:
     estimates: dict[str, float]  # open-loop position estimate
 
 
-def _floats(tokens: list[str], what: str) -> list[float]:
+def _floats(tokens: list[str], what: str, n: int = len(NAMES)) -> list[float]:
     try:
         vals = [float(t) for t in tokens]
     except ValueError as exc:
         raise HandError(f"bad {what}: {tokens}") from exc
-    if len(vals) != len(NAMES) or not all(math.isfinite(v) for v in vals):
+    if len(vals) != n or not all(math.isfinite(v) for v in vals):
         raise HandError(f"bad {what}: {tokens}")
     return vals
 
@@ -124,9 +127,10 @@ class HandClient:
             self.drops += 1
             raise
 
-    def _ok(self, line: str, prefix: str = "OK") -> str:
+    def _ok(self, line: str, prefix: str | None = None) -> str:
+        """Send a command and check its reply starts with prefix, by default OK and the command's letter."""
         reply = self.request(line)
-        if not reply.startswith(prefix):
+        if not reply.startswith(prefix or f"OK {line.split()[0]}"):
             raise HandError(f"{line!r} -> {reply!r}")
         return reply
 
@@ -140,7 +144,7 @@ class HandClient:
             parts = row.split()
             if len(parts) != 5:
                 raise HandError(f"bad limit row {row!r}")
-            out[parts[1]] = (float(parts[2]), float(parts[3]), float(parts[4]))
+            out[parts[1]] = tuple(_floats(parts[2:], "limit row", 3))
         return out
 
     def check_limits(self) -> None:
@@ -166,8 +170,11 @@ class HandClient:
     def set_pose(self, pose: Mapping[str, float]) -> int:
         """Send every joint at once (missing joints go home). Returns how many the hand clamped."""
         q = K.clamp(pose)
-        reply = self._ok("P " + " ".join(f"{q[n]:.2f}" for n in NAMES))
-        return int(reply.rsplit("=", 1)[1])
+        reply = self._ok("P " + " ".join(f"{q[n]:.2f}" for n in NAMES), "OK P clamped=")
+        try:
+            return int(reply.rsplit("=", 1)[1])
+        except ValueError as exc:
+            raise HandError(f"bad reply to P: {reply!r}") from exc
 
     def query(self) -> Status:
         reply = self._ok("Q", "Q ")
@@ -177,6 +184,8 @@ class HandClient:
             raise HandError(f"bad query reply {reply!r}")
         targets = _floats(parts[4:], "targets")
         estimates = _floats(est.split(), "estimates")
+        if parts[1] not in ("0", "1") or not parts[3].isdigit():
+            raise HandError(f"bad query reply {reply!r}")
         return Status(
             parts[1] == "1", parts[2], int(parts[3]), dict(zip(NAMES, targets)), dict(zip(NAMES, estimates))
         )
@@ -208,7 +217,7 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
         while not done.wait(0.05):
             try:
                 hc.heartbeat()
-            except (HandError, LinkError) as exc:
+            except Exception as exc:  # any failure: the outputs go off and the joint is limp, so say so
                 failed.append(exc)
                 print(f"\nheartbeat failed ({exc}): the outputs are off and the joint is limp", flush=True)
                 return
