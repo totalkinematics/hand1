@@ -600,7 +600,9 @@ def page_bodies(doc: str) -> dict[int, str]:
 def test_python_helper_is_set_up_before_any_step_uses_it(steps):
     """A step whose code calls the helper (hc, hold, MID) comes after a step that has the builder paste it, and
     says which step that was unless it prints the helper itself or is a calibration step, which all follow Connect.
-    The bench test has only one servo plugged in, on J18's output, so nothing before calibration poses every joint."""
+    The bench test has only one servo plugged in, on J18's output, so nothing before calibration poses any joint but J18:
+    after a stop the firmware refuses E until a new pose (decisions E11), so the bench sends MID, J18's output at its
+    centre, or MID with J18 moved."""
     by_title = {s.title: s for s in steps}
     defines = [s for s in steps if "hc = HandClient(" in s.code]
     uses = [s for s in steps if re.search(r"\bhc\.|\bhold\(|\bMID\b", s.code)]
@@ -614,14 +616,17 @@ def test_python_helper_is_set_up_before_any_step_uses_it(steps):
             assert s.n > connect.n, s.title
         else:
             assert f"step {rig.n}" in s.code_note, f"step {s.n} does not say where its helper comes from"
-            assert "set_pose" not in s.code, f"step {s.n} poses every joint, but only the bench rig's one servo is plugged in"
+            for arg in re.findall(r"set_pose\((.*?)\)\s*(?:#|;|$)", s.code, re.M):
+                assert re.fullmatch(r'MID|\{\*\*MID, "forearm_roll": [^,{}]+\}', arg), (
+                    f"step {s.n} poses a joint other than J18, but only the bench rig's one servo is plugged in: {arg}"
+                )
     assert "uv run python -i" in rig.text and "close the app" in rig.text and "ls /dev/cu.usbmodem*" in rig.text
     bench, centre = by_title["Bench-test every servo"], by_title["Centre every servo"]
     assert rig.n < bench.n < centre.n < connect.n
     # Centring: the sweep ends on the centre pulse, so a servo that passed is centred, and one that was turned goes back on J18's output.
     assert data.bench_pulses()[1] == data.SERVO_CENTRE_US and "for a in (-up, 0, up, 0):" in bench.code
     j18 = P.JOINT_BY_NAME["forearm_roll"]
-    assert 'hc.set_joint("forearm_roll", 0)' in centre.code and f"board {'AB'[j18.board]} channel {j18.channel}" in centre.text
+    assert "hc.set_pose(MID); hc.enable()" in centre.code and f"board {'AB'[j18.board]} channel {j18.channel}" in centre.text
     assert f"step {bench.n}" in centre.text and f"step {rig.n}" in centre.text
     # The weight test is the MG90S's, and the bench step explains the J18 output it uses.
     assert "An MG90S must also weigh" in bench.text and "Test every MG996R the same way, without the weight" in bench.text

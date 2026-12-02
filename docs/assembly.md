@@ -23,7 +23,7 @@ The MG90S order has five spares and the MG996R order one, and returns are easy, 
 
 ```python
 up = 45 * P.JOINT_BY_NAME["forearm_roll"].sign  # a quarter turn on the side of the longer pulse
-hc.set_pose(MID)  # after a stop the firmware refuses E until a new pose arrives (decisions E11); J18's mid-range is its centre
+hc.set_pose(MID)  # after a stop, E needs a new pose first (decisions E11); J18's mid-range is its centre
 hc.enable()
 for a in (-up, 0, up, 0):
     hc.set_joint("forearm_roll", a)
