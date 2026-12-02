@@ -240,6 +240,16 @@ def test_screw_lengths_are_in_the_bom_and_the_assembly_guide():
     assert f"the {nuts} M3 nuts" in kit.note
 
 
+def test_ribbon_note_peels_the_bands_the_clock_spring_uses():
+    """Review 2026-12-02, M19 (check-tkhand CH-7): since decisions E10 the clock spring is one 50 cm length peeled into
+    RIBBON_LAYERS bands of RIBBON_LAYER_CONDUCTORS, but the BOM still said to cut two lengths and peel each to 34."""
+    note = one(r"Ribbon cable 40-conductor").note
+    wiring = (ROOT / "docs" / "wiring.md").read_text()
+    cut = re.search(r"Cut a (\d+) cm length off", wiring).group(1)
+    assert "34 conductors" not in note and "two 50 cm lengths" not in note
+    assert f"one {cut} cm length" in note and f"{P.RIBBON_LAYERS} bands of {P.RIBBON_LAYER_CONDUCTORS} conductors" in note
+
+
 def test_bom_buys_what_the_build_uses():
     """What the build guide's steps use and the BOM did not buy, each with a dated price or
     marked as an estimate, and the counts and masses its notes quote."""
