@@ -249,8 +249,11 @@ static void test_protocol_and_safety() {
   CHECK(c.goal(1) == 90.0f);                                       // a stop keeps the host's goal: the next E goes there
   CHECK(c.handle("Q", t, r, sizeof r) && std::strncmp(r, "Q 0 timeout", 11) == 0);
 
+  // After a stop, E waits for a new pose (review 2026-12-02, C17).
+  CHECK(!c.handle("E", t, r, sizeof r) && !c.enabled() && !f.oe && std::strcmp(r, "ERR send P first: after a stop E needs a new pose") == 0);
+  CHECK(c.handle(good.c_str(), t, r, sizeof r) && c.handle("E", t, r, sizeof r) && c.enabled());
+
   // X stops at once.
-  CHECK(c.handle("E", t, r, sizeof r) && c.enabled());
   CHECK(c.handle("X", t, r, sizeof r) && !c.enabled() && std::strcmp(c.stop_reason(), "host") == 0);
 
   // Calibration trims are bounded and saved through the output.
@@ -277,7 +280,9 @@ static std::string pose_cmd(float (*at)(int)) {
 static float at_hi(int j) { return JOINTS[j].hi; }
 
 // H1E-05: E sets every target to its goal, the latest pose the host sent, so it never returns the hand to the pose
-// it had when it stopped. S and P while disabled are accepted with their usual replies and set that pose.
+// it had when it stopped. S and P while disabled are accepted with their usual replies and set that pose. Review
+// 2026-12-02, C17: after a stop, E is refused until a P has arrived since it, so the goals of the pose the hand was
+// stopped in are never driven to unslewed by an E alone; an S is not enough, the other goals would still be old.
 static void test_enable_goes_to_the_latest_goal() {
   Fake f;
   hand1::Controller c(f);
@@ -302,13 +307,23 @@ static void test_enable_goes_to_the_latest_goal() {
     CHECK(f.last_us[JOINTS[j].board][JOINTS[j].channel] == hand1::pulse_us(hand1::servo_deg(j, want, 0.0f)));
   }
 
-  // Stopped again part way, with no new pose: E goes to the goals, not to the pose at the stop.
+  // Stopped again part way, with no new pose: E is refused and nothing moves. An S does not count; a P does.
   CHECK(c.handle(pose_cmd(at_hi).c_str(), t, r, sizeof r));
   c.tick(t += 10);
   CHECK(c.handle("X", t, r, sizeof r));
-  CHECK(c.target(1) < JOINTS[1].hi);
-  CHECK(c.handle("E", t, r, sizeof r));
+  const float stopped_at = c.target(1);
+  CHECK(stopped_at < JOINTS[1].hi);
+  const int pulses = f.pulses;
+  CHECK(!c.handle("E", t, r, sizeof r) && std::strcmp(r, "ERR send P first: after a stop E needs a new pose") == 0);
+  CHECK(!c.enabled() && !f.oe && f.pulses == pulses && c.target(1) == stopped_at);
+  CHECK(c.handle("S J02 10", t, r, sizeof r) && !c.handle("E", t, r, sizeof r) && !c.enabled());
+  CHECK(c.handle(pose_cmd(at_hi).c_str(), t, r, sizeof r) && c.handle("E", t, r, sizeof r));
   for (int j = 0; j < NUM_JOINTS; ++j) CHECK(c.target(j) == JOINTS[j].hi);
+  // A timeout is a stop like X.
+  for (int i = 0; i < 40; ++i) c.tick(t += 10);
+  CHECK(!c.enabled() && std::strcmp(c.stop_reason(), "timeout") == 0);
+  CHECK(!c.handle("E", t, r, sizeof r) && std::strcmp(r, "ERR send P first: after a stop E needs a new pose") == 0);
+  CHECK(c.handle(pose_cmd(at_hi).c_str(), t, r, sizeof r) && c.handle("E", t, r, sizeof r) && c.enabled());
 
   // Already enabled, E does not jump: a new goal is still slewed to.
   CHECK(c.handle(pose_cmd(at_mid).c_str(), t, r, sizeof r));
@@ -348,6 +363,8 @@ static void test_rail_sense() {
   CHECK(!c.handle("E", t, r, sizeof r) && !c.enabled() && !f.oe);
   CHECK(std::strcmp(r, "ERR no servo power: rail 4.40 V, needs 4.50 V") == 0);
   f.rail = 5.5f;
+  CHECK(!c.handle("E", t, r, sizeof r) && std::strcmp(r, "ERR send P first: after a stop E needs a new pose") == 0);  // the rail stop was a stop
+  CHECK(c.handle(pose_cmd(at_mid).c_str(), t, r, sizeof r));
   CHECK(c.handle("E", t, r, sizeof r) && c.enabled() && f.oe);
 }
 
@@ -362,7 +379,8 @@ static void test_board_not_answering() {
   CHECK(!c.handle("E", 0, r, sizeof r) && std::strcmp(r, "ERR board B not answering") == 0);
   CHECK(!c.enabled() && !f.oe && f.pulses == 0 && f.setups[1] == 1);
   CHECK(c.handle("X", 0, r, sizeof r) && f.offs == 2);
-  f.answers[1] = true;  // plugged back in: the next E sets it up and goes on
+  f.answers[1] = true;  // plugged back in: the next E, after a pose (the X was a stop), sets it up and goes on
+  CHECK(c.handle(pose_cmd(at_mid).c_str(), 0, r, sizeof r));
   CHECK(c.handle("E", 0, r, sizeof r) && c.enabled() && f.oe && f.setups[1] == 2 && f.pulses == NUM_JOINTS);
   CHECK(c.handle("X", 0, r, sizeof r));
   f.answers[0] = false;

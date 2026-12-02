@@ -113,6 +113,7 @@ class SimulatedHand:
         self.boards_answer = [True] * len(P.PCA9685_ADDRESSES)  # False: that board does not answer on I2C
         self.boards_reset = [False] * len(P.PCA9685_ADDRESSES)  # True: it answers but lost its setup (its supply dipped)
         self.low_rail = 0
+        self.need_pose = False  # a stop since the last P: E waits for a new pose
 
     def begin(self, now_ms: int, trims=None) -> None:
         self.trims = list(trims) if trims is not None and trims_ok(trims) else [0.0] * N
@@ -122,10 +123,12 @@ class SimulatedHand:
         self.last_cmd = self.last_tick = now_ms
         self.enabled = True
         self._stop("boot")
+        self.need_pose = False  # the goals are home
 
     def _stop(self, reason: str) -> None:
         self.enabled = False
-        self.reason = reason  # the goals stay: the next E goes to the latest pose the host sent (H1E-05)
+        self.reason = reason  # the goals stay, but the next E waits for a new P (review 2026-12-02, C17)
+        self.need_pose = True
         self.oe = False
         self.pulses.clear()
 
@@ -196,7 +199,7 @@ class SimulatedHand:
             ready = self._board_check if self.enabled else self._board_setup
             dead = next((b for b in range(len(self.boards_answer)) if not ready(b)), None)
             rail_ok = self.rail_v >= P.RAIL_MIN_V
-            if dead is None and rail_ok and not self.enabled:
+            if dead is None and rail_ok and not self.enabled and not self.need_pose:
                 self.target = list(self.goal)  # straight to the latest pose sent, never back to the pose at the stop
                 dead = self._write_all()  # every channel written before OE goes low
                 if dead is not None:
@@ -209,6 +212,8 @@ class SimulatedHand:
                 if self.enabled:
                     self._stop("rail")
                 return False, f"ERR no servo power: rail {fixed2(self.rail_v)} V, needs {fixed2(P.RAIL_MIN_V)} V"
+            if not self.enabled and self.need_pose:
+                return False, "ERR send P first: after a stop E needs a new pose"
             self.enabled, self.low_rail, self.reason, self.last_cmd, self.oe = True, 0, "none", now_ms, True
             return True, "OK E"
         if cmd == "X" and nt == 1:
@@ -233,6 +238,7 @@ class SimulatedHand:
                 c = clamp_joint(j, v)
                 clamped += c != v
                 self.goal[j] = c
+            self.need_pose = False
             return True, f"OK P clamped={clamped}"
         if cmd == "Q" and nt == 1:
             t = "".join(" " + fixed2(v) for v in self.target)

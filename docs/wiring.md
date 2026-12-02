@@ -164,7 +164,7 @@ USB CDC at 115200 baud. One command per line, ending in `\n` or `\r`. One reply 
 
 | Command | Meaning | Reply |
 |---|---|---|
-| `E` | Enable outputs (OE low). Needed after boot, `X`, a timeout, a rail stop or a board stop. From off, both PCA9685 are set up again and read back and every channel is written before OE goes low; every servo then goes at full speed to the last pose sent (E11) | `OK E`, or `ERR board A not answering` (or B), or `ERR no servo power: rail 4.40 V, needs 4.50 V` |
+| `E` | Enable outputs (OE low). Needed after boot, `X`, a timeout, a rail stop or a board stop. From off, both PCA9685 are set up again and read back and every channel is written before OE goes low; every servo then goes at full speed to the last pose sent (E11) | `OK E`, or `ERR board A not answering` (or B), or `ERR no servo power: rail 4.40 V, needs 4.50 V`, or, after a stop with no `P` since, `ERR send P first: after a stop E needs a new pose` |
 | `X` | Stop: OE high, every channel full off | `OK X` |
 | `H` | Heartbeat | `OK H` |
 | `S <joint> <deg>` | Set one joint goal | `OK S J02 45.00` (adds `clamped` if outside the limits) |

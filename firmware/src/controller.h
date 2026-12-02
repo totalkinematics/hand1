@@ -6,7 +6,8 @@
 //   P <18 x deg>        set every joint goal at once (all-or-nothing)
 //   H                   heartbeat
 //   E                   enable outputs (required after boot, X, a timeout, a lost rail or a board fault). Every target
-//                       jumps to its goal, the latest pose the host sent, so send the pose first. From off, both
+//                       jumps to its goal, the latest pose the host sent, so send the pose first: after any stop, E
+//                       is refused until a P has arrived since it (after boot the goals are home). From off, both
 //                       PCA9685 are set up again and read back, and every channel is written before OE goes low.
 //                       Refused while a PCA9685 does not answer or the servo rail is below RAIL_MIN_V. While on, E
 //                       only reads the boards and the rail back, and a failure stops the hand.
@@ -68,6 +69,7 @@ class Controller {
   float target_[NUM_JOINTS];
   float est_[NUM_JOINTS];
   bool enabled_;
+  bool need_pose_;  // a stop since the last P: the goals may be the pose the hand was stopped in
   uint8_t low_rail_;  // control periods in a row with the rail below RAIL_MIN_V
   const char *reason_;
   uint32_t last_cmd_ms_;

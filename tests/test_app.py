@@ -79,7 +79,9 @@ def _script(seed: int = 3) -> list[tuple[str, int, str]]:
             ("B", "0 2"), ("T", 1), ("C", "Q"), ("C", "P " + " ".join(["5"] * N)), ("C", "E"), ("T", 2),
             ("B", "1 0"), ("T", 1), ("C", "Q"), ("B", "1 1"), ("C", "P " + " ".join(["-5"] * N)), ("C", "E"),
             ("B", "0 0"), ("C", "E"), ("C", "Q"), ("B", "0 1"), ("C", "P " + " ".join(["0"] * N)), ("C", "E"),
-            ("R", "4.0"), ("C", "E"), ("C", "Q"), ("R", "5.5"), ("C", "P " + " ".join(["10"] * N)), ("C", "E")]  # fmt: skip
+            ("R", "4.0"), ("C", "E"), ("C", "Q"), ("R", "5.5"), ("C", "P " + " ".join(["10"] * N)), ("C", "E"),
+            ("C", "X"), ("C", "E"), ("C", "S J02 30"), ("C", "E"), ("C", "Q"), ("C", "P " + " ".join(["15"] * N)),
+            ("C", "E"), ("T", 2)]  # fmt: skip
     for kind, arg in rail:
         if kind == "T":
             tick(arg)
@@ -187,7 +189,8 @@ def test_simulated_hand_matches_firmware_core(tmp_path: Path):
     assert not bad, bad[:5]
     assert any(line.startswith("1 Q 0 timeout") for line in py), "script never exercised the timeout"
     for said in ("1 Q 1 none", "1 Q 0 rail", "0 ERR no servo power: rail 4.20 V, needs 4.50 V", "0 ERR board B not answering",
-                 "1 Q 0 board", "0 ERR board A not answering", "0 ERR no servo power: rail 4.00 V, needs 4.50 V"):
+                 "1 Q 0 board", "0 ERR board A not answering", "0 ERR no servo power: rail 4.00 V, needs 4.50 V",
+                 "0 ERR send P first: after a stop E needs a new pose"):
         assert any(line.startswith(said) for line in py), f"script never showed {said!r}"
     pulses = [[int(v) for v in line.split()[1:]] for line in py if line.startswith("O")]
     assert len(pulses) > 300 and all(len(row) == N for row in pulses)
@@ -246,7 +249,7 @@ def test_firmware_for_servos_that_turn_the_other_way_only_mirrors_their_pulses(t
 def test_enable_goes_to_the_pose_sent_while_stopped_and_a_lost_rail_stops_the_hand():
     """H1E-05: the simulated hand, like the firmware, takes a pose sent while it is stopped with its usual reply and goes
     straight to it on E. A rail lost for three control periods stops it with reason rail, and E is refused until the
-    rail is back."""
+    rail is back. Review 2026-12-02, C17: after any stop, E is refused until a new pose has been sent."""
     clock = ManualClock()
     link = SimLink(clock=clock)
     hc = HandClient(link)
@@ -254,6 +257,9 @@ def test_enable_goes_to_the_pose_sent_while_stopped_and_a_lost_rail_stops_the_ha
     hc.set_pose(fist)
     hc.enable()
     hc.stop()
+    with pytest.raises(HandError, match="send P first"):
+        hc.enable()  # E alone would drive every servo back into the fist, unslewed
+    assert not link.sim.enabled and not link.sim.oe
     assert hc.set_pose(K.HOME) == 0  # accepted while stopped: OK P clamped=0
     hc.enable()
     assert link.sim.target == link.sim.goal == [K.HOME[n] for n in K.JOINT_NAMES]
@@ -264,6 +270,9 @@ def test_enable_goes_to_the_pose_sent_while_stopped_and_a_lost_rail_stops_the_ha
     with pytest.raises(HandError, match="no servo power"):
         hc.enable()
     link.sim.rail_v = P.SERVO_BUS_V
+    with pytest.raises(HandError, match="send P first"):
+        hc.enable()
+    hc.set_pose(K.HOME)
     hc.enable()
     assert hc.query().enabled
 

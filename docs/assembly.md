@@ -23,6 +23,7 @@ The MG90S order has five spares and the MG996R order one, and returns are easy, 
 
 ```python
 up = 45 * P.JOINT_BY_NAME["forearm_roll"].sign  # a quarter turn on the side of the longer pulse
+hc.set_pose(MID)  # after a stop the firmware refuses E until a new pose arrives (decisions E11); J18's mid-range is its centre
 hc.enable()
 for a in (-up, 0, up, 0):
     hc.set_joint("forearm_roll", a)
@@ -39,11 +40,12 @@ s = P.JOINT_BY_NAME["forearm_roll"].sign
 for end in (s, -s):  # the longer-pulse side first: 2100 to 2500 µs, then 900 down to 500 µs
     try:
         for a in range(54, 99, 9):
-            hc.set_joint("forearm_roll", end * a)
+            hc.set_pose({**MID, "forearm_roll": end * a})
             hold_until_enter(hc, f"{end * a:+d} degrees: Enter if the horn moved, Ctrl-C if not ")
     except KeyboardInterrupt:
         pass  # this end is reached: the last command that moved the horn is the servo's end
-    hc.set_joint("forearm_roll", 0)
+    hc.set_pose(MID)  # back to the centre
+    hc.enable()
     hold(1.5)
 hc.stop()
 ```
@@ -185,7 +187,7 @@ The rib across the cavity floor just past the wrist tunnel is the liner comb: 24
 2. Every servo must sit at its centre (1500 µs) before its spool goes on. One that passed the bench test (section 1) already does: the sweep ends there, and a shaft stays put with the power off, so do not turn one. If a shaft has been turned, plug that servo into the bench rig's J18 output again and centre it with the same helper:
 
 ```python
-hc.enable(); hc.set_joint("forearm_roll", 0); hold(1.5); hc.stop()  # the J18 output at its centre
+hc.set_pose(MID); hc.enable(); hold(1.5); hc.stop()  # the J18 output at its centre
 ```
 
 3. Drop each servo through its spine cutout from its face and fix it by its tabs with two M2 self-tapping screws from the servo bag. Drive each once, gently: the spine is printed on its edge, so a tab screw lies in the plane of its layers, close to the cutout's edge, and an overdriven one splits them. The slot order from the wrist end is in `cad/forearm.py` (`slots()`); J01 takes the first slot. One slot stays empty as a spare.

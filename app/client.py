@@ -196,7 +196,7 @@ class HandClient:
 
 def hold_until_enter(hc: HandClient, prompt: str) -> None:
     """Enable the hand and keep it enabled until the builder presses Enter (docs/calibration.md). Send the pose first:
-    E takes every servo straight to it. A thread sends the heartbeat every 50 ms while input() waits, inside the
+    E takes every servo straight to it, and after a stop the firmware refuses E until a new pose has been sent. A thread sends the heartbeat every 50 ms while input() waits, inside the
     firmware's 300 ms timeout, so a joint being crimped or measured stays held by its servo. If a heartbeat fails, the
     outputs go off within 300 ms: that is printed at once and raised after Enter, so a joint measured limp is not
     taken for one measured held."""

@@ -310,13 +310,17 @@ def test_bench_sweep_always_goes_shortest_centre_longest_and_measures_each_servo
             self.sim.begin(0)
 
         def enable(self):
-            self.sim.handle("E", self.t)
+            ok, reply = self.sim.handle("E", self.t)
+            assert ok, reply  # review 2026-12-02, C17: after a stop, E is refused until a new pose has been sent
 
         def stop(self):
             self.sim.handle("X", self.t)
 
         def set_joint(self, name, a):
             assert self.sim.handle(f"S {name} {a}", self.t)[0]
+
+        def set_pose(self, pose):
+            assert self.sim.handle("P " + " ".join(f"{pose.get(j.name, j.home):.2f}" for j in P.JOINTS), self.t)[0]
 
     def hold(seconds):
         for _ in range(int(seconds * 1000 / P.CONTROL_PERIOD_MS)):
@@ -328,9 +332,10 @@ def test_bench_sweep_always_goes_shortest_centre_longest_and_measures_each_servo
     for way in (1, -1):  # as generated, and with an MG996R that turns the other way
         monkeypatch.setitem(P.SERVO_PULSE_TURN, "MG996R", way)
         hand = Hand()
-        exec(code, {"P": P, "hc": hand, "hold": hold})  # noqa: S102  the doc's own code
+        for _servo in range(2):  # one servo after another: the second sweep starts after the first one's stop
+            exec(code, {"P": P, "hc": hand, "hold": hold, "MID": {j.name: (j.lo + j.hi) / 2 for j in P.JOINTS}})  # noqa: S102  the doc's own code
         quarter = (P.SERVO_PULSE_MAX_US - P.SERVO_PULSE_MIN_US) // 4  # the sweep stays a quarter range short of each end (review 2026-12-01, H1E-07)
-        assert hand.seen == [P.SERVO_PULSE_MIN_US + quarter, 1500, P.SERVO_PULSE_MAX_US - quarter, 1500], way
+        assert hand.seen == [P.SERVO_PULSE_MIN_US + quarter, 1500, P.SERVO_PULSE_MAX_US - quarter, 1500] * 2, way
         assert data.bench_pulses() == (P.SERVO_PULSE_MIN_US + quarter, 1500, P.SERVO_PULSE_MAX_US - quarter)
     monkeypatch.undo()
     lo, mid, hi = data.bench_pulses()

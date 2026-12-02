@@ -40,7 +40,7 @@ With the outputs off, a servo that goes limp without pulses lets go. A finger or
 
 After any stop, the hand stays off until you press Enable or send `E`. It never re-enables itself, and `E` is refused while the servo supply is off or a board does not answer (decisions E11).
 
-Enable sends every servo straight to the last pose sent, the app's sliders, at full servo speed, because the firmware cannot know where a limp joint is (decisions E11). Keep your hands clear of the fingers, the thumb, the wrist and the roll joint when you press it. On every stop, the STOP button or one the hand reports, the app puts its sliders back at the open pose, so its next Enable opens the hand instead of driving it back into the grasp it was stopped in. A host that sends `E` itself gets the last pose it sent: send the open pose first.
+Enable sends every servo straight to the last pose sent, the app's sliders, at full servo speed, because the firmware cannot know where a limp joint is (decisions E11). Keep your hands clear of the fingers, the thumb, the wrist and the roll joint when you press it. On every stop, the STOP button or one the hand reports, the app puts its sliders back at the open pose, so its next Enable opens the hand instead of driving it back into the grasp it was stopped in. A host that sends `E` itself gets the last pose it sent; after any stop the firmware refuses `E` until that host has sent a new pose (`P`), so `E` alone never drives the hand back into the pose it was stopped in (decisions E11). Send the open pose.
 
 ## 5. What the firmware enforces
 

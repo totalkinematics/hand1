@@ -97,7 +97,7 @@ bool is_word(const char *s, char c) { return toupper((unsigned char)s[0]) == c &
 
 }  // namespace
 
-Controller::Controller(Output &out) : out_(out), enabled_(false), low_rail_(0), reason_("boot"), last_cmd_ms_(0), last_tick_ms_(0) {
+Controller::Controller(Output &out) : out_(out), enabled_(false), need_pose_(false), low_rail_(0), reason_("boot"), last_cmd_ms_(0), last_tick_ms_(0) {
   cal_reset(cal_);
   for (int j = 0; j < NUM_JOINTS; ++j) goal_[j] = target_[j] = est_[j] = JOINTS[j].home;
 }
@@ -112,11 +112,13 @@ void Controller::begin(const Calibration *stored, uint32_t now_ms) {
   last_cmd_ms_ = last_tick_ms_ = now_ms;
   enabled_ = true;  // so stop() runs its full shutdown path
   stop("boot");
+  need_pose_ = false;  // the goals are home
 }
 
 void Controller::stop(const char *reason) {
   enabled_ = false;
-  reason_ = reason;  // the goals stay: the next E goes to the latest pose the host sent (H1E-05)
+  reason_ = reason;  // the goals stay, but the next E waits for a new P (review 2026-12-02, C17)
+  need_pose_ = true;
   out_.all_off();
 }
 
@@ -200,7 +202,7 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
       if (!(enabled_ ? out_.board_check((uint8_t)b) : out_.board_setup((uint8_t)b))) dead = b;
     }
     const float rail = out_.rail_volts();
-    if (dead < 0 && rail >= RAIL_MIN_V && !enabled_) {
+    if (dead < 0 && rail >= RAIL_MIN_V && !enabled_ && !need_pose_) {
       // The servos go straight to the latest pose the host sent, never back to the pose at the stop (H1E-05). Every
       // channel is written while OE is still high, so no output starts on an old or half-written value (review
       // 2026-12-02, C17).
@@ -220,6 +222,10 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
       w.put(" V, needs ");
       w.fixed2(RAIL_MIN_V);
       w.put(" V");
+    } else if (!enabled_ && need_pose_) {
+      // The goals may be the grasp the hand was stopped in, and E moves every servo at once and unslewed: a host that
+      // only re-sends E after a stop must not drive the hand back into it (review 2026-12-02, C17).
+      w.put("ERR send P first: after a stop E needs a new pose");
     } else {
       if (!enabled_) out_.enable_outputs();  // already on, nothing changes and the targets keep slewing
       enabled_ = true;
@@ -266,6 +272,7 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
         if (c != v[j]) ++clamped;
         goal_[j] = c;
       }
+      need_pose_ = false;
       w.put("OK P clamped=");
       w.num(clamped);
       ok = true;
