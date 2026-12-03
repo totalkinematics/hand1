@@ -169,8 +169,9 @@ class SimulatedHand:
             self.low_rail = 0
         dt = dt_ms / 1000.0
         for j, c in enumerate(JOINTS):
+            if self.target[j] == self.goal[j]:  # a trim slews only once the pose has arrived (hand1-code-4 F1)
+                self.trim_now[j] = approach(self.trim_now[j], self.trims[j], P.TRIM_SLEW_DEG_PER_S * dt)
             self.target[j] = approach(self.target[j], self.goal[j], P.SLEW_DEG_PER_S * dt)
-            self.trim_now[j] = approach(self.trim_now[j], self.trims[j], P.SLEW_DEG_PER_S * dt)
             self.estimate[j] = approach(self.estimate[j], self.target[j], P.SERVO_SPEED_DEG_PER_S[c.servo] * dt / c.ratio)  # joint space: no sign (E9)
         dead = self._write_all()
         if dead is None:

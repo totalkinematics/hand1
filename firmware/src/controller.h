@@ -83,6 +83,7 @@ class Controller {
   float target(int j) const { return target_[j]; }
   float estimate(int j) const { return est_[j]; }
   float trim(int j) const { return cal_.trim[j]; }
+  float trim_now(int j) const { return trim_now_[j]; }  // the trim the pulses use this tick
 
  private:
   void stop(const char *reason);

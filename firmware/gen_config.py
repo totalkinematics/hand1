@@ -82,6 +82,7 @@ def render() -> str:
         f"#define COMMAND_TIMEOUT_MS {P.COMMAND_TIMEOUT_MS}",
         f"#define WATCHDOG_MS {P.WATCHDOG_MS}",
         f"#define SLEW_DEG_PER_S {_f(P.SLEW_DEG_PER_S)}",
+        f"#define TRIM_SLEW_DEG_PER_S {_f(P.TRIM_SLEW_DEG_PER_S)}",
         f"#define CONTROL_PERIOD_MS {P.CONTROL_PERIOD_MS}",
         f"#define CAL_TRIM_LIMIT_DEG {_f(P.CAL_TRIM_LIMIT_DEG)}",
         f"#define LINE_MAX_LEN {P.LINE_MAX_LEN}",

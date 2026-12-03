@@ -27,7 +27,8 @@ inline uint32_t fnv1a(uint32_t h, const void *data, size_t n) {
   return h;
 }
 
-// FNV-1a over each joint's sign, ratio, cross ratio and the joint it crosses. Trims saved under another table (a sign
+// FNV-1a over each joint's sign, ratio, cross ratio, the joint it crosses, its range (the trim's zero is its middle) and
+// its board and channel (Neon re-check 2026-12-02, hand1-code-4 F2). Trims saved under another table (a sign
 // the bench test flipped, a ratio calibration changed) do not fit the servos any more (review 2026-12-02, minors).
 inline uint32_t joint_table_hash(const JointConfig *t, int n) {
   uint32_t h = 2166136261UL;
@@ -36,6 +37,10 @@ inline uint32_t joint_table_hash(const JointConfig *t, int n) {
     h = fnv1a(h, &t[j].ratio, sizeof t[j].ratio);
     h = fnv1a(h, &t[j].cross, sizeof t[j].cross);
     h = fnv1a(h, &t[j].cross_from, sizeof t[j].cross_from);
+    h = fnv1a(h, &t[j].lo, sizeof t[j].lo);
+    h = fnv1a(h, &t[j].hi, sizeof t[j].hi);
+    h = fnv1a(h, &t[j].board, sizeof t[j].board);
+    h = fnv1a(h, &t[j].channel, sizeof t[j].channel);
   }
   return h;
 }

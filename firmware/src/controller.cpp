@@ -177,8 +177,10 @@ void Controller::tick(uint32_t now_ms) {
   }
   const float dt = (float)dt_ms / 1000.0f;
   for (int j = 0; j < NUM_JOINTS; ++j) {
+    // A trim slews in, in servo degrees, only on a joint whose pose has arrived, so the two slews never add
+    // (Neon re-check 2026-12-02, hand1-code-4 F1).
+    if (target_[j] == goal_[j]) trim_now_[j] = approach(trim_now_[j], cal_.trim[j], TRIM_SLEW_DEG_PER_S * dt);
     target_[j] = approach(target_[j], goal_[j], SLEW_DEG_PER_S * dt);
-    trim_now_[j] = approach(trim_now_[j], cal_.trim[j], SLEW_DEG_PER_S * dt);  // servo degrees: a new trim never jumps the horn
     est_[j] = approach(est_[j], target_[j], JOINTS[j].speed * dt / JOINTS[j].ratio);  // joint space: the ratio is a magnitude, the sign is not in it (E9)
   }
   // A write the board did not take, or a board that reads back reset (its supply dipped: asleep, no pulses), stops

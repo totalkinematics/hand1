@@ -575,6 +575,10 @@ SERIAL_BAUD = 115200  # USB CDC (E2)
 COMMAND_TIMEOUT_MS = 300  # no valid command or heartbeat for this long: every output off (E3)
 WATCHDOG_MS = 1000  # RP2040 hardware watchdog (E3)
 SLEW_DEG_PER_S = 360.0  # per-joint rate limit in joint space (E5)
+# A trim set while the outputs are on slews in at this many servo degrees per second, and only on a joint whose pose
+# has arrived: at 360 it beat E5 on every joint geared below 1:1 and added to a pose move (Neon re-check 2026-12-02,
+# hand1-code-4 F1). 60 servo deg/s is at most 112 joint deg/s at the smallest ratio (0.535).
+TRIM_SLEW_DEG_PER_S = 60.0
 CONTROL_PERIOD_MS = 10  # slew and PWM update period
 CAL_TRIM_LIMIT_DEG = 20.0  # largest calibration trim per servo
 LINE_MAX_LEN, REPLY_MAX_LEN = 256, 1536  # serial command and reply buffers (bytes)

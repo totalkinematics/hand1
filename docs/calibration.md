@@ -96,7 +96,7 @@ Each PIP pair, and J15's, also runs through the joint before it (the MCP, the th
 
 ## 4. Trim each joint
 
-A trim adds servo degrees at a joint, within ±20° (`CAL_TRIM_LIMIT_DEG`). One set while the outputs are on is slewed in at 360 servo degrees per second, so the horn never jumps. For each joint:
+A trim adds servo degrees at a joint, within ±20° (`CAL_TRIM_LIMIT_DEG`). One set while the outputs are on is slewed in at 60 servo degrees per second (`TRIM_SLEW_DEG_PER_S`), and only once the joint's pose has arrived, so the horn never jumps and the trim never adds to a move. For each joint:
 
 ```python
 hc.set_pose(MID)

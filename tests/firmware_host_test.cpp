@@ -175,7 +175,8 @@ static void test_signed_outputs_unsigned_estimate() {
     CHECK(same_us(f.last_us[k.board][k.channel], hand1::pulse_us(all_up_deg(j, 10.0f, 0.0f))));
   }
   // A trim of +5 servo degrees moves every pulse the way +10 joint degrees did, and moves no target or estimate. Set
-  // while on, it is slewed in at SLEW_DEG_PER_S servo degrees per second, so no horn jumps (review 2026-12-02, M16).
+  // while on, it is slewed in at TRIM_SLEW_DEG_PER_S servo degrees per second, so no horn jumps (review 2026-12-02,
+  // M16; Neon re-check 2026-12-02, hand1-code-4 F1).
   uint16_t before[NUM_JOINTS];
   for (int j = 0; j < NUM_JOINTS; ++j) {
     const JointConfig &k = JOINTS[j];
@@ -185,12 +186,16 @@ static void test_signed_outputs_unsigned_estimate() {
     CHECK(f.last_us[k.board][k.channel] == before[j]);  // nothing moves until the next tick
   }
   c.tick(t += 10);
-  for (int j = 0; j < NUM_JOINTS; ++j) {  // 3.6 of the 5 servo degrees in the first 10 ms
+  for (int j = 0; j < NUM_JOINTS; ++j) {  // 0.6 of the 5 servo degrees in the first 10 ms
     const JointConfig &k = JOINTS[j];
-    CHECK(same_us(f.last_us[k.board][k.channel], hand1::pulse_us(all_up_deg(j, 10.0f, SLEW_DEG_PER_S * 0.01f))));
+    CHECK(same_us(f.last_us[k.board][k.channel], hand1::pulse_us(all_up_deg(j, 10.0f, TRIM_SLEW_DEG_PER_S * 0.01f))));
+    // in joint degrees per second, a trim's slew stays inside E5 on every joint, however small its ratio
+    CHECK(TRIM_SLEW_DEG_PER_S / k.ratio <= SLEW_DEG_PER_S);
   }
-  CHECK(c.handle("H", t, r, sizeof r));
-  c.tick(t += 10);
+  for (int i = 0; i < 9; ++i) {
+    CHECK(c.handle("H", t, r, sizeof r));
+    c.tick(t += 10);
+  }
   for (int j = 0; j < NUM_JOINTS; ++j) {
     const JointConfig &k = JOINTS[j];
     const uint16_t after = f.last_us[k.board][k.channel];
@@ -203,7 +208,26 @@ static void test_signed_outputs_unsigned_estimate() {
   CHECK(c.handle("C R", t, r, sizeof r) && c.trim(0) == 0.0f);
   c.tick(t += 10);
   const JointConfig &k0 = JOINTS[0];
-  CHECK(same_us(f.last_us[k0.board][k0.channel], hand1::pulse_us(all_up_deg(0, 10.0f, 5.0f - SLEW_DEG_PER_S * 0.01f))));
+  CHECK(same_us(f.last_us[k0.board][k0.channel], hand1::pulse_us(all_up_deg(0, 10.0f, 5.0f - TRIM_SLEW_DEG_PER_S * 0.01f))));
+  // A trim set while the pose moves waits for the pose to arrive, so the two slews never add (hand1-code-4 F1).
+  for (int i = 0; i < 10; ++i) {
+    CHECK(c.handle("H", t, r, sizeof r));
+    c.tick(t += 10);
+  }
+  CHECK(c.trim_now(0) == 0.0f);
+  std::string far = "P";
+  for (int j = 0; j < NUM_JOINTS; ++j) far += " " + std::to_string(JOINTS[j].lo);
+  CHECK(c.handle(far.c_str(), t, r, sizeof r));
+  CHECK(c.handle((std::string("C ") + k0.code + " 5").c_str(), t, r, sizeof r));
+  int moving = 0;
+  while (!near(c.target(0), JOINTS[0].lo)) {
+    c.tick(t += 10);
+    CHECK(c.trim_now(0) == 0.0f);
+    CHECK(c.handle("H", t, r, sizeof r));
+    CHECK(++moving < 100);
+  }
+  c.tick(t += 10);
+  CHECK(near(c.trim_now(0), TRIM_SLEW_DEG_PER_S * 0.01f));
 }
 
 static void test_protocol_and_safety() {
@@ -262,6 +286,7 @@ static void test_protocol_and_safety() {
   CHECK(c.handle("Q", hb + 200, r, sizeof r) && std::strncmp(r, "Q 1 none 200 ", 13) == 0);
   CHECK(c.handle("L", hb + 250, r, sizeof r) && c.handle("V", hb + 260, r, sizeof r) && c.handle("C ?", hb + 270, r, sizeof r));
   CHECK(c.handle("C J05 0", hb + 280, r, sizeof r));
+  CHECK(c.handle("C R", hb + 290, r, sizeof r));  // nor does a trim reset (Neon re-check 2026-12-02, hand1-code-2 R2-2)
   while (t < hb + COMMAND_TIMEOUT_MS) c.tick(t += 10);
   CHECK(c.enabled());
   c.tick(t += 10);
@@ -431,6 +456,7 @@ static void test_board_fault_stops_the_hand() {
   c.tick(t += 10);
   CHECK(!c.enabled() && !f.oe && std::strcmp(c.stop_reason(), "board") == 0);
   CHECK(c.handle("Q", t, r, sizeof r) && std::strncmp(r, "Q 0 board ", 10) == 0);
+  CHECK(!c.handle("E", t, r, sizeof r) && !c.enabled());  // a board stop needs a new pose too (hand1-code-2 R2-2)
   CHECK(c.handle(pose_cmd(at_mid).c_str(), t, r, sizeof r));
   CHECK(c.handle("E", t, r, sizeof r) && c.enabled() && f.set_up[1] && f.setups[1] == 2);
   CHECK(f.pulses_at_enable == f.pulses);  // every channel written again before OE went low
@@ -594,6 +620,12 @@ static void test_stored_calibration() {
   CHECK(hand1::joint_table_hash(other, NUM_JOINTS) != mine);
   other[2] = JOINTS[2];
   other[10].ratio *= 1.05f;
+  CHECK(hand1::joint_table_hash(other, NUM_JOINTS) != mine);
+  other[10] = JOINTS[10];
+  other[5].hi += 2.0f;  // a reflash moves a joint's middle, where its trim is zero (hand1-code-4 F2)
+  CHECK(hand1::joint_table_hash(other, NUM_JOINTS) != mine);
+  other[5] = JOINTS[5];
+  other[7].channel = (uint8_t)(other[7].channel + 1);  // or swaps a servo's channel
   CHECK(hand1::joint_table_hash(other, NUM_JOINTS) != mine);
 
   Fake f;
