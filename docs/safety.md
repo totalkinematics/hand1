@@ -32,7 +32,7 @@ hand1 runs from a mains power supply and moves 18 geared servos that draw up to 
 |---|---|---|
 | STOP button in the app, or `X` | OE goes high, every channel full off. If the app's `X` gets no reply, it sends nothing but `X` until one does, so the firmware's timeout turns the outputs off even if no `X` arrives | One command; 300 ms if the link is down |
 | Close the app, or the host crashes, with the USB cable in | No commands arrive, so the firmware times out and turns every output off (decisions E3) | 300 ms |
-| Unplug the USB cable | The Pico and both PCA9685 chips lose their logic supply together, so the pulses stop. Switch servo power off straight after | Immediate |
+| Unplug the USB cable | The Pico and both PCA9685 lose logic power, so the pulses stop; then switch servo power off | Immediate |
 | Firmware hangs | The hardware watchdog resets the Pico. The outputs come back off and stay off until an `E` | 1 s |
 | Inline switch off, or the XT60 unplugged | All servo power removed. The firmware sees the rail go and turns the outputs off, reason `rail`, so nothing restarts when the power returns (decisions E11) | Immediate; outputs off within 30 ms |
 | A PCA9685 loses its logic supply for a moment, or stops answering | The firmware reads both boards back every control period and turns every output off, reason `board`, so one board never drives on while the other's servos are limp (decisions E11) | Within 10 ms |
