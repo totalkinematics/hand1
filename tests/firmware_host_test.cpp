@@ -457,6 +457,7 @@ static void test_board_fault_stops_the_hand() {
   CHECK(!c.enabled() && !f.oe && std::strcmp(c.stop_reason(), "board") == 0);
   CHECK(c.handle("Q", t, r, sizeof r) && std::strncmp(r, "Q 0 board ", 10) == 0);
   CHECK(!c.handle("E", t, r, sizeof r) && !c.enabled() && !f.oe);  // a board stop needs a new pose too (R2-2)
+  CHECK(std::strstr(r, "send P first") != nullptr);  // refused for the pose, not for the board (hand1-code-6 F2)
   CHECK(c.handle(pose_cmd(at_mid).c_str(), t, r, sizeof r));
   CHECK(c.handle("E", t, r, sizeof r) && c.enabled() && f.set_up[1] && f.setups[1] >= 2);
   CHECK(f.pulses_at_enable == f.pulses);  // every channel written again before OE went low

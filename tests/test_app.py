@@ -628,6 +628,40 @@ def test_a_stop_retried_through_stays_a_stop_and_enable_waits_for_it(tmp_path: P
     app.close()
 
 
+def test_a_lost_enable_counts_as_on_and_a_lost_command_skips_the_query(tmp_path: Path):
+    """Neon re-check 2026-12-02, hand1-code-6 F3, for hand1-code-3 F2 and hand1-code-5 F1. An E whose reply is lost may
+    have reached the hand, so the app counts the outputs on and the next query that finds them off opens the sliders.
+    A tick whose P or H was lost sends no Q, so two lost replies in a row cannot hold the next command past the hand's
+    timeout."""
+    clock = ManualClock()
+    link = _RecordingLink(clock)
+    root, hc, app = _gui(tmp_path, link)
+    fist = K.clamp(app.presets["fist"])
+    app.apply(fist)
+    link.drop.add("E")
+    app.enable()
+    assert app.was_enabled and not link.sim.enabled
+    link.drop.clear()
+    clock.advance(50)
+    app.last_query = 0
+    app.tick()  # Q finds the outputs off: the stop opens the sliders
+    assert app.pose == K.HOME and not app.was_enabled
+    app.enable()
+    clock.advance(50)
+    app.tick()
+    assert link.sim.enabled and not app.dirty
+    for lost in ("H", "P"):
+        link.drop = {lost}
+        if lost == "P":
+            app.apply(fist)
+        start = len(link.sent)
+        clock.advance(50)
+        app.last_query = 0
+        app.tick()
+        after = [ln.split()[0] for ln in link.sent[start:]]
+        assert lost in after and "Q" not in after, (lost, after)
+    app.close()
+
 def test_ctrl_c_out_of_the_window_sends_the_stop(monkeypatch):
     """Neon re-check 2026-12-02, hand1-code-5 F2: only the window's close button sent X; Ctrl-C in the terminal closed
     the port with the outputs on until the hand's timeout."""
@@ -716,7 +750,7 @@ def test_hold_until_enter_reports_any_heartbeat_failure(monkeypatch, capsys):
 # --- Review 2026-12-02, M18: the serial link and hand tracking ----------------------------------
 def test_serial_waits_fit_inside_the_firmware_timeout(monkeypatch):
     """M18: a lost reply used to hold the Tk thread 0.5 s, past the 300 ms timeout, and a write had no limit at all.
-    Now a tick that loses its command and its status query still fits inside the timeout, and only C S, which erases
+    Now a tick that loses its command skips its status query, so two lost replies still fit inside the timeout, and only C S, which erases
     flash, waits longer."""
     import serial
 
