@@ -459,7 +459,8 @@ static void test_board_fault_stops_the_hand() {
   CHECK(!c.handle("E", t, r, sizeof r) && !c.enabled() && !f.oe);  // a board stop needs a new pose too (R2-2)
   CHECK(std::strstr(r, "send P first") != nullptr);  // refused for the pose, not for the board (hand1-code-6 F2)
   CHECK(c.handle(pose_cmd(at_mid).c_str(), t, r, sizeof r));
-  CHECK(c.handle("E", t, r, sizeof r) && c.enabled() && f.set_up[1] && f.setups[1] >= 2);
+  const int setups_b = f.setups[1];
+  CHECK(c.handle("E", t, r, sizeof r) && c.enabled() && f.set_up[1] && f.setups[1] == setups_b + 1);  // this E sets board B up again (hand1-hardware-6 R6-4)
   CHECK(f.pulses_at_enable == f.pulses);  // every channel written again before OE went low
 
   f.answers[0] = false;  // board A stops taking writes mid-motion

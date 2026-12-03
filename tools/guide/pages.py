@@ -70,6 +70,7 @@ table.t tr.total td {{ font-weight: 700; border-top: .25mm solid {INK}; border-b
 table.t small, .row small {{ font-size: 6.2pt; color: #555; display: block }}
 a {{ color: inherit; text-decoration: none }}
 .est {{ font-weight: 700; color: {ACCENT_DARK} }}
+b.hold {{ display: block; font-size: 0.9em; color: {ACCENT_DARK} }}
 .nb {{ font-weight: 700; color: {ACCENT_DARK}; white-space: nowrap }}
 img.fig {{ display: block }}
 .cap {{ font-size: 6.8pt; line-height: 1.25; margin-top: 1mm; max-width: 110mm }}
@@ -489,8 +490,12 @@ def shopping(doc: Doc) -> None:
         for ln in group:
             flag = estimate_flag(ln)
             when = D.price_date(ln) or "–"
+            # a hold or a rule for choosing the part, so the shopping list cannot buy what the docs hold back
+            # (Neon re-check 2026-12-02, hand1-hardware-6 R6-1)
+            gate = re.search(r"On hold[^:]*|Choose before ordering:[^.]*", ln.note)
+            gate_html = f"<b class=hold>{esc(gate.group(0))}</b>" if gate else ""
             rows += (
-                f"<tr class=bom><td>{esc(ln.part)}<small><a href='{html.escape(ln.link)}'>{esc(ln.link)}</a></small></td>"
+                f"<tr class=bom><td>{esc(ln.part)}{gate_html}<small><a href='{html.escape(ln.link)}'>{esc(ln.link)}</a></small></td>"
                 f"<td class=r>{ln.qty}</td><td>{esc(ln.supplier)}</td><td class=r>${ln.unit_price}</td><td class=r>${ln.total}</td>"
                 f"<td style='white-space:nowrap'>{when}{f'<br><span class=est>{flag}</span>' if flag else ''}</td></tr>"
             )
@@ -516,7 +521,7 @@ def shopping(doc: Doc) -> None:
             if "class=bom" not in r:
                 used += 6.0 if "class=cat" in r else 4.6
             else:
-                used += 7.9 + (3.0 if len(re.sub(r"<[^>]+>", "", r.split("<small>")[0])) > 75 else 0) + (
+                used += 7.9 + (3.0 if "class=hold" in r else 0) + (3.0 if len(re.sub(r"<[^>]+>", "", r.split("<b class=hold>")[0].split("<small>")[0])) > 75 else 0) + (
                     2.9 if len(re.findall(r"https://[^<]+", r)[0]) > 118 else 0)
             page.append(parts.pop(0))
         while parts and "class=sub" in parts[0]:  # a subtotal stays under its lines

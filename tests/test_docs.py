@@ -164,8 +164,9 @@ def test_meter_checks_read_resistance_only_with_everything_off():
     for n, *cells in rows:
         text = " | ".join(cells)
         for at in [m.start() for m in re.finditer("USB out", text)]:
-            if "PSU on" in text[:at] or n == "10":
-                assert "PSU off" in text[:at], f"check {n} pulls the USB before the servo bus is off"
+            on, off = text.rfind("PSU on", 0, at), text.rfind("PSU off", 0, at)
+            if on >= 0 or n == "10":  # hand1-hardware-6 R6-2: the nearest power step before each USB out cuts the bus
+                assert off > on, f"check {n} pulls the USB before the servo bus is off"
     assert [int(r[0]) for r in rows] == list(range(1, len(rows) + 1))
 
 
@@ -668,6 +669,20 @@ def test_the_guide_has_no_unfilled_field_and_its_code_pastes_into_python_i():
                 buf = []
     guide = H.unescape((DOCS / "guide" / "hand1-build-guide.html").read_text())
     assert "{short}" not in guide
+
+def test_the_shopping_list_carries_the_holds_and_the_switch_rating():
+    """Neon re-check 2026-12-02, hand1-hardware-6 R6-1: the junction board's header and stripboard holds and the switch's
+    30 A DC rule were only in the BOM's Note column, which the guide's shopping list does not print, and the step that
+    solders the forearm onto the junction board did not say it is on hold."""
+    import html as H
+
+    guide = H.unescape((DOCS / "guide" / "hand1-build-guide.html").read_text())
+    rows = re.findall(r"<tr class=bom>.*?</tr>", guide, re.S)
+    for part, gate in (("Break-away 0.1 in male header", "On hold"), ("Stripboard 2.54 mm", "On hold"),
+                       ("Inline XT60 power switch", "30 A DC")):
+        row = next(r for r in rows if part in r)
+        assert gate in row, part
+    assert "The junction board is on hold" in guide
 
 def test_fuse_and_switch_claims_match_what_the_supply_does():
     """Review 2026-12-02, M17: the docs said the 25 A fuse blows well before the supply cuts out. Above 40 A the supply's

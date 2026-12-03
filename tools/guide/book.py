@@ -1356,7 +1356,8 @@ def _roll_base() -> list[Step]:
              extra=[("round_horn", "1"), ("round_horn_screw", "4"), ("m3_horn_screw", "1")], tools=["iron", "driver", "hex"], fig=s3, key="hub",
              checks=[Check(f"Not checked on hardware: the round horn in the hub's pocket. The pocket is cut for a {fmt(P.MG996R_HORN_D)} mm "
                            f"horn, {fmt(P.MG996R_HORN_T)} mm thick, with screws on a {fmt(P.MG996R_HORN_SCREW_PCD)} mm circle.")]),
-        Step(7, "Forearm onto the hub", "Reach into the forearm's open lower end: solder the band's upper lead and the supply pair to the "
+        Step(7, "Forearm onto the hub", "The junction board is on hold ([[junction]]): do this step once it is built to the owner's "
+             "chosen change. Reach into the forearm's open lower end: solder the band's upper lead and the supply pair to the "
              f"junction board of [[junction]], plug the {L.N_FOREARM_SERVOS} forearm servo leads onto its headers, signal wire on the signal "
              "strip, and press the board onto the spine with foam tape. Lower the forearm over the hub's four posts and fix it with "
              f"four {_screw_label('hub')}s, one through each shell wall into a post, tightened to {fmt(D.INSERT_TORQUE_NM, 2)} N·m: {_firm()}.",

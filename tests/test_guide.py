@@ -58,9 +58,11 @@ def shopping_rows(doc: str) -> list[dict[str, str]]:
     for tr in re.findall(r"<tr class=bom>(.*?)</tr>", doc, re.S):
         cells = re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S)
         part, link = cells[0].split("<small>")
+        part, _, gate = part.partition("<b class=hold>")  # a hold or a choosing rule printed under the part (R6-1)
         rows.append(
             {
                 "part": text_of(part),
+                "gate": text_of(gate),
                 "link": html.unescape(re.search(r"href='([^']+)'", link).group(1)),
                 "link_text": text_of(link),
                 "qty": text_of(cells[1]),
