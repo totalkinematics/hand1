@@ -406,6 +406,7 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
     unsigned = re.sub(r"  int8_t sign;  //[^\n]*\n", "", unsigned)
     unsigned = re.sub(r"\n// Servo rail sense \(decisions E11\)\n(#define RAIL_[^\n]*\n)+", "", unsigned)  # E11 added the rail block after the table
     unsigned = re.sub(r"  (float cross|int8_t cross_from);  //[^\n]*\n", "", unsigned)  # L5 added the cross term's two columns
+    unsigned = re.sub(r"#define TRIM_SLEW_DEG_PER_S [^\n]*\n", "", unsigned)  # the trim slew rate, hand1-code-4 F1
     unsigned = re.sub(r", -?[\d.]+f, -?\d+\},", "},", unsigned)
     assert hashlib.sha256(unsigned.encode()).hexdigest() == BEFORE_CONFIG_SHA256, "the wrist's ratios did not change, so neither did the firmware's table"
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]

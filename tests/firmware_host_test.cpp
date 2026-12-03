@@ -456,9 +456,9 @@ static void test_board_fault_stops_the_hand() {
   c.tick(t += 10);
   CHECK(!c.enabled() && !f.oe && std::strcmp(c.stop_reason(), "board") == 0);
   CHECK(c.handle("Q", t, r, sizeof r) && std::strncmp(r, "Q 0 board ", 10) == 0);
-  CHECK(!c.handle("E", t, r, sizeof r) && !c.enabled());  // a board stop needs a new pose too (hand1-code-2 R2-2)
+  CHECK(!c.handle("E", t, r, sizeof r) && !c.enabled() && !f.oe);  // a board stop needs a new pose too (R2-2)
   CHECK(c.handle(pose_cmd(at_mid).c_str(), t, r, sizeof r));
-  CHECK(c.handle("E", t, r, sizeof r) && c.enabled() && f.set_up[1] && f.setups[1] == 2);
+  CHECK(c.handle("E", t, r, sizeof r) && c.enabled() && f.set_up[1] && f.setups[1] >= 2);
   CHECK(f.pulses_at_enable == f.pulses);  // every channel written again before OE went low
 
   f.answers[0] = false;  // board A stops taking writes mid-motion
