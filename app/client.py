@@ -77,12 +77,12 @@ class SimLink:
 class SerialLink:
     """USB CDC serial link to the Pico (115200 baud, one reply line per command)."""
 
-    def __init__(self, port: str, baud: int = P.SERIAL_BAUD, timeout_s: float = 0.1) -> None:
+    def __init__(self, port: str, baud: int = P.SERIAL_BAUD, timeout_s: float = 0.05) -> None:
         import serial  # pyserial, imported here so the simulator needs no serial port
 
-        # A reply takes a few milliseconds. 0.1 s for the read and for the write means a tick that loses both its
-        # command and its status query still fits inside the firmware's 300 ms timeout, and a Pico that stops reading
-        # cannot hold the app's window (review 2026-12-02, M18).
+        # A reply takes a few milliseconds. 50 ms for the read and for the write, and no query on a tick whose command
+        # was lost, keep two ticks' waits and a lost command well inside the firmware's 300 ms timeout, and a Pico that
+        # stops reading cannot hold the app's window (review 2026-12-02, M18; Neon re-check, hand1-code-5 F1).
         self.timeout_s = timeout_s
         self.ser = serial.Serial(port, baud, timeout=timeout_s, write_timeout=timeout_s)
         time.sleep(0.1)

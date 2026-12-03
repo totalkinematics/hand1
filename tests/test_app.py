@@ -578,6 +578,77 @@ def test_a_stop_that_did_not_get_through_sends_nothing_that_keeps_the_hand_on(tm
     app.close()
 
 
+def test_a_stop_retried_through_stays_a_stop_and_enable_waits_for_it(tmp_path: Path):
+    """Neon re-check 2026-12-02, hand1-code-3 F1-F4. A query while X was lost marked the outputs on, and the X that then
+    got through left them marked on: the next tick put a tracked grasp back on the sliders and sent it. Enable sent P
+    and E while a STOP was still unconfirmed, and P feeds the hand's timeout. A failed query replaced the STOP warning.
+    And a P that did not get through is sent again."""
+    clock = ManualClock()
+    link = _RecordingLink(clock)
+    root, hc, app = _gui(tmp_path, link)
+    fist = K.clamp(app.presets["fist"])
+    app.enable()
+    link.drop.add("X")
+    app.stop()
+    assert app.stop_pending
+    app.enable()  # refused while the stop is unconfirmed: nothing sent
+    assert "STOP not confirmed" in app.status.get() and link.sim.enabled and app.stop_pending
+    start = len(link.sent)
+    assert link.sent[start - 1].split()[0] == "X"
+    link.drop.add("Q")
+    clock.advance(50)
+    app.last_query = 0
+    app.tick()
+    assert "STOP not confirmed" in app.status.get()  # the failed query did not replace it
+    link.drop.discard("Q")
+    clock.advance(50)
+    app.last_query = 0
+    app.tick()  # Q: still on
+    assert link.sim.enabled and "STOP not confirmed" in app.status.get() and not app.was_enabled
+    link.drop.clear()
+    app.teleop_pose = dict(fist)
+    clock.advance(50)
+    app.tick()  # X gets through
+    assert not app.stop_pending and not link.sim.enabled
+    app.teleop_pose = dict(fist)
+    clock.advance(50)
+    app.tick()
+    assert app.pose == K.HOME and link.sim.goal == [K.HOME[n] for n in K.JOINT_NAMES]
+    # a P that is lost stays dirty and goes again on the next tick
+    app.enable()
+    link.drop.add("P")
+    app.apply(fist)
+    clock.advance(50)
+    app.tick()
+    assert app.dirty
+    link.drop.clear()
+    clock.advance(50)
+    app.tick()
+    assert not app.dirty and link.sim.goal == [fist[n] for n in K.JOINT_NAMES]
+    app.close()
+
+
+def test_ctrl_c_out_of_the_window_sends_the_stop(monkeypatch):
+    """Neon re-check 2026-12-02, hand1-code-5 F2: only the window's close button sent X; Ctrl-C in the terminal closed
+    the port with the outputs on until the hand's timeout."""
+    import tkinter as tk
+
+    import app.main as M
+
+    hc = HandClient(SimLink(clock=ManualClock()))
+    hc.set_pose(K.HOME)
+    hc.enable()
+
+    def interrupt(self, n=0):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(tk.Tk, "mainloop", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        M.run_gui(hc, hc.link, "test")
+    st = hc.query()
+    assert not st.enabled and st.reason == "host"
+
+
 def test_a_failed_tick_is_rescheduled(tmp_path: Path):
     """C18: an error inside one tick must not end the heartbeat, the status queries or the STOP retries."""
     root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
@@ -669,7 +740,9 @@ def test_serial_waits_fit_inside_the_firmware_timeout(monkeypatch):
     monkeypatch.setattr("time.sleep", lambda s: None)
     link = SerialLink("/dev/null")
     assert made["write_timeout"] is not None and made["write_timeout"] <= made["timeout"]
-    assert 2 * made["timeout"] * 1000 < P.COMMAND_TIMEOUT_MS
+    # a tick's wait, a lost command, the next tick's wait and its command, with room to spare (hand1-code-5 F1)
+    from app.main import HEARTBEAT_MS
+    assert 2 * HEARTBEAT_MS + 2 * made["timeout"] * 1000 <= 2 * P.COMMAND_TIMEOUT_MS / 3
     hc = HandClient(link)
     hc.heartbeat()
     hc.save_trims()
@@ -764,12 +837,13 @@ def test_save_pose_keeps_the_pose_from_when_save_was_pressed_and_ignores_a_blank
     app.close()
 
 
-@pytest.mark.parametrize("text", ["[1, 2]", '{"wave": 5}', '{"wave": [1, 2]}', '{"wave": {"index_mcp_flex": 1'])
+@pytest.mark.parametrize("text", ["[1, 2]", '{"wave": 5}', '{"wave": [1, 2]}', '{"wave": {"index_mcp_flex": 1',
+                                  '{"wave": null}', '{"wave": []}', '{"wave": 0}', b'{"wave": "\xff"}'])
 def test_pose_store_refuses_a_file_that_is_not_named_poses(tmp_path: Path, text: str):
     """hand1 minor: a user_poses.json holding a list, or a pose that is not an object, failed with an AttributeError
     that named neither the file nor the pose, and a file cut short with a JSON error that did not name the file."""
     path = tmp_path / "user_poses.json"
-    path.write_text(text)
+    path.write_bytes(text) if isinstance(text, bytes) else path.write_text(text)
     with pytest.raises(ValueError, match="fix or delete"):
         PoseStore(path)
 

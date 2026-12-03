@@ -245,9 +245,19 @@ class App:
             self.note = ""
 
     def enable(self) -> None:
+        if self.stop_pending:  # P would feed the hand's timeout while a STOP has not got through (hand1-code-3 F2)
+            self.status.set(f"STOP not confirmed: Enable waits until the hand takes the stop. {STOP_NOTE}")
+            return
+
         def go() -> None:
             self.hc.set_pose(self.pose)  # E goes to the last pose sent: the sliders, never the pose at the last stop
-            self.hc.enable()
+            try:
+                self.hc.enable()
+            except LinkError:
+                # E may have reached the hand with only its reply lost: count the outputs on, so a stop it reports
+                # before the next query still opens the sliders (hand1-code-3 F2)
+                self.was_enabled = True
+                raise
             self.note = ENABLE_NOTE
             # On from now, not from the next status query, so a stop the hand reports before that query still puts the
             # sliders back at the open pose (review 2026-12-02, C18).
@@ -273,6 +283,10 @@ class App:
             )
             return
         self.stop_pending = False
+        # A query between a lost X and this one may have marked the outputs on: they are off now, and a frame tracked
+        # before the stop must not replace the open pose (Neon re-check 2026-12-02, hand1-code-3 F1).
+        self.was_enabled = False
+        self.teleop_pose = None
         self.status.set(f"stopped: outputs off. {STOP_NOTE}")
 
     def release(self) -> None:
@@ -298,25 +312,38 @@ class App:
             # tracked pose then reaches the hand through the slew limit (review 2026-12-02, C18).
             self.apply(pose)
         self.link.poll()
+        sent = True
         if self.stop_pending:
             self.send_stop()
         elif self.dirty:
-            if self.call(lambda: self.hc.set_pose(self.pose)) is not None:
+            sent = self.call(lambda: self.hc.set_pose(self.pose)) is not None
+            if sent:
                 self.dirty = False  # a P that did not get through is sent again next tick (review 2026-12-02, M18)
         else:
-            self.call(self.hc.heartbeat)
+            sent = self.call(lambda: self.hc.heartbeat() or True) is not None  # H returns nothing
         now = monotonic_ms()
-        if now - self.last_query >= QUERY_MS:
+        # A tick whose command was lost skips its query, so the next command is not held up past the hand's timeout
+        # by two lost replies in a row (Neon re-check 2026-12-02, hand1-code-5 F1).
+        if sent and now - self.last_query >= QUERY_MS:
             self.last_query = now
-            st = self.call(self.hc.query)
+            if self.stop_pending:  # keep the STOP warning up: a failed query must not replace it (hand1-code-3 F3)
+                try:
+                    st = self.hc.query()
+                except (HandError, LinkError):
+                    st = None
+            else:
+                st = self.call(self.hc.query)
             if st is not None:
                 self.shown = st.estimates
                 if self.was_enabled and not st.enabled:  # the hand stopped itself (timeout, fault)
                     self.release()
                 if not st.enabled:
                     self.stop_pending = False  # already off: nothing left to stop
-                self.was_enabled = st.enabled
+                if not self.stop_pending:  # on while a STOP is unconfirmed says nothing new (hand1-code-3 F1)
+                    self.was_enabled = st.enabled
                 state = "on" if st.enabled else f"off ({st.reason})"
+                if self.stop_pending:
+                    state += ", STOP not confirmed: sending only X"
                 note = f". {self.note}" if self.note else ""
                 self.status.set(f"outputs {state}; comm drops {self.hc.drops}{note}")
                 self.redraw()
@@ -369,10 +396,15 @@ class App:
             self.root.after(0, self.status.set, f"camera: {exc}")
 
     def close(self) -> None:
+        if self.closing:
+            return
         self.closing = True
         self.call(self.hc.stop)
         self.link.close()
-        self.root.destroy()
+        try:
+            self.root.destroy()
+        except Exception:  # noqa: BLE001 - tkinter.TclError: the window is already gone
+            pass
 
 
 def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
@@ -382,7 +414,10 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
     root.title(title)
     app = App(root, hc, link, camera)
     root.protocol("WM_DELETE_WINDOW", app.close)
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:  # Ctrl-C in the terminal or an error out of Tk still sends X (Neon re-check 2026-12-02, hand1-code-5 F2)
+        app.close()
     return 0
 
 

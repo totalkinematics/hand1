@@ -55,11 +55,13 @@ class PoseStore:
         if self.path.exists():
             try:
                 raw = json.loads(self.path.read_text())
-            except json.JSONDecodeError as exc:
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
                 raise ValueError(f"{self.path}: not valid JSON ({exc}); fix or delete the file") from exc
             if not isinstance(raw, dict):
                 raise ValueError(f"{self.path}: expected an object of named poses; fix or delete the file")
             for k, v in raw.items():
+                if not isinstance(v, dict):  # null, [] or 0 loaded as the open pose (hand1-code-5 F3)
+                    raise ValueError(f"{self.path}: pose {k!r}: expected an object of joint angles; fix or delete it")
                 try:
                     self.poses[str(k)] = full_pose(v)
                 except (ValueError, TypeError, AttributeError) as exc:
