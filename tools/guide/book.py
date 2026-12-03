@@ -419,7 +419,9 @@ def _stage0() -> list[Step]:
              f"<td>They will not hold in the {fmt(P.M3_INSERT_D)} mm and {fmt(P.M2_INSERT_D)} mm holes</td></tr>"
              f"<tr><td>Horn centre screws, once per model</td><td>The shaft's thread depth and the bag's screw: a kit screw longer by the part's "
              f"plastic over the horn ({fmt(min(D.horn_plastic().values()))}–{fmt(max(D.horn_plastic().values()))} mm) and 1 mm short of the "
-             "thread's bottom</td><td>Write the numbers down before any spool is printed: the counterbores may need deepening</td></tr></table>"),
+             "thread's bottom</td><td>Write the numbers down before any spool is printed: the counterbores may need deepening</td></tr>"
+             "<tr><td>Small screws in each MG996R bag</td><td>Four that fit the round horn's holes, for the roll hub and each wrist spool</td>"
+             "<td>The BOM does not buy them: buy screws that fit before you build</td></tr></table>"),
     ]  # fmt: skip
 
 
@@ -1485,7 +1487,8 @@ def _calibration() -> list[Step]:
              f"fitted joint is within {within}°, then save the trims." + (f" {unrouted} get no trim until their ropes are routed." if unrouted else ""),
              "calibration 4", tools=["gauge", "computer"], code=trim[0] + "\n" + trim[1], key="trim"),
         Step(8, "Check the range and the scale", f"Command each fitted joint {rise}° above mid-range, then to its low and high limit, and "
-             f"measure it. If a joint is more than {short}° short of or past a limit at both ends, correct its ratio in "
+             f"measure it. Each limit is reached from a pose halfway to it: if a joint there is more than a quarter of the way off, press "
+             "Ctrl-C and correct its ratio before it goes to the limit. If a joint is more than {short}° short of or past a limit at both ends, correct its ratio in "
              "<code>cad/parameters.py</code>, regenerate <code>firmware/config.h</code> and reflash.", "calibration 5",
              tools=["gauge", "computer"], code=rng, table=_rising_table(), key="range",
              checks=[Check(f"Direction first. On each joint's first move, {rise}° up from mid-range, it must move the way the table says. If "
@@ -1498,7 +1501,10 @@ def _calibration() -> list[Step]:
              f"and its high limit. It must read its mid-range angle at both, within {cross_tol}°. If it reads e degrees more with the joint "
              "before at its high limit, set its finger's entry in <code>CROSS_RATIOS</code> to cross − e × ratio / the joint before's range, "
              "regenerate <code>firmware/config.h</code> and reflash. A trim cannot correct this: the term is zero at mid-range.",
-             "calibration 5", tools=["gauge", "computer"], code=code_blocks("calibration.md", "## 5. Check the range and the scale")[1], key="cross"),
+             "calibration 5", tools=["gauge", "computer"], code=code_blocks("calibration.md", "## 5. Check the range and the scale")[1], key="cross",
+             checks=[Check("Abduction and the PIP. Take each finger's abduction to both its limits and measure that finger's PIP each time "
+                           "(the code is in calibration section 5). A change of more than 5° goes to the design's owner with the numbers: it "
+                           "needs a tensioner or a new channel, not a trim.")]),
         Step(8, "Cover on, trims written down", f"Run each gesture in the app{' but ' + ' and '.join(skip) if skip else ''} and look for rubbing. Fit the palm cover with four "
              f"{_screw_label('cover')}s. Write down <code>hc.trims()</code> with the date.", "calibration 6", printed=["palm_cover"],
              hw=[("screw_cover", len(P.PALM_COVER_SCREWS))], tools=["hex", "computer"], fig=s_cover),

@@ -37,7 +37,7 @@ MID = {j.name: (j.lo + j.hi) / 2 for j in FITTED}
 
 Turning the outputs on (`E`) sends every servo straight to the last pose sent, at full servo speed: the firmware does not know where a limp joint is, so this one move is not slew-limited (decisions E11). Every step below sends its pose first and then turns the outputs on; after any stop the firmware refuses `E` until a new pose has been sent (`ERR send P first`), so that it never drives the hand back into the pose it was stopped in. Keep your hands clear of the hand at that moment. The firmware also reads the servo rail: `E` is refused with `ERR no servo power` while the supply is off, and the outputs go off with reason `rail` if it goes while they are on. Switch the supply on before each step, and turn the outputs on again after it comes back.
 
-Run it with `uv run python -i` from the repo root. Close the app first: it holds the serial port, and the helper opens the same one. Close the Python session before you start the app again.
+Run it with `uv run python -i` from the repo root. Each block below that moves the hand is one `try:` statement: paste it whole, then press Enter on the empty line after it. Nothing in it runs until then, so the outputs never come on while the console waits for the rest of the block, and no pasted line is taken as the answer to a prompt. Close the app first: it holds the serial port, and the helper opens the same one. Close the Python session before you start the app again.
 
 `FITTED` is every joint whose tendons are on. `UNROUTED_JOINTS` in `cad/parameters.py` is empty, so that is all 18. If a joint's tendons are ever taken off, name it there: these steps then leave it alone, and its lead should be unplugged.
 
@@ -46,9 +46,11 @@ Run it with `uv run python -i` from the repo root. Close the app first: it holds
 The firmware maps the middle of each joint's range to the servo's centre, which is a 1500 µs pulse. Every servo was centred on the bench before its spool went on (`docs/assembly.md` section 8, step 2), and every tendon pair still has its second crimp open, so nothing pulls on a spool yet. Command every joint to its mid-range and hold it there:
 
 ```python
-hc.set_pose(MID)
-hold_until_enter(hc, "every servo at its centre: mark each spool, then press Enter")
-hc.stop()
+try:
+    hc.set_pose(MID)
+    hold_until_enter(hc, "every servo at its centre: mark each spool, then press Enter")
+finally:
+    hc.stop()
 ```
 
 While the hand holds, draw a witness mark on each spool through its shell window: one straight line with a fine paint pen across the spool's rim and on to its servo's case. The two halves line up only while the spool sits where its servo centres it. A servo with no power can be turned by hand or by a rope being wound tight, and the mark is how you see in section 3 that a spool has turned. J18 drives the roll hub directly and has no spool to mark.
@@ -70,9 +72,8 @@ The mid-range angles each joint must be set to by hand in section 3:
 Each pair is crimped with its servo powered and holding its centre, so the spool cannot turn while you pull the rope tight. Do one joint at a time. The code below turns the outputs on once, with every joint already at the mid-range pose of section 2, and keeps them on from the first joint to the last, so nothing moves between joints. Keep your hands clear of the hand while the outputs come on at the start. Turning the outputs off and on again between joints would send every servo back to mid-range at full speed, past any joint that had sagged and past your fingers (review 2026-12-02, M17). Ctrl-C, or the last joint, turns them off:
 
 ```python
-hc.set_pose(MID)  # where section 2 left every joint
-hc.enable()  # on once; an E while on changes nothing
 try:
+    hc.set_pose(MID)  # where section 2 left every joint; the first joint's hold turns the outputs on, once
     for j in FITTED:
         if j.name == "forearm_roll":
             continue  # driven directly: no tendons
@@ -83,14 +84,14 @@ finally:
 
 For the joint the loop names, while it holds:
 
-1. Check the joint's witness mark. If its halves no longer line up, the spool has turned on its shaft or the servo is not holding: press Enter, find out why, and do not crimp that pair until the mark lines up again.
+1. Check the joint's witness mark. If its halves no longer line up, the spool has turned on its shaft or the servo is not holding: press Ctrl-C, which turns the outputs off, find out why, and do not crimp that pair until the mark lines up again.
 2. Set the joint to its mid-range angle from the table in section 2, using the angle gauge.
 3. Pull both halves of the pair taut by hand. The joint must not move, and the witness mark must stay lined up, while you do this.
 4. Close the second crimp tube against the spool's ferrule seat. The wrist pairs are set the same way, with #2 tubes in the wrist spools' slots: the pitch pair through the dorsal shell's last window, the yaw pair through the palmar shell's.
 5. Fit the finger's backlash spring on the MCP extensor (`docs/assembly.md` section 9, step 6).
 6. Rock the joint gently by hand. It should hold its mid-range angle with less than 2° of play.
 
-The firmware drives all 18 outputs whenever they are on, so while one joint is crimped every other servo holds its centre too. That moves nothing: a joint already crimped was crimped at that angle, and the spool of one not yet crimped stays on its mark. A servo whose lead is unplugged is simply left out. The wrist pairs, J16 and J17, come last in the loop: until then their crimps are open and their MG996R hold spools that pull on nothing, but keep your fingers off the wrist and the roll hub all the same. If a heartbeat fails, the outputs go off: start the code again from `hc.set_pose(MID)` with your hands clear.
+The firmware drives all 18 outputs whenever they are on, so while one joint is crimped every other servo holds its centre too. That moves nothing: a joint already crimped was crimped at that angle, and the spool of one not yet crimped stays on its mark. A servo whose lead is unplugged is simply left out. The wrist pairs, J16 and J17, come last in the loop: until then their crimps are open and their MG996R hold spools that pull on nothing, but keep your fingers off the wrist and the roll hub all the same. If a heartbeat fails, the outputs go off: start the code again with your hands clear.
 
 Each PIP pair, and J15's, also runs through the joint before it (the MCP, the thumb's J14), so the firmware adds a cross term for that joint's angle to the PIP's servo (section 5). The term is zero with that joint at mid-range, which is where the loop holds it, so a pair crimped here is right at every angle of the joint before.
 
@@ -99,11 +100,14 @@ Each PIP pair, and J15's, also runs through the joint before it (the MCP, the th
 A trim adds servo degrees at a joint, within ±20° (`CAL_TRIM_LIMIT_DEG`). One set while the outputs are on is slewed in at 60 servo degrees per second (`TRIM_SLEW_DEG_PER_S`), and only once the joint's pose has arrived, so the horn never jumps and the trim never adds to a move. For each joint:
 
 ```python
-hc.set_pose(MID)
-hold_until_enter(hc, "measure the joint, then press Enter")
-hc.set_trim("index_mcp_flex", -2.0)          # servo degrees
-hc.set_pose(MID)
-hold_until_enter(hc, "measure it again, then press Enter")
+try:
+    hc.set_pose(MID)
+    hold_until_enter(hc, "measure the joint, then press Enter")
+    hc.set_trim("index_mcp_flex", -2.0)          # servo degrees
+    hc.set_pose(MID)
+    hold_until_enter(hc, "measure it again, then press Enter")
+finally:
+    hc.stop()
 ```
 
 A positive trim raises the joint's angle and a negative one lowers it, on every joint, whichever way its servo turns (decisions E9). Trim with every joint at mid-range, as the code does: there no cross term acts (section 5), so a PIP's trim does not depend on its MCP. If the joint measures `e` degrees past its commanded angle, set its trim to `-e` × ratio, with the joint's ratio from the table in section 5. A wrist servo has 10° of travel spare at each end, so keep a wrist trim within ±10°. Repeat until each joint is within 1° at mid-range. Then save the trims to the Pico's flash and confirm they survive a power cycle:
@@ -123,7 +127,7 @@ Command each joint 10° above its mid-range, then to its low and its high limit,
 ```python
 try:
     for j in FITTED:
-        for a in (MID[j.name] + 10, j.lo, j.hi):
+        for a in dict.fromkeys((MID[j.name] + 10, j.lo, j.hi)):  # J04's +10 is its high limit: once
             if a in (j.lo, j.hi):  # halfway first: measure it, and stop here if it is already far off
                 hc.set_pose({**MID, j.name: (MID[j.name] + a) / 2})
                 hold_until_enter(hc, f"{j.code} {j.name} halfway to {a}: measure, then press Enter")
@@ -185,17 +189,32 @@ A trim shifts a joint but cannot change how far it travels. If a joint travels m
 **Then the cross term.** Each PIP pair, and J15's, runs through the phalanx before its joint, so the joint before it (the MCP, the thumb's J14) winds the pair on or off as it moves (decisions L5). The firmware adds the joint before's angle from its mid-range, times the joint's cross ratio (`Joint.cross`, from `CROSS_RATIOS` in `cad/parameters.py`), to the joint's servo, so the joint holds its angle while the joint before moves. The PIP's servo therefore turns further than the table's travel, which is for the joint alone. Hold each of these joints at mid-range and take the joint before to its low and its high limit:
 
 ```python
-for j in FITTED:
-    if j.cross_from in MID:  # the four PIPs and J15
-        for a in (P.JOINT_BY_NAME[j.cross_from].lo, P.JOINT_BY_NAME[j.cross_from].hi):
-            hc.set_pose({**MID, j.cross_from: a})
-            hold_until_enter(hc, f"{j.code} {j.name} with {j.cross_from} at {a:g}: measure {j.code}, then press Enter")
-hc.stop()
+try:
+    for j in FITTED:
+        if j.cross_from in MID:  # the four PIPs and J15
+            for a in (P.JOINT_BY_NAME[j.cross_from].lo, P.JOINT_BY_NAME[j.cross_from].hi):
+                hc.set_pose({**MID, j.cross_from: a})
+                hold_until_enter(hc, f"{j.code} with {j.cross_from} at {a:g}: measure {j.code}, then press Enter")
+finally:
+    hc.stop()
 ```
 
 The joint must read its mid-range angle at both, within 2°. If it reads `e` degrees more with the joint before at its high limit than at its low one, set its finger's entry in `CROSS_RATIOS` to cross − `e` × ratio / sweep, with the joint's ratio from the table above and sweep the joint before's range (90° for an MCP, 60° for J14); `e` is negative if the joint opened. The cross ratio is the MCP's own ratio (J14's, negative, for the thumb), because both pairs cross that joint in the same channels, so if the range check changed the MCP's ratio, scale its cross ratio by the same factor first. Note the measured value beside it (the cross ratio test will then fail until the model is corrected too), regenerate `firmware/config.h` and reflash. A trim cannot correct the cross term: it is zero at mid-range, where the trims are set.
 
-**Abduction and the PIP.** Each finger's PIP pair also passes its MCP abduction joint 1.6 mm off the abduction axis, and nothing compensates for that (review 2026-12-02, hand1 minors). With every joint at mid-range, take each finger's abduction to both its limits from the app and measure that finger's PIP each time. Write down how far it moves. A change of more than 5° goes to the design's owner with the numbers: it needs a tensioner or a new channel, not a trim.
+**Abduction and the PIP.** Each finger's PIP pair also passes its MCP abduction joint 1.6 mm off the abduction axis, and nothing compensates for that (review 2026-12-02, hand1 minors). With every joint at mid-range, take each finger's abduction to both its limits and measure that finger's PIP each time, in the same Python session (the app would need the serial port it holds):
+
+```python
+try:
+    for j in FITTED:
+        if j.name.endswith("_mcp_abd") and j.name.replace("_mcp_abd", "_pip_flex") in MID:  # the four fingers
+            for a in (j.lo, j.hi):
+                hc.set_pose({**MID, j.name: a})
+                hold_until_enter(hc, f"{j.code} {j.name} at {a:g}: measure that finger's PIP, then press Enter")
+finally:
+    hc.stop()
+```
+
+Write down how far each PIP moves. A change of more than 5° goes to the design's owner with the numbers: it needs a tensioner or a new channel, not a trim.
 
 If a servo hums at a limit without moving, the joint is at a hard stop. Press Ctrl-C at once: the outputs go off and the servo lets go, where Enter would send the next pose and could drive it further. Then lower the command or check the tendon routing. Don't leave it there: a stalled MG90S draws about 1.0 A, a stalled wrist MG996R 2.3 A, and both heat up within seconds.
 

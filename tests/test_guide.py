@@ -546,7 +546,7 @@ def test_range_check_starts_with_a_check_that_each_joint_moves_the_commanded_way
     rng = by_title["Check the range and the scale"]
     rise = data.doc_num("calibration.md", r"Command each joint (\d+)° above its mid-range")
     assert f"Command each fitted joint {rise}° above mid-range, then to its low and high limit" in rng.text
-    assert f"for a in (MID[j.name] + {rise}, j.lo, j.hi):" in rng.code
+    assert f"for a in dict.fromkeys((MID[j.name] + {rise}, j.lo, j.hi)):" in rng.code
     said = " ".join(c.text for c in rng.checks)
     assert f"Direction first. On each joint's first move, {rise}° up from mid-range, it must move the way the table says" in said
     assert f"redo step {by_title['Bench-test every servo'].n}" in rng_text(rng, steps) and "No trim or ratio corrects a direction" in said

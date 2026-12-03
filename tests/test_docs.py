@@ -327,7 +327,7 @@ def test_calibration_gives_every_joints_sign_and_a_check_that_it_moves_the_comma
         assert seen[j.code] == want[0].upper() + want[1:], j.code
     # the direction check is the first move of the range check
     rise = int(re.search(r"Command each joint (\d+)° above its mid-range", section).group(1))
-    assert f"for a in (MID[j.name] + {rise}, j.lo, j.hi):" in section and all((j.lo + j.hi) / 2 + rise <= j.hi for j in P.JOINTS)
+    assert f"for a in dict.fromkeys((MID[j.name] + {rise}, j.lo, j.hi)):" in section and all((j.lo + j.hi) / 2 + rise <= j.hi for j in P.JOINTS)
     assert f"**Direction first.** On each joint's first move, from mid-range to {rise}° above it, the joint must move the way its angle rises" in section
     for said in ("no trim or ratio corrects a direction", "every joint on one servo model runs backwards", "`SERVO_PULSE_TURN`",
                  "one joint alone runs backwards", "Do not change the joint's sign", "`tools/turns.py`", "`Joint.turn`", "(decisions E9)"):
@@ -423,7 +423,9 @@ def test_end_finder_never_waits_with_a_servo_stalled_and_never_jumps():
     assert "press Ctrl-C at the first step" not in arrival
     roll = P.JOINT_BY_NAME["forearm_roll"]
     us_per_deg = (P.SERVO_PULSE_MAX_US - P.SERVO_PULSE_MIN_US) / P.SERVO_RANGE_DEG
-    for stop_at in (72, 99):  # a servo whose ends are 72 degrees out, and one that reaches J18's limits
+    # a servo whose ends are 72 degrees out, one that reaches J18's limits, and one stopped at the sweep's own end (Neon
+    # re-check 2026-12-02, hand1-hardware-3 R3-3: the first step went 0 to 54 degrees, and an n there jumped back unslewed)
+    for stop_at in (45, 72, 99):
         hand = sim.SimulatedHand()
         hand.begin(0)
         state = {"t": 0, "last": 1500, "worst": 0.0}  # the sweep left the horn at its centre
@@ -470,7 +472,7 @@ def test_end_finder_never_waits_with_a_servo_stalled_and_never_jumps():
         exec(code, {"P": P, "hc": HC(), "hold": hold, "MID": mid, "input": answer, "print": lambda *a, **k: None})  # noqa: S102  the doc's own code
         assert asked and not any(asked), "a question was asked with the outputs on"
         assert state["worst"] <= 9 * us_per_deg + 1, f"a pulse jumped {state['worst']} us"
-        assert not hand.enabled and len(asked) == (2 * 4 if stop_at == 72 else 2 * 5)  # 54, 63, 72 and the 81 that did not move; or all five
+        assert not hand.enabled and len(asked) == 2 * {45: 1, 72: 4, 99: 5}[stop_at]  # up to the first step that did not move
         if stop_at == 99:
             assert {P.SERVO_PULSE_MIN_US, P.SERVO_PULSE_MAX_US} <= seen
 
@@ -579,6 +581,7 @@ def test_range_check_reaches_each_limit_from_halfway_and_a_stall_is_cut_at_once(
     for j in fitted:
         seq = [p[j.name] for p in hand.poses if p[j.name] != mid[j.name] and all(p[k] == mid[k] for k in mid if k != j.name)]
         for limit in (j.lo, j.hi):
+            assert seq.count(limit) == 1, f"{j.code} is taken to {limit:g} {seq.count(limit)} times"  # hand1-hardware-3 R3-5
             i = seq.index(limit)
             assert i > 0 and seq[i - 1] == pytest.approx((mid[j.name] + limit) / 2), f"{j.code} goes to {limit:g} from {seq[i - 1] if i else 'nowhere'}"
     assert "Press Ctrl-C at once" in section and "Press Enter at once" not in section
@@ -588,6 +591,49 @@ def test_range_check_reaches_each_limit_from_halfway_and_a_stall_is_cut_at_once(
     service = (DOCS / "assembly.md").read_text().split("## 12. Service")[1]
     assert "`hc.set_trim(" in service and ", 0.0)`" in service
 
+
+def test_every_hand_snippet_pastes_into_python_i_as_one_statement():
+    """Neon re-check 2026-12-02, hand1-hardware-3 R3-1. The docs say to paste their code into `uv run python -i`, which
+    runs each top-level statement as it arrives and waits for an empty line to end a compound one. Section 3 turned
+    the outputs on before its `try:`, so a pause before that empty line let the 300 ms heartbeat timeout stop the hand,
+    and the loop's first E was then refused (`ERR send P first`). A prompt in a top-level line also takes the next pasted
+    line as its answer, and a line after an indented block without an empty line is a syntax error. Every block that
+    drives the hand is now one statement, so nothing runs until it has all arrived."""
+    import codeop
+
+    def statements(code):
+        out, buf = [], []
+        for line in code.splitlines() + [""]:
+            buf.append(line)
+            src = "\n".join(buf)
+            if not src.strip():
+                buf = []
+                continue
+            compiled = codeop.compile_command(src, "<paste>", "single")  # raises SyntaxError as the console would
+            if compiled is not None:
+                out.append(src)
+                buf = []
+        return out
+
+    checked = 0
+    for name in ("calibration.md", "assembly.md"):
+        for code in re.findall(r"```python\n(.*?)```", (DOCS / name).read_text(), re.S):
+            if not re.search(r"hc\.enable\(|hold_until_enter\(|input\(", code):
+                continue
+            parts = statements(code)
+            early = [p.splitlines()[0] for p in parts[:-1] if re.search(r"hc\.|input\(", p)]
+            assert not early, f"{name}: these run before the rest of the block has arrived: {early}"
+            checked += 1
+    assert checked >= 8
+
+def test_the_build_guide_carries_the_latest_bench_steps():
+    """Neon re-check 2026-12-02, hand1-hardware-3 R3-4: the horn screw count on arrival, the halfway stop in the range
+    check and the PIP-against-abduction check were in the docs but not in the printed guide."""
+    guide = (DOCS / "guide" / "hand1-build-guide.html").read_text()
+    assembly, calibration = (DOCS / "assembly.md").read_text(), (DOCS / "calibration.md").read_text()
+    assert "Count the small screws in each MG996R bag" in assembly and "Small screws in each MG996R bag" in guide
+    assert "more than a quarter of the way off" in calibration and "more than a quarter of the way off" in guide
+    assert "**Abduction and the PIP.**" in calibration and "Abduction and the PIP." in guide
 
 def test_fuse_and_switch_claims_match_what_the_supply_does():
     """Review 2026-12-02, M17: the docs said the 25 A fuse blows well before the supply cuts out. Above 40 A the supply's

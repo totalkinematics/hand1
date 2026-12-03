@@ -22,24 +22,31 @@ The MG90S order has five spares and the MG996R order one, and returns are easy, 
 3. Close the app if it is running, because it holds the Pico's serial port. Start `uv run python -i` from the repo root and paste the `hc` and `hold` helper from `docs/calibration.md` section 1, once. Then sweep each servo. The pulse goes 1000, 1500, 2000 and back to 1500 µs, a quarter of the pulse range each way, so no servo is driven into an end it may not reach, and a servo that passes is left at its centre:
 
 ```python
-up = 45 * P.JOINT_BY_NAME["forearm_roll"].sign  # a quarter turn on the side of the longer pulse
-hc.set_pose(MID)  # after a stop, E needs a new pose first (decisions E11); J18's mid-range is its centre
-hc.enable()
-for a in (-up, 0, up, 0):
-    hc.set_joint("forearm_roll", a)
-    hold(1.5)
-hc.stop()
+try:
+    up = 45 * P.JOINT_BY_NAME["forearm_roll"].sign  # a quarter turn on the side of the longer pulse
+    hc.set_pose(MID)  # after a stop, E needs a new pose first (decisions E11); J18's mid-range is its centre
+    hc.enable()
+    for a in (-up, 0, up, 0):
+        hc.set_joint("forearm_roll", a)
+        hold(1.5)
+finally:
+    hc.stop()
 ```
 
 4. A good servo moves smoothly to each position and stops there, holds still without buzzing or jitter, and turns about 90° between the two ends of the sweep. A unit that keeps turning is a continuous-rotation servo. An MG90S also weighs 13–14 g: a unit near 9 g is a plastic-gear SG90 sold as an MG90S. Mark each servo that passes. Test the MG996R the same way, without the weight.
    Once for an MG90S and once for an MG996R, after `hc.stop()`, turn the horn gently by hand and write down whether it turns freely or holds. A stop (`docs/safety.md` section 4) turns the pulses off, which releases only a servo that goes limp without them. If a model holds, a stop does not release a jam on it: switch servo power off at the inline switch to release one.
-   **Where each model's ends are.** Once for an MG90S and once for an MG996R, with the angle gauge behind the horn, step out from the sweep's ends 100 µs (9°) at a time with the code below. Each step turns the outputs on where the horn already is, moves it one step at the slew limit, holds 0.6 s and turns the outputs off before it asks, so a servo on its own stop stalls for 0.6 s at most and never while you look (review 2026-12-02, M17). Press Enter if the horn moved; type n and Enter at the first step where it did not. Ctrl-C at any point turns the outputs off.
+   **Where each model's ends are.** Once for an MG90S and once for an MG996R, with the angle gauge behind the horn, step out from the sweep's ends 100 µs (9°) at a time with the code below. It first takes the horn to the sweep's end, 45° out, which the sweep showed it reaches, so the first step is 9° past it like every other. Each step turns the outputs on where the horn already is, moves it one step at the slew limit, holds 0.6 s and turns the outputs off before it asks, so a servo on its own stop stalls for 0.6 s at most and never while you look (review 2026-12-02, M17). Press Enter if the horn moved; type n and Enter at the first step where it did not. Ctrl-C at any point turns the outputs off.
 
 ```python
 s = P.JOINT_BY_NAME["forearm_roll"].sign
 try:
     for end in (s, -s):  # the longer-pulse side first: 2100 to 2500 µs, then 900 down to 500 µs
-        good = 0  # the horn starts at its centre
+        hc.set_pose(MID)  # outputs on at the centre, where the sweep left the horn
+        hc.enable()
+        hc.set_pose({**MID, "forearm_roll": end * 45})  # out to the sweep's end, which it reached, at the slew limit
+        hold(0.6)
+        hc.stop()
+        good = 45
         for a in range(54, 99, 9):
             hc.set_pose({**MID, "forearm_roll": end * good})  # outputs on where the horn already is
             hc.enable()
