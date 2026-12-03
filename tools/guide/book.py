@@ -619,8 +619,10 @@ def _thumb() -> list[Step]:
              f"face, tightened to {fmt(D.INSERT_TORQUE_NM, 2)} N·m. The base goes on before the gears: the rotor's hub sits in the hex key's "
              "path to both screws.", "assembly 6.2, 3", hw=[("screw_thumb", len(P.THUMB_MOUNT_Z))], tools=["hex"], fig=s2),
         Step(3, "Pinion and rotor", f"Press a {fmt(P.BEARING_AXLE_D)} × {fmt(S.AXLE_LEN)} mm dowel, uncut, into each gear's blind axle bore "
-             "until it stops, then fit each gear with its dowel down through the plate's two bearings: the dowel's end sits flush with the "
-             f"plate's lower face. The {P.THUMB_PINION_TEETH}- and {P.THUMB_DRIVEN_TEETH}-tooth gears must turn smoothly with a little backlash.",
+             "until it stops: it stands 7 mm proud of the gear's lower face. Then fit each gear with its dowel down through the plate's two "
+             "bearings. With the gear resting on the upper bearing, the dowel's end sits about 0.2 mm inside the lower bearing's flange: "
+             f"proud of it, the dowel is not home. The {P.THUMB_PINION_TEETH}- and {P.THUMB_DRIVEN_TEETH}-tooth gears must turn smoothly with "
+             "a little backlash. Nothing yet holds a gear down on the plate: after every session, check both still sit on their bearings.",
              "assembly 6.2", printed=["thumb_pinion", "thumb_rotor"], hw=[("dowel3", 2, "uncut")], tools=["press"], fig=s3),
         Step(3, "Bearings into the thumb tongues", "Press two MF63ZZ into the metacarpal tongue and two into the proximal tongue, as for a "
              "finger.", "assembly 6.3", printed=["thumb_metacarpal", "thumb_proximal"], hw=[("bearing", 4)], tools=["press"], fig=s4),
@@ -1416,7 +1418,7 @@ def _wiring() -> list[Step]:
              extra=[("usb", "1")], tools=["computer"], code=shell_lines(flash), key="flash"),
         Step(7, "Meter checks, then one servo", f"Pass all {N_METER} meter checks with no servo connected. Then connect one servo on "
              f"{P.JOINT_BY_NAME['forearm_roll'].code}, board B channel {P.JOINT_BY_NAME['forearm_roll'].channel}, and run the app on the Pico's port, "
-             "as [[connect]] says, before connecting the rest. Checks 5 and 6 use the app too: its Enable button sends <code>E</code> and "
+             "as [[connect]] says, before connecting the rest. Checks 7 and 8 use the app too: its Enable button sends <code>E</code> and "
              "its STOP button <code>X</code>. Plug each servo with the signal wire on the signal pin.", "wiring 4, 2, calibration 1",
              tools=["meter", "computer"], key="wire-last"),
     ]  # fmt: skip

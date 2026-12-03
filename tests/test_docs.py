@@ -151,6 +151,13 @@ def test_meter_checks_read_resistance_only_with_everything_off():
     assert not any("No connection" in r[3] for r in rows)
     assert any("3V3" in r[2] and r[2].lower().startswith("resistance") for r in rows)
     assert any("3V3" in r[2] and "PSU on" in r[1] and not r[2].lower().startswith("resistance") for r in rows)
+    # Neon re-check 2026-12-02, hand1-hardware-1 F1: both 3V3 checks come before the first Enable, which needs servo
+    # power, and the powered one puts the USB in before the bus.
+    first_e = next(i for i, r in enumerate(rows) if r[1].startswith("After `E`"))
+    ohms = next(i for i, r in enumerate(rows) if "3V3" in r[2] and r[2].lower().startswith("resistance"))
+    volts = next(i for i, r in enumerate(rows) if "3V3" in r[2] and "PSU on" in r[1])
+    assert ohms < volts < first_e and rows[volts][1].startswith("Pico on USB first"), rows
+    assert [int(r[0]) for r in rows] == list(range(1, len(rows) + 1))
 
 
 def test_junction_room_holds_the_board_and_its_power_runs_are_16_awg():
@@ -526,18 +533,35 @@ def test_forearm_pair_slack_is_measured_over_the_whole_roll_range():
 
     j18 = P.JOINT_BY_NAME["forearm_roll"]
     hole = (0.0, -(F.BASE_R_IN - 1.0))  # the cable hole's inner mouth, on the -Y wall
+    # Neon re-check 2026-12-02, hand1-hardware-2 R2-2: the pair cannot run straight across the hub; the roll servo's
+    # body blocks the -X side, so it goes round the +X side of the spigot and of the servo's +X tab post, here a
+    # circle through the post's outer face, each grown by the wire's radius (16 AWG silicone, about 3.2 mm across)
+    wire_r = 1.6
+    post_x = max(F.MG996R_X + d * P.MG996R.hole_spacing / 2 for d in (1, -1)) + P.MG996R_POST_W / 2
+    R = max(P.MG996R_HORN_D / 2 + P.HORN_CLEAR + P.ROLL_HUB_SPIGOT_WALL, post_x) + wire_r
+
+    def path(q):
+        rp, rq = math.hypot(*hole), math.hypot(*q)
+        sweep = (math.atan2(q[1], q[0]) - math.atan2(hole[1], hole[0])) % (2 * math.pi)  # anticlockwise: by +X
+        arc = sweep - math.acos(min(1.0, R / rp)) - math.acos(min(1.0, R / rq))
+        if arc <= 0:
+            return math.hypot(q[0] - hole[0], q[1] - hole[1])
+        return math.sqrt(rp * rp - R * R) + math.sqrt(max(0.0, rq * rq - R * R)) + R * arc
+
     grow = shrink = 0.0
     for r, a0 in P.ROLL_POWER_HOLES:
         d = {}
         for roll in range(int(j18.lo), int(j18.hi) + 1):
             a = math.radians(a0 + roll)
-            d[roll] = math.hypot(r * math.cos(a) - hole[0], r * math.sin(a) - hole[1])
+            d[roll] = path((r * math.cos(a), r * math.sin(a)))
         grow, shrink = max(grow, max(d.values()) - d[0]), max(shrink, d[0] - min(d.values()))
+        assert max(d, key=d.get) == int(j18.hi)  # the pull is worst at full roll, not part way
     text = (DOCS / "wiring.md").read_text()
     slack = int(re.search(r"leave at least (\d+) mm of slack", text).group(1))
-    assert slack >= grow + 5.0, "the slack does not cover the pair's pull over the roll range"
+    assert slack >= grow + 10.0, "the slack does not cover the pair's pull over the roll range and its bend"
+    assert f"grows by up to {grow:.0f} mm" in text and f"shrinks by up to {shrink:.0f} mm" in text
+    assert f"about {slack + shrink:.0f} mm of loop lies loose" in text
     assert "sweeps in 90°" not in text
-    assert f"{grow:.1f} mm" in text and f"{shrink:.0f} mm" in text and f"{slack + shrink:.0f} mm of loop" in text
 
 
 def test_range_check_reaches_each_limit_from_halfway_and_a_stall_is_cut_at_once():
@@ -571,8 +595,11 @@ def test_fuse_and_switch_claims_match_what_the_supply_does():
     slowly; and the inline switch must be rated for DC, which a 30 A figure on a listing may not be."""
     wiring, safety = (DOCS / "wiring.md").read_text(), (DOCS / "safety.md").read_text()
     assert "blows well before the supply would cut out" not in wiring and "blows on a short" not in safety
+    # Neon re-check 2026-12-02, hand1-hardware-1 F5: a 25 A blade fuse carries 27.5 A for 100 h and may take 10 min
+    # at 34 A, so the docs no longer say it blows on anything over 25 A; a short before the switch needs the mains off
     for text in (wiring, safety):
-        assert "between 25 and 40 A" in text
+        assert "between 25 and 40 A" not in text and "may hold for minutes" in text
+    assert "27.5 A" in wiring and "unplug the mains cord" in safety
     switch = next(ln for ln in (ROOT / "bom" / "bom.csv").read_text().splitlines() if ln.startswith("Inline XT60 power switch"))
     assert "DC" in switch and "rated 30 A DC" in wiring
 

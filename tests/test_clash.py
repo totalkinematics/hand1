@@ -317,10 +317,16 @@ def test_the_docs_say_where_a_yaw_rope_meets_its_eyelet_lug():
     deg = W.yaw_rope_contact_deg()
     j16 = P.JOINT_BY_NAME["wrist_pitch"]
     assert 0 < deg < j16.hi  # the defect stands; when a redesign clears it, rewrite this test and both sentences
+    # Neon re-check 2026-12-02, hand1-hardware-2 R2-1: at full yaw the rope leans out and meets the lug far sooner,
+    # so the safe envelope the guide gives is checked over yaw too
+    worst, _yaw = W.yaw_rope_contact_worst_deg()
+    assert worst > 8.0 and all(W.yaw_rope_contact_deg(y) > 25.0 for y in (-5.0, 5.0))
     docs = ROOT / "docs"
-    assert f"about {deg:.0f}° of pitch either way" in (docs / "assembly.md").read_text()
+    guide = (docs / "assembly.md").read_text()
+    assert f"from about {deg:.0f}° of pitch either way" in guide and f"from about {worst:.0f}° of pitch" in guide
+    assert "yaw inside ±5° and pitch inside ±25°, or with pitch inside ±8°" in guide
     m13 = next(ln for ln in (docs / "decisions.md").read_text().splitlines() if ln.startswith("| M13 |"))
-    assert f"about {deg:.0f}° of pitch either way" in m13
+    assert f"From about {deg:.0f}° of pitch either way" in m13 and f"from about {worst:.0f}° at full yaw" in m13
 
 
 def test_gimbal_clears_at_every_corner_pose():

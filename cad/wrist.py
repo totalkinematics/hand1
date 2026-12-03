@@ -209,13 +209,16 @@ def wrist_base() -> cq.Workplane:
     return part
 
 
-def yaw_rope_contact_deg(reach: float = 6.0, tol: float = 1e-3) -> float:
-    """The pitch angle at which a yaw rope, run straight from its eyelet towards its anchor and turned with the pitch
-    about the pitch axis, first enters its eyelet lug by more than `tol` mm^3 within `reach` mm of the eyelet (review
-    2026-12-02, C21). J16's upper limit if it never does. Both eyelets are mirror images, so one is measured."""
+def yaw_rope_contact_deg(yaw: float = 0.0, reach: float = 6.0, tol: float = 1e-3) -> float:
+    """The pitch angle at which the +X yaw rope, run straight from its eyelet to its anchor under the ear at J17 = yaw
+    (as yaw_tendon() runs it) and turned with the pitch about the pitch axis, first enters its eyelet lug by more than
+    `tol` mm^3 within `reach` mm of the eyelet (review 2026-12-02, C21). J16's upper limit if it never does. The -X
+    rope at yaw is this one's mirror at -yaw. Measured at yaw 0 only, it said about 28 degrees; at full yaw the rope
+    already leans out and meets the lug far sooner (Neon re-check 2026-12-02, hand1-hardware-2 R2-1)."""
     base = wrist_base()
-    (x, y), (ax, ay) = yaw_eyelet_xy()[0], yaw_anchor_xy()[0]
-    v = (ax - x, ay - y, P.WRIST_TO_PALM)
+    (x, y), (a, _ay) = yaw_eyelet_xy()[0], yaw_anchor_xy()[0]
+    t = math.radians(yaw)
+    v = (a * math.cos(t) + MOUNT_Z0 * math.sin(t) - x, -y, -a * math.sin(t) + MOUNT_Z0 * math.cos(t))
     n = math.sqrt(sum(c * c for c in v))
     v = tuple(c / n for c in v)
 
@@ -233,6 +236,13 @@ def yaw_rope_contact_deg(reach: float = 6.0, tol: float = 1e-3) -> float:
         mid = (lo + hi) / 2
         lo, hi = (lo, mid) if touches(mid) else (mid, hi)
     return hi
+
+
+def yaw_rope_contact_worst_deg() -> tuple[float, float]:
+    """(contact pitch, the yaw it happens at) over J17's range: the least pitch at which either yaw rope meets its lug.
+    One rope over the whole yaw range covers both, as the other is its mirror."""
+    j17 = P.JOINT_BY_NAME["wrist_yaw"]
+    return min((yaw_rope_contact_deg(yaw), yaw) for yaw in (j17.lo, j17.lo / 2, 0.0, j17.hi / 2, j17.hi))
 
 
 def wrist_hand_mount() -> cq.Workplane:

@@ -1009,7 +1009,7 @@ def safety_pages(doc: Doc, steps: list[B.Step]) -> None:
         ["What you see", "Check", "Source"],
         ["No joint moves", f"The app must show the hand's status and Enable must be pressed: after boot, a stop or {P.COMMAND_TIMEOUT_MS} ms of "
          "silence the outputs stay off until `E`.", "wiring 5, safety 4"],
-        ["No joint moves, app enabled", "Meter check 5: the OE line must read below 0.3 V after `E`. If not, GP6 is not driving it.".replace(
+        ["No joint moves, app enabled", "Meter check 7: the OE line must read below 0.3 V after `E`. If not, GP6 is not driving it.".replace(
             "0.3 V", D.doc_num("wiring.md", r"\| Below ([\d.]+ V) \|")), "wiring 4"],
         ["No joint moves, OE is low", f"The XT60 is connected, the inline switch is on, the {fmt(P.SUPPLY_FUSE_A)} A fuse is whole and the supply reads "
          f"{P.SERVO_BUS_V:.2f} V (meter check 2).", "wiring 3, 4"],
