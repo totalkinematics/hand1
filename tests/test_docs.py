@@ -157,6 +157,15 @@ def test_meter_checks_read_resistance_only_with_everything_off():
     ohms = next(i for i, r in enumerate(rows) if "3V3" in r[2] and r[2].lower().startswith("resistance"))
     volts = next(i for i, r in enumerate(rows) if "3V3" in r[2] and "PSU on" in r[1])
     assert ohms < volts < first_e and rows[volts][1].startswith("Pico on USB first"), rows
+    # Neon re-check 2026-12-02, hand1-hardware-4 R4-1: check 5 leaves the XT60 and the mains cord out, so check 6 puts
+    # them back with the switch off; and no check pulls the USB while the servo bus may be live
+    six = rows[volts][1]
+    assert six.index("Pico on USB first") < six.index("switch off") < six.index("XT60 and mains cord back in") < six.index("PSU on")
+    for n, *cells in rows:
+        text = " | ".join(cells)
+        for at in [m.start() for m in re.finditer("USB out", text)]:
+            if "PSU on" in text[:at] or n == "10":
+                assert "PSU off" in text[:at], f"check {n} pulls the USB before the servo bus is off"
     assert [int(r[0]) for r in rows] == list(range(1, len(rows) + 1))
 
 
@@ -644,7 +653,7 @@ def test_fuse_and_switch_claims_match_what_the_supply_does():
     # Neon re-check 2026-12-02, hand1-hardware-1 F5: a 25 A blade fuse carries 27.5 A for 100 h and may take 10 min
     # at 34 A, so the docs no longer say it blows on anything over 25 A; a short before the switch needs the mains off
     for text in (wiring, safety):
-        assert "between 25 and 40 A" not in text and "may hold for minutes" in text
+        assert "between 25 and 40 A" not in text and "may hold for minutes or not open at all" in text  # hand1-hardware-4 R4-3
     assert "27.5 A" in wiring and "unplug the mains cord" in safety
     switch = next(ln for ln in (ROOT / "bom" / "bom.csv").read_text().splitlines() if ln.startswith("Inline XT60 power switch"))
     assert "DC" in switch and "rated 30 A DC" in wiring

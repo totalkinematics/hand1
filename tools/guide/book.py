@@ -1407,7 +1407,10 @@ def _wiring() -> list[Step]:
              "Skip this step on the bench rig of [[rig]].", "wiring 3.2, 3.3",
              hw=[("ribbon", 1)], extra=[("jumpers", f"{(n_fore + 1) // 2}, cut in half"), ("shrink", ""), ("solder", "")],
              tools=["cutters", "iron", "strippers"], key="ribbon"),
-        Step(7, "Junction board", f"Cut a piece of stripboard {strips} strips wide and {holes} holes long, strips along the forearm, and lay it "
+        Step(7, "Junction board", "On hold: the board as drawn does not fit (a 16 AWG link cannot pass a stripboard hole, and a straight "
+             "header's plug leaves its leads no room to bend under the dorsal shell). Do not build it until the owner has chosen a change; wiring "
+             "3.4 gives the options. The layout below is the intent. "
+             f"Cut a piece of stripboard {strips} strips wide and {holes} holes long, strips along the forearm, and lay it "
              "out as the junction table on the wiring page gives it. Cut the track between every pair of holes on the two signal strips. Solder "
              f"{first} 3-pin headers across the first three strips and {n_fore - first} across the last three, a bare core of 16 AWG along each "
              "power strip, a piece of the same core across the ground strips and a 16 AWG insulated link between the +V strips in the last row. "
