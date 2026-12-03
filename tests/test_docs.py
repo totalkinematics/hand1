@@ -658,7 +658,7 @@ def test_the_guide_has_no_unfilled_field_and_its_code_pastes_into_python_i():
         assert not re.search(r"\{[a-z_]+\}", s.text), (s.title, s.text)
         if not s.code or not re.search(r"\bhc\.|hold_until_enter\(", s.code) or re.search(r"^uv ", s.code, re.M):
             continue  # shell commands, or a step that mixes them in: not pasted into python -i whole
-        buf = []
+        buf, waits = [], []
         for line in s.code.splitlines() + [""]:
             buf.append(line)
             src = "\n".join(buf)
@@ -666,7 +666,10 @@ def test_the_guide_has_no_unfilled_field_and_its_code_pastes_into_python_i():
                 buf = []
                 continue
             if codeop.compile_command(src, "<paste>", "single") is not None:
+                waits.append(bool(re.search(r"hold_until_enter\(|input\(", src)))
                 buf = []
+        # hand1-hardware-7 R7-1: a prompt reads the next pasted line as its answer, so nothing may follow one
+        assert not any(waits[:-1]), (s.title, waits)
     guide = H.unescape((DOCS / "guide" / "hand1-build-guide.html").read_text())
     assert "{short}" not in guide
 

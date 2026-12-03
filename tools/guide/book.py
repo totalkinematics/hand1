@@ -1488,8 +1488,9 @@ def _calibration() -> list[Step]:
         Step(8, "Trim each joint", f"Hold mid-range, measure the joint, and set its trim to minus the error times the joint's ratio (a "
              f"positive trim raises the angle on every joint), within "
              f"±{fmt(P.CAL_TRIM_LIMIT_DEG)} servo degrees, and within ±{fmt(P.WRIST_SERVO_END_MARGIN_DEG)} for a wrist joint. Repeat until every "
-             f"fitted joint is within {within}°, then save the trims." + (f" {unrouted} get no trim until their ropes are routed." if unrouted else ""),
-             "calibration 4", tools=["gauge", "computer"], code=trim[0] + "\n" + trim[1], key="trim"),
+             f"fitted joint is within {within}°, then save the trims with the outputs off: hc.stop(), hc.save_trims(), and "
+             "print(hc.trims()) after a power cycle." + (f" {unrouted} get no trim until their ropes are routed." if unrouted else ""),
+             "calibration 4", tools=["gauge", "computer"], code=trim[0], key="trim"),
         Step(8, "Check the range and the scale", f"Command each fitted joint {rise}° above mid-range, then to its low and high limit, and "
              f"measure it. Each limit is reached from a pose halfway to it: if a joint there is more than a quarter of the way off, press "
              f"Ctrl-C and correct its ratio before it goes to the limit. If a joint is more than {short}° short of or past a limit at both ends, correct its ratio in "
