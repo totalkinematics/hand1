@@ -1468,7 +1468,7 @@ def _calibration() -> list[Step]:
              "repo root and paste the helper. Close that session before you start the app again.", "calibration 1", tools=["computer"],
              code=blocks[0] + "\n" + blocks[1], key="connect",
              checks=[Check(f"You should see the app's window with {len(P.JOINTS)} sliders and the hand's status. The firmware turns the outputs "
-                           f"off {P.COMMAND_TIMEOUT_MS} ms after the last command, so a terminal typed by hand cannot hold a pose.")]),
+                           f"off {P.COMMAND_TIMEOUT_MS} ms after the last <code>H</code>, <code>S</code>, <code>P</code> or <code>E</code>, so a terminal typed by hand cannot hold a pose.")]),
         Step(8, "Centre the servos", f"Command every joint to mid-range and hold it. Each servo moves to its centre, {D.SERVO_CENTRE_US} µs. "
              "While it holds, draw a paint-pen witness line across each spool's rim and its servo's case, through the shell windows." + (f" Then unplug the {unrouted} leads." if unrouted else ""), "calibration 1, 2",
              extra=[("labels", "")], tools=["computer"], code=code_blocks("calibration.md", "## 2. Centre the servos")[0]),

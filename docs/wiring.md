@@ -160,7 +160,7 @@ Do these with the meter on DC volts and resistance, and with no servos connected
 | 7 | Everything off: mains cord unplugged, XT60 unplugged, USB out, switch on, logic header connected | Resistance, Pico 3V3 to the +V lever connector | At least 9 kΩ: with the supply unplugged, the divider's top resistor is in every path between them | A wire or solder bridge joins the servo bus to the 3.3 V logic. Find it before any power goes on again |
 | 8 | PSU on, switch on, Pico on USB | DC volts, GP26 to GND, then Pico 3V3 to GND | GP26 about 2.75 V; 3V3 3.2–3.4 V. Never above 3.4 V on either | Check the two 10 kΩ resistors: the top one at the +V lever connector, the bottom one across GP26 and AGND. 3V3 above 3.4 V: switch off at once, the servo rail reaches the logic |
 | 9 | PSU on, switch off | +V lever connector to GND | 0 V | The switch is not in the +V run, or is bridged |
-| 10 | PSU on, switch on, outputs on from the app (`E`) | Pull board B's VCC wire for about a second and push it back; read the app's status | `outputs off (board)` | The firmware is not reading the boards back (decisions E11): do not connect servos |
+| 10 | USB out and PSU off, then board B's whole logic header unplugged (never one wire of it with the bus live: its I2C pins would back-power the chip). USB in, PSU on, switch on | Press Enable in the app | `ERR board B not answering`, and check 5's OE reading stays above 2.6 V | The firmware does not refuse a board that is not there (decisions E11): do not connect servos. Afterwards, USB out and PSU off before the header goes back on. This proves the refusal only; the read-back of a board that reset under power is tested in `tests/firmware_host_test.cpp` (Neon re-check 2026-12-02, hand1-code-1 R1-1) |
 
 Check 3 is the one decision E1 depends on. With 10 kΩ, the OE line only reaches about 1.1 V, the PCA9685 reads that as low, and the servos would be live at boot.
 
@@ -192,4 +192,4 @@ Any error starts with `ERR`. The rules the firmware enforces:
 - **Rail (E11):** with the servo bus below 4.5 V for three control periods while enabled, the outputs go off, stop reason `rail`. Its return does not re-enable the hand.
 - **Boards (E11):** while enabled, both PCA9685 are read back every control period. A write a board does not acknowledge, or a board that reads back asleep or at the wrong clock (what a dip in its supply leaves), turns the outputs off, stop reason `board`. An `E` sent while enabled reads the boards and the rail back and stops the hand if either fails.
 
-Because of the timeout, a hand-typed terminal session only keeps the servos on for 300 ms after each command. Use the app, or `app/client.py` from Python, which sends the heartbeat.
+Because of the timeout, a hand-typed terminal session only keeps the servos on for 300 ms after each `H`, `S`, `P` or `E`. Use the app, or `app/client.py` from Python, which sends the heartbeat.
