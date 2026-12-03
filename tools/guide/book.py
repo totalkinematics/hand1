@@ -1491,7 +1491,7 @@ def _calibration() -> list[Step]:
              "calibration 4", tools=["gauge", "computer"], code=trim[0] + "\n" + trim[1], key="trim"),
         Step(8, "Check the range and the scale", f"Command each fitted joint {rise}° above mid-range, then to its low and high limit, and "
              f"measure it. Each limit is reached from a pose halfway to it: if a joint there is more than a quarter of the way off, press "
-             "Ctrl-C and correct its ratio before it goes to the limit. If a joint is more than {short}° short of or past a limit at both ends, correct its ratio in "
+             f"Ctrl-C and correct its ratio before it goes to the limit. If a joint is more than {short}° short of or past a limit at both ends, correct its ratio in "
              "<code>cad/parameters.py</code>, regenerate <code>firmware/config.h</code> and reflash.", "calibration 5",
              tools=["gauge", "computer"], code=rng, table=_rising_table(), key="range",
              checks=[Check(f"Direction first. On each joint's first move, {rise}° up from mid-range, it must move the way the table says. If "

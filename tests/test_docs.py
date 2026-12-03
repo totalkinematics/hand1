@@ -644,6 +644,31 @@ def test_the_build_guide_carries_the_latest_bench_steps():
     assert "more than a quarter of the way off" in calibration and "more than a quarter of the way off" in guide
     assert "**Abduction and the PIP.**" in calibration and "Abduction and the PIP." in guide
 
+def test_the_guide_has_no_unfilled_field_and_its_code_pastes_into_python_i():
+    """Neon re-check 2026-12-02, hand1-hardware-5 R5-1 and R5-2: a string that lost its f prefix printed {short} in the
+    range check's step, and the trim step joined two blocks with no empty line between them, which python -i reads as
+    a syntax error after the first block's finally:."""
+    import codeop
+    import html as H
+
+    from tools.guide import book
+
+    for s in book.steps():
+        assert not re.search(r"\{[a-z_]+\}", s.text), (s.title, s.text)
+        if not s.code or not re.search(r"\bhc\.|hold_until_enter\(", s.code) or re.search(r"^uv ", s.code, re.M):
+            continue  # shell commands, or a step that mixes them in: not pasted into python -i whole
+        buf = []
+        for line in s.code.splitlines() + [""]:
+            buf.append(line)
+            src = "\n".join(buf)
+            if not src.strip():
+                buf = []
+                continue
+            if codeop.compile_command(src, "<paste>", "single") is not None:
+                buf = []
+    guide = H.unescape((DOCS / "guide" / "hand1-build-guide.html").read_text())
+    assert "{short}" not in guide
+
 def test_fuse_and_switch_claims_match_what_the_supply_does():
     """Review 2026-12-02, M17: the docs said the 25 A fuse blows well before the supply cuts out. Above 40 A the supply's
     own protection acts first and recovers by itself, so the fuse acts only on a sustained overload below that, and
