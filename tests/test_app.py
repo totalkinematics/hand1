@@ -254,6 +254,36 @@ def test_simulated_hand_float32_parsing_and_clamping_matches_firmware(tmp_path: 
         hc.set_joint("index_mcp_abd", 999999.99)
 
 
+def test_simulated_hand_ascii_only_parsing_matches_firmware(tmp_path: Path):
+    """NEON-R5-2: app/sim.py regexes and command/subcommand uppercasing must be strictly ASCII-only
+    so non-ASCII digits and Unicode case-foldings ('ſ' -> 'S') are rejected identically to firmware C++."""
+    cases = [
+        ("\u017f J01 5", "0 ERR unknown command"),                  # 'ſ' (2-byte UTF-8) != 'S'
+        ("C \u017f", "0 ERR unknown command or wrong arguments"),   # 'C ſ' must NOT trigger C S save
+        ("S J\u0661 5", "0 ERR unknown joint"),                     # Arabic-Indic digit 1
+        ("S J01 \u0665", "0 ERR bad angle"),                        # Arabic-Indic digit 5
+        ("S J\u0660\u0661 5", "0 ERR unknown joint"),               # Arabic-Indic digits 01
+        ("S J01 \u0663", "0 ERR bad angle"),                        # Arabic-Indic digit 3
+        ("C J02 \u0661", "0 ERR bad trim"),                         # Arabic-Indic digit 1 trim
+        ("V \u0661", "0 ERR unknown command or wrong arguments"),   # non-ASCII sync tag
+        ("V \u017f", "0 ERR unknown command or wrong arguments"),   # non-ASCII sync tag
+        ("\u00e9", "0 ERR unknown command"),                        # single non-ASCII char cmd
+        ("S J01\u00a05", "0 ERR unknown command or wrong arguments"),  # NBSP is not a separator
+    ]
+    script = [("C", 0, cmd) for cmd, _ in cases]
+    fw = _replayed(_build_replay(tmp_path), script)
+    py = _simulated(script)
+    assert len(fw) == len(py) == len(cases)
+    for (cmd, want), f, p in zip(cases, fw, py):
+        assert f == want, f"firmware reply for {cmd!r}: got {f!r}, expected {want!r}"
+        assert p == f, f"sim vs firmware divergence for {cmd!r}: sim={p!r}, fw={f!r}"
+    # Confirm 'C ſ' never mutates saved_trims in SimulatedHand
+    sim = SimulatedHand()
+    sim.begin(0)
+    assert sim.handle("C \u017f", 0) == (False, "ERR unknown command or wrong arguments")
+    assert sim.saved_trims is None
+
+
 def test_firmware_for_servos_that_turn_the_other_way_only_mirrors_their_pulses(tmp_path: Path, monkeypatch):
     """Build the firmware core from a config.h generated for MG90S that turn the other way for a longer pulse.
     Every reply is the same, byte for byte: the targets, the slew limit and the open-loop estimate do not see

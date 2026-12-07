@@ -21,10 +21,15 @@ from cad import parameters as P
 
 JOINTS = P.JOINTS
 N = len(JOINTS)
-_FLOAT = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
-_INT = re.compile(r"[+-]?\d+")
-_SEP = re.compile(r"[ \t\r\n,]+")
+_FLOAT = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
+_INT = re.compile(r"[+-]?\d+", re.ASCII)
+_SEP = re.compile(r"[ \t\r\n,]+", re.ASCII)
 _ALNUM = re.compile(r"[A-Za-z0-9]+", re.ASCII)
+
+
+def _ascii_upper(s: str) -> str:
+    """Mirror C toupper((unsigned char)c) in the C locale: uppercase ASCII a-z only."""
+    return s.upper() if s.isascii() else s
 
 
 def _f32(v: float) -> float:
@@ -230,9 +235,9 @@ class SimulatedHand:
             return False, "ERR too many fields"
         if not tok:
             return False, "ERR empty command"
-        if len(tok[0]) != 1:
+        if len(tok[0]) != 1 or not tok[0].isascii():
             return False, "ERR unknown command"
-        cmd = tok[0].upper()
+        cmd = _ascii_upper(tok[0])
         ok, reply = self._dispatch(cmd, tok, now_ms - self.last_cmd, now_ms)
         if ok and cmd in "HSPE":  # only a command that drives the hand keeps it on (review 2026-12-02, M16)
             self.last_cmd = now_ms
@@ -300,10 +305,10 @@ class SimulatedHand:
             return True, "L" + ";".join(rows)
         if cmd == "C" and nt == 2 and tok[1] == "?":
             return True, "C" + "".join(" " + fixed2(t) for t in self.trims)
-        if cmd == "C" and nt == 2 and tok[1].upper() == "R":
+        if cmd == "C" and nt == 2 and _ascii_upper(tok[1]) == "R":
             self.trims = [0.0] * N  # while on, tick() slews the pulses to it
             return True, "OK C R"
-        if cmd == "C" and nt == 2 and tok[1].upper() == "S":
+        if cmd == "C" and nt == 2 and _ascii_upper(tok[1]) == "S":
             if self.enabled:
                 return False, "ERR stop first: C S writes flash"
             self.saved_trims = list(self.trims)
