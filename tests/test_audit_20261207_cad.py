@@ -241,6 +241,33 @@ def test_horn_screw_instructions_drive_up_from_horn_underside_into_petg_pilots()
     assert "from the horn's underside" in book or "from the horn underside" in book
 
 
+# --- NEON-2: underside MG996R horn screw HORN_GAP arrival check & test_buildable reconciliation ---
+def test_underside_horn_screw_clearance_check_reconciles_docs_and_buildable():
+    """NEON-2: driving MG996R round-horn screws up from the horn underside puts their heads inside
+    the nominal 0.50 mm HORN_GAP above the gear-tower boss. docs/assembly.md section 1 step 10
+    and guide Steps 36/65 must require an arrival dry-fit check, and tests/test_buildable.py +
+    docs/decisions.md (M17) must describe and test the actual underside pilot geometry rather than
+    obsolete top-down screw-head clearance."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    assembly = (root / "docs" / "assembly.md").read_text()
+    decisions = (root / "docs" / "decisions.md").read_text()
+    book = (root / "tools" / "guide" / "book.py").read_text()
+    buildable = (root / "tests" / "test_buildable.py").read_text()
+
+    step10 = assembly[assembly.index("10. **Horn screws") : assembly.index("## 2. Printing")]
+    assert "underside" in step10 and "HORN_GAP" in step10 and "gear-tower boss" in step10, (
+        "docs/assembly.md section 1 step 10 missing underside horn screw HORN_GAP arrival check"
+    )
+    assert "clear the gear-tower boss" in book, "guide Wrist spools / Roll hub checks missing underside screw-head dry-fit"
+    m17 = next(ln for ln in decisions.splitlines() if ln.startswith("| M17 |"))
+    assert "so their heads clear the spine's edge" not in m17, "decisions.md M17 still describes obsolete top-down horn screws"
+    assert "HORN_GAP" in m17 and "underside" in m17
+    assert "the horn's screws and its centre screw go in from" not in buildable, "test_buildable.py docstring still asserts top-down horn screws"
+    assert "the screw heads clear the spine's edge" not in buildable, "test_buildable.py still asserts top-down horn screw head clearance"
+
+
 # --- HAND1-CAD-BOM-GUIDE-4: mains safety consistency on Check 1 and Check 2 ---
 def test_wiring_meter_checks_1_and_2_match_mains_safety_rules():
     """HAND1-CAD-BOM-GUIDE-4: Check 1 must unplug both mains and XT60 before measuring resistance

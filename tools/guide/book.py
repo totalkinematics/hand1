@@ -941,7 +941,9 @@ def _forearm() -> list[Step]:
              printed=["wrist_pitch_spool", "wrist_yaw_spool"],
              extra=[("round_horn", "2"), ("round_horn_screw", "8"), ("m3_horn_screw", "2")], tools=["driver", "hex"], fig=s6,
              checks=[Check(f"Not checked on hardware: the round horn in the spool pocket. The pocket is cut for a {fmt(P.MG996R_HORN_D)} mm horn, "
-                           f"{fmt(P.MG996R_HORN_T)} mm thick, with screws on a {fmt(P.MG996R_HORN_SCREW_PCD)} mm circle.")]),
+                           f"{fmt(P.MG996R_HORN_T)} mm thick, with screws on a {fmt(P.MG996R_HORN_SCREW_PCD)} mm circle. Dry-fit the horn with its four "
+                           f"underside screws on the spline to confirm their heads clear the gear-tower boss in the {fmt(P.HORN_GAP)} mm gap (use flat/"
+                           "countersunk heads or countersink the horn if pan heads rub).")]),
         Step(5, "Sheaves into their forks", f"The wrist ropes turn on four sheaves, each on a {fmt(P.BEARING_AXLE_D)} mm dowel through two "
              "cheeks, like a finger joint. Press two MF63ZZ into each double sheave, one from each side, flanges out, and one into each "
              f"single sheave. Set a double sheave between the cheeks of each crossover fork and press a dowel cut to {fmt(sheaves[0].dowel_length)} mm "
@@ -1362,7 +1364,9 @@ def _roll_base() -> list[Step]:
              printed=["roll_hub"], hw=[("insert_m3", n_hub)],
              extra=[("round_horn", "1"), ("round_horn_screw", "4"), ("m3_horn_screw", "1")], tools=["iron", "driver", "hex"], fig=s3, key="hub",
              checks=[Check(f"Not checked on hardware: the round horn in the hub's pocket. The pocket is cut for a {fmt(P.MG996R_HORN_D)} mm "
-                           f"horn, {fmt(P.MG996R_HORN_T)} mm thick, with screws on a {fmt(P.MG996R_HORN_SCREW_PCD)} mm circle.")]),
+                           f"horn, {fmt(P.MG996R_HORN_T)} mm thick, with screws on a {fmt(P.MG996R_HORN_SCREW_PCD)} mm circle. Dry-fit the horn with its "
+                           f"four underside screws on the spline to confirm their heads clear the gear-tower boss in the {fmt(P.HORN_GAP)} mm gap (use "
+                           "flat/countersunk heads or countersink the horn if pan heads rub).")]),
         Step(7, "Forearm onto the hub", "The junction board is on hold ([[junction]]): do this step once it is built to the owner's "
              "chosen change. Reach into the forearm's open lower end: solder the band's upper lead and the supply pair to the "
              f"junction board of [[junction]], plug the {L.N_FOREARM_SERVOS} forearm servo leads onto its headers, signal wire on the signal "

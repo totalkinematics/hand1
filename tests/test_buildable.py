@@ -267,24 +267,50 @@ def test_roll_base_posts_match_the_servo_tab_holes(forearm_cad):
 
 
 def test_roll_joint_can_be_assembled_from_above_and_from_outside(forearm_cad):
-    """Decisions M17. With the forearm off, the horn's screws and its centre screw go in from
-    the bottom of the pocket in the hub's top face (decisions E10). Nothing is fastened from the hub's underside,
-    which the roll base covers. With the forearm on, each shell screw is driven radially from outside."""
+    """Decisions M17 (audit 2026-12-07, NEON-2). Before the hub goes on the servo spline, the round horn's
+    four small screws drive up from the horn's underside into the four 1.8 mm PETG pilots (underside head
+    clearance in HORN_GAP is dry-fitted on arrival). Once the hub sits on the servo, its centre M3 screw
+    goes in from the pocket in the hub's top face (decisions E10) and nothing is fastened from the hub's
+    underside, which the roll base covers. With the forearm on, each shell screw is driven radially from outside."""
     hub, base, spine = forearm_cad["roll_hub"], forearm_cad["roll_base"], forearm_cad["forearm_spine"]
     shells = [forearm_cad["forearm_shell_dorsal_hub"], forearm_cad["forearm_shell_palmar_hub"]]  # the lengths at the hub end
     z_end, hub_z0 = forearm.Z_END, forearm.HUB_Z0
     horn_z0 = hub_z0 - P.ROLL_HUB_SPIGOT
     floor = horn_z0 + P.ROLL_HUB_T  # the pocket's floor: over the horn, as much hub as there was before the spigot
-    assert floor - (horn_z0 + P.MG996R_HORN_T + P.HORN_CLEAR) == pytest.approx(P.ROLL_HUB_T - P.MG996R_HORN_T - P.HORN_CLEAR)
-    assert P.MG996R_HORN_SCREW_PCD / 2 + P.HORN_SCREW_HEAD_D / 2 <= P.ROLL_HUB_POCKET_R, "the horn screws' heads fit the pocket"
+    pocket_roof = horn_z0 + P.MG996R_HORN_T + P.HORN_CLEAR
+    assert floor - pocket_roof == pytest.approx(P.ROLL_HUB_T - P.MG996R_HORN_T - P.HORN_CLEAR)
+    assert P.M3_HEAD_D / 2 < P.ROLL_HUB_POCKET_R, "the centre M3 screw head and driver clear the hub's top pocket"
     driver = zcyl(P.M3_HEAD_D / 2 - 0.05, floor + 0.01, z_end + 150.0)
     assert overlap(hub, driver) == pytest.approx(0.0, abs=1e-6) and overlap(base, driver) == pytest.approx(0.0, abs=1e-6)
     assert overlap(spine, driver) > 0.0  # which is why the centre screw goes in before the forearm
+    # Underside 1.8 mm PETG pilots sit inside the round horn, clear the M3 centre bore by >= MIN_WALL,
+    # and engage >= 3.0 mm of solid PETG above the horn pocket roof on roll_hub and both wrist spools
+    r_pcd = P.MG996R_HORN_SCREW_PCD / 2
+    assert r_pcd + P.MG996R_HORN_SCREW_PILOT / 2 < P.MG996R_HORN_D / 2
+    assert r_pcd - P.MG996R_HORN_SCREW_PILOT / 2 - P.M3_HEAD_D / 2 >= P.MIN_WALL
     for k in range(4):
         a = math.radians(45.0 + 90.0 * k)
-        x, y = P.MG996R_HORN_SCREW_PCD / 2 * math.cos(a), P.MG996R_HORN_SCREW_PCD / 2 * math.sin(a)
+        x, y = r_pcd * math.cos(a), r_pcd * math.sin(a)
         assert overlap(hub, zcyl(P.MG996R_HORN_SCREW_PILOT / 2 - 0.05, horn_z0 - 1.0, z_end + 50.0, x, y)) == pytest.approx(0.0, abs=1e-6)
-        assert abs(y) >= forearm.T2 + P.HORN_SCREW_HEAD_D / 2  # the screw heads clear the spine's edge
+        # Solid PETG wall surrounding the underside pilot above the horn pocket roof for thread engagement
+        collar = zcyl(P.MG996R_HORN_SCREW_PILOT / 2 + 0.8, pocket_roof + 0.2, pocket_roof + 3.2, x, y).cut(
+            zcyl(P.MG996R_HORN_SCREW_PILOT / 2 + 0.05, pocket_roof, pocket_roof + 3.5, x, y)
+        )
+        assert overlap(hub, collar) == pytest.approx(collar.val().Volume(), rel=0.02), f"hub pilot {k} lacks solid engagement wall"
+    for name in ("wrist_pitch_spool", "wrist_yaw_spool"):
+        spool = forearm_cad[name]
+        sp_roof = P.MG996R_HORN_T + P.HORN_CLEAR
+        for k in range(4):
+            a = math.radians(45.0 + 90.0 * k)
+            x, y = r_pcd * math.cos(a), r_pcd * math.sin(a)
+            assert overlap(spool, zcyl(P.MG996R_HORN_SCREW_PILOT / 2 - 0.05, -1.0, forearm.wrist_spool_height(name.removesuffix("_spool")) + 1.0, x, y)) == pytest.approx(0.0, abs=1e-6)
+            collar = zcyl(P.MG996R_HORN_SCREW_PILOT / 2 + 0.8, sp_roof + 0.2, sp_roof + 3.2, x, y).cut(
+                zcyl(P.MG996R_HORN_SCREW_PILOT / 2 + 0.05, sp_roof, sp_roof + 3.5, x, y)
+            )
+            assert overlap(spool, collar) == pytest.approx(collar.val().Volume(), rel=0.02), f"{name} pilot {k} lacks solid engagement wall"
+    # Nominal HORN_GAP (0.5 mm) is smaller than a 1.0 mm pan head, so assembly section 1 step 10 mandates a dry-fit clearance check
+    assert P.HORN_GAP < P.HORN_SCREW_HEAD_H
+    assert "HORN_GAP" in (ROOT / "docs" / "assembly.md").read_text()
     for x, y in forearm.end_boss_xy():  # no hole and no counterbore opens downward any more
         assert overlap(hub, zcyl(1.0, hub_z0, hub_z0 + 2.0, x, y)) == pytest.approx(math.pi * 2.0, rel=0.02)
     z, r_post = forearm.HUB_SCREW_Z, forearm.R_IN - P.HUB_POST_FIT
