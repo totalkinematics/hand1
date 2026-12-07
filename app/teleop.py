@@ -298,9 +298,10 @@ def hand_from_result(res) -> np.ndarray | None:
     return pts
 
 
-def camera_landmarks(camera: int = 0) -> Iterator[np.ndarray]:
+def camera_landmarks(camera: int = 0, stop: threading.Event | None = None) -> Iterator[np.ndarray]:
     """Yield right-hand landmarks from a webcam (hand_from_result). Needs the optional `opencv-python` and
-    `mediapipe` packages (decisions D6); they are not project dependencies."""
+    `mediapipe` packages (decisions D6); they are not project dependencies. Checks `stop` on every frame so
+    VideoCapture.release() runs promptly even when no hand is detected (Audit 2026-12-07, hand1-firmware-app-4)."""
     try:
         import cv2
         import mediapipe as mp
@@ -312,11 +313,13 @@ def camera_landmarks(camera: int = 0) -> Iterator[np.ndarray]:
         raise RuntimeError(f"camera {camera} did not open")
     try:
         with mp.solutions.hands.Hands(max_num_hands=1) as hands:
-            while cap.isOpened():
+            while cap.isOpened() and not (stop is not None and stop.is_set()):
                 ok, frame = cap.read()
-                if not ok:
+                if not ok or (stop is not None and stop.is_set()):
                     break
                 pts = hand_from_result(hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+                if stop is not None and stop.is_set():
+                    break
                 if pts is not None:
                     yield pts
     finally:

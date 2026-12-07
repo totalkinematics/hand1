@@ -677,3 +677,296 @@ def test_teleop_filter_smooths_jitter_and_rejects_single_frame_flip():
     assert filt.update(fist)["index_pip_flex"] == pytest.approx(95.0)
 
 
+# --- hand1-firmware-app-3, -4, -10 (poses/App.close), -12 (App filter wiring) ---
+def _make_gui(tmp_path: Path, link, **kw):
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+    from app.client import HandClient
+    from app.main import App
+    from app.poses import PoseStore
+
+    root.withdraw()
+    hc = HandClient(link)
+    app = App(root, hc, link, store=PoseStore(tmp_path / "p.json"), **kw)
+    return root, hc, app
+
+
+def test_gui_errors_persist_across_status_queries(tmp_path: Path):
+    """hand1-firmware-app-3: 200 ms Q polling must not wipe ERR board B not answering (Meter Check #10),
+    ERR no servo power, or pose-save errors."""
+    from types import SimpleNamespace
+
+    from app.client import ManualClock, SimLink
+
+    clock = ManualClock()
+    link = SimLink(clock=clock)
+    root, hc, app = _make_gui(tmp_path, link)
+    try:
+        # 1) Meter Check #10: board B unplugged -> Enable -> ERR board B not answering survives Q ticks
+        link.sim.boards_answer[1] = False
+        app.enable()
+        assert "ERR board B not answering" in app.status.get()
+        for _ in range(3):
+            clock.advance(250)
+            app.last_query = 0
+            app.step()
+        assert "ERR board B not answering" in app.status.get()
+
+        # Reconnecting board B and enabling succeeds and clears the error
+        link.sim.boards_answer[1] = True
+        app.enable()
+        assert "ERR board B not answering" not in app.status.get()
+        assert link.sim.enabled
+
+        # 2) Rail low -> Enable -> ERR no servo power survives Q ticks
+        app.stop()
+        link.sim.rail_v = 0.0
+        app.enable()
+        assert "ERR no servo power" in app.status.get()
+        clock.advance(250)
+        app.last_query = 0
+        app.step()
+        assert "ERR no servo power" in app.status.get()
+        link.sim.rail_v = P.SERVO_BUS_V
+
+        # 3) Save pose error survives Q ticks
+        app.simpledialog = SimpleNamespace(askstring=lambda *_a, **_k: "bad_pose")
+        app.pose["index_mcp_flex"] = 999.0  # invalid angle
+        app.save_pose()
+        assert "pose not saved" in app.status.get()
+        app.pose["index_mcp_flex"] = 0.0
+        clock.advance(250)
+        app.last_query = 0
+        app.step()
+        assert "pose not saved" in app.status.get()
+    finally:
+        app.close()
+
+
+def test_gui_camera_preserves_wrist_sliders_and_clears_stale_pre_enable_frames(tmp_path: Path, monkeypatch):
+    """hand1-firmware-app-4: tracked hand poses must never overwrite wrist/roll slider drags,
+    enable() must discard pre-enable and in-flight frames, and camera_loop() must not call
+    root.after() off the main thread."""
+    import threading
+
+    from app import teleop
+    from app.client import ManualClock, SimLink
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    clock = ManualClock()
+    link = SimLink(clock=clock)
+    root, hc, app = _make_gui(tmp_path, link)
+    try:
+        fist = K.clamp(load_presets()["fist"])
+
+        # 1) Stale pre-enable frame sitting in teleop_pose is cleared by enable()
+        app.teleop_pose = dict(fist)
+        app.enable()
+        app.step()
+        assert app.pose == K.HOME, "stale pre-enable teleop_pose was applied on Enable"
+
+        # 2) Wrist/roll slider drags are never overwritten by tracked hand poses
+        app.on_slider("wrist_pitch", -8.0)
+        app.on_slider("wrist_yaw", 15.0)
+        app.on_slider("forearm_roll", 45.0)
+        app.teleop_pose = dict(fist)  # has wrist_pitch=0, wrist_yaw=0, forearm_roll=0
+        app.step()
+        assert app.pose["index_mcp_flex"] == 85.0
+        assert app.pose["wrist_pitch"] == -8.0
+        assert app.pose["wrist_yaw"] == 15.0
+        assert app.pose["forearm_roll"] == 45.0
+
+        # 3) In-flight retarget() started before enable()/stop() is discarded after generation bump
+        started = threading.Event()
+        release_retarget = threading.Event()
+        lm = teleop.landmarks_from_pose(fist, scale=0.001)
+
+        def fake_camera(_cam, stop=None):
+            yield lm
+
+        real_retarget = teleop.retarget
+
+        def slow_retarget(pts, base=None):
+            started.set()
+            release_retarget.wait(timeout=2.0)
+            return real_retarget(pts, base=base)
+
+        monkeypatch.setattr(teleop, "camera_landmarks", fake_camera)
+        monkeypatch.setattr(teleop, "retarget", slow_retarget)
+
+        app.stop()
+        t = threading.Thread(target=app.camera_loop, args=(0,))
+        t.start()
+        assert started.wait(timeout=2.0)
+        app.enable()  # bumps generation while slow_retarget is in flight
+        release_retarget.set()
+        t.join(timeout=2.0)
+        assert not t.is_alive()
+        app.step()
+        assert app.pose == K.HOME, "in-flight pre-enable frame leaked past enable()"
+
+        # 4) camera_loop() RuntimeError never calls root.after() from worker thread, and persists across Q ticks
+        main_tid = threading.get_ident()
+        bad_after_calls: list[int] = []
+        orig_after = root.after
+
+        def guarded_after(*args, **kwargs):
+            if threading.get_ident() != main_tid:
+                bad_after_calls.append(threading.get_ident())
+            return orig_after(*args, **kwargs)
+
+        monkeypatch.setattr(root, "after", guarded_after)
+
+        def failing_camera(_cam, stop=None):
+            raise RuntimeError("camera 0 did not open")
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(teleop, "camera_landmarks", failing_camera)
+        t2 = threading.Thread(target=app.camera_loop, args=(0,))
+        t2.start()
+        t2.join(timeout=2.0)
+        assert not bad_after_calls, "camera_loop called root.after() off the main thread"
+        clock.advance(250)
+        app.last_query = 0
+        app.step()
+        assert "camera: camera 0 did not open" in app.status.get()
+        clock.advance(250)
+        app.last_query = 0
+        app.step()
+        assert "camera: camera 0 did not open" in app.status.get()
+    finally:
+        app.close()
+
+
+def test_camera_landmarks_releases_capture_on_stop_event_with_no_hand(monkeypatch):
+    """hand1-firmware-app-4: camera_landmarks(stop=event) must exit and call cap.release()
+    promptly even when no hand is ever detected."""
+    import sys
+    import threading
+    from types import SimpleNamespace
+
+    from app import teleop
+
+    released = threading.Event()
+    frames_read = threading.Event()
+
+    class FakeCap:
+        def __init__(self, _cam):
+            self.opened = True
+
+        def isOpened(self):
+            return self.opened
+
+        def read(self):
+            frames_read.set()
+            return True, "frame"
+
+        def release(self):
+            self.opened = False
+            released.set()
+
+    class FakeHands:
+        def __init__(self, **_kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            pass
+
+        def process(self, _img):
+            return SimpleNamespace(multi_hand_world_landmarks=None, multi_handedness=None)
+
+    fake_cv2 = SimpleNamespace(VideoCapture=FakeCap, COLOR_BGR2RGB=1, cvtColor=lambda f, _c: f)
+    fake_mp = SimpleNamespace(solutions=SimpleNamespace(hands=SimpleNamespace(Hands=FakeHands)))
+    monkeypatch.setitem(sys.modules, "cv2", fake_cv2)
+    monkeypatch.setitem(sys.modules, "mediapipe", fake_mp)
+
+    stop = threading.Event()
+    err: list[Exception] = []
+
+    def worker():
+        try:
+            for _ in teleop.camera_landmarks(0, stop=stop):
+                pass
+        except Exception as exc:  # noqa: BLE001
+            err.append(exc)
+
+    th = threading.Thread(target=worker)
+    th.start()
+    assert frames_read.wait(timeout=2.0)
+    stop.set()
+    th.join(timeout=2.0)
+    assert not th.is_alive(), "camera_landmarks hung when no hand was visible"
+    assert not err, err
+    assert released.is_set(), "VideoCapture.release() was not called"
+
+
+def test_poses_interpolate_nan_posestore_write_rollback_and_app_close_after_destroy(tmp_path: Path, monkeypatch):
+    """hand1-firmware-app-10: poses.interpolate rejects NaN/inf, PoseStore does not mutate memory
+    on write failure, App handles PoseStore OSError/KeyError, and App.close() still closes the link
+    if root is already destroyed and hc.stop() raises LinkError."""
+    from types import SimpleNamespace
+
+    from app import poses
+    from app.client import LinkError, ManualClock, SimLink
+
+    # 1) interpolate rejects NaN and inf
+    fist = poses.load_presets()["fist"]
+    for bad_t in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            poses.interpolate({}, fist, bad_t)
+
+    # 2) PoseStore write failure rolls back / does not mutate in-memory poses
+    store = poses.PoseStore(tmp_path / "poses.json")
+    store.save("ok", fist)
+    monkeypatch.setattr(store, "_write", lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        store.save("second", fist)
+    assert store.names() == ["ok"]
+    with pytest.raises(OSError):
+        store.delete("ok")
+    assert store.names() == ["ok"]
+
+    # 3) App.save_pose() / delete_pose() catch OSError cleanly without crashing
+    clock = ManualClock()
+
+    class ClosingLink(SimLink):
+        def __init__(self) -> None:
+            super().__init__(clock=clock)
+            self.closed = False
+            self.fail_x = False
+
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            if self.fail_x and line == "X":
+                raise LinkError("cable pulled")
+            return super().request(line, timeout_s)
+
+        def close(self) -> None:
+            self.closed = True
+
+    link = ClosingLink()
+    root, hc, app = _make_gui(tmp_path, link)
+    app.store.save("saved", fist)
+    app.refresh_list()
+    monkeypatch.setattr(app.store, "_write", lambda *_a, **_k: (_ for _ in ()).throw(OSError("read-only fs")))
+    app.simpledialog = SimpleNamespace(askstring=lambda *_a, **_k: "new_pose")
+    app.save_pose()
+    assert "pose not saved" in app.status.get()
+    app.listbox.selection_set(0)
+    app.delete_pose()
+    assert "pose not deleted" in app.status.get()
+
+    # 4) App.close() when root is already destroyed and hc.stop() fails still closes link cleanly
+    link.fail_x = True
+    root.destroy()
+    app.close()  # must not raise TclError
+    assert link.closed
+
+
+
