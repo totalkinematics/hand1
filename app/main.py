@@ -508,10 +508,11 @@ class App:
                     self._teleop_pose = {n: filtered[n] for n in teleop.HAND_JOINTS}
         except RuntimeError as exc:
             with self._teleop_lock:
-                self._camera_error = f"camera: {exc or type(exc).__name__}"
+                self._camera_error = f"camera: {str(exc).strip() or type(exc).__name__}"
         except Exception as exc:  # noqa: BLE001 - cv2.error, AttributeError (mediapipe API), driver errors (NEON-6)
             with self._teleop_lock:
-                detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+                msg = str(exc).strip()
+                detail = f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
                 self._camera_error = f"camera: {detail}"
 
     def close(self) -> None:

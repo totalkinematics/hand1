@@ -450,13 +450,13 @@ int main() {
     const uint16_t pulses[] = {500, 1500, 2500};
     for (uint16_t us : pulses) {
       const uint16_t ticks = ticks_for(us, p50);
-      const uint16_t off = channel_off_tick(ch, ticks);
-      CHECK(on < 4096 && off < 4096);
-      CHECK(off > on && off - on == ticks);  // exact width, no wraparound at 50 Hz
+      const ChannelCounts c = channel_counts(ch, ticks);
+      CHECK(c.on == on && c.on < 4096 && c.off < 4096);
+      CHECK(c.off > c.on && c.off - c.on == ticks);  // exact width, no wraparound at 50 Hz
     }
     // Wraparound modulo 4096 still preserves exact width for extreme pulse_ticks
-    const uint16_t off_wrap = channel_off_tick(ch, 4000);
-    CHECK(((off_wrap + 4096 - on) & 0x0FFF) == 4000);
+    const ChannelCounts c_wrap = channel_counts(ch, 4000);
+    CHECK(c_wrap.on == on && ((c_wrap.off + 4096 - c_wrap.on) & 0x0FFF) == 4000);
   }
   std::printf("done failures=%d\n", failures);
   return failures ? 1 : 0;
@@ -465,7 +465,7 @@ int main() {
     out = _compile_and_run_cpp(tmp_path, "test_pca9685_audit", cpp)
     assert "failures=0" in out
     pca_cpp = (FW / "src" / "pca9685.cpp").read_text()
-    assert "channel_counts(" in pca_cpp and "full_off(" in pca_cpp
+    assert "channel_counts(" in pca_cpp
 
 
 def test_firmware_header_comment_parse_joint_whitespace_and_sim_backward_tick(tmp_path: Path):
@@ -1052,7 +1052,7 @@ def test_hand_client_exact_replies_and_nul_byte_rejection():
     assert not ok and reply == "ERR bad byte in line"
 
 
-# --- hand1-firmware-app-9 & -12 (SerialLink write-timeout recovery, reconnect, hold_until_enter) ---
+# --- hand1-firmware-app-9 & -12 (SerialLink write-timeout recovery, hold_until_enter) ---
 def test_serial_link_recovers_from_partial_write_timeout_before_emergency_stop():
     """hand1-firmware-app-9: after a partial write timeout leaves truncated bytes in the Pico's
     LineReader buffer, the very next request('X') flushes the partial line and succeeds with 'OK X'."""
@@ -1554,12 +1554,10 @@ int main() {
     assert "failures=0" in out
 
 
-def test_serial_link_flush_dirty_tx_poisons_partial_prefixes_without_executing(monkeypatch):
-    """NEON-1 & CARBON-R1-2: SerialLink._flush_dirty_tx() must send b'\\x00\\n' (never bare b'\\n')
-    so truncated valid command prefixes ('E', 'C S', 'S J02 9', 'P ... -9') left in LineReader are
-    unconditionally poisoned without executing, and reconnect() must keep _dirty_tx across reopen."""
-    import serial
-
+def test_serial_link_flush_dirty_tx_poisons_partial_prefixes_without_executing():
+    """NEON-1, CARBON-R1-2 & OPUS-1: SerialLink._flush_dirty_tx() must send b'\\x00\\n' (never
+    bare b'\\n') so truncated valid command prefixes ('E', 'C S', 'S J02 9', and every cut offset
+    of an 18-joint 'P') left in LineReader are unconditionally poisoned without executing."""
     from app.client import LinkError, SerialLink
 
     class ExactLineReaderPort:
@@ -2038,6 +2036,8 @@ def test_gui_enable_link_error_camera_exceptions_and_close_link_oserror(tmp_path
         for exc_obj, needle in (
             (AttributeError("module 'mediapipe' has no attribute 'solutions'"), "solutions"),
             (FakeCv2Error("OpenCV(4.x) grab failed"), "grab failed"),
+            (RuntimeError(), "camera: RuntimeError"),
+            (FakeCv2Error(), "camera: FakeCv2Error"),
         ):
             uncaught: list[BaseException] = []
 
@@ -2097,10 +2097,11 @@ def test_gui_enable_link_error_camera_exceptions_and_close_link_oserror(tmp_path
 
 
 def test_pca9685_full_off_full_on_never_programs_equal_on_off(tmp_path: Path):
-    """CARBON-R1-4: PCA9685 datasheet §7.3.3 forbids LEDn_ON == LEDn_OFF with FULL_BIT == 0.
-    ticks == 0 must program full OFF (on=0, off=FULL_BIT), ticks >= 4096 must program full ON
-    (on=FULL_BIT, off=0), channel_off_tick must never equal channel_on_tick, and Pca9685::set_pulse_us()
-    must emit full OFF over I2C for us = 0..2 and staggered non-equal counts for all other duties."""
+    """CARBON-R1-4 & OPUS-5: PCA9685 datasheet §7.3.3 forbids LEDn_ON == LEDn_OFF with FULL_BIT == 0.
+    channel_counts() is the single register-count source of truth across all 16 channels x 0..65535
+    pulse_ticks: ticks == 0 -> full OFF (on=0, off=FULL_BIT), ticks >= 4096 -> full ON (on=FULL_BIT,
+    off=0), 1..4095 -> phase-staggered non-equal counts, and Pca9685::set_pulse_us() emits full OFF
+    over I2C for us = 0..2 and staggered non-equal counts for all other duties."""
     # Provide minimal host stubs for Arduino.h and Wire.h so we compile and verify the real pca9685.cpp!
     stubs = tmp_path / "stubs"
     stubs.mkdir()
@@ -2150,28 +2151,20 @@ int main() {
   using namespace hand1::pca;
   const uint8_t p50 = prescale_for(50);
 
-  // 1) Exhaustive register-rule checks across all 16 channels and critical + full-range pulse_ticks.
+  // 1) Exhaustive register-rule checks across all 16 channels and all 65,536 uint16_t pulse_ticks.
   for (uint8_t ch = 0; ch < 16; ++ch) {
     const uint16_t on = channel_on_tick(ch);
-    CHECK(channel_off_tick(ch, 0) == FULL_BIT);
-    CHECK(channel_off_tick(ch, 0) != on);
-    CHECK(channel_off_tick(ch, 4095) != on);
-    CHECK(channel_off_tick(ch, 4096) != on);
-    CHECK(channel_off_tick(ch, 65535) != on);
-
-    const ChannelCounts c_off = channel_counts(ch, 0);
-    CHECK(c_off.on == 0 && c_off.off == FULL_BIT);
-
-    for (uint16_t high : {uint16_t(4096), uint16_t(4097), uint16_t(8192), uint16_t(65535)}) {
-      const ChannelCounts c_on = channel_counts(ch, high);
-      CHECK(c_on.on == FULL_BIT && c_on.off == 0);
-    }
-
-    for (uint16_t pt = 1; pt <= 4095; ++pt) {
-      const ChannelCounts c = channel_counts(ch, pt);
-      CHECK((c.on & FULL_BIT) == 0 && (c.off & FULL_BIT) == 0);
-      CHECK(c.on == on && c.on != c.off);
-      CHECK(((c.off + 4096U - c.on) & 0x0FFFU) == pt);
+    for (uint32_t pt = 0; pt <= 65535; ++pt) {
+      const ChannelCounts c = channel_counts(ch, (uint16_t)pt);
+      if (pt == 0) {
+        CHECK(c.on == 0 && c.off == FULL_BIT);
+      } else if (pt >= 4096) {
+        CHECK(c.on == FULL_BIT && c.off == 0);
+      } else {
+        CHECK((c.on & FULL_BIT) == 0 && (c.off & FULL_BIT) == 0);
+        CHECK(c.on == on && c.on != c.off);
+        CHECK(((c.off + 4096U - c.on) & 0x0FFFU) == pt);
+      }
     }
   }
 
@@ -2196,8 +2189,8 @@ int main() {
       const bool has_full = ((reg_on | reg_off) & FULL_BIT) != 0;
       CHECK(has_full || reg_on != reg_off);
       if (us == 1500) {
-        const uint16_t want_t = ticks_for(1500, p50);
-        CHECK(reg_on == channel_on_tick(ch) && reg_off == channel_off_tick(ch, want_t));
+        const ChannelCounts want = channel_counts(ch, ticks_for(1500, p50));
+        CHECK(reg_on == want.on && reg_off == want.off);
       }
     }
   }
@@ -2766,7 +2759,3 @@ def test_teleop_filter_seeded_reset_rejects_first_frame_glitch_and_accepts_confi
         assert app.teleop_filter.update(fist)["index_pip_flex"] == pytest.approx(95.0 * 0.4)
     finally:
         app.close()
-
-
-
-
