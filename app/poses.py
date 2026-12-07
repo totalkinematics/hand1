@@ -82,7 +82,7 @@ class PoseStore:
             raise ValueError("pose name is empty")
         q = full_pose(pose)
         updated = dict(self.poses)
-        updated[name] = {k: round(v, 2) for k, v in q.items() if math.isfinite(v)}
+        updated[name] = {k: round(v, 2) for k, v in q.items()}
         self._write(updated)
         self.poses = updated
 
@@ -94,8 +94,8 @@ class PoseStore:
         self._write(updated)
         self.poses = updated
 
-    def _write(self, data: Mapping[str, dict[str, float]] | None = None) -> None:
+    def _write(self, data: Mapping[str, dict[str, float]]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.poses if data is None else data, indent=2, sort_keys=True) + "\n")
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
         tmp.replace(self.path)

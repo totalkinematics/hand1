@@ -939,9 +939,19 @@ def test_poses_interpolate_nan_posestore_write_rollback_and_app_close_after_dest
         with pytest.raises(ValueError):
             poses.interpolate({}, fist, bad_t)
 
-    # 2) PoseStore write failure rolls back / does not mutate in-memory poses
-    store = poses.PoseStore(tmp_path / "poses.json")
+    # 2) PoseStore write failure rolls back / does not mutate in-memory poses; non-finite save fails
+    #    before touching disk, and _write() requires an explicit mapping (OPUS-R4-4).
+    pose_path = tmp_path / "poses.json"
+    store = poses.PoseStore(pose_path)
     store.save("ok", fist)
+    before_bytes = pose_path.read_bytes()
+    for bad_val in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            store.save("bad", {"index_mcp_flex": bad_val})
+    assert pose_path.read_bytes() == before_bytes
+    assert store.names() == ["ok"]
+    with pytest.raises(TypeError):
+        store._write()  # type: ignore[call-arg]
     monkeypatch.setattr(store, "_write", lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk full")))
     with pytest.raises(OSError):
         store.save("second", fist)
