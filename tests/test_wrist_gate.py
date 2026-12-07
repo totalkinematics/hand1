@@ -282,7 +282,7 @@ def test_wrist_bay_clears_every_part_and_rope_by_its_rule(bay):
     assert {"pitch_body", "pitch_spool", "yaw_body", "yaw_spool", "spine_plate", "spine_fork_palmar", "spine_fork_dorsal", "spine_bracket_radial", "spine_bracket_ulnar"} <= set(solids)
     assert spool_of == {"P+": "pitch", "P-": "pitch", "Y+": "yaw", "Y-": "yaw"} and z_end == F.Z_END == pytest.approx(-273.0)
     assert G.MOUNTED == {("pitch_body", "spine_plate"), ("yaw_body", "spine_plate"), ("spine_plate", "hub")}, "only what is bolted or stood together is let touch"
-    assert len(bay) == 1042 and f"Of {len(bay)} gaps" in ROW
+    assert len(bay) == 1517 and f"Of {len(bay)} gaps" in ROW
     assert all(g.margin >= 0.0 for g in bay), [(g.a, g.b, round(g.gap, 2)) for g in bay if g.margin < 0][:5]
     assert all(g.need == (P.ROUTE_CLEARANCE if G._is_rope(g.a) or G._is_rope(g.b) else P.CLEARANCE) for g in bay)
     # every rope is held to the recut spine above the bay, to the shells and to the forearm as built
@@ -290,10 +290,10 @@ def test_wrist_bay_clears_every_part_and_rope_by_its_rule(bay):
         others = {g.b if g.a == rope else g.a for g in bay if rope in (g.a, g.b)}
         assert {"spine above the bay", "shell wall", "pitch_body", "yaw_body", "spine_plate"} <= others, rope
     three = [g for g in bay if g.b != "hub"][:3]
-    assert [(g.a, g.b) for g in three] == [("sheave_Y-_-", "shell wall"), ("pitch_body", "spine_bracket_radial"), ("yaw_body", "spine_fork_palmar")]
-    assert [round(g.margin, 2) for g in three] == [0.03, 0.07, 0.08] and round(three[0].gap, 2) == 0.33
-    assert "0.03 mm (a yaw sheave's rim, 0.33 mm from the shell), 0.07 mm (a yaw bracket under the pitch servo) and 0.08 mm (the yaw servo beside a fork's foot)" in ROW
-    for a, b, gap, words in (("lean_Y+", "mg90s_t3dr", 1.17, "1.17 mm from the nearest servo"), ("lean_P+", "spool_J01", 1.49, "1.49 mm over the first spool it passes"), ("pitch_body", "lean_P-", 1.18, "leans under the pitch servo (1.18 mm)")):
+    assert [(g.a, g.b) for g in three] == [("sheave_Y+_+(in)", "spine_fork_palmar"), ("sheave_Y-_-(out)", "shell wall"), ("spine_bracket_radial", "sheave_Y+_+")]
+    assert [round(g.margin, 2) for g in three] == [0.02, 0.04, 0.05] and [round(g.gap, 2) for g in three] == [0.32, 0.34, 0.35]
+    assert "0.02 mm (the radial yaw sheave at full inward axial play, 0.32 mm from the palmar fork), 0.04 mm (the ulnar yaw sheave at full outward axial play, 0.34 mm from the shell) and 0.05 mm (each yaw sheave's 0.35 mm axial gap to its outer cheek's spacer boss)" in ROW
+    for a, b, gap, words in (("lean_Y+", "mg90s_t0pr", 1.09, "1.09 mm from the nearest servo"), ("lean_P+", "spool_J01", 1.49, "1.49 mm over the first spool it passes"), ("pitch_body", "lean_P-", 1.18, "leans under the pitch servo (1.18 mm)")):
         assert _gap(bay, a, b).gap == pytest.approx(gap, abs=0.006) and words in ROW, words
     # each yaw rope passes the spine's recut corner in a slot cut for its liner's tail, and the crossing rope its own slot
     assert _gap(bay, "lean_Y+", "spine above the bay").gap == pytest.approx(P.WRIST_PTFE_BORE / 2 + P.CLEARANCE - B.ROPE_R, abs=0.07) and "wrist corners recut" in ROW  # a faceted slot
@@ -305,17 +305,17 @@ def test_wrist_bay_clears_every_part_and_rope_by_its_rule(bay):
 
 def test_wrist_sheaves_meet_the_rules_m22_set_for_a_rope_on_a_sheave():
     ropes, sheaves = B.ropes(), {s.name: s for s in B.sheaves()}
-    assert {n: (round(math.degrees(s.turn.wrap), 1), s.bearings) for n, s in sheaves.items()} == {"P-1": (88.6, 2), "P-2": (93.6, 2), "Y+": (31.6, 1), "Y-": (21.8, 1)}
+    assert {n: (round(math.degrees(s.turn.wrap), 1), s.bearings) for n, s in sheaves.items()} == {"P-1": (88.6, 2), "P-2": (93.6, 2), "Y+": (31.5, 1), "Y-": (21.7, 1)}
     factor = {n: s.bearings * P.MF63ZZ_STATIC_N / B.sheave_load(B.JOINT_OF[s.rope], s.turn.wrap) for n, s in sheaves.items()}
-    assert {n: round(v, 2) for n, v in factor.items()} == {"P-1": 1.23, "P-2": 1.18, "Y+": 1.38, "Y-": 1.99} and min(factor.values()) >= 1.0
+    assert {n: round(v, 2) for n, v in factor.items()} == {"P-1": 1.23, "P-2": 1.18, "Y+": 1.39, "Y-": 2.00} and min(factor.values()) >= 1.0
     for joint in P.WRIST_SERVO_JOINTS:
         assert B.stall_tension(joint) == pytest.approx(G.STALL_N[joint]), "cad/wrist_bay.py and tools/loads.py disagree on the rope's pull"
     assert B.bearings_for("wrist_pitch", math.pi / 2) == B.bearings_for("wrist_yaw", math.pi / 2) == 2 and B.bearings_for("wrist_yaw", math.radians(40.0)) == 1
-    for quoted in ("wraps of 31.6° and 21.8°, one MF63ZZ each, static factors 1.38 and 1.99", "turns 88.6° on a sheave on the palmar face", "turns 93.6° on a second sheave", "two MF63ZZ (static factors 1.23 and 1.18)"):
+    for quoted in ("wraps of 31.5° and 21.7°, one MF63ZZ each, static factors 1.39 and 2.00", "turns 88.6° on a sheave on the palmar face", "turns 93.6° on a second sheave", "two MF63ZZ (static factors 1.23 and 1.18)"):
         assert quoted in ROW, quoted
     fleet = {n: (round(r.fleet_start_deg, 1), round(r.fleet_end_deg, 1)) for n, r in ropes.items()}
-    assert fleet == {"P+": (3.7, 1.1), "P-": (1.0, 0.0), "Y+": (0.0, 1.8), "Y-": (0.0, 2.0)}
-    assert max(max(v) for v in fleet.values()) <= P.FLEET_ANGLE_MAX_DEG["grooved"] and "1.8° and 2.0° out of plane" in ROW and "leaves its sector 3.7° out of plane" in ROW
+    assert fleet == {"P+": (3.7, 1.1), "P-": (1.0, 0.0), "Y+": (0.0, 1.3), "Y-": (0.0, 2.6)}
+    assert max(max(v) for v in fleet.values()) <= P.FLEET_ANGLE_MAX_DEG["grooved"] and "1.3° and 2.6° out of plane" in ROW and "leaves its sector 3.7° out of plane" in ROW
     assert G.with_sheaves("wrist_pitch", 2) == pytest.approx((2.42, 1.21), abs=0.005) and G.with_sheaves("wrist_yaw", 1) == pytest.approx((4.23, 2.12), abs=0.005)
     assert "2.42 / 1.21 in pitch and 4.23 / 2.12 in yaw" in ROW
     walls = (B.pitch_hole_wall("P+"), B.pitch_hole_wall("P-"))
@@ -325,7 +325,7 @@ def test_wrist_sheaves_meet_the_rules_m22_set_for_a_rope_on_a_sheave():
     assert all(G.bay_sheave_rules().values()), G.bay_sheave_rules()
     ys = B.yaw_servo()
     assert f"{-ys.x:.1f} mm to the ulnar side" in ROW and f"{P.WRIST_YAW_DRUM_RISE} mm higher" in ROW and "17.30 and 20.00 mm from the spine's mid-plane" in ROW
-    assert f"(±{P.WRIST_YAW_TURN[0]}, {P.WRIST_YAW_TURN[1]}, {P.WRIST_YAW_TURN[2]}) mm" in ROW
+    assert f"(±{P.WRIST_YAW_TURN[0]:.2f}, {P.WRIST_YAW_TURN[1]:.2f}, {P.WRIST_YAW_TURN[2]:.1f}) mm" in ROW
 
 
 def test_option_b_fails_on_the_bed_alone_and_option_c_passes_every_rule(bay):
@@ -411,10 +411,10 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
     assert hashlib.sha256(unsigned.encode()).hexdigest() == BEFORE_CONFIG_SHA256, "the wrist's ratios did not change, so neither did the firmware's table"
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
     assert "four wrist ropes have no route" not in opened and "every rope's route to its spool, the four wrist ropes included" in opened
-    for figure in ("0.33 mm from the shell", "0.37 mm under the pitch servo's body", "0.38 mm from a fork's foot", "0.39 mm from the dorsal shell", "3.7° out of the groove's plane", "1.18 to 1.99"):
+    for figure in ("0.32 mm from the palmar fork and 0.34 mm from the shell", "0.37 mm under the pitch servo's body", "0.38 mm from a fork's foot", "0.39 mm from the dorsal shell", "3.7° out of the groove's plane", "1.18 to 2.00"):
         assert figure in opened, figure
     readme = (ROOT / "README.md").read_text()
-    assert "decisions M22" in readme and "calibration skips J16 and J17" not in readme and "as little as 0.03 mm" in readme
+    assert "decisions M22" in readme and "calibration skips J16 and J17" not in readme and "as little as 0.02 mm" in readme
 
 
 def test_recorded_history_matches_git():

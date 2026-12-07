@@ -285,6 +285,14 @@ class SheaveAt:
     def dowel_length(self) -> float:
         return 2 * (self.half_gap + P.CHEEK_WALL)
 
+    @property
+    def axial_play(self) -> tuple[float, float]:
+        """(outward -axis play, inward +axis play) of the sheave between its cheeks, mm."""
+        w = sheave_width(self.bearings)
+        play_in = self.half_gap - (w / 2 + P.BEARING_FLANGE_W)
+        play_out = P.WRIST_SHEAVE_OUT_PLAY if self.bearings == 1 else play_in
+        return (play_out, play_in)
+
 
 def stall_tension(joint: str) -> float:
     """A wrist rope's pull at its servo's stall, N (as tools/loads.py has it)."""
@@ -399,7 +407,7 @@ def cross_bolts() -> list[tuple[float, float]]:
     p0, p1 = a.turn.off, b.turn.on
     x0 = float(p0[0] + (p1[0] - p0[0]) * (0.0 - p0[1]) / (p1[1] - p0[1]))  # where the rope crosses the spine's mid-plane
     z = min(a.turn.centre[2], b.turn.centre[2]) - P.WRIST_FORK_BOLT_DROP
-    return [(x0 - P.WRIST_FORK_BOLT_X, z), (x0 + P.WRIST_FORK_BOLT_X, z)]
+    return [(x0 + dx, z) for dx in P.WRIST_FORK_BOLT_X]
 
 
 def cross_fork(k: int) -> cq.Workplane:
@@ -421,10 +429,11 @@ def cross_fork(k: int) -> cq.Workplane:
     part = part.intersect(_half(side))
     bolts = cross_bolts()
     foot_x = c[0] + u[0] * reach
-    x0, x1 = min(foot_x - g - t, bolts[0][0] - 3.5), max(foot_x + g + t, bolts[1][0] + 3.5)
-    z0, z1 = bolts[0][1] - 3.5, c[2] + b
+    z_bolt = min(z for _, z in bolts)
     ya, yb = sorted((side * T2, side * (T2 + P.WRIST_FORK_PAD_T)))
-    part = part.union(_box(x0, x1, ya, yb, z0, z1))
+    upper = _box(foot_x - g - t, foot_x + g + t, ya, yb, z_bolt - 3.5, c[2] + b)
+    bolt_bar = _box(min(x for x, _ in bolts) - 3.5, max(x for x, _ in bolts) + 3.5, ya, yb, z_bolt - 3.5, z_bolt + 3.5)
+    part = part.union(upper).union(bolt_bar)
     part = part.cut(_lcyl(plane, P.BEARING_AXLE_D / 2, (-g - t - 1.0, g + t + 1.0)))
     part = part.cut(cross_slot())
     for x, z in bolts:
@@ -437,12 +446,12 @@ def yaw_sheave(sx: int) -> SheaveAt:
 
 
 def yaw_bracket_screws(sx: int) -> list[np.ndarray]:
-    """Where the two M3 screws of a yaw bracket meet the spine's palmar face: under its dowel and under its foot."""
+    """Where the two M3 screws of a yaw bracket meet the spine's palmar face, straddling the dowel."""
     at = yaw_sheave(sx)
     c, a = at.turn.centre, at.turn.axis
     up = _yaw_up(at)
     out = []
-    for d in (0.0, -P.WRIST_YAW_FOOT_SCREW):
+    for d in P.WRIST_YAW_SCREW_OFFSETS:
         p = c + d * up
         out.append(p + a * ((-T2 - p[1]) / a[1]))
     return out
@@ -456,7 +465,8 @@ def _yaw_up(at: SheaveAt) -> np.ndarray:
 
 def yaw_bracket(sx: int) -> cq.Workplane:
     """Yaw bracket on side sx: a pedestal from the spine's palmar face to the sheave's inner cheek, a wall above
-    the sheave's rim, and the outer cheek hung from that wall. Two M3 inserts in the pedestal's foot."""
+    the sheave's rim, and the outer cheek hung from that wall with an inward spacer boss that caps outward axial
+    play on the single-bearing sheave. Two M3 inserts in the pedestal's foot."""
     at = yaw_sheave(sx)
     c, a = at.turn.centre, at.turn.axis  # a points towards the spine (+Y)
     up = _yaw_up(at)
@@ -467,9 +477,12 @@ def yaw_bracket(sx: int) -> cq.Workplane:
     pw = P.WRIST_YAW_PEDESTAL
     pedestal = _lbox(plane, (-P.WRIST_YAW_FOOT, top), (-pw, pw), (g, reach + pw)).intersect(_half(-1))
     outer = _lbox(plane, (-b, top), (-b, b), (-g - t, -g)).union(_lcyl(plane, b, (-g - t, -g)))
+    spacer_end = -(sheave_width(at.bearings) / 2 + P.WRIST_SHEAVE_OUT_PLAY)
+    spacer = _lcyl(plane, b, (-g, spacer_end))
     wall = _lbox(plane, (top - P.WRIST_FORK_WEB, top), (-b, b), (-g - t, g + 0.1))
-    part = pedestal.union(outer).union(wall)
-    part = part.cut(_lcyl(plane, P.BEARING_AXLE_D / 2, (-g - t - 1.0, g + 2 * t)))
+    part = pedestal.union(outer).union(spacer).union(wall)
+    # Blind dowel bore stops at g + t (+5.05 mm) so a bottomed 10.1 mm dowel stays flush with the outer cheek.
+    part = part.cut(_lcyl(plane, P.BEARING_AXLE_D / 2, (-g - t - 1.0, g + t)))
     for p in yaw_bracket_screws(sx):
         hole = cq.Workplane("XZ", origin=(float(p[0]), -T2 + 0.01, float(p[2]))).circle(P.M3_INSERT_D / 2).extrude(P.M3_INSERT_DEPTH)
         part = part.cut(hole)

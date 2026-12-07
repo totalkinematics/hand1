@@ -943,20 +943,22 @@ def _forearm() -> list[Step]:
         Step(5, "Sheaves into their forks", f"The wrist ropes turn on four sheaves, each on a {fmt(P.BEARING_AXLE_D)} mm dowel through two "
              "cheeks, like a finger joint. Press two MF63ZZ into each double sheave, one from each side, flanges out, and one into each "
              f"single sheave. Set a double sheave between the cheeks of each crossover fork and press a dowel cut to {fmt(sheaves[0].dowel_length)} mm "
-             "through the cheeks and the bearings. Set a single sheave in each yaw bracket, its bearing's flange towards the pedestal, the "
-             "block whose foot sits on the spine, on a "
-             f"dowel cut to {fmt(sheaves[2].dowel_length)} mm. Then press two M3 inserts into the foot of each yaw bracket.",
+             "through the cheeks and the bearings. Set a single sheave in each yaw bracket, its bearing's flange towards the pedestal (the "
+             "block whose foot sits on the spine) and its plain face towards the outer cheek's spacer boss, and press a "
+             f"dowel cut to {fmt(sheaves[2].dowel_length)} mm through the outer cheek until it bottoms in the pedestal cheek's blind bore "
+             "(flush with the outer cheek's face). Then press two M3 inserts into the foot of each yaw bracket.",
              "assembly 8.6, decisions M22", printed=["wrist_fork_palmar", "wrist_fork_dorsal", "wrist_yaw_bracket_radial", "wrist_yaw_bracket_ulnar",
                                                      "wrist_sheave_double", "wrist_sheave_single"],
              hw=[("bearing", sum(at.bearings for at in sheaves)), ("dowel3", len(sheaves)), ("insert_m3", S_YAW_INSERTS)],
              tools=["rotary", "press", "iron", "eyes"], fig=s_sheaves, more=[s_sheaves_yaw], full=True, key="sheaves",
              checks=[Check("Each sheave must spin freely on its dowel. Not checked on hardware: a printed sheave under a wrist rope's pull, "
                            f"{fmt(D.TENDONS['wrist_pitch'].tension_n)} N in pitch and {fmt(D.TENDONS['wrist_yaw'].tension_n)} N in yaw at stall.")]),
-        Step(5, "Forks and brackets onto the spine", f"Bolt the two forks to the spine back to back below {wj[0].code}, the palmar fork on the "
-             f"-Y face and the dorsal fork on the +Y face, with two {_screw_label('fork')}s from the +Y face and two M3 nuts. The round slot "
-             f"through both feet lines up with the slot in the spine. Screw each yaw bracket to the -Y face with two {_screw_label('yaw_bracket')}s "
+        Step(5, "Forks and brackets onto the spine", f"Screw each yaw bracket to the -Y face first, with two {_screw_label('yaw_bracket')}s "
              "from the +Y face: the radial bracket near the +X edge, the ulnar one near the -X edge, each with its wall, the bar over the "
-             "sheave's rim, towards the wrist. Hold each fork nut while you tighten its screw.",
+             "sheave's rim, towards the wrist. Fitting the yaw brackets before the forks keeps the radial bracket's upper screw clear for a hex key. "
+             f"Then bolt the two crossover forks to the spine back to back below {wj[0].code}, the palmar fork on the "
+             f"-Y face and the dorsal fork on the +Y face, with two {_screw_label('fork')}s from the +Y face and two M3 nuts. The round slot "
+             f"through both feet lines up with the slot in the spine. Hold each fork nut while you tighten its screw.",
              "assembly 8.6, decisions M22", hw=[("screw_fork", D.SCREWS["fork"].count), ("nut_m3", D.SCREWS["fork"].count), ("screw_yaw_bracket", D.SCREWS["yaw_bracket"].count)],
              tools=["hex", "spanner"], fig=s_brackets, more=[s_holes], full=True,
              checks=[Check(f"Not checked on hardware: the gaps in this bay. On nominal servo sizes a yaw bracket is {bay_gap} mm under "

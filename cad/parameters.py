@@ -276,18 +276,19 @@ STEEL_E_MPA = 200.0e3  # estimate: Young's modulus of steel, for the rod's Euler
 WRIST_YAW_SERVO_X, WRIST_YAW_SERVO_DROP = -3.7, 5.5
 WRIST_YAW_DRUM_RISE = 1.75  # the yaw spool's drum stands this much higher than the pitch spool's, so its two grooves lie either side of where the yaw ropes arrive
 # Where each yaw rope turns on its sheave: it leans straight from its eyelet to this point, (x on its own side, y, z).
-WRIST_YAW_TURN = (28.05, -18.67, -224.0)
+WRIST_YAW_TURN = (28.05, -18.30, -224.0)
 # The palmar pitch rope crosses to the dorsal face on two sheaves: it leans from its sector under the pitch servo
 # to its first turn at (x, y), crosses through a slot in the spine, and turns up to the pitch spool. z of the two turns.
 WRIST_CROSS_START, WRIST_CROSS_Z = (3.0, -28.8), (-226.25, -229.65)
 # A sheave runs on MF63ZZ on a 3 mm dowel pressed through two cheeks, as a finger joint does (decisions M10).
 WRIST_FORK_BOSS = 3.5  # half the width of a cheek round its dowel
 WRIST_FORK_WEB, WRIST_FORK_RIM_GAP = 1.6, 0.5  # the wall that joins a yaw bracket's outer cheek to its pedestal, and its gap to the sheave's rim
+WRIST_SHEAVE_OUT_PLAY = 0.35  # single-bearing yaw sheave outward axial clearance to the outer cheek's spacer boss (audit 2026-12-07)
 WRIST_FORK_PAD_T = 2.8  # a crossover fork's foot on the spine: two feet, the spine and a nut fill an M3 x 12
-WRIST_FORK_BOLT_X, WRIST_FORK_BOLT_DROP = 2.5, 13.0  # the two bolts: either side of where the rope crosses the spine, and below the lower fork's dowel
-WRIST_YAW_FOOT = 12.5  # a yaw bracket's pedestal runs this far past its dowel, under the rope's arc, for its second screw
+WRIST_FORK_BOLT_X, WRIST_FORK_BOLT_DROP = (-2.3, 4.7), 13.0  # the two bolts: offsets from where the rope crosses the spine (7.0 mm pitch clears M3 nuts across corners + CLEARANCE), below the lower fork's dowel
+WRIST_YAW_FOOT = 5.8  # a yaw bracket's pedestal runs this far below its dowel (with its screws straddling the dowel, the lower bay stays clear for the crossover fork bolts)
 WRIST_YAW_PEDESTAL = 4.7  # half the pedestal's width: an insert, MIN_WALL round it, and the millimetre the pedestal leans over the insert's depth
-WRIST_YAW_FOOT_SCREW = 7.5  # that screw, from the dowel
+WRIST_YAW_SCREW_OFFSETS = (-1.5, 5.5)  # the two M3 insert screws along the yaw bracket's pedestal, from the dowel (7.0 mm apart)
 WRIST_ROPE_SLOT_R = 1.5  # a slot for a wrist rope through a part it does not run in: the rope and ROUTE_CLEARANCE, and 0.1 mm
 # What that bay asks of the shells (decisions M22). They are 247 mm long (FOREARM_WRIST_BAY), longer than the bed,
 # so each is printed in two lengths: where each face's shell is divided (dorsal, palmar: each in the 6 mm bridge

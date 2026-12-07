@@ -157,13 +157,52 @@ def _is_rope(name: str) -> bool:
     return name.startswith(("rope_", "lean_"))
 
 
-def _owner(name: str) -> str:
-    return name.split("_")[1] if name.startswith(("rope_", "lean_", "sheave_")) else name.split("_")[0]
+def _rope_id(name: str) -> str:
+    return name.split("_")[1]
+
+
+# Explicit mating-pair allowlist (audit 2026-12-07, HAND1-CAD-BOM-GUIDE-1 / CROSS-01):
+# Only genuinely mating solids may touch. Never group all spine_* or servo_* solids under
+# one owner, which would hide bolt-head, nut, bracket, and fork collisions.
+MATING_PAIRS = frozenset({
+    ("spine_plate", "spine_fork_palmar"),
+    ("spine_plate", "spine_fork_dorsal"),
+    ("spine_plate", "spine_bracket_radial"),
+    ("spine_plate", "spine_bracket_ulnar"),
+    ("pitch_body", "pitch_spool"),
+    ("yaw_body", "yaw_spool"),
+})
+
+
+def _mating(a: str, b: str, spool_of: dict[str, str]) -> bool:
+    """True only when (a, b) is an intended mating contact (same rope, rope on its own
+    sheave/spool, bracket foot on spine, or fastener head/nut on the part it clamps)."""
+    if (a, b) in MATING_PAIRS or (b, a) in MATING_PAIRS:
+        return True
+    if _is_rope(a) and _is_rope(b):
+        return _rope_id(a) == _rope_id(b)
+    if {_is_rope(a), _is_rope(b)} == {True, False}:
+        rope, part = (a, b) if _is_rope(a) else (b, a)
+        rid = _rope_id(rope)
+        return part.startswith(f"sheave_{rid}_") or part == f"{spool_of[rid]}_spool"
+    for x, y in ((a, b), (b, a)):
+        if x.startswith("spine_bolt_head") and y == "spine_fork_dorsal":
+            return True
+        if x.startswith("spine_bolt_nut") and y == "spine_fork_palmar":
+            return True
+        if x.startswith("spine_screw_head") and y == "spine_plate":
+            return True
+        if x.startswith("pitch_head") and y == "pitch_body":
+            return True
+        if x.startswith("yaw_head") and y == "yaw_body":
+            return True
+    return False
 
 
 def measure(moving: dict[str, trimesh.Trimesh], spool_of: dict[str, str], z_end: float, turn: float = 0.0, spine: bool = True) -> list[Gap]:
     """Every gap of a candidate bay, worst first. moving: its solids. spool_of: rope -> the servo whose spool
-    it winds on. A rope may touch its own sheave and spool; a servo's own body, tabs and spool belong together.
+    it winds on. Only explicitly mating pairs are skipped (rope on its own sheave/spool, bracket on spine,
+    fastener on the face it clamps); every other pair including fastener-to-fastener is checked.
     Without `spine`, the spine as built is left out of the field: the candidate brings its own."""
     fixed = hub_posts(z_end, turn)
     mgr = {}
@@ -182,13 +221,8 @@ def measure(moving: dict[str, trimesh.Trimesh], spool_of: dict[str, str], z_end:
                 gap = mgr[name].min_distance_other(mgr[other])
                 out.append(Gap(gap - need, gap, need, name, other))
     for a, b in itertools.combinations(list(moving), 2):
-        if _owner(a) == _owner(b):
+        if _mating(a, b, spool_of):
             continue
-        rope_part = {_is_rope(a), _is_rope(b)} == {True, False}
-        if rope_part:
-            rope, part = (a, b) if _is_rope(a) else (b, a)
-            if part == f"{spool_of[_owner(rope)]}_spool":
-                continue
         need = P.CLEARANCE if not (_is_rope(a) or _is_rope(b)) else P.ROUTE_CLEARANCE
         gap = mgr[a].min_distance_other(mgr[b])
         out.append(Gap(gap - need, gap, need, a, b))
@@ -467,8 +501,12 @@ def bay_scene() -> tuple[dict[str, trimesh.Trimesh], dict[str, str], float]:
 
 def bay_gaps() -> list[Gap]:
     """Every gap of the wrist bay, worst first. The spine is in the scene in two pieces, so it is left out of the
-    field. A servo is not held clear of the spine its tabs lie on. The spine above the bay stands among the
-    MG90S rows, so of it only the wrist ropes' gaps are taken: each yaw rope must pass its recut corner."""
+    field. A servo is not held clear of the spine its tabs lie on. Every sheave is also checked at both ends of
+    its actual axial play inside its cheeks against the forearm shell wall and all non-own solids. The spine above
+    the bay stands among the MG90S rows, so of it only the wrist ropes' gaps are taken: each yaw rope must pass
+    its recut corner."""
+    from cad import wrist_bay as B
+
     solids, spool_of, z_end = bay_scene()
 
     def mounted(a: str, b: str) -> bool:
@@ -476,6 +514,30 @@ def bay_gaps() -> list[Gap]:
         return (a, b) in MOUNTED or (b, a) in MOUNTED or ("spine_plate" in (a, b) and (a + b).replace("spine_plate", "").startswith(("pitch_nut", "yaw_nut")))
 
     out = [g for g in measure(solids, spool_of, z_end, spine=False) if not mounted(g.a, g.b)]
+    # Check every sheave at both ends of its physical axial play (audit 2026-12-07, HAND1-CAD-BOM-GUIDE-2).
+    own_carrier = {"P-1": "spine_fork_palmar", "P-2": "spine_fork_dorsal", "Y+": "spine_bracket_radial", "Y-": "spine_bracket_ulnar"}
+    mgrs = {}
+    for k, m in solids.items():
+        cm = CollisionManager()
+        cm.add_object(k, m)
+        mgrs[k] = cm
+    for at in B.sheaves():
+        sname = f"sheave_{at.rope}_{at.name[-1]}"
+        play_out, play_in = at.axial_play
+        for tag, shift in (("out", -play_out), ("in", play_in)):
+            shifted = solids[sname].copy()
+            shifted.apply_translation(at.turn.axis * shift)
+            label = f"{sname}({tag})"
+            wall_gap = R_IN - reach(shifted)
+            out.append(Gap(wall_gap - P.CLEARANCE, wall_gap, P.CLEARANCE, label, "shell wall"))
+            scm = CollisionManager()
+            scm.add_object(label, shifted)
+            for other, ocm in mgrs.items():
+                if other in (sname, own_carrier[at.name]) or (_is_rope(other) and _rope_id(other) == at.rope):
+                    continue
+                need = P.ROUTE_CLEARANCE if _is_rope(other) else P.CLEARANCE
+                gap = scm.min_distance_other(ocm)
+                out.append(Gap(gap - need, gap, need, label, other))
     above = CollisionManager()
     above.add_object("spine above the bay", cq_mesh(bay_spine()[0]))
     for name, mesh in solids.items():
