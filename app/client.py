@@ -404,7 +404,7 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
                 else:
                     print(f"\nheartbeat failed ({exc}): outputs stopped (X confirmed) and the joint is limp", flush=True)
                 return
-            except Exception as exc:  # any other failure: attempt X and report honestly (hand1-firmware-app-9)
+            except Exception as exc:  # noqa: BLE001 - any other failure: attempt X and report honestly (hand1-firmware-app-9)
                 failed.append(exc)
                 try:
                     hc.stop()

@@ -290,6 +290,55 @@ def test_simulated_hand_ascii_only_parsing_matches_firmware(tmp_path: Path):
     assert sim.saved_trims is None
 
 
+def test_simulated_hand_float32_slew_and_pulses_match_firmware_exactly(tmp_path: Path):
+    """OPUS-R6-1 & CARBON-R6-1: SimulatedHand tick()/approach()/servo_deg()/pulse_us() must use
+    IEEE-754 float32 arithmetic matching controller.cpp and kinematics.cpp so pulses match 0 us
+    across full-range sweeps with pending trims and boundary static points."""
+    exe = _build_replay(tmp_path)
+
+    # 1. Carbon static 1 us boundary (C J01 5.4 + P 1.95 ...) + Carbon J02 25.2 sweep with pending trim
+    # 2. Opus full +-45 deg J16 (wrist_pitch) sweep in both directions with pending trim
+    # 3. Every single joint swept from lo -> hi -> lo with a pending trim
+    script: list[tuple[str, int, str]] = [("C", 0, "E")]
+    t = 0
+
+    def step(n: int = 1) -> None:
+        nonlocal t
+        for _ in range(n):
+            t += P.CONTROL_PERIOD_MS
+            script.append(("T", t, ""))
+            script.append(("O", 0, ""))
+            if t % 200 == 0:
+                script.append(("C", t, "H"))
+
+    # Case 1: static boundary
+    script += [("C", t, "C J01 5.4"), ("C", t, f"P 1.95 {' '.join(['0'] * (N - 1))}")]
+    step(20)
+    # Case 2: J02 25.2 deg with pending trim
+    script += [("C", t, "C J02 10"), ("C", t, "S J02 25.2")]
+    step(15)
+    # Case 3: J16 +-45 deg both directions with pending trim
+    script += [("C", t, "S J16 -45"), ("C", t, "C J16 12")]
+    step(20)
+    script += [("C", t, "S J16 45"), ("C", t, "C J16 -12")]
+    step(35)
+    script += [("C", t, "S J16 -45"), ("C", t, "C J16 12")]
+    step(35)
+    # Case 4: every joint lo -> hi with pending trim
+    for j in P.JOINTS:
+        script += [("C", t, f"S {j.code} {j.lo}"), ("C", t, f"C {j.code} 8.5")]
+        step(15)
+        script += [("C", t, f"S {j.code} {j.hi}"), ("C", t, f"C {j.code} -8.5")]
+        step(35)
+
+    fw = _replayed(exe, script)
+    py = _simulated(script)
+    assert py == fw, next(
+        (f"first diff at idx {i}: sim={p!r} != fw={f!r}" for i, (p, f) in enumerate(zip(py, fw, strict=True)) if p != f),
+        "length mismatch",
+    )
+
+
 def test_empty_line_silent_in_replay_sim_and_links_matching_firmware_ino(tmp_path: Path):
     """OPUS-R5-2: firmware.ino ignores empty lines (LineReader::NONE -> no reply) while replying
     'ERR empty command' to whitespace-only lines (LineReader::LINE). firmware_replay.cpp,
@@ -678,7 +727,7 @@ class _RecordingLink(SimLink):
 def test_tracked_pose_waits_for_enable_and_a_stop_drops_it(tmp_path: Path):
     """C18: a webcam frame from before a stop must not put the grasp back on the sliders, or Enable would drive the hand
     into it at full speed. Tracking moves the sliders only while the outputs are on."""
-    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    _root, _hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
     fist = K.clamp(load_presets()["fist"])
     app.teleop_pose = dict(fist)  # a frame arrives before Enable: the sliders stay put
     app.tick()
@@ -697,7 +746,7 @@ def test_tracked_pose_waits_for_enable_and_a_stop_drops_it(tmp_path: Path):
 def test_a_stop_reported_before_the_first_status_query_still_opens_the_sliders(tmp_path: Path):
     """C18: Enable marks the outputs on at once. A rail or timeout stop inside the first 200 ms used to leave the sliders
     on the grasp, so the next Enable went straight back into it."""
-    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    _root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
     app.apply(app.presets["fist"])
     app.enable()
     assert app.was_enabled
@@ -713,7 +762,7 @@ def test_a_stop_that_did_not_get_through_sends_nothing_that_keeps_the_hand_on(tm
     off; before, the next tick sent P (the open pose) and then H every 50 ms and kept a jammed hand powered."""
     clock = ManualClock()
     link = _RecordingLink(clock)
-    root, hc, app = _gui(tmp_path, link)
+    _root, _hc, app = _gui(tmp_path, link)
     app.apply(app.presets["fist"])
     app.enable()
     link.drop.add("X")
@@ -744,7 +793,7 @@ def test_a_stop_retried_through_stays_a_stop_and_enable_waits_for_it(tmp_path: P
     And a P that did not get through is sent again."""
     clock = ManualClock()
     link = _RecordingLink(clock)
-    root, hc, app = _gui(tmp_path, link)
+    _root, _hc, app = _gui(tmp_path, link)
     fist = K.clamp(app.presets["fist"])
     app.enable()
     link.drop.add("X")
@@ -794,7 +843,7 @@ def test_a_lost_enable_counts_as_on_and_a_lost_command_skips_the_query(tmp_path:
     timeout."""
     clock = ManualClock()
     link = _RecordingLink(clock)
-    root, hc, app = _gui(tmp_path, link)
+    _root, _hc, app = _gui(tmp_path, link)
     fist = K.clamp(app.presets["fist"])
     app.apply(fist)
     link.drop.add("E")
@@ -844,7 +893,7 @@ def test_ctrl_c_out_of_the_window_sends_the_stop(monkeypatch):
 
 def test_a_failed_tick_is_rescheduled(tmp_path: Path):
     """C18: an error inside one tick must not end the heartbeat, the status queries or the STOP retries."""
-    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    root, _hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
     root.tk.call("after", "cancel", *root.tk.splitlist(root.tk.call("after", "info")))
 
     def boom() -> None:
@@ -994,7 +1043,7 @@ def test_the_stop_note_goes_once_the_operator_picks_another_pose(tmp_path: Path)
     preset had moved them off it."""
     from app.main import STOP_NOTE
 
-    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    _root, _hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
     app.enable()
     app.stop()
     assert app.note == STOP_NOTE and app.pose == K.HOME
@@ -1012,7 +1061,7 @@ def test_save_pose_keeps_the_pose_from_when_save_was_pressed_and_ignores_a_blank
     the name dialog was the pose at OK, not the one on screen when Save was pressed."""
     from types import SimpleNamespace
 
-    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    _root, _hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
     fist = K.clamp(app.presets["fist"])
     app.apply(fist)
 

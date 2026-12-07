@@ -38,6 +38,21 @@ def _f32(v: float) -> float:
 
 _JOINT_BOUNDS_F32 = tuple((_f32(c.lo), _f32(c.hi), _f32(c.home)) for c in JOINTS)
 _CAL_TRIM_LIMIT_F32 = _f32(P.CAL_TRIM_LIMIT_DEG)
+_SERVO_RANGE_F32 = _f32(P.SERVO_RANGE_DEG)
+_HALF_SERVO_RANGE_F32 = _f32(0.5 * _SERVO_RANGE_F32)
+_PULSE_MIN_F32 = _f32(P.SERVO_PULSE_MIN_US)
+_PULSE_SPAN_F32 = _f32(P.SERVO_PULSE_MAX_US - P.SERVO_PULSE_MIN_US)
+_SLEW_F32 = _f32(P.SLEW_DEG_PER_S)
+_TRIM_SLEW_F32 = _f32(P.TRIM_SLEW_DEG_PER_S)
+_JOINT_KIN_F32 = tuple(
+    (
+        _f32(c.ratio),
+        _f32(c.cross),
+        _f32(P.SERVO_SPEED_DEG_PER_S[c.servo]),
+        _f32(0.5 * _f32(_f32(c.lo) + _f32(c.hi))),
+    )
+    for c in JOINTS
+)
 
 
 # --- kinematics.cpp ------------------------------------------------------------------
@@ -45,39 +60,51 @@ def clamp_joint(j: int, deg: float) -> float:
     lo, hi, home = _JOINT_BOUNDS_F32[j]
     if math.isnan(deg):
         return home
-    return min(max(deg, lo), hi)
+    deg = _f32(deg)
+    if deg < lo:
+        return lo
+    if deg > hi:
+        return hi
+    return deg
 
 
 def _mid(j: int) -> float:
-    return 0.5 * (JOINTS[j].lo + JOINTS[j].hi)
+    return _JOINT_KIN_F32[j][3]
 
 
 CROSS_FROM = [JOINTS.index(P.JOINT_BY_NAME[c.cross_from]) if c.cross_from else -1 for c in JOINTS]
 
 
 def servo_deg(j: int, q, trim: float) -> float:
-    c, k = JOINTS[j], CROSS_FROM[j]
-    d = c.ratio * (clamp_joint(j, q[j]) - _mid(j))
+    ratio, cross, _, mid_j = _JOINT_KIN_F32[j]
+    sign = _f32(float(JOINTS[j].sign))  # read live so monkeypatching P.SERVO_PULSE_TURN works
+    k = CROSS_FROM[j]
+    d = _f32(ratio * _f32(clamp_joint(j, q[j]) - mid_j))
     if k >= 0:
-        d += c.cross * (clamp_joint(k, q[k]) - _mid(k))
-    s = 0.5 * P.SERVO_RANGE_DEG + c.sign * (d + trim)
+        d = _f32(d + _f32(cross * _f32(clamp_joint(k, q[k]) - _JOINT_KIN_F32[k][3])))
+    s = _f32(_HALF_SERVO_RANGE_F32 + _f32(sign * _f32(d + _f32(trim))))
     if not s > 0.0:
         return 0.0
-    return min(s, P.SERVO_RANGE_DEG)
+    return _SERVO_RANGE_F32 if s > _SERVO_RANGE_F32 else s
 
 
 def pulse_us(s: float) -> int:
-    s = 0.0 if not s > 0.0 else min(s, P.SERVO_RANGE_DEG)
-    span = P.SERVO_PULSE_MAX_US - P.SERVO_PULSE_MIN_US
-    return int(P.SERVO_PULSE_MIN_US + span * s / P.SERVO_RANGE_DEG + 0.5)
+    s = _f32(s)
+    if not s > 0.0:
+        s = 0.0
+    elif s > _SERVO_RANGE_F32:
+        s = _SERVO_RANGE_F32
+    us = _f32(_PULSE_MIN_F32 + _f32(_PULSE_SPAN_F32 * _f32(s / _SERVO_RANGE_F32)))
+    return int(_f32(us + 0.5))
 
 
 def approach(a: float, b: float, step: float) -> float:
-    d = b - a
+    a, b, step = _f32(a), _f32(b), _f32(step)
+    d = _f32(b - a)
     if d > step:
-        return a + step
+        return _f32(a + step)
     if d < -step:
-        return a - step
+        return _f32(a - step)
     return b
 
 
@@ -196,12 +223,16 @@ class SimulatedHand:
                 return
         else:
             self.low_rail = 0
-        dt = dt_ms / 1000.0
-        for j, c in enumerate(JOINTS):
+        dt = _f32(_f32(float(dt_ms)) / 1000.0)
+        trim_step = _f32(_TRIM_SLEW_F32 * dt)
+        slew_step = _f32(_SLEW_F32 * dt)
+        for j in range(N):
+            ratio, _, speed, _ = _JOINT_KIN_F32[j]
             if self.target[j] == self.goal[j]:  # a trim slews only once the pose has arrived (hand1-code-4 F1)
-                self.trim_now[j] = approach(self.trim_now[j], self.trims[j], P.TRIM_SLEW_DEG_PER_S * dt)
-            self.target[j] = approach(self.target[j], self.goal[j], P.SLEW_DEG_PER_S * dt)
-            self.estimate[j] = approach(self.estimate[j], self.target[j], P.SERVO_SPEED_DEG_PER_S[c.servo] * dt / c.ratio)  # joint space: no sign (E9)
+                self.trim_now[j] = approach(self.trim_now[j], self.trims[j], trim_step)
+            self.target[j] = approach(self.target[j], self.goal[j], slew_step)
+            est_step = _f32(_f32(speed * dt) / ratio)  # joint space: no sign (E9)
+            self.estimate[j] = approach(self.estimate[j], self.target[j], est_step)
         dead = self._write_all()
         if dead is None:
             dead = next((b for b in range(len(self.boards_answer)) if not self._board_check(b)), None)

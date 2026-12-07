@@ -720,7 +720,7 @@ def test_gui_errors_persist_across_status_queries(tmp_path: Path):
 
     clock = ManualClock()
     link = SimLink(clock=clock)
-    root, hc, app = _make_gui(tmp_path, link)
+    _root, _hc, app = _make_gui(tmp_path, link)
     try:
         # 1) Meter Check #10: board B unplugged -> Enable -> ERR board B not answering survives Q ticks
         link.sim.boards_answer[1] = False
@@ -776,7 +776,7 @@ def test_gui_camera_preserves_wrist_sliders_and_clears_stale_pre_enable_frames(t
 
     clock = ManualClock()
     link = SimLink(clock=clock)
-    root, hc, app = _make_gui(tmp_path, link)
+    root, _hc, app = _make_gui(tmp_path, link)
     try:
         fist = K.clamp(load_presets()["fist"])
 
@@ -978,7 +978,7 @@ def test_poses_interpolate_nan_posestore_write_rollback_and_app_close_after_dest
             self.closed = True
 
     link = ClosingLink()
-    root, hc, app = _make_gui(tmp_path, link)
+    root, _hc, app = _make_gui(tmp_path, link)
     app.store.save("saved", fist)
     app.refresh_list()
     monkeypatch.setattr(app.store, "_write", lambda *_a, **_k: (_ for _ in ()).throw(OSError("read-only fs")))
@@ -1251,7 +1251,7 @@ def test_gui_camera_loop_filters_single_frame_glitch_end_to_end(tmp_path: Path, 
 
     clock = ManualClock()
     link = SimLink(clock=clock)
-    root, hc, app = _make_gui(tmp_path, link)
+    _root, _hc, app = _make_gui(tmp_path, link)
     try:
         fist = load_presets()["fist"]
         lm_fist = teleop.landmarks_from_pose(fist, scale=0.001)
@@ -1970,7 +1970,7 @@ def test_gui_apply_and_hand_slider_reset_teleop_filter_without_affecting_wrist_s
 
     clock = ManualClock()
     link = SimLink(clock=clock)
-    root, hc, app = _make_gui(tmp_path, link)
+    _root, _hc, app = _make_gui(tmp_path, link)
     try:
         fist = load_presets()["fist"]
         # Seed teleop_filter at fist (95 deg)
@@ -2032,7 +2032,7 @@ def test_gui_enable_link_error_camera_exceptions_and_close_link_oserror(tmp_path
             return super().request(line, timeout_s)
 
     link1 = EnableDropLink()
-    root1, hc1, app1 = _make_gui(tmp_path, link1)
+    _root1, _hc1, app1 = _make_gui(tmp_path, link1)
     try:
         link1.on_enable = lambda: setattr(app1, "teleop_pose", dict(fist))
         app1.enable()
@@ -2049,7 +2049,7 @@ def test_gui_enable_link_error_camera_exceptions_and_close_link_oserror(tmp_path
 
     clock2 = ManualClock()
     link2 = SimLink(clock=clock2)
-    root2, hc2, app2 = _make_gui(tmp_path, link2)
+    _root2, _hc2, app2 = _make_gui(tmp_path, link2)
     try:
         for exc_obj, expected in (
             (
@@ -2070,11 +2070,11 @@ def test_gui_enable_link_error_camera_exceptions_and_close_link_oserror(tmp_path
 
             monkeypatch.setattr(teleop, "camera_landmarks", failing_camera)
 
-            def run_loop():
+            def run_loop(_uncaught=uncaught):
                 try:
                     app2.camera_loop(0)
                 except BaseException as exc:  # noqa: BLE001
-                    uncaught.append(exc)
+                    _uncaught.append(exc)
 
             th = threading.Thread(target=run_loop)
             th.start()
@@ -2096,7 +2096,7 @@ def test_gui_enable_link_error_camera_exceptions_and_close_link_oserror(tmp_path
             raise OSError("usb gone")
 
     link3 = BadCloseLink(clock=clock3)
-    root3, hc3, app3 = _make_gui(tmp_path, link3)
+    root3, _hc3, app3 = _make_gui(tmp_path, link3)
     destroyed = {"flag": False}
     orig_destroy = root3.destroy
 
@@ -2633,8 +2633,8 @@ def test_hold_until_enter_fails_safe_when_query_returns_non_status(monkeypatch, 
     for bad_val in (None, object()):
         # 1) Fast Enter (hits post-Enter query check)
         class BadQueryFast(HandClient):
-            def query(self):
-                return bad_val
+            def query(self, _val=bad_val):
+                return _val
 
         link_fast = SimLink()
         hc_fast = BadQueryFast(link_fast)
@@ -2647,8 +2647,8 @@ def test_hold_until_enter_fails_safe_when_query_returns_non_status(monkeypatch, 
 
         # 2) Mid-hold (hits periodic beat() query check)
         class BadQueryBeat(HandClient):
-            def query(self):
-                return bad_val
+            def query(self, _val=bad_val):
+                return _val
 
         link_beat = SimLink()
         hc_beat = BadQueryBeat(link_beat)
@@ -2832,7 +2832,7 @@ def test_teleop_filter_seeded_reset_rejects_first_frame_glitch_and_accepts_confi
     # 2) End-to-end App.camera_loop() after apply(K.HOME) / enable() / on_slider() / stop()
     clock = ManualClock()
     link = SimLink(clock=clock)
-    root, hc, app = _make_gui(tmp_path, link)
+    _root, _hc, app = _make_gui(tmp_path, link)
     try:
         lm_fist = teleop.landmarks_from_pose(fist, scale=0.001)
         lm_open = teleop.landmarks_from_pose(open_pose, scale=0.001)
@@ -2917,7 +2917,7 @@ def test_app_construction_seeds_teleop_filter_with_live_hand_base(tmp_path: Path
     from cad import kinematics as K
 
     link = SimLink(clock=ManualClock())
-    root, hc, app = _make_gui(tmp_path, link)
+    _root, _hc, app = _make_gui(tmp_path, link)
     try:
         glitch = K.clamp({**K.HOME, **{n: K.HOME[n] + 60.0 for n in teleop.HAND_JOINTS}})
         out1 = app.teleop_filter.update(glitch)
@@ -3223,7 +3223,7 @@ def test_camera_mid_session_disconnect_raises_surfaces_error_and_stops_hand(tmp_
     )
     clock_h = ManualClock()
     link_h = DropXLink(clock_h)
-    root_h, hc_h, app_h = _make_gui(tmp_path, link_h)
+    _root_h, _hc_h, app_h = _make_gui(tmp_path, link_h)
     try:
         app_h.apply(fist)
         app_h.enable()
@@ -3367,8 +3367,9 @@ def test_serial_link_init_closes_port_and_wraps_errors_on_post_open_failure(monk
     serial.SerialException / termios.error to LinkError if post-open sleep or
     reset_input_buffer() fails, and close self.ser before re-raising KeyboardInterrupt
     or other BaseException (even if close() itself raises a serial error)."""
-    import serial
     import termios
+
+    import serial
 
     import app.main as M
     from app.client import LinkError, SerialLink
@@ -3385,13 +3386,13 @@ def test_serial_link_init_closes_port_and_wraps_errors_on_post_open_failure(monk
                 def __init__(self, *_a, **_kw):
                     self.is_open = True
 
-                def reset_input_buffer(self):
-                    raise exc_obj
+                def reset_input_buffer(self, _exc=exc_obj):
+                    raise _exc
 
-                def close(self):
-                    closed.append(True)
+                def close(self, _closed=closed, _close_fails=close_fails):
+                    _closed.append(True)
                     self.is_open = False
-                    if close_fails:
+                    if _close_fails:
                         raise OSError("already gone")
 
             monkeypatch.setattr(serial, "Serial", FailingResetPort)
@@ -3412,10 +3413,10 @@ def test_serial_link_init_closes_port_and_wraps_errors_on_post_open_failure(monk
             def reset_input_buffer(self):
                 raise AssertionError("should not reach reset_input_buffer after sleep interrupt")
 
-            def close(self):
-                closed_kb.append(True)
+            def close(self, _closed_kb=closed_kb, _close_fails=close_fails):
+                _closed_kb.append(True)
                 self.is_open = False
-                if close_fails:
+                if _close_fails:
                     raise termios.error(6, "Device not configured")
 
         def interrupt_sleep(_s):
@@ -3456,8 +3457,8 @@ def test_hold_until_enter_ctrl_c_propagates_when_stop_raises_oserror(monkeypatch
         stop_calls: list[bool] = []
 
         class BrokenStop(HandClient):
-            def stop(self) -> None:
-                stop_calls.append(True)
+            def stop(self, _stop_calls=stop_calls) -> None:
+                _stop_calls.append(True)
                 raise OSError("port closed")
 
         hc = BrokenStop(SimLink())
@@ -3846,8 +3847,9 @@ def test_carbon_r5_2_post_timeout_framing_errors_match_firmware_replay(tmp_path:
 def test_carbon_r5_3_serial_link_init_wraps_serial_open_errors_as_link_error(monkeypatch) -> None:
     """CARBON-R5-3: SerialLink.__init__ must convert serial.Serial() open failures (SerialException,
     termios.error, OSError) into LinkError instead of leaking raw pyserial/termios exceptions."""
-    import serial
     import termios
+
+    import serial
 
     from app.client import LinkError, SerialLink
 

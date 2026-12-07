@@ -547,7 +547,7 @@ class App:
                     self._camera_thread.join(timeout=0.5)
                 try:
                     self.root.destroy()
-                except Exception:  # noqa: BLE001 - tkinter.TclError: the window is already gone
+                except Exception:  # noqa: BLE001, S110 - tkinter.TclError: the window is already gone
                     pass
 
 
