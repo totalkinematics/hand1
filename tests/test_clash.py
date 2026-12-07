@@ -369,16 +369,16 @@ def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
         for k, zc in enumerate(forearm.wrist_spool_groove_z(name)):
             r_groove = pcr - rope / 2
             if name == "wrist_pitch":
-                r_p1 = r_groove - P.WRIST_PITCH_ANCHOR_WALL
-                r_p0 = r_p1 - thick
-                z_floor = max(pocket + P.WRIST_PITCH_ROOF_MIN, zc - thick / 2)
-                z_entry = max(zc + 0.25, z_floor + thick / 2)
-                flat = W._box(r_p0 + 0.01, r_p1 - 0.01, -wide / 2 + 0.01, wide / 2 - 0.01, z_floor + 0.01, z_floor + thick - 0.01)
-                assert hit(spool, flat.rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)) == pytest.approx(0.0, abs=1e-6), f"{name}: top-open crimp pocket {k}"
-                a, b = cq.Vector(r_groove, 0.0, zc), cq.Vector(r_p1, 0.0, z_entry)
+                anc = forearm.wrist_pitch_anchors()[k]
+                a, b = cq.Vector(*anc["entry"]), cq.Vector(*anc["seat"])
                 d = (b - a).normalized()
-                lead = cq.Workplane("XY").add(cq.Solid.makeCylinder(bore / 2, (b - a).Length, a, d)).rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)
-                assert hit(spool, lead) == pytest.approx(0.0, abs=1e-6), f"{name}: anchor bore {k}"
+                lead = cq.Workplane("XY").add(cq.Solid.makeCylinder(bore / 2, (b - a).Length, a, d))
+                assert hit(spool, lead) == pytest.approx(0.0, abs=1e-6), f"{name}: chordal anchor bore {k}"
+                sx0, sy_c, sz_c = anc["seat"]
+                y_lo, y_hi = sorted((sy_c - wide / 2 + 0.01, sy_c + wide / 2 - 0.01))
+                z_floor = sz_c - thick / 2
+                flat = W._box(sx0 + 0.01, sx0 + P.SPOOL_SEAT_DEPTH - 0.01, y_lo, y_hi, z_floor + 0.01, z_floor + thick - 0.01)
+                assert hit(spool, flat) == pytest.approx(0.0, abs=1e-6), f"{name}: open-top crimp seat {k}"
             else:
                 flat = W._box(r_groove - P.SPOOL_SEAT_DEPTH + 0.01, r_groove, -wide / 2 + 0.01, wide / 2 - 0.01, zc - thick / 2 + 0.01, zc + thick / 2 - 0.01)
                 assert hit(spool, flat.rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)) == pytest.approx(0.0, abs=1e-6), f"{name}: crimp slot {k}"

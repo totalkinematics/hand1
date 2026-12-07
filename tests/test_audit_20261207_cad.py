@@ -115,33 +115,84 @@ def test_yaw_bracket_blind_dowel_bore_keeps_dowel_engaged_in_outer_cheek():
         )
 
 
-# --- HAND1-CAD-BOM-GUIDE-6: wrist pitch spool roof, wrist ring lug wall, horn screw direction ---
+# --- HAND1-CAD-BOM-GUIDE-6 / NEON-1: wrist pitch spool roof, buildable chordal through-bore & open-top crimp seat ---
 def test_wrist_pitch_spool_crimp_roof_and_anchor_wall_strength():
-    """HAND1-CAD-BOM-GUIDE-6: wrist_pitch_spool must retain >= 1.45 mm of solid PETG roof
-    above the horn pocket beneath groove 0's crimp anchor (was 0.85 mm) and keep its middle
-    flange intact instead of notching it for the crimp seat."""
+    """HAND1-CAD-BOM-GUIDE-6 / NEON-1: wrist_pitch_spool must retain >= 1.48 mm of solid PETG roof
+    above the horn pocket interior (and full 1.20 mm nominal web out to the horn rim), keep both
+    the middle and top flanges intact 360 deg, allow unobstructed straight-line 0.8 mm steel rope
+    threading from outside the flange straight out the top face without sub-diameter kinking, and
+    provide open-top vertical crimper-jaw clearance right against the bearing wall."""
+    import numpy as np
+
     from cad import forearm as F
     from cad import wrist as W
     from cad.palm import _box
+    from cad.thumb import _zcyl
 
     spool = F.wrist_spool("wrist_pitch")
     assert spool.val().isValid() and len(spool.solids().vals()) == 1
     pocket = P.MG996R_HORN_T + P.HORN_CLEAR
-    # Verify a 1.48 mm solid roof band exists over the horn pocket under groove 0's anchor sector (angle 90 deg -> +Y)
-    # Check across the entire anchor radial span r in [7.5, 11.1] at x in [-1.45, 1.45], z in [pocket + 0.02, pocket + 1.48]
-    roof_box = _box(-1.45, 1.45, 7.50, 9.60, pocket + 0.02, pocket + 1.48)
-    fill = W._overlap(spool, roof_box) / roof_box.val().Volume()
-    assert fill > 0.99, f"wrist_pitch_spool roof over horn pocket has void/cut (fill={fill:.3f}, need >= 1.48 mm solid)"
-    # Check outer ring of groove 0 anchor at r in [9.7, 11.1] keeps >= 1.20 mm solid above horn pocket too
-    outer_roof = _box(-1.45, 1.45, 9.70, 11.10, pocket + 0.02, pocket + 1.20)
-    outer_fill = W._overlap(spool, outer_roof) / outer_roof.val().Volume()
-    assert outer_fill > 0.99, f"wrist_pitch_spool outer roof under groove 0 cut too thin (fill={outer_fill:.3f})"
-    # Middle flange between groove 0 and groove 1 at angle 90 deg must stay intact (not notched by 2.2 mm seat)
     g0, g1 = F.wrist_spool_groove_z("wrist_pitch")
-    r_groove = P.WRIST_SPOOL_PCD["wrist_pitch"] / 2 - P.WRIST_TENDON_WIRE_DIAMETER / 2
-    r_flange = P.WRIST_SPOOL_PCD["wrist_pitch"] / 2 + P.WRIST_SPOOL_FLANGE
-    mid_flange = _box(-1.45, 1.45, r_groove + 0.05, r_flange - 0.05, g0 + P.WRIST_SPOOL_GROOVE_W / 2 + 0.05, g1 - P.WRIST_SPOOL_GROOVE_W / 2 - 0.05)
-    assert W._overlap(spool, mid_flange) / mid_flange.val().Volume() > 0.99, "groove 0 crimp seat still notches the middle flange"
+    h = F.wrist_spool_height("wrist_pitch")
+    r_pcd = P.WRIST_SPOOL_PCD["wrist_pitch"] / 2
+    r_groove = r_pcd - P.WRIST_TENDON_WIRE_DIAMETER / 2
+    r_flange = r_pcd + P.WRIST_SPOOL_FLANGE
+    wide, thick = P.WRIST_FERRULE_SEAT
+    bore_r = P.WRIST_TENDON_BORE / 2
+
+    # 1. Horn pocket roof: full 1.18 mm across entire horn pocket disc (r <= 11.15) and >= 1.48 mm across interior (r <= 10.50)
+    def _roof_disc(r_max: float, z1: float) -> cq.Workplane:
+        disc = _zcyl(r_max, pocket + 0.02, z1).cut(_zcyl(P.M3_CLEAR / 2 + 0.05, 0.0, h + 1.0))
+        for k in range(4):
+            a = math.radians(45.0 + 90.0 * k)
+            disc = disc.cut(_zcyl(P.MG996R_HORN_SCREW_PILOT / 2 + 0.05, 0.0, h + 1.0, P.MG996R_HORN_SCREW_PCD / 2 * math.cos(a), P.MG996R_HORN_SCREW_PCD / 2 * math.sin(a)))
+        return disc
+
+    inner_roof = _roof_disc(10.50, pocket + 1.48)
+    assert W._overlap(spool, inner_roof) / inner_roof.val().Volume() > 0.99, "horn pocket interior roof < 1.48 mm"
+    outer_roof = _roof_disc(11.15, pocket + 1.18)
+    assert W._overlap(spool, outer_roof) / outer_roof.val().Volume() > 0.99, "horn pocket outer roof < 1.18 mm"
+
+    # 2. Middle flange and top flange stay intact all 360 deg
+    mid_flange = _zcyl(r_flange - 0.05, g0 + P.WRIST_SPOOL_GROOVE_W / 2 + 0.05, g1 - P.WRIST_SPOOL_GROOVE_W / 2 - 0.05).cut(_zcyl(r_groove + 0.05, 0.0, h + 1.0))
+    assert W._overlap(spool, mid_flange) / mid_flange.val().Volume() > 0.999, "middle flange is notched"
+    top_flange = _zcyl(r_flange - 0.05, g1 + P.WRIST_SPOOL_GROOVE_W / 2 + 0.05, h - 0.05).cut(_zcyl(r_groove + 0.05, 0.0, h + 1.0))
+    assert W._overlap(spool, top_flange) / top_flange.val().Volume() > 0.999, "top flange is notched"
+
+    # 3. NEON-1: Unobstructed straight-line 0.8 mm steel rope threading + open-top vertical crimper jaw access
+    assert hasattr(F, "wrist_pitch_anchors"), "cad.forearm must expose wrist_pitch_anchors() for chordal open-top seats"
+    anchors = F.wrist_pitch_anchors()
+    assert len(anchors) == 2
+    for k, anc in enumerate(anchors):
+        A, B = np.array(anc["entry"], float), np.array(anc["seat"], float)
+        d = (B - A) / np.linalg.norm(B - A)
+        L = float(np.linalg.norm(B - A))
+        # Straight 0.8 mm wire from outside the outer flange straight through the bore and past the seat into open air (+Z)
+        p_s, p_e = A - d * 5.0, B + d * 15.0
+        rope = cq.Workplane("XY").add(cq.Solid.makeCylinder(P.WRIST_TENDON_WIRE_DIAMETER / 2, float(np.linalg.norm(p_e - p_s)), cq.Vector(*p_s), cq.Vector(*d)))
+        assert W._overlap(spool, rope) == pytest.approx(0.0, abs=1e-5), f"groove {k}: straight 0.8 mm rope hits spool solid"
+        # Flat #2 crimp (3.0 x 2.2 x 2.0 mm) seated flush against vertical bearing wall at x = B[0]
+        y_lo, y_hi = sorted((B[1] - wide / 2 + 0.02, B[1] + wide / 2 - 0.02))
+        z_floor = B[2] - thick / 2
+        crimp = _box(B[0] + 0.02, B[0] + 2.02, y_lo, y_hi, z_floor + 0.02, z_floor + thick - 0.02)
+        assert W._overlap(spool, crimp) == pytest.approx(0.0, abs=1e-5), f"groove {k}: #2 crimp does not fit seat"
+        # Solid >= 1.70 mm PETG bearing wall directly behind the vertical seat face (excluding bore)
+        wbox = _box(B[0] - P.WRIST_PITCH_ANCHOR_WALL, B[0] - 0.05, y_lo, y_hi, z_floor + 0.05, min(h - 0.05, z_floor + thick - 0.05))
+        bore_excl = cq.Workplane("XY").add(cq.Solid.makeCylinder(bore_r + 0.05, L + 2.0, cq.Vector(*(A - d)), cq.Vector(*d)))
+        wall_probe = wbox.cut(bore_excl)
+        assert W._overlap(spool, wall_probe) / wall_probe.val().Volume() > 0.99, f"groove {k}: bearing wall < {P.WRIST_PITCH_ANCHOR_WALL} mm"
+        # Vertical crimper jaws (>= 5.6 mm wide across wire x 3.0 mm along wire) descending straight down from +Z
+        # through the dorsal window to the open jaw-bay floor right against the bearing wall
+        sy = anc["sy"]
+        jy0, jy1 = sorted((sy * (anc["jaw_y"][0] + 0.05), sy * (anc["jaw_y"][1] - 0.05)))
+        assert abs(jy1 - jy0) >= 5.5, f"groove {k}: crimper jaw bay too narrow ({abs(jy1 - jy0):.2f} mm)"
+        jaws = _box(B[0] + 0.05, B[0] + 3.05, jy0, jy1, anc["jaw_z"] + 0.05, h + 15.0)
+        assert W._overlap(spool, jaws) == pytest.approx(0.0, abs=1e-5), f"groove {k}: crimper jaws blocked above seat"
+        # Crimped ferrule + 2 mm tail clears dorsal shell wall at all rotation angles
+        crimp_max_z = max(z_floor + thick, B[2] + 4.0 * d[2])
+        crimp_max_r = math.hypot(B[0] + 4.0, abs(B[1]) + wide / 2)
+        worst_reach = math.hypot(F.wrist_spool_axis(1, 0.0)[0] + crimp_max_r, F.wrist_spool_axis(1, 0.0)[1] + crimp_max_z)
+        assert F.R_IN - worst_reach >= 1.4, f"groove {k}: crimp+tail shell clearance only {F.R_IN - worst_reach:.2f} mm"
 
 
 def test_wrist_ring_pitch_lug_outer_wall_keeps_1mm_without_shrinking_mount_gap():

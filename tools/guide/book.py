@@ -1293,8 +1293,8 @@ def _tendons() -> list[Step]:
              "inner seat goes in the groove nearer the servo, round the side of the spool that faces the middle of the forearm; the rope "
              f"from an outer seat goes in the other groove, round the spool's outer side. Through the shell's windows, wind each {turns} turns "
              "and seat its second crimp tube in the spool's seat. Leave that crimp loose until calibration. The four wrist ropes are already "
-             f"at their spools ([[wristropes]]): wind each pitch rope round its groove through the dorsal shell's last window, feed its end through "
-             "the 1.5 mm anchor bore into the top-open crimp pocket behind the groove, and thread a #2 crimp tube onto it; wind each yaw "
+             f"at their spools ([[wristropes]]): wind each pitch rope round its groove through the dorsal shell's last window, push its straight end "
+             "through the angled 1.5 mm chordal bore onto the open-top crimp seat on the spool's top face, and thread a #2 crimp tube onto it; wind each yaw "
              "rope through the palmar shell's window and thread a #2 crimp tube onto it for the yaw spool's slot. Leave those crimps loose too.",
              "assembly 9 (down the forearm), 9.5, decisions M4, M21, M22",
              hw=[("crimp1", D.N_FINGER_TENDONS), ("crimp2", D.N_WRIST_TENDONS)], tools=["crimper"],

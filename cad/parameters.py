@@ -317,7 +317,12 @@ WRIST_SERVO_X = 2.25  # body centre offset from the forearm axis, away from the 
 MG996R_HOLE_PITCH_W = 10.0  # the two holes in each MG996R tab, across the body width (nominal, measure yours)
 WRIST_SPOOL_PCD = {"wrist_pitch": 23.5, "wrist_yaw": 20.6}  # tendon pitch circle of each wrist spool
 WRIST_SPOOL_FLANGE, WRIST_SPOOL_WEB = 1.5, 1.2  # flange above the pitch radius; pocket roof, rib and top flange
-WRIST_PITCH_ANCHOR_WALL, WRIST_PITCH_ROOF_MIN = 1.70, 1.50  # pitch spool top-open crimp pocket behind solid radial wall, keeping >= 1.5 mm roof over horn pocket (audit 2026-12-07)
+WRIST_PITCH_ANCHOR_WALL, WRIST_PITCH_ROOF_MIN = 1.70, 1.50  # pitch spool chordal through-bore + open-top crimp seat bearing wall & horn-pocket interior roof minimum (audit 2026-12-07, NEON-1)
+WRIST_PITCH_ANCHOR_Y_IN, WRIST_PITCH_ANCHOR_Y_SEAT = 8.40, 7.90  # chordal entry/seat Y offsets (+/- for grooves 0/1; clears M3 counterbore & horn screw pilots)
+WRIST_PITCH_ENTRY_Z = (4.65, 7.50)  # groove entry Z for grooves 0 and 1 (groove 1 clears middle flange for straight 0.8 mm rope)
+WRIST_PITCH_SEAT_X, WRIST_PITCH_SEAT_Z = (-0.80, -2.20), (8.35, 8.45)  # vertical bearing-wall X and crimp-centre Z for grooves 0 and 1
+WRIST_PITCH_SEAT_LEN, WRIST_PITCH_JAW_BAY_Z = 3.20, 8.20  # seat length along +X and open-top crimper-jaw bay floor Z (above groove 1 = 8.10 mm)
+WRIST_PITCH_JAW_BAY_Y = (4.55, 10.50)  # open-top crimper-jaw bay Y span (5.95 mm wide, keeps >= 0.58 mm inside groove 1 root and >= 1.65 mm from horn screw pilots)
 WRIST_RING_SEAT_INSET = 0.35  # radial inset of pitch sector lug crimp seat toward ring interior, raising outer wall from 0.69 to 1.04 mm (audit 2026-12-07)
 WRIST_SERVO_END_MARGIN_DEG = 10.0  # servo travel each wrist servo keeps unused at both ends
 FOREARM_BASE_LENGTH = 70.0  # MG996R roll housing below the forearm envelope: 60 mm, plus ROLL_HUB_SPIGOT for the clock spring (decisions E10)

@@ -535,6 +535,33 @@ def wrist_spool_height(joint: str) -> float:
     return _wrist_drum_z(joint) + 2 * (P.WRIST_SPOOL_GROOVE_W + P.WRIST_SPOOL_WEB)
 
 
+def wrist_pitch_anchors() -> tuple[dict, dict]:
+    """Chordal through-bore and open-top crimp-seat geometry for wrist_pitch_spool's two grooves
+    (audit 2026-12-07, NEON-1). Groove 0 (P-, wraps CW across +Y from -X -> +X) and groove 1
+    (P+, wraps CCW across -Y from -X -> +X) each enter a straight 1.5 mm bore that exits cleanly
+    onto an open-top seat with a vertical bearing wall and a 5.95 mm wide crimper-jaw bay in the
+    top flange (z >= 8.20 mm), allowing straight-line 0.8 mm rope threading and in-situ crimping
+    through the dorsal shell window while preserving >= 1.50 mm interior roof above the horn
+    pocket and intact 360 deg middle and top flanges."""
+    r_groove = P.WRIST_SPOOL_PCD["wrist_pitch"] / 2 - P.WRIST_TENDON_WIRE_DIAMETER / 2
+    x_in = -math.sqrt(r_groove**2 - P.WRIST_PITCH_ANCHOR_Y_IN**2)
+    out = []
+    for k, sy in ((0, 1.0), (1, -1.0)):
+        out.append(
+            {
+                "groove": k,
+                "sy": sy,
+                "entry": (x_in, sy * P.WRIST_PITCH_ANCHOR_Y_IN, P.WRIST_PITCH_ENTRY_Z[k]),
+                "seat": (P.WRIST_PITCH_SEAT_X[k], sy * P.WRIST_PITCH_ANCHOR_Y_SEAT, P.WRIST_PITCH_SEAT_Z[k]),
+                "seat_len": P.WRIST_PITCH_SEAT_LEN,
+                "jaw_y": P.WRIST_PITCH_JAW_BAY_Y,
+                "jaw_z": P.WRIST_PITCH_JAW_BAY_Z,
+                "cut_flange": k == 0,
+            }
+        )
+    return (out[0], out[1])
+
+
 def wrist_spool(joint: str) -> cq.Workplane:
     """Two-groove antagonistic spool for a wrist MG996R: the stock round horn sits in a
     pocket in the base disc, and the drum above it carries the joint's pitch circle."""
@@ -548,21 +575,26 @@ def wrist_spool(joint: str) -> cq.Workplane:
     part = _zcyl(r_base, 0.0, z_drum).union(_zcyl(r_flange, z_drum, h))
     r_groove = r - P.WRIST_TENDON_WIRE_DIAMETER / 2
     wide, thick = P.WRIST_FERRULE_SEAT
-    for k, zc in enumerate(wrist_spool_groove_z(joint)):
+    grooves = wrist_spool_groove_z(joint)
+    anchors = wrist_pitch_anchors() if joint == "wrist_pitch" else None
+    for k, zc in enumerate(grooves):
         part = part.cut(_zcyl(r_base + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw)))
-        if joint == "wrist_pitch":
-            # Top-open crimp pocket behind a solid radial anchor wall (audit 2026-12-07, HAND1-CAD-BOM-GUIDE-6):
-            # keeps >= 1.50 mm roof over the horn pocket, 1.70 mm radial wall behind the flat crimp, and intact flanges.
-            r_p1 = r_groove - P.WRIST_PITCH_ANCHOR_WALL
-            r_p0 = r_p1 - thick
-            z_floor = max(pocket + P.WRIST_PITCH_ROOF_MIN, zc - thick / 2)
-            z_entry = max(zc + 0.25, z_floor + thick / 2)
-            pbox = _box(r_p0, r_p1, -wide / 2, wide / 2, z_floor, h + 1.0).rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)
-            a, b = cq.Vector(r_groove, 0.0, zc), cq.Vector(r_p1, 0.0, z_entry)
+        if anchors is not None:
+            anc = anchors[k]
+            a, b = cq.Vector(*anc["entry"]), cq.Vector(*anc["seat"])
             d = (b - a).normalized()
-            p0, p1 = a - d * 0.5, b + d * 0.5
+            p0 = a - d * (4.5 if anc["cut_flange"] else 0.60)
+            p1 = b + d * 10.0
             bore = cq.Workplane("XY").add(cq.Solid.makeCylinder(P.WRIST_TENDON_BORE / 2, (p1 - p0).Length, p0, d))
-            part = part.cut(pbox).cut(bore.rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k))
+            if not anc["cut_flange"]:
+                bore = bore.intersect(_zcyl(r_flange + 2.0, grooves[1] - gw / 2 + 0.01, h + 5.0))
+            part = part.cut(bore)
+            sx0, sy_c, sz_c = anc["seat"]
+            y_lo, y_hi = sorted((sy_c - wide / 2, sy_c + wide / 2))
+            z_floor = sz_c - thick / 2
+            part = part.cut(_box(sx0, sx0 + anc["seat_len"], y_lo, y_hi, z_floor, h + 2.0))
+            jy0, jy1 = sorted((anc["sy"] * anc["jaw_y"][0], anc["sy"] * anc["jaw_y"][1]))
+            part = part.cut(_box(sx0, sx0 + anc["seat_len"], jy0, jy1, anc["jaw_z"], h + 2.0))
         else:
             seat = (  # a slot along the groove for the flat crimp (decisions L4)
                 cq.Workplane("YZ", origin=(r_groove - P.SPOOL_SEAT_DEPTH, 0, zc))
