@@ -183,10 +183,12 @@ class SerialLink:
         """Poison and discard any truncated line left in the Pico's LineReader after a write error
         using b'\\x00\\n' (never bare b'\\n', which would execute valid prefixes such as E, C S,
         S J02 9, or truncated P), then drain until its guaranteed ERR reply arrives within
-        timeout_s (NEON-1, CARBON-R1-2, NEON-R2-1, CARBON-R2-1, OPUS-3)."""
+        timeout_s (NEON-1, CARBON-R1-2, NEON-R2-1, CARBON-R2-1, OPUS-3, OPUS-R4-1)."""
         self.ser.reset_input_buffer()
-        self._write_all(b"\x00\n")
+        # Count the owed poison ERR before attempting the write: pyserial can hand the bytes to
+        # the OS via os.write() and then raise SerialTimeoutException('Write timeout') (OPUS-R4-1).
         self._owed_poison_errs += 1
+        self._write_all(b"\x00\n")
         deadline = time.monotonic() + self.timeout_s
         wait: float | None = None
         for _ in range(64):

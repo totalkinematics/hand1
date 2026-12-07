@@ -3438,3 +3438,158 @@ def test_hold_until_enter_ctrl_c_propagates_when_stop_raises_oserror(monkeypatch
         with pytest.raises(input_exc):
             hold_until_enter(hc, "measure")
         assert stop_calls == [True], f"stop() was not attempted during {input_exc.__name__} cleanup"
+
+
+def test_poison_write_raising_after_delivering_bytes_still_counts_owed_err():
+    """OPUS-R4-1: pyserial Serial.write() can hand b'\\x00\\n' to the OS via os.write() and then
+    raise SerialTimeoutException('Write timeout'). _flush_dirty_tx() must increment
+    _owed_poison_errs BEFORE calling _write_all(b'\\x00\\n') so the resulting late
+    'ERR bad byte in line' is absorbed instead of failing the next command with HandError
+    (while leaving an over-count harmless if the poison bytes were genuinely lost)."""
+    import serial
+
+    from app.client import HandClient, HandError, LinkError, SerialLink
+
+    class PostWriteRaiseLineReaderPort:
+        """Exact firmware LineReader + SimulatedHand port whose replies stay in flight across
+        reset_input_buffer() and whose first poison write can raise SerialTimeoutException after
+        (or before) delivering b'\\x00\\n' to the Pico."""
+
+        def __init__(self, *, deliver_on_poison_raise: bool) -> None:
+            self.sim = SimulatedHand()
+            self.sim.begin(0)
+            self.sim.handle("E", 0)
+            self.buf = bytearray()
+            self.bad_byte = False
+            self.too_long = False
+            self.rx_ready: list[bytes] = []
+            self.in_flight: list[bytes] = []
+            self.timeout = 0.05
+            self.writes: list[bytes] = []
+            self.fail_prefix_len: int | None = None
+            self.fail_first_poison = True
+            self.deliver_on_poison_raise = deliver_on_poison_raise
+
+        def reset_input_buffer(self) -> None:
+            self.rx_ready.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def feed_pico(self, data: bytes) -> None:
+            for b in data:
+                if b in (10, 13):
+                    if self.too_long:
+                        rep = "ERR line too long"
+                    elif self.bad_byte:
+                        rep = "ERR bad byte in line"
+                    elif self.buf:
+                        line = self.buf.decode("ascii", "replace")
+                        _, rep = self.sim.handle(line, 10)
+                    else:
+                        rep = None
+                    self.buf.clear()
+                    self.bad_byte = False
+                    self.too_long = False
+                    if rep is not None:
+                        self.in_flight.append((rep + "\r\n").encode("ascii"))
+                elif b == 0:
+                    self.bad_byte = True
+                elif len(self.buf) < P.LINE_MAX_LEN:
+                    self.buf.append(b)
+                else:
+                    self.too_long = True
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            if self.fail_prefix_len is not None:
+                n = self.fail_prefix_len
+                self.fail_prefix_len = None
+                if n > 0:
+                    self.feed_pico(data[:n])
+                raise serial.SerialTimeoutException("Write timeout")
+            if data == b"\x00\n" and self.fail_first_poison:
+                self.fail_first_poison = False
+                if self.deliver_on_poison_raise:
+                    self.feed_pico(data)
+                raise serial.SerialTimeoutException("Write timeout")
+            self.feed_pico(data)
+            return len(data)
+
+        def readline(self) -> bytes:
+            if self.rx_ready:
+                return self.rx_ready.pop(0)
+            if self.in_flight:
+                return self.in_flight.pop(0)
+            return b""
+
+    def make_link(port: PostWriteRaiseLineReaderPort) -> SerialLink:
+        link = SerialLink.__new__(SerialLink)
+        link.timeout_s = 0.05
+        link._dirty_tx = False
+        link._owed_poison_errs = 0
+        link.ser = port
+        return link
+
+    # (a) Core OPUS-R4-1 reproduction: partial P fails -> poison #1 delivers b"\x00\n" to Pico
+    #     and then raises SerialTimeoutException -> next hc.stop() must absorb late ERR and see OK X.
+    p1 = PostWriteRaiseLineReaderPort(deliver_on_poison_raise=True)
+    p1.fail_prefix_len = 5  # leaves partial P in Pico LineReader
+    link1 = make_link(p1)
+    hc1 = HandClient(link1)
+
+    with pytest.raises(LinkError):
+        hc1.set_pose({"index_mcp_flex": 30.0})
+    assert link1._dirty_tx is True
+
+    with pytest.raises(LinkError):
+        hc1.heartbeat()  # triggers poison #1, which reaches Pico then raises Write timeout
+    assert link1._dirty_tx is True
+
+    # Next command: flush #2 sends poison #2, consumes poison #1's ERR, leaving poison #2's ERR
+    # in flight ahead of OK X; request("X") must absorb it and return OK X cleanly (not HandError).
+    hc1.stop()
+    assert link1._dirty_tx is False
+    assert link1._owed_poison_errs == 0
+    assert not p1.sim.enabled and p1.sim.reason == "host"
+    assert p1.in_flight == [], f"real reply left in flight: {p1.in_flight}"
+    assert hc1.query().reason == "host"
+
+    # (b) >256-byte partial line + post-write raise on poison #1 (interaction with CARBON-R4-2):
+    #     poison #1 produces ERR line too long (consumed by flush #2), poison #2 produces
+    #     ERR bad byte in line (absorbed by _is_late_poison_err), hc.stop() sees OK X.
+    p2 = PostWriteRaiseLineReaderPort(deliver_on_poison_raise=True)
+    p2.fail_prefix_len = P.LINE_MAX_LEN + 10
+    link2 = make_link(p2)
+    hc2 = HandClient(link2)
+
+    with pytest.raises(LinkError):
+        hc2.request("S " + "0" * (P.LINE_MAX_LEN + 20))
+    with pytest.raises(LinkError):
+        hc2.heartbeat()
+    assert link2._owed_poison_errs == 1
+
+    hc2.stop()
+    assert link2._dirty_tx is False
+    assert link2._owed_poison_errs == 0
+    assert p2.in_flight == []
+
+    # (c) Over-count is harmless when poison #1 truly never reached the Pico before raising:
+    #     next command succeeds, clears _owed_poison_errs to 0, and subsequent genuine ERR raises HandError.
+    p3 = PostWriteRaiseLineReaderPort(deliver_on_poison_raise=False)
+    p3.fail_prefix_len = 5
+    link3 = make_link(p3)
+    hc3 = HandClient(link3)
+
+    with pytest.raises(LinkError):
+        hc3.set_pose({"index_mcp_flex": 30.0})
+    with pytest.raises(LinkError):
+        hc3.heartbeat()
+    assert link3._owed_poison_errs == 1
+
+    hc3.stop()
+    assert link3._dirty_tx is False
+    assert link3._owed_poison_errs == 0
+    assert p3.in_flight == []
+    with pytest.raises(HandError, match="line too long"):
+        hc3.set_joint("index_pip_flex", 1e300)
