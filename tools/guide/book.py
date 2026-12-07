@@ -959,7 +959,7 @@ def _forearm() -> list[Step]:
                            f"{fmt(D.TENDONS['wrist_pitch'].tension_n)} N in pitch and {fmt(D.TENDONS['wrist_yaw'].tension_n)} N in yaw at stall.")]),
         Step(5, "Forks and brackets onto the spine", f"Screw each yaw bracket to the -Y face first, with two {_screw_label('yaw_bracket')}s "
              "from the +Y face: the radial bracket near the +X edge, the ulnar one near the -X edge, each with its wall, the bar over the "
-             "sheave's rim, towards the wrist. Fitting the yaw brackets before the forks keeps the radial bracket's upper screw clear for a hex key. "
+             "sheave's rim, towards the wrist. Fitting the yaw brackets before the forks keeps both radial bracket screws clear for a hex key. "
              f"Then bolt the two crossover forks to the spine back to back below {wj[0].code}, the palmar fork on the "
              f"-Y face and the dorsal fork on the +Y face, with two {_screw_label('fork')}s from the +Y face and two M3 nuts. The round slot "
              f"through both feet lines up with the slot in the spine. Hold each fork nut while you tighten its screw.",
@@ -1500,8 +1500,9 @@ def _calibration() -> list[Step]:
              f"positive trim raises the angle on every joint), within "
              f"±{fmt(P.CAL_TRIM_LIMIT_DEG)} servo degrees, and within ±{fmt(P.WRIST_SERVO_END_MARGIN_DEG)} for a wrist joint (J18 forearm roll uses "
              "all 180° and has 0° spare travel, so any non-zero trim clips one end). Repeat until every "
-             f"fitted joint is within {within}°, then save the trims with the outputs off: hc.stop(), hc.save_trims(), and "
-             "print(hc.trims()) after a power cycle." + (f" {unrouted} get no trim until their ropes are routed." if unrouted else ""),
+             f"fitted joint is within {within}°, then save the trims with the outputs off: hc.stop(), hc.save_trims(), switch servo power off, "
+             "replug USB, reopen HandClient(SerialLink(PORT)) (closing the old handle with hc.link.close() in the same session), and confirm "
+             "print(hc.trims())." + (f" {unrouted} get no trim until their ropes are routed." if unrouted else ""),
              "calibration 4", tools=["gauge", "computer"], code=trim[0], key="trim"),
         Step(8, "Check the range and the scale", f"Command each fitted joint {rise}° above mid-range, then to its low and high limit, and "
              f"measure it. Each limit is reached from a pose halfway to it: if a joint there is more than a quarter of the way off, press "

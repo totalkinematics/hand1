@@ -280,6 +280,7 @@ def test_wiring_meter_checks_1_and_2_match_mains_safety_rules():
     assert "xt60 unplugged" in c1[1].lower() and "mains cord unplugged" in c1[1].lower(), c1
     assert "lever connectors" in c1[2].lower() and "psu +v" not in c1[2].lower(), c1
     assert "psu on" not in c2[1].lower(), f"Check 2 setup still leaves PSU on: {c2[1]}"
+    assert "xt60 socket" in c2[2].lower() and "terminal" not in c2[2].lower() and "psu +v" not in c2[2].lower(), c2
     assert "unplug" in c2[4].lower() and "60 s" in c2[4].lower() and "never adjust +v adj." in c2[4].lower(), c2
     assert "unplugged" in c3[1].lower(), f"Check 3 does not confirm mains cord unplugged: {c3[1]}"
 
@@ -372,7 +373,13 @@ def test_docs_and_bom_have_no_stale_19_2a_134_24_or_liner_figures():
     assert "crossover forks" in m18 and "yaw brackets" in m18
     assert "19.2 A plus 10%" not in e6 and "21.9 A plus 10% (24.1 A)" in e6
 
-    assert "about 0.8 m needed" not in bom_csv and "about 0.08 m needed" in bom_csv
+    from tools.guide import scene as S
+
+    pitch_mm = round(S.wrist_liner_length("P+"))
+    yaw_mm = round(S.wrist_liner_length("Y+"))
+    wrist_liner_m = sum(S.wrist_liner_length(n) for n in ("P+", "P-", "Y+", "Y-")) / 1000.0
+    assert "about 0.8 m needed" not in bom_csv and "about 0.08 m needed" not in bom_csv and "4 x 19 mm" not in bom_csv
+    assert f"about {wrist_liner_m:.2f} m needed (2 x {pitch_mm} mm pitch + 2 x {yaw_mm} mm yaw)" in bom_csv
     assert "| J17 | wrist_yaw | 3.1970 | 159.9° |" in cal
     assert "<td>J17</td><td>wrist_yaw</td><td>0°</td><td>3.1970</td><td class=r>159.9°</td>" in pages.calibration_tables() or "159.9°" in pages.calibration_tables()
 
@@ -454,4 +461,67 @@ def test_run_doc_python_collects_commands_across_reopened_hand_clients(monkeypat
     )
     assert "forearm_roll" in hand.named
     assert len(hand.poses) >= 141, f"expected poses from both pre-replug (4) and post-replug (137+) blocks, got {len(hand.poses)}"
+
+
+# --- NEON-4: pin_map_svg draws E11 bottom 10 kOhm resistor between GP26 and AGND ---
+def test_pin_map_svg_draws_e11_bottom_resistor_between_gp26_and_agnd():
+    """NEON-4: pin_map_svg() must place AGND (pin 33) on the Pico box and draw the bottom 10 kOhm
+    divider resistor as a vertical shunt between GP26 (pin 31) and AGND (pin 33), never labeling it
+    on the +V lever end."""
+    import xml.etree.ElementTree as ET
+
+    from tools.guide import pages
+
+    svg = pages.pin_map_svg()
+    root = ET.fromstring(svg)
+    texts = [(float(el.attrib["x"]), float(el.attrib["y"]), "".join(el.itertext())) for el in root.iter() if el.tag.endswith("text")]
+    agnd_on_pico = [t for t in texts if "AGND (pin 33)" in t[2] and t[0] <= 46.0]
+    gp26_on_pico = [t for t in texts if "GP26 (pin 31)" in t[2] and t[0] <= 46.0]
+    assert gp26_on_pico and agnd_on_pico, f"expected GP26 and AGND labels inside Pico box (x<=46): {texts}"
+    y_gp26, y_agnd = gp26_on_pico[0][1], agnd_on_pico[0][1]
+    assert y_agnd > y_gp26, "AGND (pin 33) should sit below GP26 (pin 31) on the Pico box"
+    # +V lever endpoint label at x >= 90 must not claim the bottom resistor connects there
+    right_labels = [t[2] for t in texts if t[0] >= 90.0 and "+V lever" in t[2]]
+    assert right_labels and all("AGND" not in s and "bottom" not in s.lower() for s in right_labels), right_labels
+    # Vertical shunt resistor rect at x ~ 48.6 between y_gp26 and y_agnd (matching the OE pull-up style)
+    rects = [(float(el.attrib["x"]), float(el.attrib["y"]), float(el.attrib["width"]), float(el.attrib["height"])) for el in root.iter() if el.tag.endswith("rect")]
+    shunt_rects = [r for r in rects if abs(r[0] - 48.6) < 0.5 and y_gp26 - 2.0 < r[1] < y_agnd]
+    assert shunt_rects, f"missing vertical 10 kOhm bottom shunt resistor between GP26 and AGND: rects={rects}"
+
+
+# --- NEON-7: Guide Step 70 USB replug, both radial bracket screws blocked, no /Users/ leaks ---
+def test_guide_step70_replug_both_radial_screws_and_no_local_user_paths():
+    """NEON-7: Guide Step 'Trim each joint' must instruct reopening HandClient(SerialLink(PORT))
+    after USB replug; docs/assembly.md and guide must note the dorsal fork blocks BOTH radial
+    bracket screws (not only the upper one); and no docs/README/bom/cad/tools file may leak
+    local /Users/ machine paths."""
+    import subprocess
+    from pathlib import Path
+
+    from tools.guide import book
+
+    root = Path(__file__).resolve().parents[1]
+    by_title = {s.title: s for s in book.steps()}
+    trim_text = by_title["Trim each joint"].text
+    assert "HandClient(SerialLink(PORT))" in trim_text, f"Trim each joint step missing USB-replug reopen: {trim_text}"
+
+    assembly = (root / "docs" / "assembly.md").read_text()
+    brackets_text = by_title["Forks and brackets onto the spine"].text
+    assert "radial bracket's upper screw" not in assembly, "assembly.md still claims dorsal fork blocks only the upper screw"
+    assert "radial bracket's upper screw" not in brackets_text, "guide still claims dorsal fork blocks only the upper screw"
+    assert "both radial bracket screws" in assembly and "both radial bracket screws" in brackets_text
+
+    tracked = subprocess.run(["git", "ls-files", "docs", "README.md", "bom", "cad", "tools"], cwd=root, check=True, capture_output=True, text=True).stdout.splitlines()
+    leaks = []
+    for rel in tracked:
+        if rel.endswith((".pdf", ".svg", ".stl", ".png")):
+            continue
+        p = root / rel
+        if not p.is_file():
+            continue
+        for lineno, line in enumerate(p.read_text(errors="ignore").splitlines(), start=1):
+            if "/users/" in line.lower():
+                leaks.append(f"{rel}:{lineno}: {line.strip()[:100]}")
+    assert not leaks, f"local machine /Users/ paths leaked in published files: {leaks}"
+
 

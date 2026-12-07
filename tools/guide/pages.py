@@ -851,7 +851,7 @@ def _t(x: float, y: float, s: str, size: float = 2.5, weight: int = 400, anchor:
 
 def pin_map_svg() -> str:
     rows = D.md_table("wiring.md", "### Pico to both PCA9685 boards")[1:]
-    w, h = 186.0, 68.0
+    w, h = 186.0, 74.0
     out = [f'<rect x="2" y="6" width="44" height="{h - 8}" rx="1.5"/>', _t(24, 4, "Raspberry Pi Pico", 2.8, 700, "middle")]
     for bx, name, addr in ((92, "PCA9685 board A", P.PCA9685_ADDRESSES[0]), (146, "PCA9685 board B", P.PCA9685_ADDRESSES[1])):
         out.append(f'<rect x="{bx}" y="6" width="38" height="44" rx="1.5"/>')
@@ -866,12 +866,16 @@ def pin_map_svg() -> str:
     oe = 12 + 2 * dy
     v33 = 12 + 3 * dy
     out.append(f'<path d="M50 {oe}V{v33}" stroke="{ACCENT_DARK}" stroke-width=".6"/><rect x="48.6" y="{oe + 2.2}" width="2.8" height="4.0" fill="#fff" stroke="{ACCENT_DARK}" stroke-width=".4"/>')
-    # E11 rail-sense divider (GP26 pin 31 / AGND pin 33, two 10 kOhm resistors) & star ground (GND pin 28)
+    # E11 rail-sense divider (top 10 kOhm to +V lever, bottom 10 kOhm shunt between GP26 pin 31 and AGND pin 33) & star ground (GND pin 28)
     y_rs = 12 + 5 * dy
-    y_sg = 12 + 6 * dy
+    y_ag = 12 + 6 * dy
+    y_sg = 69.8
     out.append(_t(44, y_rs + 0.9, "GP26 (pin 31)", 2.1, 700, "end") + f'<path d="M46 {y_rs}H92" stroke="{ACCENT_DARK}" stroke-width=".45"/>')
-    out.append(f'<rect x="65" y="{y_rs - 1.4}" width="8" height="2.8" fill="#fff" stroke="{ACCENT_DARK}" stroke-width=".4"/>' + _t(69, y_rs - 2.2, "10 kΩ (top) to +V lever", 1.9, anchor="middle"))
-    out.append(_t(94, y_rs + 0.9, "+V lever · 10 kΩ bottom to AGND (pin 33) [rail sense E11]", 2.0))
+    out.append(f'<rect x="65" y="{y_rs - 1.4}" width="8" height="2.8" fill="#fff" stroke="{ACCENT_DARK}" stroke-width=".4"/>' + _t(69, y_rs - 2.2, "10 kΩ (top)", 1.9, anchor="middle"))
+    out.append(_t(94, y_rs + 0.9, "+V lever connector [rail sense E11]", 2.0))
+    out.append(_t(44, y_ag + 0.9, "AGND (pin 33)", 2.1, 700, "end") + f'<path d="M46 {y_ag}H50M50 {y_rs}V{y_ag}" stroke="{ACCENT_DARK}" stroke-width=".6"/>')
+    out.append(f'<circle cx="50" cy="{y_rs}" r=".75" fill="{ACCENT_DARK}" stroke="none"/><circle cx="50" cy="{y_ag}" r=".75" fill="{ACCENT_DARK}" stroke="none"/>')
+    out.append(f'<rect x="48.6" y="{y_rs + 2.2}" width="2.8" height="4.0" fill="#fff" stroke="{ACCENT_DARK}" stroke-width=".4"/>' + _t(53.5, y_rs + 4.9, "10 kΩ (bottom), GP26 to AGND", 1.9))
     out.append(_t(44, y_sg + 0.9, "GND (pin 28)", 2.1, 700, "end") + f'<path d="M46 {y_sg}H92" stroke-width=".45"/>' + _t(94, y_sg + 0.9, "ground lever connector [star ground E10/E11]", 2.0))
     return _svg(w, h, "".join(out))
 

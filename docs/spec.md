@@ -4,7 +4,7 @@
 - **Mahdi Designs 18-Motor Hand**: Transcript from author captions (`en-GB`), description, chapters, and website ([mdesigns.space](https://mdesigns.space/projects/m1-humanoid-arm)).
 - **Made by Horizon Bionic Hand**: Transcript from auto-captions (`en-orig`), description, and YouTube technical notes.
 - **MateoTechLab F.L.E.X. Hand**: Audio transcript via Whisper (`ggml-tiny.bin`), linked 60s summary ([youtu.be/lxHHnGytmB8](https://youtu.be/lxHHnGytmB8)), description, and ProjectBoard.
-- **Foundation Robotics Hand**: Audio transcript via Whisper (`ggml-tiny.bin`), description, and summary at `/Users/tarushvkosgi/.t3/scratch/2026-11-18-tk1-edges/reports/hand-comparison.md`.
+- **Foundation Robotics Hand**: Audio transcript via Whisper (`ggml-tiny.bin`), description, and prior internal hand-comparison notes.
 
 ---
 
@@ -59,7 +59,7 @@
 - **Licensing & Files**: NOT published (custom Blender model; no repo released). Inspiration only; builder makes original geometry.
 
 ### 2.4 Foundation Robotics Humanoid Hand
-- **Source**: [Video](https://www.youtube.com/watch?v=Nhr7ZnFZYkA) and [Hand Report](/Users/tarushvkosgi/.t3/scratch/2026-11-18-tk1-edges/reports/hand-comparison.md).
+- **Source**: [Video](https://www.youtube.com/watch?v=Nhr7ZnFZYkA) and prior internal hand-comparison notes.
 - **Fingers & DOF**: 5 fingers; total DOF NOT PUBLISHED (external reports cite 24 motors; demo hand DOF UNKNOWN) [Report, Transcript 00:00-05:30].
 - **Actuators**: Forearm electric motors [Report, Transcript 00:20]; model, voltage, and torque NOT PUBLISHED (Phantom is 48V/72V; hand bus unpublished) [Report].
 - **Transmission & Return**: Antagonistic tendon pairs (flexion/extension tendons hold position) [Transcript 03:25]; lateral motion supported [Report].
@@ -194,7 +194,7 @@ Computed by `tools/loads.py` from `cad/parameters.py` and the STL meshes (docs/d
 
 ## 5. Repository Layout for the Builder Agent
 ```
-/Users/tarushvkosgi/.t3/projects/tkhand/
+hand1/
 ├── README.md
 ├── docs/ (spec.md, assembly.md, wiring.md, calibration.md, safety.md)
 ├── cad/ (parameters.py, fingers.py, palm.py, thumb.py, wrist.py, forearm.py, build_all.py)
