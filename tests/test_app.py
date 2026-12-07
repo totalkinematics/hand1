@@ -61,8 +61,13 @@ def _script(seed: int = 3) -> list[tuple[str, int, str]]:
     fixed = [
         "V", "Q", "S J01 5", "E", "S J01 40", "S j02 45.5", "s index_pip_flex 100", "S J19 1",
         "S J02 abc", "S J02 0x10", "S J02 nan", "S J02 inf", "S J02 1e3", "S J02 +.5", "S J02 5.",
+        "S J01 15.0000001", "S J02 90.000001", "S J01 999999.99", "S J01 -999999.99",
+        "S J01 999999.96875", "S J01 999999.96874999999999",
+        "S J02 -1e-45", "S J02 -1e-46", "S J02 1e-400", "S J01 1e39", "S J01 1e400",
         "X1", "", "   ", "P " + " ".join(["10"] * N), "P," + ",".join(["0"] * (N - 1)) + ",999",
+        "P 15.0000001 " + " ".join(["0"] * (N - 1)), "P 999999.99 " + " ".join(["0"] * (N - 1)),
         "P 1 2 3", "P " + " ".join(["1"] * (N + 2)), "L", "C ?", "C J02 1.5", "C J02 25", "C J02 -20",
+        "C J02 20.0000001", "C J02 -20.0000001", "C J02 20.000001", "C J02 999999.99", "C J02 -999999.99",
         "C S", "C R", "H", "bogus", "H" * (P.LINE_MAX_LEN + 5), "Q",
     ]
     for cmd in fixed:
@@ -198,6 +203,52 @@ def test_simulated_hand_matches_firmware_core(tmp_path: Path):
     assert len(live) > 100 and any(not any(row) for row in pulses), "the script must show outputs both live and off"
     for k, j in enumerate(P.JOINTS):  # each joint's pulse was seen on both sides of the centre, so a missing sign cannot hide
         assert min(row[k] for row in live) < 1500 < max(row[k] for row in live), j.code
+
+
+def test_simulated_hand_float32_parsing_and_clamping_matches_firmware(tmp_path: Path):
+    """OPUS-R4-2: app/sim.py must match firmware strtof() float32 parsing, (-1e6, 1e6) range check,
+    subnormal/huge handling, single-rounded midpoint tie-breaking, and clamp/trim comparisons."""
+    zeros_tail = " ".join(["0"] * (N - 1))
+    cases = [
+        # All 7 OPUS-R4-2 reproduced divergences
+        ("S J01 15.0000001", "1 OK S J01 15.00"),
+        ("S J02 90.000001", "1 OK S J02 90.00"),
+        ("S J01 999999.99", "0 ERR bad angle"),
+        ("S J01 -999999.99", "0 ERR bad angle"),
+        ("C J02 20.0000001", "1 OK C J02 20.00"),
+        ("C J02 999999.99", "0 ERR bad trim"),
+        (f"P 15.0000001 {zeros_tail}", "1 OK P clamped=0"),
+        # Exact float32 midpoints, double-rounding traps, subnormals, huge overflows, and trim bounds
+        ("S J01 14.99", "1 OK S J01 14.99"),
+        ("S J01 999999.96875", "0 ERR bad angle"),
+        ("S J01 999999.96874999999999", "1 OK S J01 15.00 clamped"),
+        ("S J01 -999999.96875", "0 ERR bad angle"),
+        ("S J01 -999999.96874999999999", "1 OK S J01 -15.00 clamped"),
+        ("S J01 15.000000476837158203125", "1 OK S J01 15.00"),
+        ("S J01 15.0000004768371582031251", "1 OK S J01 15.00 clamped"),
+        ("S J02 -1e-45", "1 OK S J02 0.00 clamped"),
+        ("S J02 -1e-46", "1 OK S J02 0.00"),
+        ("S J02 1e-400", "1 OK S J02 0.00"),
+        ("S J02 -1e-400", "1 OK S J02 0.00"),
+        ("S J01 1e39", "0 ERR bad angle"),
+        ("S J01 1e400", "0 ERR bad angle"),
+        ("C J02 -20.0000001", "1 OK C J02 -20.00"),
+        ("C J02 20.000001", "0 ERR trim outside +/-20.00"),
+        ("C J02 -999999.99", "0 ERR bad trim"),
+        (f"P 999999.99 {zeros_tail}", "0 ERR bad angle for J01"),
+    ]
+    script = [("C", 0, cmd) for cmd, _ in cases]
+    fw = _replayed(_build_replay(tmp_path), script)
+    py = _simulated(script)
+    assert len(fw) == len(py) == len(cases)
+    for (cmd, want), f, p in zip(cases, fw, py):
+        assert f == want, f"firmware reply for {cmd!r}: got {f!r}, expected {want!r}"
+        assert p == f, f"sim vs firmware divergence for {cmd!r}: sim={p!r}, fw={f!r}"
+
+    # HandClient.set_joint(name, 999999.99) must raise HandError on SimLink just as firmware returns ERR bad angle.
+    hc = HandClient(SimLink(clock=ManualClock()))
+    with pytest.raises(HandError, match="ERR bad angle"):
+        hc.set_joint("index_mcp_abd", 999999.99)
 
 
 def test_firmware_for_servos_that_turn_the_other_way_only_mirrors_their_pulses(tmp_path: Path, monkeypatch):

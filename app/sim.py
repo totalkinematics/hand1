@@ -12,8 +12,10 @@ Times are integer milliseconds supplied by the caller, so runs are deterministic
 
 from __future__ import annotations
 
+from fractions import Fraction
 import math
 import re
+import struct
 
 from cad import parameters as P
 
@@ -24,12 +26,21 @@ _INT = re.compile(r"[+-]?\d+")
 _SEP = re.compile(r"[ \t\r\n,]+")
 
 
+def _f32(v: float) -> float:
+    """Round a finite float to IEEE-754 binary32 (float32), matching C float."""
+    return struct.unpack("<f", struct.pack("<f", v))[0]
+
+
+_JOINT_BOUNDS_F32 = tuple((_f32(c.lo), _f32(c.hi), _f32(c.home)) for c in JOINTS)
+_CAL_TRIM_LIMIT_F32 = _f32(P.CAL_TRIM_LIMIT_DEG)
+
+
 # --- kinematics.cpp ------------------------------------------------------------------
 def clamp_joint(j: int, deg: float) -> float:
-    c = JOINTS[j]
+    lo, hi, home = _JOINT_BOUNDS_F32[j]
     if math.isnan(deg):
-        return c.home
-    return min(max(deg, c.lo), c.hi)
+        return home
+    return min(max(deg, lo), hi)
 
 
 def _mid(j: int) -> float:
@@ -67,9 +78,12 @@ def approach(a: float, b: float, step: float) -> float:
 
 # --- controller.cpp helpers ----------------------------------------------------------
 def fixed2(v: float) -> str:
+    if not math.isfinite(v) or abs(v) >= 2.1e7:  # guard float32 pack overflow before range check
+        return "nan"
+    v = _f32(v)
     if not -2.0e7 < v < 2.0e7:  # NaN, inf or too large, as the firmware prints them
         return "nan"
-    c = int(v * 100.0 + (0.5 if v >= 0.0 else -0.5))
+    c = int(_f32(_f32(v * 100.0) + (0.5 if v >= 0.0 else -0.5)))
     return f"{'-' if c < 0 else ''}{abs(c) // 100}.{abs(c) % 100:02d}"
 
 
@@ -77,6 +91,25 @@ def parse_float(s: str) -> float | None:
     if not _FLOAT.fullmatch(s):
         return None
     v = float(s)
+    if not math.isfinite(v) or abs(v) >= 1.0e7:
+        return None
+    if v != 0.0:
+        absv = abs(v)
+        if absv < 2.0**-150:
+            v = math.copysign(0.0, v)
+        else:
+            # Double rounding (decimal -> float64 -> float32) can occur only when float64(s)
+            # lands on an exact float32 midpoint or in the float32 subnormal range; resolve via
+            # Fraction so parse_float() matches C strtof() single-rounded semantics (OPUS-R4-2).
+            bits = struct.unpack("<Q", struct.pack("<d", v))[0]
+            if absv < 2.0**-126 or (bits & ((1 << 29) - 1)) == (1 << 28):
+                exact = Fraction(s)
+                fv = Fraction(v)
+                if exact > fv:
+                    v = math.nextafter(v, math.inf)
+                elif exact < fv:
+                    v = math.nextafter(v, -math.inf)
+    v = _f32(v)
     return v if -1.0e6 < v < 1.0e6 else None
 
 
@@ -93,7 +126,7 @@ def parse_joint(s: str) -> int:
 
 
 def trims_ok(trims) -> bool:
-    return len(trims) == N and all(-P.CAL_TRIM_LIMIT_DEG <= t <= P.CAL_TRIM_LIMIT_DEG for t in trims)
+    return len(trims) == N and all(-_CAL_TRIM_LIMIT_F32 <= t <= _CAL_TRIM_LIMIT_F32 for t in trims)
 
 
 class SimulatedHand:
@@ -103,7 +136,7 @@ class SimulatedHand:
         self.trims = [0.0] * N
         self.trim_now = [0.0] * N  # the trims the pulses use: while on they slew to self.trims (review 2026-12-02, M16)
         self.saved_trims: list[float] | None = None
-        self.goal = [c.home for c in JOINTS]
+        self.goal = [b[2] for b in _JOINT_BOUNDS_F32]
         self.target = list(self.goal)
         self.estimate = list(self.goal)
         self.enabled = False
@@ -119,9 +152,9 @@ class SimulatedHand:
         self.need_pose = False  # a stop since the last P: E waits for a new pose
 
     def begin(self, now_ms: int, trims=None) -> None:
-        self.trims = list(trims) if trims is not None and trims_ok(trims) else [0.0] * N
+        self.trims = [_f32(float(t)) for t in trims] if trims is not None and trims_ok(trims) else [0.0] * N
         self.trim_now = list(self.trims)
-        self.goal = [c.home for c in JOINTS]
+        self.goal = [b[2] for b in _JOINT_BOUNDS_F32]
         self.target = list(self.goal)
         self.estimate = list(self.goal)
         self.last_cmd = self.last_tick = now_ms
@@ -280,8 +313,8 @@ class SimulatedHand:
                 return False, "ERR unknown joint"
             if v is None:
                 return False, "ERR bad trim"
-            if not -P.CAL_TRIM_LIMIT_DEG <= v <= P.CAL_TRIM_LIMIT_DEG:
-                return False, f"ERR trim outside +/-{fixed2(P.CAL_TRIM_LIMIT_DEG)}"
+            if not -_CAL_TRIM_LIMIT_F32 <= v <= _CAL_TRIM_LIMIT_F32:
+                return False, f"ERR trim outside +/-{fixed2(_CAL_TRIM_LIMIT_F32)}"
             self.trims[j] = v  # while on, tick() slews the pulse to it
             return True, f"OK C {JOINTS[j].code} {fixed2(v)}"
         return False, "ERR unknown command or wrong arguments"
