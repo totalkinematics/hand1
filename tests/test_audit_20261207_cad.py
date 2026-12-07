@@ -346,12 +346,18 @@ def test_guide_citations_thumb_axles_wiring_svgs_spool_caveat_paint_pen_and_repl
 # --- HAND1-CAD-BOM-GUIDE-12: BOM bearing count, CAD fresh-export check, temp probe dir ---
 def test_bom_bearings_count_and_guide_measure_uses_tempdir():
     """HAND1-CAD-BOM-GUIDE-12: test_bom must count all 34 MF63ZZ bearings (incl. M22 sheaves),
-    and tools/guide/__main__.py must not write .measure.html into tracked docs/guide/."""
+    test_cad must check all 54 STLs + manifest.csv against fresh export with no stale E10
+    REDRAWN skips, and tools/guide/__main__.py must not write .measure.html into tracked docs/guide/."""
     from pathlib import Path
+
+    from tests import test_cad
 
     root = Path(__file__).resolve().parents[1]
     test_bom_src = (root / "tests" / "test_bom.py").read_text()
     assert "assert need == 34" in test_bom_src and "wrist_bay.sheaves()" in test_bom_src
+    assert hasattr(test_cad, "test_every_committed_stl_and_manifest_matches_fresh_export")
+    for stale in ("forearm/roll_hub.stl", "forearm/roll_base.stl", "forearm/roll_coil_floor.stl"):
+        assert stale not in test_cad.REDRAWN, f"stale E10 entry {stale} still in test_cad.REDRAWN"
     guide_main_src = (root / "tools" / "guide" / "__main__.py").read_text()
     assert 'html.with_name(".measure.html")' not in guide_main_src
     assert "TemporaryDirectory" in guide_main_src and "<base href=" in guide_main_src

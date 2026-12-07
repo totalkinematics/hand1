@@ -75,6 +75,22 @@ def test_committed_stls_match_cad(fresh_export):
         assert float(a["volume_mm3"]) == pytest.approx(float(b["volume_mm3"]), abs=1.0), a["file"]
 
 
+def test_every_committed_stl_and_manifest_matches_fresh_export(fresh_export):
+    """HAND1-CAD-BOM-GUIDE-12: every committed file under stl/ (all STLs + manifest.csv,
+    with no REDRAWN exclusions) must match a fresh cad/build_all.py export byte-for-byte."""
+    import hashlib
+
+    out, _ = fresh_export
+    here = sorted(p.relative_to(STL_DIR).as_posix() for p in STL_DIR.rglob("*") if p.is_file())
+    fresh = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
+    assert here == fresh, "stl/ file list differs from fresh cad/build_all.py export"
+    assert "manifest.csv" in here and sum(n.endswith(".stl") for n in here) == len(STL_FILES) >= 54
+    for name in here:
+        want = hashlib.sha256((out / name).read_bytes()).hexdigest()
+        got = hashlib.sha256((STL_DIR / name).read_bytes()).hexdigest()
+        assert got == want, f"stl/{name} differs from fresh cad/build_all.py export: rerun cad/build_all.py"
+
+
 def test_every_cut_removes_material(monkeypatch):
     """A cutter placed off its part removes nothing and leaves a hole out silently."""
     original = cq.Workplane.cut
@@ -177,7 +193,9 @@ def test_thumb_gears_mesh_without_interference():
 
 # --- Parts that are being printed (decisions M22) ------------------------------------
 LOCKED_FOLDERS = ("index", "middle", "ring", "pinky", "thumb")  # the fingers and the thumb: every phalanx, knuckle, coupler, pad and gear
-UNTOUCHED = ("palm/palm.stl", "palm/palm_cover.stl", "wrist/wrist_hand_mount.stl", "wrist/wrist_ring.stl")  # nothing of the hand changed with the wrist bay
+# palm, palm cover and wrist hand mount stay untouched; wrist_ring.stl was redrawn in Audit 2026-12-07
+# (HAND1-CAD-BOM-GUIDE-6) to inset its pitch lug crimp seats 0.35 mm inward for a >= 1.04 mm outer wall.
+UNTOUCHED = ("palm/palm.stl", "palm/palm_cover.stl", "wrist/wrist_hand_mount.stl")
 
 
 def _locked(names) -> list[str]:
@@ -191,8 +209,8 @@ def _on_main(path: str) -> bytes:
 def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_export):
     """The owner is printing the fingers and the thumb while the wrist bay is redrawn (decisions M22), so not a
     byte of any file in stl/index, stl/middle, stl/ring, stl/pinky or stl/thumb, nor of any coupler or pad, may
-    differ from main's. The palm, its cover, the hand mount and the ring did not change either. Both the
-    committed files and what cad/build_all.py writes now are held to main."""
+    differ from main's. The palm, its cover and the hand mount did not change either. Both the committed files
+    and what cad/build_all.py writes now are held to main."""
     import hashlib
 
     listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main", "stl"], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60).stdout.split()
@@ -208,16 +226,29 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
         assert hashlib.sha256((out / name).read_bytes()).hexdigest() == want, f"cad/build_all.py no longer writes main's {name}"
 
 
-# --- No geometry changed with the joint signs (decisions E9) ---------------------------
-# Files under stl/ a later change means to redraw: name each here, with the decision that redraws it. Decisions E10
-# (review 2026-12-01, H1E-01, H1E-02): the roll hub and base for the clock spring's room, and its new floor ring.
-REDRAWN: tuple[str, ...] = ("forearm/roll_hub.stl", "forearm/roll_base.stl", "forearm/roll_coil_floor.stl", "manifest.csv")
+# --- Branch lock vs main (decisions E9 / Audit 2026-12-07 HAND1-CAD-BOM-GUIDE-12) ------
+# Files under stl/ this branch intentionally redraws relative to main (stale E10 roll_* entries
+# cleared; test_every_committed_stl_and_manifest_matches_fresh_export above checks ALL 54 STLs +
+# manifest.csv against fresh cad/build_all.py with zero exclusions). Clear to () after merge to main:
+# - HAND1-CAD-BOM-GUIDE-1 / CROSS-01, -2, -3: forearm_spine, wrist_fork_{palmar,dorsal},
+#   wrist_yaw_bracket_{radial,ulnar}, wrist_base (yaw liner angle follows WRIST_YAW_TURN)
+# - HAND1-CAD-BOM-GUIDE-6: wrist_pitch_spool, wrist_ring
+REDRAWN: tuple[str, ...] = (
+    "wrist/wrist_base.stl",
+    "wrist/wrist_ring.stl",
+    "forearm/forearm_spine.stl",
+    "forearm/wrist_pitch_spool.stl",
+    "forearm/wrist_fork_palmar.stl",
+    "forearm/wrist_fork_dorsal.stl",
+    "forearm/wrist_yaw_bracket_radial.stl",
+    "forearm/wrist_yaw_bracket_ulnar.stl",
+    "manifest.csv",
+)
 
 
 def test_every_stl_and_the_manifest_are_byte_identical_to_main(fresh_export):
-    """Giving each joint a direction sign changes the firmware, the app and the docs, and no geometry: every
-    file under stl/, the manifest included, has main's bytes, none is added and none removed. Both the committed
-    files and what cad/build_all.py writes now are held to main, by SHA-256."""
+    """Every file under stl/ not listed in REDRAWN keeps main's exact bytes (none added, removed, or
+    silently drifted). Both the committed files and fresh cad/build_all.py output are held to main."""
     import hashlib
 
     listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main", "stl"], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60).stdout.split("\n")
@@ -226,7 +257,7 @@ def test_every_stl_and_the_manifest_are_byte_identical_to_main(fresh_export):
     out, _ = fresh_export
     fresh = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file() and p.relative_to(out).as_posix() not in REDRAWN)
     assert on_main == here == fresh, "a file under stl/ was added, removed or renamed"
-    assert ("manifest.csv" in on_main) == ("manifest.csv" not in REDRAWN) and sum(n.endswith(".stl") for n in on_main) == len(STL_FILES) - sum(n.endswith(".stl") for n in REDRAWN) >= 50
+    assert ("manifest.csv" in on_main) == ("manifest.csv" not in REDRAWN) and sum(n.endswith(".stl") for n in on_main) == len(STL_FILES) - sum(n.endswith(".stl") for n in REDRAWN) >= 40
     for name in on_main:
         want = hashlib.sha256(_on_main(name)).hexdigest()
         assert hashlib.sha256((STL_DIR / name).read_bytes()).hexdigest() == want, f"stl/{name} differs from main"

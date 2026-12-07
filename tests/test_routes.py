@@ -556,6 +556,7 @@ def test_wrist_ropes_run_clear_from_the_wrist_to_their_spools_over_the_roll_rang
     ropes = wrist_bay.ropes()
     assert set(ropes) == {"P+", "P-", "Y+", "Y-"} and {r.joint for r in ropes.values()} == {J16.name, J17.name}
     worst = (math.inf, "", "")
+    by_rope: dict[str, tuple[float, str]] = {}
     for name, rope in ropes.items():
         own = [f"wrist_sheave_{wrist_bay.SHEAVE_PLACE[s.name]}" for s in wrist_bay.sheaves() if s.rope == name]
         assert len(own) == len(rope.turns)
@@ -565,18 +566,24 @@ def test_wrist_ropes_run_clear_from_the_wrist_to_their_spools_over_the_roll_rang
         start = a + d * ((WRIST_TAIL_Z - a[2]) / d[2]) + d * (P.ROUTE_CLEARANCE + wrist_rope)  # once it is out of its liner
         line = np.array([start, *rope.points()[1:]])
         assert np.all(np.linalg.norm(np.diff(line, axis=0), axis=1) > 0)
+        rope_worst = (math.inf, "")
         for roll in (ROLL.lo, 0.0, ROLL.hi):
             q = {ROLL.name: roll}
             gap, other = scene.gap(q, tube(routes.apply(K.link_transforms(q)["forearm"], line), wrist_rope))
+            rope_worst = min(rope_worst, (gap, other), key=lambda w: w[0])
             worst = min(worst, (gap, other, name), key=lambda w: w[0])
             assert gap >= P.ROUTE_CLEARANCE, f"{name} passes {gap:.2f} mm from {other} at roll {roll:+.0f}"
+        by_rope[name] = rope_worst
         # where it turns, it lies in its sheave's groove: on the pitch circle, in the sheave's mid-plane
         for at in (s for s in wrist_bay.sheaves() if s.rope == name):
             local = np.linalg.inv(wrist_bay.sheave_frame(at))
             for p in at.turn.arc():
                 x, y, z = (local @ np.array([*p, 1.0]))[:3]
                 assert abs(z) < 1e-9 and math.hypot(x, y) == pytest.approx(wrist_bay.SHEAVE_R)
-    assert worst[0] == pytest.approx(1.10, abs=0.02) and worst[1].startswith(("wrist_fork", "forearm_spine")) and worst[2] == "P-", worst  # the figure decisions M22 quotes: the crossing rope in its slot
+    # HAND1-CAD-BOM-GUIDE-2 nudged WRIST_YAW_TURN Y to -18.30 mm: Y- passes 1.09 mm from mg90s_t0pu (decisions M22)
+    # while P- in its spine slot keeps its 1.10 mm clearance.
+    assert worst[0] == pytest.approx(1.09, abs=0.02) and worst[1].startswith("mg90s_") and worst[2] == "Y-", worst
+    assert by_rope["P-"][0] == pytest.approx(1.10, abs=0.02) and by_rope["P-"][1].startswith(("wrist_fork", "forearm_spine")), by_rope["P-"]
     # a wrist liner's tail touches nothing but its own hole and the corner cut for it
     for name in ropes:
         scene = Scene(meshes, skip=("wrist_base", f"wrist_liner_{name}"), extras=tuple(extras))
