@@ -29,7 +29,7 @@ from tools.guide.figs import Fig, arrow, label, route, tag
 from tools.guide.render import Item, stl, view_matrix
 
 STAGES = (
-    "Before you build", "Fingers", "Palm", "Thumb", "Wrist", "Forearm", "Tendons", "Roll base and electronics", "Calibration",
+    "Before you build", "Fingers", "Palm", "Thumb", "Wrist", "Forearm", "Tendons", "Electronics and roll base", "Calibration",
 )  # fmt: skip
 HALF, FULL = (112.0, 104.0), (186.0, 165.0)  # picture boxes on paper, mm: a half-page step and a full-page step
 DRAWN = "index"  # the finger the x4 steps are drawn with
@@ -313,8 +313,8 @@ def steps() -> list[Step]:
     at = next(i for i, s in enumerate(forearm) if s.key == "wristropes")
     out += forearm[:at] + anchors + forearm[at:]
     out += [s for s in tendons if s not in anchors]
-    out += _roll_base()
     out += _wiring()
+    out += _roll_base()
     out += _calibration()
     for n, s in enumerate(out, start=1):
         s.n = n

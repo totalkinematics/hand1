@@ -656,7 +656,8 @@ def test_every_cross_reference_points_at_the_step_or_page_it_names(steps, commit
     # The bench rig is the wiring steps less the ribbon and the junction board, which need the roll base and the forearm (decisions E10).
     rig, ribbon, junction, hub, on = by_key["rig"], by_key["ribbon"], by_key["junction"], by_key["hub"], by_key["forearm-on"]
     first, last, coil = by_key["wire-first"], by_key["wire-last"], by_key["coil"]
-    assert first.n < by_key["supply"].n < ribbon.n < junction.n < last.n and coil.n < hub.n < on.n < first.n
+    # Audit 2026-12-07 (HAND1-CAD-BOM-GUIDE-8): wiring, ribbon prep, junction notice, flash and meter checks precede roll-base & forearm closure.
+    assert first.n < by_key["supply"].n < ribbon.n < junction.n < last.n < coil.n < hub.n < on.n
     assert f"step {first.n} to step {last.n}, but not step {ribbon.n} or step {junction.n}" in rig.text
     base = by_key["base-wiring"]
     assert f"step {ribbon.n}" in base.text and f"step {last.n}" in base.text and f"step {rig.n}" in base.text and "cup" not in base.text

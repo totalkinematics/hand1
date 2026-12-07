@@ -1114,10 +1114,11 @@ def build() -> tuple[str, dict[str, Fig]]:
         f"<p class=lead>Build four: index, middle, ring and pinky. The steps are drawn for the {B.DRAWN} finger; the others differ only "
         "in size. Work one finger at a time and keep its parts together.</p>"
     )
-    for stage in range(1, 8):
+    for stage in range(1, 7):
         mine = [s for s in steps if s.stage == stage and s not in wiring]
         stage_pages(doc, stage, mine, intro=finger_intro if stage == 1 else "", first_extra=12.0 if stage == 1 else 0.0)
     wiring_pages(doc, wiring)
+    stage_pages(doc, 7, [s for s in steps if s.stage == 7 and s not in wiring], title="Roll base and forearm")
     cal = [s for s in steps if s.stage == 8]
     stage_pages(doc, 8, cal[:3], title="Calibration and first power", intro=(
         "<p class=lead>Do the meter checks first and read the safety pages. Order: centre the servos, set the tendons, trim each joint, "

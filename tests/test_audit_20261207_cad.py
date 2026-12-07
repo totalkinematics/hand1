@@ -239,3 +239,30 @@ def test_calibration_notes_j18_zero_trim_headroom():
     cal = (Path(__file__).resolve().parents[1] / "docs" / "calibration.md").read_text()
     sec4 = cal[cal.index("## 4. Trim each joint") : cal.index("## 5. Check the range and the scale")]
     assert "J18" in sec4 and "0°" in sec4 and "clips" in sec4
+
+
+# --- HAND1-CAD-BOM-GUIDE-8: Stage 7 electronics/wiring precedes roll base & forearm closure ---
+def test_guide_stage7_wiring_precedes_roll_base_and_forearm_closure():
+    """HAND1-CAD-BOM-GUIDE-8: wiring, ribbon preparation, junction-board notice, flashing, and
+    meter checks must precede winding the clock spring, bolting the base, fitting the hub, and
+    closing the forearm onto the hub — while keeping Calibration at stage 8."""
+    from tools.guide import book
+
+    steps = book.steps()
+    by_key = {s.key: s for s in steps if s.key}
+    expected_order = [
+        "wire-first",
+        "supply",
+        "ribbon",
+        "junction",
+        "flash",
+        "wire-last",
+        "coil",
+        "base-wiring",
+        "hub",
+        "forearm-on",
+    ]
+    nums = [by_key[k].n for k in expected_order]
+    assert nums == sorted(nums), f"Stage 7 steps out of dependency order: {list(zip(expected_order, nums))}"
+    assert all(by_key[k].stage == 7 for k in expected_order)
+    assert all(s.stage == 8 for s in steps if s.key in ("connect", "trim", "range", "cross"))
