@@ -236,7 +236,7 @@ def test_quoted_numbers_match_their_sources(committed):
     assert "115/230 V input switch" in plain
     for j in P.JOINTS:  # ratio, mid-range and servo travel of every joint
         mid = "noropesyet" if j.name in P.UNROUTED_JOINTS else f"{(j.lo + j.hi) / 2:g}°"  # a joint named in UNROUTED_JOINTS is not set: none is, since M22
-        row = f"{j.code}{j.name}{mid}{j.ratio:.4f}{j.ratio * (j.hi - j.lo):.1f}°"
+        row = f"{j.code}{j.name}{mid}{j.ratio:.4f}{j.ratio * (j.hi - j.lo) + 1e-9:.1f}°"
         assert row in plain.replace(" ", "").replace("\n", ""), j.code
     for servo, table in L.STALL_KGCM.items():  # stall torque at the bus voltage
         kgcm = L.interp(table, P.SERVO_BUS_V)

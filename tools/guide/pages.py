@@ -1000,6 +1000,7 @@ def safety_pages(doc: Doc, steps: list[B.Step]) -> None:
     checklist = D.md_list("safety.md", "## 6. Before every session")
     stop = D.md_table("safety.md", "## 4. Stopping the hand")
     mains = D.md_list("safety.md", "## 1. Mains and the power supply")
+    power = D.md_list("safety.md", "## 2. Servo power and stalls")
     moving = D.md_list("safety.md", "## 3. Moving parts")
     building = D.md_list("safety.md", "## 7. Building safely")
     t = D.TENDONS
@@ -1018,11 +1019,17 @@ def safety_pages(doc: Doc, steps: list[B.Step]) -> None:
         "<p style='margin-top:2mm'>After any stop the hand stays off until you press Enable or send <code>E</code>. With the outputs off, a servo "
         "that goes limp without pulses lets go; a servo that holds its position without pulses (common on digital MG996R) keeps pulling until you "
         "cut servo power at the inline switch (bench-tested in assembly section 1). On a stop the app puts its sliders back at the open pose, so its "
-        "next Enable opens the hand.</p><h2>Loads</h2>"
-        f"{table(loads)}{all_stalled}</div>"
-        f"<div><h2>Mains and the supply</h2>{lst(mains)}<h2>Moving parts</h2>{lst(moving)}</div></div>"
+        "next Enable opens the hand.</p></div>"
+        f"<div><h2>Mains and the supply</h2>{lst(mains)}<h2>Loads</h2>{table(loads)}{all_stalled}</div></div>"
     )
     doc.page("S", "Safety", body, anchor="safety")
+    body2 = (
+        "<h1>Safety, continued</h1><p class=lead>Moving-part hazards, coupled self-collision zones and servo-rail rules "
+        "(<code>docs/safety.md</code>, sections 2–3).</p>"
+        f"<div class=cols2><div><h2>Moving parts</h2>{lst(moving)}</div>"
+        f"<div><h2>Servo power and stalls</h2>{lst(power)}</div></div>"
+    )
+    doc.page("S", "Safety", body2)
     j18 = P.JOINT_BY_NAME["forearm_roll"]
     rows = [
         ["What you see", "Check", "Source"],
