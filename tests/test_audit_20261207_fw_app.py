@@ -522,3 +522,158 @@ int main() {
     )
     assert "failures=0" in out
 
+
+# --- hand1-firmware-app-2: teleop _finger_angles() high-flexion gimbal-lock fix ---
+def _unclamped_landmarks(q: dict[str, float], scale: float = 0.001) -> "np.ndarray":
+    import numpy as np
+
+    from app import teleop
+    from cad import kinematics as K
+
+    a = dict(K.HOME)
+    a.update(q)
+    for n in teleop.ARM_JOINTS:
+        a[n] = 0.0
+    sk = K.skeleton(a, strict=False)
+    pts = np.zeros((21, 3))
+    pts[list(teleop.THUMB_IDS)] = sk["thumb"][1:5]
+    for f, ids in teleop.FINGER_IDS.items():
+        pts[list(ids)] = sk[f][1:5]
+    return scale * pts
+
+
+def test_teleop_tight_fist_past_90_deg_does_not_flip_pip_or_abduction():
+    """hand1-firmware-app-2: curling fingers past 90 deg MCP flex must not flip the flexion axis
+    or snap PIP from 95 deg to 0 deg, nor corrupt abduction at MCP=105 deg."""
+    from app import teleop
+
+    base = {"index_mcp_abd": 6.0, "middle_mcp_abd": -3.0, "ring_mcp_abd": 4.0, "pinky_mcp_abd": -8.0}
+    for mcp_deg in (85.0, 92.0, 105.0):
+        truth = {
+            **base,
+            **{f"{f}_mcp_flex": mcp_deg for f in P.FINGER_NAMES},
+            **{f"{f}_pip_flex": 95.0 for f in P.FINGER_NAMES},
+        }
+        lm = _unclamped_landmarks(truth, scale=0.001)
+        q = teleop.retarget(lm, base=base)
+        for f in P.FINGER_NAMES:
+            assert q[f"{f}_mcp_flex"] == pytest.approx(min(mcp_deg, 90.0), abs=0.1), (mcp_deg, f)
+            assert q[f"{f}_pip_flex"] == pytest.approx(95.0, abs=0.2), (mcp_deg, f)
+            assert q[f"{f}_mcp_abd"] == pytest.approx(base[f"{f}_mcp_abd"], abs=1e-6), (mcp_deg, f)
+
+
+def test_teleop_noisy_fist_never_snaps_pip_open():
+    """hand1-firmware-app-2: at the fist preset (MCP=85, PIP=95) with 3 mm MediaPipe noise,
+    0/400 finger readings should snap PIP below 20 deg (was 68/400 = 17%)."""
+    import numpy as np
+
+    from app import teleop
+    from app.poses import load_presets
+
+    fist = load_presets()["fist"]
+    clean = teleop.landmarks_from_pose(fist, scale=0.001)  # metres (1 mm = 0.001)
+    rng = np.random.default_rng(42)
+    pip_errors = []
+    snaps = 0
+    for _ in range(100):
+        noisy = clean + rng.normal(scale=0.003, size=clean.shape)
+        q = teleop.retarget(noisy, base=fist)
+        for f in P.FINGER_NAMES:
+            pip = q[f"{f}_pip_flex"]
+            if pip < 20.0:
+                snaps += 1
+            pip_errors.append(abs(pip - 95.0))
+    assert snaps == 0, f"PIP snapped open (<20 deg) {snaps}/400 times"
+    assert float(np.percentile(pip_errors, 90)) < 25.0
+
+
+# --- hand1-firmware-app-12: direct thumb FK parity/speed and TeleopFilter ---
+def test_teleop_direct_thumb_fk_matches_skeleton_and_runs_fast(monkeypatch):
+    """hand1-firmware-app-12: _thumb_bone_dirs matches cad.kinematics.skeleton to machine precision,
+    _fit_thumb() never calls K.skeleton(), and retarget() stays fast."""
+    import time
+
+    import numpy as np
+
+    from app import teleop
+    from cad import kinematics as K
+
+    rng = np.random.default_rng(123)
+    for _ in range(30):
+        j13 = float(rng.uniform(0.0, 90.0))
+        j14 = float(rng.uniform(0.0, 60.0))
+        j15 = float(rng.uniform(0.0, 80.0))
+        fast = teleop._thumb_bone_dirs(j13, j14, j15)
+        sk = K.skeleton({"thumb_cmc_rot": j13, "thumb_cmc_abd": j14, "thumb_mcp_flex": j15}, strict=False)["thumb"]
+        ref = [teleop._unit(sk[i + 1] - sk[i]) for i in (1, 2, 3)]
+        for a, b in zip(fast, ref):
+            assert np.allclose(a, b, atol=1e-12)
+
+    # Benchmark 20 retarget frames, proving K.skeleton is never called during retarget()
+    lms = [
+        teleop.landmarks_from_pose(
+            {
+                "index_mcp_flex": float(rng.uniform(0, 85)),
+                "index_pip_flex": float(rng.uniform(0, 95)),
+                "thumb_cmc_rot": float(rng.uniform(0, 90)),
+                "thumb_cmc_abd": float(rng.uniform(0, 60)),
+                "thumb_mcp_flex": float(rng.uniform(0, 80)),
+            },
+            scale=0.001,
+        )
+        for _ in range(20)
+    ]
+    monkeypatch.setattr(K, "skeleton", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("retarget called K.skeleton")))
+    teleop.retarget(lms[0])  # warm up
+    t0 = time.perf_counter()
+    for lm in lms:
+        teleop.retarget(lm)
+    avg_ms = (time.perf_counter() - t0) * 1000.0 / len(lms)
+    assert avg_ms < 10.0, f"retarget() too slow: {avg_ms:.2f} ms/frame"
+
+
+def test_teleop_filter_smooths_jitter_and_rejects_single_frame_flip():
+    """hand1-firmware-app-12: TeleopFilter attenuates jitter, rejects single-frame handedness-flip
+    glitches, tracks genuine multi-frame transitions, and resets cleanly."""
+    import numpy as np
+
+    from app import teleop
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    fist = load_presets()["fist"]
+    open_pose = dict(K.HOME)
+    filt = teleop.TeleopFilter(alpha=0.4, outlier_deg=45.0)
+
+    # First frame initializes directly
+    q0 = filt.update(fist)
+    assert q0["index_pip_flex"] == pytest.approx(95.0)
+
+    # Single-frame handedness glitch (fist -> open -> fist): completely rejected
+    q_glitch = filt.update(open_pose)
+    assert q_glitch["index_pip_flex"] == pytest.approx(95.0)
+    assert q_glitch["middle_mcp_flex"] == pytest.approx(85.0)
+    q_back = filt.update(fist)
+    assert q_back["index_pip_flex"] == pytest.approx(95.0)
+
+    # Genuine transition (multiple consecutive open frames): confirmed and converges smoothly
+    for _ in range(15):
+        q = filt.update(open_pose)
+    assert q["index_pip_flex"] < 5.0 and q["middle_mcp_flex"] < 5.0
+
+    # Jitter smoothing: output std < input std
+    filt.reset()
+    rng = np.random.default_rng(7)
+    raw_vals, filt_vals = [], []
+    for _ in range(80):
+        noise = float(rng.normal(0.0, 4.0))
+        raw = dict(K.HOME, index_mcp_flex=min(max(45.0 + noise, 0.0), 90.0))
+        raw_vals.append(raw["index_mcp_flex"])
+        filt_vals.append(filt.update(raw)["index_mcp_flex"])
+    assert float(np.std(filt_vals[10:])) < 0.75 * float(np.std(raw_vals[10:]))
+
+    # Reset clears state so next frame starts clean
+    filt.reset()
+    assert filt.update(fist)["index_pip_flex"] == pytest.approx(95.0)
+
+
