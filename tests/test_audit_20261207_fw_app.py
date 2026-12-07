@@ -1134,8 +1134,9 @@ def test_serial_link_recovers_from_partial_write_timeout_before_emergency_stop()
 
 
 def test_serial_link_reconnect_reopens_without_auto_enabling(monkeypatch):
-    """hand1-firmware-app-12: SerialLink.reconnect() closes the old port, reopens with the same
-    parameters, clears dirty TX state, and never sends E."""
+    """hand1-firmware-app-12 & NEON-1: SerialLink.reconnect() closes the old port, reopens with the same
+    parameters, preserves dirty TX state so an un-reset Pico's LineReader is poisoned on the next request,
+    and never sends E."""
     import serial
 
     from app.client import SerialLink
@@ -1170,7 +1171,7 @@ def test_serial_link_reconnect_reopens_without_auto_enabling(monkeypatch):
     link.reconnect()
     assert len(opened) == 2
     assert opened[0].closed and not opened[1].closed
-    assert not link._dirty_tx
+    assert link._dirty_tx, "reconnect() must keep _dirty_tx so an un-reset Pico's LineReader is poisoned on next request"
     assert opened[1].writes == []  # never auto-enables outputs
 
 
@@ -1560,6 +1561,327 @@ int main() {
         [FW / "src" / "controller.cpp", FW / "src" / "kinematics.cpp"],
     )
     assert "failures=0" in out
+
+
+def test_serial_link_flush_dirty_tx_poisons_partial_prefixes_without_executing(monkeypatch):
+    """NEON-1 & CARBON-R1-2: SerialLink._flush_dirty_tx() must send b'\\x00\\n' (never bare b'\\n')
+    so truncated valid command prefixes ('E', 'C S', 'S J02 9', 'P ... -9') left in LineReader are
+    unconditionally poisoned without executing, and reconnect() must keep _dirty_tx across reopen."""
+    import serial
+
+    from app.client import LinkError, SerialLink
+
+    class ExactLineReaderPort:
+        """Exact mirror of firmware LineReader::feed() + SimulatedHand over USB CDC."""
+
+        def __init__(self, *, start_enabled: bool = False) -> None:
+            self.sim = SimulatedHand()
+            self.sim.begin(0)
+            if start_enabled:
+                self.sim.handle("E", 0)
+            self.buf = bytearray()
+            self.bad_byte = False
+            self.too_long = False
+            self.rx_lines: list[bytes] = []
+            self.executed: list[str] = []
+            self.oe_ever_true = self.sim.oe
+            self.timeout = 0.05
+            self.writes: list[bytes] = []
+            self.fail_prefix_len: int | None = None
+
+        def reset_input_buffer(self) -> None:
+            self.rx_lines.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+        def feed_pico(self, data: bytes) -> None:
+            for b in data:
+                if b in (10, 13):
+                    if self.too_long:
+                        rep = "ERR line too long"
+                    elif self.bad_byte:
+                        rep = "ERR bad byte in line"
+                    elif self.buf:
+                        line = self.buf.decode("ascii", "replace")
+                        self.executed.append(line)
+                        _, rep = self.sim.handle(line, 10)
+                        if self.sim.oe:
+                            self.oe_ever_true = True
+                    else:
+                        rep = None
+                    self.buf.clear()
+                    self.bad_byte = False
+                    self.too_long = False
+                    if rep is not None:
+                        self.rx_lines.append((rep + "\r\n").encode("ascii"))
+                elif b == 0:
+                    self.bad_byte = True
+                elif len(self.buf) < P.LINE_MAX_LEN:
+                    self.buf.append(b)
+                else:
+                    self.too_long = True
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            if self.fail_prefix_len is not None:
+                n = self.fail_prefix_len
+                self.fail_prefix_len = None
+                if n > 0:
+                    self.feed_pico(data[:n])
+                raise OSError("write timeout")
+            self.feed_pico(data)
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.rx_lines.pop(0) if self.rx_lines else b""
+
+    def make_link(port: ExactLineReaderPort) -> SerialLink:
+        link = SerialLink.__new__(SerialLink)
+        link.port = "/dev/null"
+        link.baud = P.SERIAL_BAUD
+        link.timeout_s = 0.05
+        link._dirty_tx = False
+        link.ser = port
+        return link
+
+    # 1) Truncated 'E' (1 byte sent) followed by read-only 'Q' or emergency 'X': E must NEVER execute!
+    for follow_cmd in ("Q", "X"):
+        port = ExactLineReaderPort(start_enabled=False)
+        port.fail_prefix_len = 1  # leaves b"E" in LineReader
+        link = make_link(port)
+        with pytest.raises(LinkError):
+            link.request("E")
+        reply = link.request(follow_cmd)
+        assert not port.oe_ever_true, f"truncated E energized outputs during {follow_cmd!r}!"
+        assert not port.sim.enabled
+        assert port.executed == [follow_cmd], f"unexpected executed commands: {port.executed}"
+        assert reply.startswith("Q 0 boot") if follow_cmd == "Q" else reply == "OK X"
+
+    # 2) Truncated 'C S' (3 bytes sent) followed by 'X': flash save must NEVER execute!
+    port_cs = ExactLineReaderPort(start_enabled=False)
+    port_cs.fail_prefix_len = 3  # leaves b"C S" in LineReader
+    link_cs = make_link(port_cs)
+    with pytest.raises(LinkError):
+        link_cs.request("C S")
+    assert link_cs.request("X") == "OK X"
+    assert port_cs.sim.saved_trims is None
+    assert port_cs.executed == ["X"]
+
+    # 3) Truncated 'S J02 90.00' cut at 'S J02 9' followed by 'Q': goal[J02] must stay 0.0!
+    port_s = ExactLineReaderPort(start_enabled=False)
+    port_s.fail_prefix_len = len(b"S J02 9")
+    link_s = make_link(port_s)
+    with pytest.raises(LinkError):
+        link_s.request("S J02 90.00")
+    assert link_s.request("Q").startswith("Q 0 boot")
+    assert port_s.sim.goal[1] == 0.0
+    assert port_s.executed == ["Q"]
+
+    # 4) Truncated 18-token 'P 0.00 ... -90.00' cut at '-9' followed by 'H': J18 goal must stay 0.0!
+    port_p = ExactLineReaderPort(start_enabled=True)
+    p_cmd = "P " + " ".join(["0.00"] * (len(P.JOINTS) - 1) + ["-90.00"])
+    port_p.fail_prefix_len = len(p_cmd) - 4  # cuts '-90.00' to '-9'
+    link_p = make_link(port_p)
+    with pytest.raises(LinkError):
+        link_p.request(p_cmd)
+    assert link_p.request("H") == "OK H"
+    assert port_p.sim.goal[-1] == 0.0
+    assert port_p.executed == ["H"]
+
+    # 5) 0 bytes reached Pico before write timeout: b'\x00\n' still yields immediate ERR reply (no timeout stall).
+    port_zero = ExactLineReaderPort(start_enabled=True)
+    port_zero.fail_prefix_len = 0
+    link_zero = make_link(port_zero)
+    with pytest.raises(LinkError):
+        link_zero.request("H")
+    assert link_zero.request("X") == "OK X"
+    assert b"\x00\n" in port_zero.writes
+    assert not port_zero.sim.enabled
+
+    # 6) Reconnecting to an un-reset Pico that holds partial b"E" in LineReader must NOT execute E!
+    pico = ExactLineReaderPort(start_enabled=False)
+    pico.fail_prefix_len = 1  # b"E" left in Pico LineReader
+    monkeypatch.setattr(serial, "Serial", lambda *_a, **_kw: pico)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    link_rc = SerialLink("/dev/null", timeout_s=0.05)
+    with pytest.raises(LinkError):
+        link_rc.request("E")
+    link_rc.reconnect()
+    assert link_rc._dirty_tx
+    reply_q = link_rc.request("Q")
+    assert reply_q.startswith("Q 0 boot")
+    assert not pico.oe_ever_true and not pico.sim.enabled
+    assert pico.executed == ["Q"]
+
+
+def test_serial_link_skips_recovery_blank_lines_and_limits_validates_all_joints():
+    """NEON-2 & CARBON-R1-1: SerialLink.request() and _flush_dirty_tx() skip complete blank
+    CR/LF recovery lines from ReplyTx within the request deadline without stranding the real reply,
+    never hang on endless blank lines, and HandClient.limits() rejects truncated/mismatched L replies."""
+    from app.client import HandClient, HandError, LinkError, SerialLink
+
+    class FramedPort:
+        def __init__(self, responses: list[list[bytes]]) -> None:
+            self.responses = list(responses)
+            self.inbox: list[bytes] = []
+            self.timeout = 0.05
+            self.writes: list[bytes] = []
+
+        def reset_input_buffer(self) -> None:
+            self.inbox.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            if self.responses:
+                self.inbox.extend(self.responses.pop(0))
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.inbox.pop(0) if self.inbox else b""
+
+    # 1) Leading b"\r\n" and b"\n" recovery separators before OK X / OK E / L succeed on first attempt.
+    port = FramedPort([
+        [b"\r\n", b"OK X\r\n"],
+        [b"\n", b"OK E\r\n"],
+    ])
+    link = SerialLink.__new__(SerialLink)
+    link.timeout_s = 0.05
+    link._dirty_tx = False
+    link.ser = port
+    assert link.request("X") == "OK X"
+    assert port.inbox == []
+    assert link.request("E") == "OK E"
+    assert port.inbox == []
+
+    # 2) _flush_dirty_tx() skips a leading b"\r\n" before "ERR bad byte in line\r\n" so OK X is not displaced.
+    port2 = FramedPort([
+        [b"\r\n", b"ERR bad byte in line\r\n"],
+        [b"OK X\r\n"],
+    ])
+    link2 = SerialLink.__new__(SerialLink)
+    link2.timeout_s = 0.05
+    link2._dirty_tx = True
+    link2.ser = port2
+    assert link2.request("X") == "OK X"
+    assert port2.writes == [b"\x00\n", b"X\n"]
+    assert port2.inbox == []
+
+    # 3) Endless blank lines do not spin forever: stops cleanly and raises LinkError.
+    class EndlessBlankPort(FramedPort):
+        def readline(self) -> bytes:
+            return b"\r\n"
+
+    link3 = SerialLink.__new__(SerialLink)
+    link3.timeout_s = 0.02
+    link3._dirty_tx = False
+    link3.ser = EndlessBlankPort([])
+    with pytest.raises(LinkError):
+        link3.request("X")
+
+    # 4) HandClient.limits() rejects truncated (< 18-row), duplicate, or wrong-joint L replies.
+    class FixedReply:
+        def __init__(self, reply: str) -> None:
+            self.reply = reply
+
+        def request(self, _line: str, _timeout_s: float | None = None) -> str:
+            return self.reply
+
+    truncated = "L J01 index_mcp_abd -15.00 15.00 0.00; J02 index_mcp_flex 0.00 90.00 0.00"
+    with pytest.raises(HandError):
+        HandClient(FixedReply(truncated)).limits()
+
+    dup = "L" + ";".join([" J01 index_mcp_abd -15.00 15.00 0.00"] * len(P.JOINTS))
+    with pytest.raises(HandError):
+        HandClient(FixedReply(dup)).limits()
+
+    wrong_name = "L" + ";".join(
+        [
+            f" {j.code} {'wrong_joint' if i == 0 else j.name} {j.lo:.2f} {j.hi:.2f} {j.home:.2f}"
+            for i, j in enumerate(P.JOINTS)
+        ]
+    )
+    with pytest.raises(HandError):
+        HandClient(FixedReply(wrong_name)).limits()
+
+
+def test_hold_until_enter_detects_rail_board_and_fast_enter_stops(monkeypatch, capsys):
+    """NEON-4: hold_until_enter() must detect rail, board, and timeout stops during calibration holds
+    (both during the hold via periodic Q checks and before returning on a fast Enter press), alert
+    immediately, and raise HandError so a limp joint is never mistaken for one held."""
+    import time
+
+    from app.client import HandClient, HandError, SimLink, hold_until_enter
+
+    # 1) Rail loss mid-hold -> printed immediately and raises HandError
+    link1 = SimLink()
+    hc1 = HandClient(link1)
+
+    def drop_rail_mid_hold(_prompt: str) -> str:
+        time.sleep(0.06)
+        link1.sim.rail_v = 0.0
+        time.sleep(0.22)
+        return ""
+
+    monkeypatch.setattr("builtins.input", drop_rail_mid_hold)
+    with pytest.raises(HandError, match="rail"):
+        hold_until_enter(hc1, "measure")
+    out1 = capsys.readouterr().out
+    assert "rail" in out1 and "the joint is limp" in out1
+
+    # 2) Board dip mid-hold -> printed immediately and raises HandError
+    link2 = SimLink()
+    hc2 = HandClient(link2)
+
+    def dip_board_mid_hold(_prompt: str) -> str:
+        time.sleep(0.06)
+        link2.sim.boards_reset[1] = True
+        time.sleep(0.22)
+        return ""
+
+    monkeypatch.setattr("builtins.input", dip_board_mid_hold)
+    with pytest.raises(HandError, match="board"):
+        hold_until_enter(hc2, "measure")
+    out2 = capsys.readouterr().out
+    assert "board" in out2 and "the joint is limp" in out2
+
+    # 3) Stop occurs just before a fast Enter press (before the first periodic Q inside beat())
+    link3 = SimLink()
+    hc3 = HandClient(link3)
+
+    def fast_enter_after_rail_drop(_prompt: str) -> str:
+        link3.sim.rail_v = 0.0
+        time.sleep(0.045)  # rail stop trips at 30 ms, Enter arrives before beat()'s 2nd heartbeat
+        return ""
+
+    monkeypatch.setattr("builtins.input", fast_enter_after_rail_drop)
+    with pytest.raises(HandError, match="rail"):
+        hold_until_enter(hc3, "measure")
+    out3 = capsys.readouterr().out
+    assert "rail" in out3 and "the joint is limp" in out3
+
+    # 4) Timeout stop mid-hold (e.g., host OS stall > COMMAND_TIMEOUT_MS before late H returns OK H)
+    link4 = SimLink()
+    hc4 = HandClient(link4)
+
+    def force_timeout_mid_hold(_prompt: str) -> str:
+        time.sleep(0.06)
+        link4.sim.last_cmd -= P.COMMAND_TIMEOUT_MS + 50  # simulates host pause > 300 ms
+        time.sleep(0.22)
+        return ""
+
+    monkeypatch.setattr("builtins.input", force_timeout_mid_hold)
+    with pytest.raises(HandError, match="timeout"):
+        hold_until_enter(hc4, "measure")
+    out4 = capsys.readouterr().out
+    assert "timeout" in out4 and "the joint is limp" in out4
+
 
 
 

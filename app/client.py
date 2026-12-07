@@ -92,14 +92,16 @@ class SerialLink:
         self.ser.reset_input_buffer()
 
     def reconnect(self) -> None:
-        """Close and reopen the serial port cleanly without enabling outputs (hand1-firmware-app-12)."""
+        """Close and reopen the serial port cleanly without enabling outputs (hand1-firmware-app-12).
+        Keeps `_dirty_tx = True` because reopening RP2040 USB CDC at 115200 baud does not reset
+        the Pico or clear any partial line left in LineReader (NEON-1)."""
         import serial
 
         try:
             self.ser.close()
         except OSError:
             pass
-        self._dirty_tx = False
+        self._dirty_tx = True
         self.ser = serial.Serial(self.port, self.baud, timeout=self.timeout_s, write_timeout=self.timeout_s)
         time.sleep(0.1)
         self.ser.reset_input_buffer()
@@ -107,20 +109,44 @@ class SerialLink:
     def poll(self) -> None:
         pass
 
-    def _flush_dirty_tx(self) -> None:
-        """Terminate any truncated line left in the Pico's LineReader after a write timeout and
-        drain its single ERR reply before sending the next command (Audit 2026-12-07, hand1-firmware-app-9)."""
-        self.ser.reset_input_buffer()
-        self.ser.write(b"\n")
-        if hasattr(self.ser, "timeout") and hasattr(self, "timeout_s"):
-            prev = self.ser.timeout
-            self.ser.timeout = min(self.timeout_s, 0.015)
-            try:
-                self.ser.readline()
-            finally:
+    def _write_all(self, data: bytes) -> None:
+        written = self.ser.write(data)
+        if written is not None and written < len(data):
+            raise OSError(f"short serial write ({written}/{len(data)})")
+
+    def _readline_nonempty(self, timeout_s: float | None = None) -> bytes:
+        """Read one newline-terminated non-empty reply line within the deadline, skipping any
+        blank CR/LF framing lines emitted by ReplyTx after a TX stall (NEON-2, CARBON-R1-1)."""
+        has_timeout = hasattr(self.ser, "timeout") and hasattr(self, "timeout_s")
+        budget = getattr(self, "timeout_s", 0.05) if timeout_s is None else timeout_s
+        deadline = time.monotonic() + budget
+        prev = self.ser.timeout if has_timeout else None
+        if has_timeout and timeout_s is not None:
+            self.ser.timeout = timeout_s
+        try:
+            for _ in range(64):
+                raw = self.ser.readline()
+                if not raw.endswith(b"\n"):
+                    return raw
+                if raw.strip(b"\r\n"):
+                    return raw
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    return b""
+                if has_timeout:
+                    self.ser.timeout = remaining
+            return b""
+        finally:
+            if has_timeout:
                 self.ser.timeout = prev
-        else:
-            self.ser.readline()
+
+    def _flush_dirty_tx(self) -> None:
+        """Poison and discard any truncated line left in the Pico's LineReader after a write error
+        or reconnect using b'\\x00\\n' (never bare b'\\n', which would execute valid prefixes such as
+        E, C S, S J02 9, or truncated P), then consume its guaranteed ERR reply (NEON-1, CARBON-R1-2)."""
+        self.ser.reset_input_buffer()
+        self._write_all(b"\x00\n")
+        self._readline_nonempty(getattr(self, "timeout_s", 0.05))
         self.ser.reset_input_buffer()
         self._dirty_tx = False
 
@@ -129,15 +155,8 @@ class SerialLink:
             if getattr(self, "_dirty_tx", False):
                 self._flush_dirty_tx()
             self.ser.reset_input_buffer()  # a reply that came after its request timed out must not answer this one
-            self.ser.write((line + "\n").encode("ascii"))
-            if timeout_s is None:
-                raw = self.ser.readline()
-            else:  # one slow command (C S) waits longer
-                self.ser.timeout = timeout_s
-                try:
-                    raw = self.ser.readline()
-                finally:
-                    self.ser.timeout = self.timeout_s
+            self._write_all((line + "\n").encode("ascii"))
+            raw = self._readline_nonempty(timeout_s)
         except OSError as exc:  # serial.SerialException: the cable pulled, the Pico reset, a write that timed out
             self._dirty_tx = True
             if hasattr(self.ser, "reset_output_buffer"):
@@ -201,12 +220,19 @@ class HandClient:
 
     def limits(self) -> dict[str, tuple[float, float, float]]:
         reply = self._ok("L", "L")
-        out = {}
-        for row in reply[1:].split(";"):
+        rows = reply[1:].split(";")
+        if len(rows) != len(NAMES):
+            raise HandError(f"expected {len(NAMES)} limit rows, got {len(rows)}: {reply!r}")
+        out: dict[str, tuple[float, float, float]] = {}
+        for row in rows:
             parts = row.split()
             if len(parts) != 5:
                 raise HandError(f"bad limit row {row!r}")
+            if parts[1] in out:
+                raise HandError(f"duplicate joint in limits: {parts[1]!r}")
             out[parts[1]] = tuple(_floats(parts[2:], "limit row", 3))
+        if set(out) != set(NAMES):
+            raise HandError(f"limit joints mismatch: {sorted(out)}")
         return out
 
     def check_limits(self) -> None:
@@ -270,19 +296,29 @@ class HandClient:
 def hold_until_enter(hc: HandClient, prompt: str) -> None:
     """Enable the hand and keep it enabled until the builder presses Enter (docs/calibration.md). Send the pose first:
     E takes every servo straight to it, and after a stop the firmware refuses E until a new pose has been sent. A thread sends the heartbeat every 50 ms while input() waits, inside the
-    firmware's 300 ms timeout, so a joint being crimped or measured stays held by its servo. A single transient LinkError
-    is retried once; on persistent heartbeat failure the thread sends X and prints whether outputs are confirmed off or
-    stopping within 300 ms, and raises after Enter so a joint measured limp is not taken for one measured held. Ctrl-C
-    sends X, so the outputs go off at once."""
+    firmware's 300 ms timeout, and checks query().enabled every 100 ms (plus once after Enter) so a rail, board or
+    timeout stop is caught immediately rather than mistaking a limp joint for one held (NEON-4). A single transient
+    LinkError is retried once; on persistent heartbeat failure the thread sends X and prints whether outputs are
+    confirmed off or stopping within 300 ms, and raises after Enter. Ctrl-C sends X, so the outputs go off at once."""
     hc.enable()
     done = threading.Event()
     failed: list[Exception] = []
 
     def beat() -> None:
         consecutive_drops = 0
+        beats_since_query = 0
         while not done.wait(0.05):
             try:
                 hc.heartbeat()
+                beats_since_query += 1
+                if beats_since_query >= 2:
+                    st = hc.query()
+                    beats_since_query = 0
+                    if not st.enabled:
+                        msg = f"hand stopped ({st.reason}): outputs are off and the joint is limp"
+                        failed.append(HandError(msg))
+                        print(f"\n{msg}", flush=True)
+                        return
                 consecutive_drops = 0
             except LinkError as exc:
                 consecutive_drops += 1
@@ -330,3 +366,9 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
                 pass
     if failed:
         raise failed[0]
+    if answered:
+        st = hc.query()
+        if not st.enabled:
+            msg = f"hand stopped ({st.reason}): outputs are off and the joint is limp"
+            print(f"\n{msg}", flush=True)
+            raise HandError(msg)
