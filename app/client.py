@@ -14,6 +14,15 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+try:
+    import termios as _termios
+except ImportError:  # pragma: no cover - non-POSIX
+    _termios = None
+
+_SERIAL_ERRORS: tuple[type[BaseException], ...] = (
+    (OSError, _termios.error) if _termios is not None else (OSError,)
+)
+
 from app.sim import SimulatedHand
 from cad import kinematics as K
 from cad import parameters as P
@@ -83,26 +92,9 @@ class SerialLink:
         # A reply takes a few milliseconds. 50 ms for the read and for the write, and no query on a tick whose command
         # was lost, keep two ticks' waits and a lost command well inside the firmware's 300 ms timeout, and a Pico that
         # stops reading cannot hold the app's window (review 2026-12-02, M18; Neon re-check, hand1-code-5 F1).
-        self.port = port
-        self.baud = baud
         self.timeout_s = timeout_s
         self._dirty_tx = False
         self.ser = serial.Serial(port, baud, timeout=timeout_s, write_timeout=timeout_s)
-        time.sleep(0.1)
-        self.ser.reset_input_buffer()
-
-    def reconnect(self) -> None:
-        """Close and reopen the serial port cleanly without enabling outputs (hand1-firmware-app-12).
-        Keeps `_dirty_tx = True` because reopening RP2040 USB CDC at 115200 baud does not reset
-        the Pico or clear any partial line left in LineReader (NEON-1)."""
-        import serial
-
-        try:
-            self.ser.close()
-        except OSError:
-            pass
-        self._dirty_tx = True
-        self.ser = serial.Serial(self.port, self.baud, timeout=self.timeout_s, write_timeout=self.timeout_s)
         time.sleep(0.1)
         self.ser.reset_input_buffer()
 
@@ -117,11 +109,10 @@ class SerialLink:
     def _readline_nonempty(self, timeout_s: float | None = None) -> bytes:
         """Read one newline-terminated non-empty reply line within the deadline, skipping any
         blank CR/LF framing lines emitted by ReplyTx after a TX stall (NEON-2, CARBON-R1-1)."""
-        has_timeout = hasattr(self.ser, "timeout") and hasattr(self, "timeout_s")
-        budget = getattr(self, "timeout_s", 0.05) if timeout_s is None else timeout_s
+        budget = self.timeout_s if timeout_s is None else timeout_s
         deadline = time.monotonic() + budget
-        prev = self.ser.timeout if has_timeout else None
-        if has_timeout and timeout_s is not None:
+        prev = self.ser.timeout
+        if timeout_s is not None:
             self.ser.timeout = timeout_s
         try:
             for _ in range(64):
@@ -133,37 +124,34 @@ class SerialLink:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
                     return b""
-                if has_timeout:
-                    self.ser.timeout = remaining
+                self.ser.timeout = remaining
             return b""
         finally:
-            if has_timeout:
-                self.ser.timeout = prev
+            self.ser.timeout = prev
 
     def _flush_dirty_tx(self) -> None:
         """Poison and discard any truncated line left in the Pico's LineReader after a write error
-        or reconnect using b'\\x00\\n' (never bare b'\\n', which would execute valid prefixes such as
-        E, C S, S J02 9, or truncated P), then consume its guaranteed ERR reply (NEON-1, CARBON-R1-2)."""
+        using b'\\x00\\n' (never bare b'\\n', which would execute valid prefixes such as E, C S,
+        S J02 9, or truncated P), then consume its guaranteed ERR reply (NEON-1, CARBON-R1-2, OPUS-1)."""
         self.ser.reset_input_buffer()
         self._write_all(b"\x00\n")
-        self._readline_nonempty(getattr(self, "timeout_s", 0.05))
+        self._readline_nonempty(self.timeout_s)
         self.ser.reset_input_buffer()
         self._dirty_tx = False
 
     def request(self, line: str, timeout_s: float | None = None) -> str:
         try:
-            if getattr(self, "_dirty_tx", False):
+            if self._dirty_tx:
                 self._flush_dirty_tx()
             self.ser.reset_input_buffer()  # a reply that came after its request timed out must not answer this one
             self._write_all((line + "\n").encode("ascii"))
             raw = self._readline_nonempty(timeout_s)
-        except OSError as exc:  # serial.SerialException: the cable pulled, the Pico reset, a write that timed out
+        except _SERIAL_ERRORS as exc:  # serial.SerialException / termios.error on cable pull or write timeout
             self._dirty_tx = True
-            if hasattr(self.ser, "reset_output_buffer"):
-                try:
-                    self.ser.reset_output_buffer()
-                except OSError:
-                    pass
+            try:
+                self.ser.reset_output_buffer()
+            except _SERIAL_ERRORS:
+                pass
             raise LinkError(f"{line!r}: {exc}") from exc
         reply = raw.decode("ascii", "replace").strip()
         if not reply or not raw.endswith(b"\n"):  # nothing, or a line the timeout cut short

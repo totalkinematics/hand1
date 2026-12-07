@@ -1104,6 +1104,7 @@ def test_serial_link_recovers_from_partial_write_timeout_before_emergency_stop()
     # Subcase A: partial bytes left in Pico LineReader
     link = SerialLink.__new__(SerialLink)
     link.timeout_s = 0.05
+    link._dirty_tx = False
     link.ser = PartialLinePort(truncate_on_first=True)
     with pytest.raises(LinkError):
         link.request("P " + " ".join(["10.00"] * len(P.JOINTS)))
@@ -1114,6 +1115,7 @@ def test_serial_link_recovers_from_partial_write_timeout_before_emergency_stop()
     # Subcase B: write() failed before any byte reached Pico (empty LineReader)
     link2 = SerialLink.__new__(SerialLink)
     link2.timeout_s = 0.05
+    link2._dirty_tx = False
     port2 = PartialLinePort(truncate_on_first=False)
     # Fail on a short command so 0 bytes hit _feed_pico
     orig_write = port2.write
@@ -1133,46 +1135,35 @@ def test_serial_link_recovers_from_partial_write_timeout_before_emergency_stop()
     assert not port2.sim.enabled
 
 
-def test_serial_link_reconnect_reopens_without_auto_enabling(monkeypatch):
-    """hand1-firmware-app-12 & NEON-1: SerialLink.reconnect() closes the old port, reopens with the same
-    parameters, preserves dirty TX state so an un-reset Pico's LineReader is poisoned on the next request,
-    and never sends E."""
-    import serial
+def test_serial_link_termios_error_on_unplug_raises_link_error():
+    """OPUS Not Covered: POSIX termios.error on buffer flush after cable pull converts to LinkError
+    and marks _dirty_tx = True instead of escaping uncaught."""
+    import termios
 
-    from app.client import SerialLink
+    from app.client import LinkError, SerialLink
 
-    opened: list[object] = []
-
-    class FakeSer:
-        def __init__(self, port, baud, **kw) -> None:
-            self.port, self.baud, self.kw = port, baud, kw
-            self.closed = False
-            self.writes: list[bytes] = []
-            self.timeout = kw["timeout"]
-            opened.append(self)
+    class UnpluggedPort:
+        timeout = 0.05
 
         def reset_input_buffer(self) -> None:
-            pass
+            raise termios.error(5, "Input/output error")
+
+        def reset_output_buffer(self) -> None:
+            raise termios.error(5, "Input/output error")
 
         def write(self, data: bytes) -> int:
-            self.writes.append(data)
             return len(data)
 
         def readline(self) -> bytes:
-            return b"OK H\r\n"
+            return b""
 
-        def close(self) -> None:
-            self.closed = True
-
-    monkeypatch.setattr(serial, "Serial", FakeSer)
-    monkeypatch.setattr("time.sleep", lambda _s: None)
-    link = SerialLink("/dev/null", baud=115200, timeout_s=0.05)
-    link._dirty_tx = True
-    link.reconnect()
-    assert len(opened) == 2
-    assert opened[0].closed and not opened[1].closed
-    assert link._dirty_tx, "reconnect() must keep _dirty_tx so an un-reset Pico's LineReader is poisoned on next request"
-    assert opened[1].writes == []  # never auto-enables outputs
+    link = SerialLink.__new__(SerialLink)
+    link.timeout_s = 0.05
+    link._dirty_tx = False
+    link.ser = UnpluggedPort()
+    with pytest.raises(LinkError):
+        link.request("H")
+    assert link._dirty_tx
 
 
 def test_hold_until_enter_tolerates_single_drop_and_stops_or_warns_honestly(monkeypatch, capsys):
@@ -1641,8 +1632,6 @@ def test_serial_link_flush_dirty_tx_poisons_partial_prefixes_without_executing(m
 
     def make_link(port: ExactLineReaderPort) -> SerialLink:
         link = SerialLink.__new__(SerialLink)
-        link.port = "/dev/null"
-        link.baud = P.SERIAL_BAUD
         link.timeout_s = 0.05
         link._dirty_tx = False
         link.ser = port
@@ -1702,20 +1691,17 @@ def test_serial_link_flush_dirty_tx_poisons_partial_prefixes_without_executing(m
     assert b"\x00\n" in port_zero.writes
     assert not port_zero.sim.enabled
 
-    # 6) Reconnecting to an un-reset Pico that holds partial b"E" in LineReader must NOT execute E!
-    pico = ExactLineReaderPort(start_enabled=False)
-    pico.fail_prefix_len = 1  # b"E" left in Pico LineReader
-    monkeypatch.setattr(serial, "Serial", lambda *_a, **_kw: pico)
-    monkeypatch.setattr("time.sleep", lambda _s: None)
-    link_rc = SerialLink("/dev/null", timeout_s=0.05)
-    with pytest.raises(LinkError):
-        link_rc.request("E")
-    link_rc.reconnect()
-    assert link_rc._dirty_tx
-    reply_q = link_rc.request("Q")
-    assert reply_q.startswith("Q 0 boot")
-    assert not pico.oe_ever_true and not pico.sim.enabled
-    assert pico.executed == ["Q"]
+    # 6) Exhaustive cut-offset sweep across a full 18-joint P command (OPUS-1):
+    # no cut point 1..len(p_cmd) may mutate any goal or execute a truncated P.
+    for cut in range(1, len(p_cmd)):
+        port_k = ExactLineReaderPort(start_enabled=True)
+        port_k.fail_prefix_len = cut
+        link_k = make_link(port_k)
+        with pytest.raises(LinkError):
+            link_k.request(p_cmd)
+        assert link_k.request("H") == "OK H"
+        assert all(g == 0.0 for g in port_k.sim.goal), f"goal mutated at cut offset {cut}: {port_k.sim.goal}"
+        assert port_k.executed == ["H"], f"truncated P executed at cut offset {cut}: {port_k.executed}"
 
 
 def test_serial_link_skips_recovery_blank_lines_and_limits_validates_all_joints():
