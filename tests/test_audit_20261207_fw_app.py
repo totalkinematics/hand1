@@ -342,3 +342,183 @@ int main() {
         [FW / "src" / "controller.cpp", FW / "src" / "kinematics.cpp"],
     )
     assert "failures=0" in out
+
+
+# --- hand1-firmware-app-8: failed E during write_all() must not mutate target_ or trim_now_ ---
+def test_failed_enable_write_all_does_not_mutate_target_or_trim_now(tmp_path: Path):
+    """hand1-firmware-app-8: when board_setup passes on both boards but set_pulse fails on board B
+    during E from off, neither firmware nor SimulatedHand may mutate target_ or trim_now_."""
+    # Python SimulatedHand: override _write_all fail path by failing board B after setup passes
+    class FailWriteB(SimulatedHand):
+        def _write_all(self, q=None, trims=None):
+            # Simulate board B failing mid-write after board_setup passed
+            self.boards_answer[1] = False
+            return super()._write_all(q, trims) if q is not None else super()._write_all()
+
+    sim = FailWriteB()
+    sim.begin(0)
+    assert sim.handle("S J02 90", 0)[0]
+    assert sim.handle("C J02 5", 0)[0]
+    assert sim.target[1] == 0.0 and sim.trim_now[1] == 0.0
+    ok, reply = sim.handle("E", 0)
+    assert not ok and reply == "ERR board B not answering"
+    assert not sim.enabled and not sim.oe and not sim.pulses
+    assert sim.target[1] == 0.0, f"target mutated on failed E: {sim.target[1]}"
+    assert sim.trim_now[1] == 0.0, f"trim_now mutated on failed E: {sim.trim_now[1]}"
+
+    # C++ Controller
+    cpp = r"""
+#include <cstdio>
+#include <cstring>
+
+#include "src/controller.h"
+
+struct FailWriteB : hand1::Output {
+  bool oe = false;
+  int offs = 0;
+  bool set_pulse(uint8_t b, uint8_t, uint16_t) override { return b != 1; }  // board B NACKs set_pulse
+  void all_off() override { ++offs; oe = false; }
+  void enable_outputs() override { oe = true; }
+  bool save_calibration(const hand1::Calibration &) override { return true; }
+  bool board_setup(uint8_t) override { return true; }  // setup passes on both boards
+  bool board_check(uint8_t) override { return true; }
+  float rail_volts() override { return 5.5f; }
+};
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+  FailWriteB out;
+  hand1::Controller c(out);
+  char r[REPLY_MAX_LEN];
+  c.begin(nullptr, 0);
+  CHECK(c.handle("S J02 90", 0, r, sizeof r));
+  CHECK(c.handle("C J02 5", 0, r, sizeof r));
+  CHECK(c.target(1) == 0.0f && c.trim_now(1) == 0.0f);
+  CHECK(!c.handle("E", 0, r, sizeof r));
+  CHECK(std::strcmp(r, "ERR board B not answering") == 0);
+  CHECK(!c.enabled() && !out.oe && out.offs >= 2);
+  CHECK(c.target(1) == 0.0f);
+  CHECK(c.trim_now(1) == 0.0f);
+  std::printf("done failures=%d\n", failures);
+  return failures ? 1 : 0;
+}
+"""
+    out = _compile_and_run_cpp(
+        tmp_path,
+        "test_failed_enable_write_all",
+        cpp,
+        [FW / "src" / "controller.cpp", FW / "src" / "kinematics.cpp"],
+    )
+    assert "failures=0" in out
+
+
+# --- hand1-firmware-app-10 (firmware/sim) & hand1-firmware-app-11 (PCA9685 phase stagger) ---
+def test_pca9685_extclk_check_and_channel_phase_stagger(tmp_path: Path):
+    """hand1-firmware-app-10 & -11: still_set_up() rejects MODE1_EXTCLK (0x40), and channels 0..15
+    have staggered LEDn_ON ticks with exact pulse width and no wraparound at 50 Hz."""
+    cpp = r"""
+#include <cstdio>
+
+#include "src/pca9685_regs.h"
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+  using namespace hand1::pca;
+  const uint8_t p50 = prescale_for(50);
+  CHECK(MODE1_EXTCLK == 0x40);
+  CHECK(!still_set_up(MODE1_AI | MODE1_EXTCLK, p50, p50));
+  CHECK(still_set_up(MODE1_AI, p50, p50));
+
+  uint16_t prev_on = 0;
+  for (uint8_t ch = 0; ch < 16; ++ch) {
+    const uint16_t on = channel_on_tick(ch);
+    if (ch > 0) CHECK(on > prev_on && on - prev_on == CHANNEL_PHASE_STEP);
+    prev_on = on;
+    const uint16_t pulses[] = {500, 1500, 2500};
+    for (uint16_t us : pulses) {
+      const uint16_t ticks = ticks_for(us, p50);
+      const uint16_t off = channel_off_tick(ch, ticks);
+      CHECK(on < 4096 && off < 4096);
+      CHECK(off > on && off - on == ticks);  // exact width, no wraparound at 50 Hz
+    }
+    // Wraparound modulo 4096 still preserves exact width for extreme pulse_ticks
+    const uint16_t off_wrap = channel_off_tick(ch, 4000);
+    CHECK(((off_wrap + 4096 - on) & 0x0FFF) == 4000);
+  }
+  std::printf("done failures=%d\n", failures);
+  return failures ? 1 : 0;
+}
+"""
+    out = _compile_and_run_cpp(tmp_path, "test_pca9685_audit", cpp)
+    assert "failures=0" in out
+    pca_cpp = (FW / "src" / "pca9685.cpp").read_text()
+    assert "channel_on_tick(" in pca_cpp and "channel_off_tick(" in pca_cpp
+
+
+def test_firmware_header_comment_parse_joint_whitespace_and_sim_backward_tick(tmp_path: Path):
+    """hand1-firmware-app-10: controller.h documents TRIM_SLEW_DEG_PER_S, C++ parse_joint rejects
+    leading vertical-tab/form-feed whitespace matching app/sim.py, and SimulatedHand.tick() clamps
+    backward timestamps to dt_ms = 0."""
+    hdr = (FW / "src" / "controller.h").read_text()
+    c_block = hdr.split("C <joint> <trim>", 1)[1].split("V                   ", 1)[0]
+    assert "TRIM_SLEW_DEG_PER_S" in c_block and "SLEW_DEG_PER_S" not in c_block.replace("TRIM_SLEW_DEG_PER_S", "")
+
+    # Backward tick in SimulatedHand must not move target/estimate away from goal
+    sim = SimulatedHand()
+    sim.begin(100)
+    assert sim.handle("E", 100)[0]
+    assert sim.handle("S J02 50", 100)[0]
+    sim.tick(110)
+    t_after = sim.target[1]
+    e_after = sim.estimate[1]
+    assert t_after > 0.0 and e_after > 0.0
+    sim.tick(50)  # backward timestamp: dt_ms must clamp to 0, not negative
+    assert sim.target[1] == t_after and sim.estimate[1] == e_after
+
+    # parse_joint rejects \v / \f leading whitespace in both C++ and Python
+    for bad in ("S J\v1 10", "S \f1 10"):
+        assert not sim.handle(bad, 110)[0]
+
+    cpp = r"""
+#include <cstdio>
+
+#include "src/controller.h"
+
+struct FakeOut : hand1::Output {
+  bool set_pulse(uint8_t, uint8_t, uint16_t) override { return true; }
+  void all_off() override {}
+  void enable_outputs() override {}
+  bool save_calibration(const hand1::Calibration &) override { return true; }
+  bool board_setup(uint8_t) override { return true; }
+  bool board_check(uint8_t) override { return true; }
+  float rail_volts() override { return 5.5f; }
+};
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+  FakeOut out;
+  hand1::Controller c(out);
+  char r[REPLY_MAX_LEN];
+  c.begin(nullptr, 0);
+  CHECK(!c.handle("S J\v1 10", 0, r, sizeof r));
+  CHECK(!c.handle("S \f1 10", 0, r, sizeof r));
+  CHECK(c.handle("S J01 5", 0, r, sizeof r));
+  CHECK(c.handle("S 1 5", 0, r, sizeof r));
+  std::printf("done failures=%d\n", failures);
+  return failures ? 1 : 0;
+}
+"""
+    out = _compile_and_run_cpp(
+        tmp_path,
+        "test_parse_joint_ws",
+        cpp,
+        [FW / "src" / "controller.cpp", FW / "src" / "kinematics.cpp"],
+    )
+    assert "failures=0" in out
+

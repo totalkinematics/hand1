@@ -26,7 +26,9 @@ bool Pca9685::verify() {
 
 bool Pca9685::set_pulse_us(uint8_t channel, uint16_t us) {
   if (channel > 15) return false;
-  return write_led((uint8_t)(pca::REG_LED0_ON_L + 4 * channel), 0, pca::ticks_for(us, prescale_));
+  const uint16_t ticks = pca::ticks_for(us, prescale_);
+  return write_led((uint8_t)(pca::REG_LED0_ON_L + 4 * channel), pca::channel_on_tick(channel),
+                   pca::channel_off_tick(channel, ticks));
 }
 
 bool Pca9685::full_off(uint8_t channel) {

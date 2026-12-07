@@ -136,12 +136,16 @@ class SimulatedHand:
         self.oe = False
         self.pulses.clear()
 
-    def _write_all(self) -> int | None:
+    def _write_all(self, q=None, trims=None) -> int | None:
         """Write every channel in joint order. Returns None, or the board of the first write that was not taken."""
+        if q is None:
+            q = self.target
+        if trims is None:
+            trims = self.trim_now
         for j, c in enumerate(JOINTS):
             if not self.boards_answer[c.board]:
                 return c.board
-            self.pulses[(c.board, c.channel)] = pulse_us(servo_deg(j, self.target, self.trim_now[j]))
+            self.pulses[(c.board, c.channel)] = pulse_us(servo_deg(j, q, trims[j]))
         return None
 
     def _board_setup(self, b: int) -> bool:
@@ -153,7 +157,7 @@ class SimulatedHand:
         return self.boards_answer[b] and not self.boards_reset[b]
 
     def tick(self, now_ms: int) -> None:
-        dt_ms = min(now_ms - self.last_tick, 100)
+        dt_ms = min(max(now_ms - self.last_tick, 0), 100)
         self.last_tick = now_ms
         if not self.enabled:
             return
@@ -209,11 +213,12 @@ class SimulatedHand:
             dead = next((b for b in range(len(self.boards_answer)) if not ready(b)), None)
             rail_ok = self.rail_v >= P.RAIL_MIN_V
             if dead is None and rail_ok and not self.enabled and not self.need_pose:
-                self.target = list(self.goal)  # straight to the latest pose sent, never back to the pose at the stop
-                self.trim_now = list(self.trims)
-                dead = self._write_all()  # every channel written before OE goes low
+                dead = self._write_all(self.goal, self.trims)  # every channel written before OE goes low
                 if dead is not None:
                     self.pulses.clear()
+                else:
+                    self.target = list(self.goal)  # commit only after every channel succeeded (hand1-firmware-app-8)
+                    self.trim_now = list(self.trims)
             if dead is not None:
                 if self.enabled:
                     self._stop("board")
