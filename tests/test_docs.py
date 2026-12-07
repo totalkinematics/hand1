@@ -833,8 +833,25 @@ class _RecordingHand:
     def trims(self):
         return {}
 
-    def __getattr__(self, _name):  # enable, stop, heartbeat, save_trims, reset_trims
-        return lambda *a, **k: None
+    def enable(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def heartbeat(self):
+        pass
+
+    def save_trims(self):
+        pass
+
+    def reset_trims(self):
+        pass
+
+    def query(self):
+        from app.client import Status
+
+        return Status(True, "none", 0, {}, {})
 
 
 def _run_doc_python(monkeypatch) -> _RecordingHand:

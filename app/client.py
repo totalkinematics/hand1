@@ -343,7 +343,9 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
                 if beats_since_query >= 2:
                     st = hc.query()
                     beats_since_query = 0
-                    if st is not None and not st.enabled:
+                    if not isinstance(st, Status):
+                        raise HandError(f"bad status from query(): {st!r}")
+                    if not st.enabled:
                         msg = f"hand stopped ({st.reason}): outputs are off and the joint is limp"
                         failed.append(HandError(msg))
                         print(f"\n{msg}", flush=True)
@@ -396,8 +398,17 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
     if failed:
         raise failed[0]
     if answered:
-        st = hc.query()
-        if st is not None and not st.enabled:
+        try:
+            st = hc.query()
+            if not isinstance(st, Status):
+                raise HandError(f"bad status from query(): {st!r}")
+        except Exception:
+            try:
+                hc.stop()
+            except (HandError, LinkError, OSError):
+                pass
+            raise
+        if not st.enabled:
             msg = f"hand stopped ({st.reason}): outputs are off and the joint is limp"
             print(f"\n{msg}", flush=True)
             raise HandError(msg)

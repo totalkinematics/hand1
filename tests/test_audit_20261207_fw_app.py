@@ -2465,3 +2465,45 @@ def test_serial_link_normal_request_never_writes_ser_timeout():
         link4.request("C S", timeout_s=SAVE_TIMEOUT_S)
     assert link4._dirty_tx is True
 
+
+def test_hold_until_enter_fails_safe_when_query_returns_non_status(monkeypatch, capsys):
+    """OPUS-1: hold_until_enter() must never fail open when query() returns None or any
+    non-Status object—both mid-hold (beat thread) and post-Enter (fast Enter) must send X
+    to stop outputs and raise HandError."""
+    import time
+
+    from app.client import HandClient, HandError, SimLink, hold_until_enter
+
+    for bad_val in (None, object()):
+        # 1) Fast Enter (hits post-Enter query check)
+        class BadQueryFast(HandClient):
+            def query(self):
+                return bad_val
+
+        link_fast = SimLink()
+        hc_fast = BadQueryFast(link_fast)
+        monkeypatch.setattr("builtins.input", lambda _p: "")
+        with pytest.raises(HandError):
+            hold_until_enter(hc_fast, "measure")
+        assert not link_fast.sim.enabled and link_fast.sim.reason == "host", (
+            f"post-Enter non-Status {bad_val!r} failed open without sending X"
+        )
+
+        # 2) Mid-hold (hits periodic beat() query check)
+        class BadQueryBeat(HandClient):
+            def query(self):
+                return bad_val
+
+        link_beat = SimLink()
+        hc_beat = BadQueryBeat(link_beat)
+        monkeypatch.setattr("builtins.input", lambda _p: time.sleep(0.18))
+        capsys.readouterr()
+        with pytest.raises(HandError):
+            hold_until_enter(hc_beat, "measure")
+        out = capsys.readouterr().out
+        assert not link_beat.sim.enabled and link_beat.sim.reason == "host", (
+            f"mid-hold non-Status {bad_val!r} failed open without sending X"
+        )
+        assert "the joint is limp" in out
+
+
