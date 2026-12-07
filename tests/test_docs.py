@@ -846,10 +846,17 @@ def _run_doc_python(monkeypatch) -> _RecordingHand:
     from app import client
 
     clock = [0.0]
+    hands: list[_RecordingHand] = []
+
+    def _make_hand(*args):
+        h = _RecordingHand(*args)
+        hands.append(h)
+        return h
+
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     monkeypatch.setattr(builtins, "input", lambda *_: "")
-    monkeypatch.setattr(client, "HandClient", _RecordingHand)
+    monkeypatch.setattr(client, "HandClient", _make_hand)
     monkeypatch.setattr(client, "SerialLink", lambda *_: None)
     blocks = re.findall(r"```python\n(.*?)```", (DOCS / "calibration.md").read_text(), re.S)
     blocks += re.findall(r"```python\n(.*?)```", (DOCS / "assembly.md").read_text(), re.S)
@@ -857,7 +864,12 @@ def _run_doc_python(monkeypatch) -> _RecordingHand:
     scope: dict = {}
     for block in blocks:
         exec(block, scope)  # noqa: S102  the docs' own code
-    return scope["hc"]
+    assert len(hands) >= 2, f"expected USB-replug snippet to reopen HandClient, saw {len(hands)}"
+    merged = _RecordingHand()
+    for h in hands:
+        merged.poses.extend(h.poses)
+        merged.named.extend(h.named)
+    return merged
 
 
 @pytest.mark.parametrize("waiting", [(), ("wrist_pitch", "wrist_yaw"), ("thumb_cmc_rot",)])

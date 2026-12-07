@@ -361,3 +361,19 @@ def test_bom_bearings_count_and_guide_measure_uses_tempdir():
     guide_main_src = (root / "tools" / "guide" / "__main__.py").read_text()
     assert 'html.with_name(".measure.html")' not in guide_main_src
     assert "TemporaryDirectory" in guide_main_src and "<base href=" in guide_main_src
+
+
+# --- NEON-3: _run_doc_python must retain commands across HandClient rebinding ---
+def test_run_doc_python_collects_commands_across_reopened_hand_clients(monkeypatch):
+    """NEON-3: docs/calibration.md section 4 rebinds hc = HandClient(SerialLink(PORT)) after
+    USB replug; _run_doc_python() must aggregate poses and named commands across all created
+    HandClient instances instead of silently discarding sections 2-4 (incl. index_mcp_flex trim)."""
+    from tests import test_docs
+
+    hand = test_docs._run_doc_python(monkeypatch)
+    assert "index_mcp_flex" in hand.named, (
+        f"section 4 trim command for index_mcp_flex was dropped when block 5 rebound hc: named={hand.named}"
+    )
+    assert "forearm_roll" in hand.named
+    assert len(hand.poses) >= 141, f"expected poses from both pre-replug (4) and post-replug (137+) blocks, got {len(hand.poses)}"
+
