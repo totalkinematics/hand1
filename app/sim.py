@@ -181,6 +181,8 @@ class SimulatedHand:
 
     def handle(self, line: str, now_ms: int) -> tuple[bool, str]:
         """Handle one command line. Returns (accepted, reply without newline)."""
+        if self.enabled and now_ms - self.last_cmd > P.COMMAND_TIMEOUT_MS:
+            self._stop("timeout")
         if len(line.encode()) > P.LINE_MAX_LEN:
             return False, "ERR line too long"
         tok = [t for t in _SEP.split(line) if t]

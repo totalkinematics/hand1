@@ -9,6 +9,7 @@
 #include "src/calibration.hpp"
 #include "src/controller.h"
 #include "src/pca9685.h"
+#include "src/serial_tx.hpp"
 
 static_assert(NUM_BOARDS == 2, "update the board list below");
 static const size_t EEPROM_BYTES = 256;  // arduino-pico flash emulation minimum
@@ -44,6 +45,7 @@ class PcaOutput : public hand1::Output {
 static PcaOutput output;
 static hand1::Controller controller(output);
 static hand1::LineReader reader;
+static hand1::ReplyTx reply_tx;
 static char reply_buf[REPLY_MAX_LEN];
 static uint32_t last_tick_ms = 0;
 
@@ -71,25 +73,35 @@ void setup() {
 
 void loop() {
   rp2040.wdt_reset();
-  // At most one line per pass, so a stream of bytes cannot starve the tick below or the watchdog reset (review
-  // 2026-12-02, M16).
-  switch (reader.pump(Serial, SERIAL_BYTES_PER_PASS)) {
-    case hand1::LineReader::LINE:
-      controller.handle(reader.line(), millis(), reply_buf, sizeof reply_buf);
-      Serial.println(reply_buf);
-      break;
-    case hand1::LineReader::TOO_LONG:
-      Serial.println("ERR line too long");
-      break;
-    case hand1::LineReader::BAD_BYTE:
-      Serial.println("ERR bad byte in line");
-      break;
-    case hand1::LineReader::NONE:
-      break;
-  }
   const uint32_t now = millis();
   if (now - last_tick_ms >= CONTROL_PERIOD_MS) {
     last_tick_ms = now;
-    controller.tick(now);  // timeout check, slew, PWM update
+    controller.tick(now);  // timeout check, slew, PWM update before reading buffered commands (hand1-firmware-app-7)
+  }
+  reply_tx.pump(Serial, now);  // drain any pending reply bytes without blocking (hand1-firmware-app-1)
+  // At most one line per pass, so a stream of bytes cannot starve the tick above or the watchdog reset (review
+  // 2026-12-02, M16).
+  switch (reader.pump(Serial, SERIAL_BYTES_PER_PASS)) {
+    case hand1::LineReader::LINE: {
+      const uint32_t cmd_now = millis();
+      controller.handle(reader.line(), cmd_now, reply_buf, sizeof reply_buf);
+      reply_tx.send_line(reply_buf, cmd_now);
+      reply_tx.pump(Serial, cmd_now);
+      break;
+    }
+    case hand1::LineReader::TOO_LONG: {
+      const uint32_t cmd_now = millis();
+      reply_tx.send_line("ERR line too long", cmd_now);
+      reply_tx.pump(Serial, cmd_now);
+      break;
+    }
+    case hand1::LineReader::BAD_BYTE: {
+      const uint32_t cmd_now = millis();
+      reply_tx.send_line("ERR bad byte in line", cmd_now);
+      reply_tx.pump(Serial, cmd_now);
+      break;
+    }
+    case hand1::LineReader::NONE:
+      break;
   }
 }

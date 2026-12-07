@@ -193,6 +193,9 @@ void Controller::tick(uint32_t now_ms) {
 }
 
 bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t cap) {
+  // Enforce the command timeout before accepting any command that arrived past COMMAND_TIMEOUT_MS,
+  // even before the next CONTROL_PERIOD_MS tick boundary (Audit 2026-12-07, hand1-firmware-app-7).
+  if (enabled_ && now_ms - last_cmd_ms_ > COMMAND_TIMEOUT_MS) stop("timeout");
   Writer w(reply, cap);
   const size_t n = strlen(line);
   if (n > LINE_MAX_LEN) {
