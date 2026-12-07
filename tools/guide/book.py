@@ -160,11 +160,12 @@ EXTRAS = {
     "crimp2_test": ("#2 crimp tube, test piece", "BOM"),
     "solder": ("solder", "BOM"),
     "labels": ("labels or a marker", "not in the BOM"),
+    "paint_pen": ("fine paint pen (for spool witness lines)", "not in the BOM"),
     "hookup": ("hookup wire for the logic lines", "BOM"),
     "board": (f"{fmt(P.BENCH_BOARD_T)} mm bench board", "BOM"),
 }
 CONSUMABLES = ("resistor", "resistor10k", "stripboard", "headers", "jumpers", "shrink", "tape", "forks", "mains", "usb", "ca", "solder", "labels",
-               "hookup", "board")  # listed on the tools page with the steps that use them
+               "paint_pen", "hookup", "board")  # listed on the tools page with the steps that use them
 HEX_THREADS = sorted({s.thread for s in D.SCREWS.values()})  # every screw in the build is a socket-head screw (cad/fasteners.py)
 N_METER = len(D.md_table("wiring.md", "## 4. Meter checks before the first power-up")) - 1
 # Tools: (name, what the docs use it for). None of them is on the BOM.
@@ -577,7 +578,7 @@ def _thumb() -> list[Step]:
                *each(S.thumb_screws(), (0, -30, 0), start=(0, -62, 0))], V_PALMAR)  # fmt: skip
     old3 = palm_old + S.parts(["thumb_base"]) + S.hw(base_hw + S.thumb_screws())
     s3 = build("s-thumb-gears", old3, [(new(["thumb_pinion", "thumb_rotor"], (0, 0, 30)), (0, 0, 30)),
-               *each(S.gear_axles(), (0, 0, -30))], V(-64, 10))  # fmt: skip
+               *each(S.gear_axles(), (0, 0, 30))], V(-64, 10))  # fmt: skip
     # The thumb chain on its own, in the metacarpal's frame.
     pre = np.linalg.inv(S.LINK0["thumb_metacarpal"])
     L0 = P.THUMB_LENGTHS[0]
@@ -625,9 +626,9 @@ def _thumb() -> list[Step]:
              "bearings. With the gear resting on the upper bearing, the dowel's end sits about 0.2 mm inside the lower bearing's flange: "
              f"proud of it, the dowel is not home. The {P.THUMB_PINION_TEETH}- and {P.THUMB_DRIVEN_TEETH}-tooth gears must turn smoothly with "
              "a little backlash. Nothing yet holds a gear down on the plate: after every session, check both still sit on their bearings.",
-             "assembly 6.2", printed=["thumb_pinion", "thumb_rotor"], hw=[("dowel3", 2, "uncut")], tools=["press"], fig=s3),
+             "assembly 6.3", printed=["thumb_pinion", "thumb_rotor"], hw=[("dowel3", 2, "uncut")], tools=["press"], fig=s3),
         Step(3, "Bearings into the thumb tongues", "Press two MF63ZZ into the metacarpal tongue and two into the proximal tongue, as for a "
-             "finger.", "assembly 6.3", printed=["thumb_metacarpal", "thumb_proximal"], hw=[("bearing", 4)], tools=["press"], fig=s4),
+             "finger.", "assembly 6.4", printed=["thumb_metacarpal", "thumb_proximal"], hw=[("bearing", 4)], tools=["press"], fig=s4),
         Step(3, "Thumb joints (MCP, IP)", f"Build the thumb as a finger: coupler link on the metacarpal's ear, the proximal on a "
              f"{fmt(P.BEARING_AXLE_D)} × {fmt(w[1])} mm dowel, the distal on a {fmt(P.PIVOT_PIN_DIAMETER)} × {fmt(w[2])} mm dowel, then the "
              f"coupler dowel, {fmt(P.PIVOT_PIN_DIAMETER)} × {coupler.pin_length('thumb')} mm, and the pad. Check 0–{fmt(j15.hi)}° at the MCP: "
@@ -637,8 +638,8 @@ def _thumb() -> list[Step]:
              tools=["rotary", "press", "drills", "eyes", "gloves"], fig=s5),
         Step(3, "Thumb onto the rotor (CMC)", f"Fit the metacarpal tongue between the rotor's yoke cheeks and press a {fmt(P.BEARING_AXLE_D)} × "
              f"{fmt(D.dowel_len('thumb', 0))} mm dowel through, uncut, so it sits {fmt((w[0] - D.dowel_len('thumb', 0)) / 2)} mm inside each "
-             "cheek's outer face.", "assembly 6.3", hw=[("dowel3", 1, "uncut")],
-             tools=["rotary", "press", "eyes"], fig=s6),
+             "cheek's outer face.", "assembly 6.5", hw=[("dowel3", 1, "uncut")],
+             tools=["press"], fig=s6),
     ]  # fmt: skip
 
 
@@ -711,7 +712,7 @@ def _wrist() -> list[Step]:
              "assembly 7.3", hw=[("screw_mount", len(P.WRIST_BOLTS))], tools=["hex"], fig=s5, key="mount"),
         Step(4, "Yaw pivots (J17)", f"Lower the hand mount's cheeks over the ring and press the other two {fmt(P.BEARING_AXLE_D)} × "
              f"{fmt(S.WRIST_DOWEL_LEN)} mm dowels through the cheeks into the ring bearings. Lead each yaw rope down beside its eyelet lug.",
-             "assembly 7.3", hw=[("dowel3", 2, f"cut to {fmt(S.WRIST_DOWEL_LEN)} mm")], tools=["rotary", "punch", "press", "eyes"], fig=s6,
+             "assembly 7.4", hw=[("dowel3", 2, f"cut to {fmt(S.WRIST_DOWEL_LEN)} mm")], tools=["rotary", "punch", "press", "eyes"], fig=s6,
              checks=[Check(f"Move the wrist by hand through pitch ±{fmt(j16.hi)}° and yaw ±{fmt(j17.hi)}° together. Two places come close and must "
                            f"not rub: the ring's anchor lug passes the hand mount at {fmt(ts['ring_mount'], 2)} mm at full yaw, and the hand mount "
                            f"passes the wrist base at {fmt(ts['base_mount'], 2)} mm with both joints at their limits.")]),
@@ -944,8 +945,8 @@ def _forearm() -> list[Step]:
         Step(5, "Sheaves into their forks", f"The wrist ropes turn on four sheaves, each on a {fmt(P.BEARING_AXLE_D)} mm dowel through two "
              "cheeks, like a finger joint. Press two MF63ZZ into each double sheave, one from each side, flanges out, and one into each "
              f"single sheave. Set a double sheave between the cheeks of each crossover fork and press a dowel cut to {fmt(sheaves[0].dowel_length)} mm "
-             "through the cheeks and the bearings. Set a single sheave in each yaw bracket, its bearing's flange towards the pedestal (the "
-             "block whose foot sits on the spine) and its plain face towards the outer cheek's spacer boss, and press a "
+             "through the cheeks and the bearings. Set a single sheave in each yaw bracket, its bearing's flange towards the pedestal, the "
+             "block whose foot sits on the spine, and its plain face towards the outer cheek's spacer boss, and press a "
              f"dowel cut to {fmt(sheaves[2].dowel_length)} mm through the outer cheek until it bottoms in the pedestal cheek's blind bore "
              "(flush with the outer cheek's face). Then press two M3 inserts into the foot of each yaw bracket.",
              "assembly 8.6, decisions M22", printed=["wrist_fork_palmar", "wrist_fork_dorsal", "wrist_yaw_bracket_radial", "wrist_yaw_bracket_ulnar",
@@ -1485,7 +1486,7 @@ def _calibration() -> list[Step]:
                            f"off {P.COMMAND_TIMEOUT_MS} ms after the last <code>H</code>, <code>S</code>, <code>P</code> or <code>E</code>, so a terminal typed by hand cannot hold a pose.")]),
         Step(8, "Centre the servos", f"Command every joint to mid-range and hold it. Each servo moves to its centre, {D.SERVO_CENTRE_US} µs. "
              "While it holds, draw a paint-pen witness line across each spool's rim and its servo's case, through the shell windows." + (f" Then unplug the {unrouted} leads." if unrouted else ""), "calibration 1, 2",
-             extra=[("labels", "")], tools=["computer"], code=code_blocks("calibration.md", "## 2. Centre the servos")[0]),
+             extra=[("labels", ""), ("paint_pen", "")], tools=["computer"], code=code_blocks("calibration.md", "## 2. Centre the servos")[0]),
         Step(8, "Set each tendon pair", f"One joint at a time{', all but ' + unrouted if unrouted else ''}, with the hand powered and every servo holding "
              "its centre: check the joint's witness mark lines up, set it to mid-range with the gauge, pull both tendons taut without moving "
              "the joint or the mark, close the second crimp against the spool's seat and press Enter. Each "

@@ -219,7 +219,7 @@ def test_each_wrist_spool_turns_clockwise_seen_from_its_horn_as_its_angle_rises(
         j = P.JOINT_BY_NAME[name]
         assert j.turn == B.spool_turn(name) == -1 and j.sign == -P.SERVO_PULSE_TURN["MG996R"], name
     cal = (ROOT / "docs" / "calibration.md").read_text()
-    assert "| J16 | wrist_pitch | 1.7750 | 159.8° | palmar rope | clockwise | -1 |" in cal and "| J17 | wrist_yaw | 3.1970 | 159.8° | +X rope | clockwise | -1 |" in cal
+    assert "| J16 | wrist_pitch | 1.7750 | 159.8° | palmar rope | clockwise | -1 |" in cal and "| J17 | wrist_yaw | 3.1970 | 159.9° | +X rope | clockwise | -1 |" in cal
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
     assert "need their spool to turn clockwise" not in opened and "was not read" not in opened  # closed with decisions E9
 

@@ -142,8 +142,9 @@ class Printed:
 
     @property
     def grams(self) -> float:
-        """Solid PETG: the upper bound the load model also uses."""
-        return self.volume_mm3 * P.PETG_DENSITY / 1000.0
+        """Solid filament mass: PETG or TPU density times STL volume."""
+        density = P.PETG_DENSITY if self.material == "PETG" else P.TPU_DENSITY
+        return self.volume_mm3 * density / 1000.0
 
 
 def manifest() -> list[Printed]:

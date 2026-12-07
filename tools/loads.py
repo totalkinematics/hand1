@@ -520,9 +520,10 @@ def render() -> str:
         f"- **Servo and tendon:** MG90S stall torque {interp(P.MG90S_STALL_KGCM, P.SERVO_BUS_V):.2f} kg·cm at the "
         f"{P.SERVO_BUS_V} V bus, interpolated from TowerPro's datasheet ({lo[1]} kg·cm at {lo[0]} V, "
         f"{hi[1]} kg·cm at {hi[0]} V). On the {SPOOL_R_MM:.1f} mm spool radius that is {t:.1f} N of tendon tension.",
-        f"- **Continuous duty:** {frac:.0%} of stall. The spec's {P.SPEC_CONTINUOUS_BUS_A} A continuous grasp current "
-        f"(section 4.3) shared by the {N_FOREARM_SERVOS} forearm servos is {P.SPEC_CONTINUOUS_BUS_A / N_FOREARM_SERVOS:.2f} A "
-        f"each, against about {P.MG90S_STALL_A} A at an MG90S's stall (section 2.1).",
+        f"- **Continuous duty:** {frac:.0%} of stall. The spec's {P.SPEC_CONTINUOUS_BUS_A} A continuous grasp baseline "
+        f"(section 4.3, pre-L2 {N_FOREARM_SERVOS} MG90S) is {P.SPEC_CONTINUOUS_BUS_A / N_FOREARM_SERVOS:.2f} A "
+        f"each, against about {P.MG90S_STALL_A} A at an MG90S's stall (section 2.1); with L2's two wrist MG996R, "
+        f"continuous grasp is {continuous_bus_a():.1f} A below.",
         "",
         "| Chain | Moment arm, MCP / PIP (mm) | Lever to tip, MCP / PIP (mm) | Fingertip force, stall (N) | Fingertip force, continuous (N) |",
         "|---|---|---|---|---|",

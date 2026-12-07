@@ -21,7 +21,8 @@ import time
 from app.client import HandClient, SerialLink, hold_until_enter
 from cad import parameters as P
 
-hc = HandClient(SerialLink("/dev/cu.usbmodem1101"))
+PORT = "/dev/cu.usbmodem1101"
+hc = HandClient(SerialLink(PORT))
 
 def hold(seconds):
     end = time.monotonic() + seconds
@@ -115,7 +116,13 @@ A positive trim raises the joint's angle and a negative one lowers it, on every 
 ```python
 hc.stop()           # the firmware refuses to write flash while the outputs are on
 hc.save_trims()
-print(hc.trims())   # after unplugging and reconnecting USB
+```
+
+Switch servo power off, unplug and reconnect the Pico's USB cable, then open a fresh serial handle (in the same Python session, close the old handle first with `hc.link.close()`) and confirm the trims survived:
+
+```python
+hc = HandClient(SerialLink(PORT))
+print(hc.trims())
 ```
 
 `hc.reset_trims()` clears them, and the firmware ignores a saved record that is out of range or fails its checksum. The checksum covers each joint's sign, ratio and cross ratio too, so after a reflash that changed any of them (the bench test's turn, section 5's corrections) the old trims are dropped: redo section 4.
@@ -177,7 +184,7 @@ The firmware gives every joint a sign, because the spools do not all turn the sa
 | J14 | thumb_cmc_abd | 0.8340 | 50.0° | extensor, inner seat | counter-clockwise | +1 |
 | J15 | thumb_mcp_flex | 0.7569 | 60.6° | flexor, outer seat | clockwise | -1 |
 | J16 | wrist_pitch | 1.7750 | 159.8° | palmar rope | clockwise | -1 |
-| J17 | wrist_yaw | 3.1970 | 159.8° | +X rope | clockwise | -1 |
+| J17 | wrist_yaw | 3.1970 | 159.9° | +X rope | clockwise | -1 |
 | J18 | forearm_roll | 1.0000 | 180.0° | direct | counter-clockwise | +1 |
 
 The horn turn is seen from the horn, with the shaft pointing at you. A sign of +1 means a rising angle lengthens the pulse and -1 that it shortens it. The signs are for servos that turn counter-clockwise for a longer pulse. `uv run python tools/turns.py` prints this table from the CAD.

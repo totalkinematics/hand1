@@ -266,3 +266,92 @@ def test_guide_stage7_wiring_precedes_roll_base_and_forearm_closure():
     assert nums == sorted(nums), f"Stage 7 steps out of dependency order: {list(zip(expected_order, nums))}"
     assert all(by_key[k].stage == 7 for k in expected_order)
     assert all(s.stage == 8 for s in steps if s.key in ("connect", "trim", "range", "cross"))
+
+
+# --- HAND1-CAD-BOM-GUIDE-10: stale numbers across README, decisions, spec/loads, calibration, BOM ---
+def test_docs_and_bom_have_no_stale_19_2a_134_24_or_liner_figures():
+    """HAND1-CAD-BOM-GUIDE-10: README, decisions, calibration, loads/spec and BOM must agree on
+    21.9 A stall, $193.18 pure estimates, M22 fastener list, 0.08 m wrist liner, and 159.9 deg J17 travel."""
+    from pathlib import Path
+
+    from bom import total as BOM
+    from tools.guide import pages
+
+    root = Path(__file__).resolve().parents[1]
+    readme = (root / "README.md").read_text()
+    decisions = (root / "docs" / "decisions.md").read_text()
+    cal = (root / "docs" / "calibration.md").read_text()
+    bom_csv = (root / "bom" / "bom.csv").read_text()
+
+    pure_est = sum(r.total for r in BOM.load() if r.note.startswith("Estimate"))
+    assert "19.2 A" not in readme, "README still quotes stale 19.2 A"
+    assert "$134.24" not in readme, "README still quotes stale $134.24 estimate subset"
+    assert f"${pure_est:.2f}" in readme
+    assert "190 mm" in readme.split("## Known gaps")[1]
+
+    m18 = next(ln for ln in decisions.splitlines() if ln.startswith("| M18 |"))
+    e6 = next(ln for ln in decisions.splitlines() if ln.startswith("| E6 |"))
+    assert "crossover forks" in m18 and "yaw brackets" in m18
+    assert "19.2 A plus 10%" not in e6 and "21.9 A plus 10% (24.1 A)" in e6
+
+    assert "about 0.8 m needed" not in bom_csv and "about 0.08 m needed" in bom_csv
+    assert "| J17 | wrist_yaw | 3.1970 | 159.9° |" in cal
+    assert "<td>J17</td><td>wrist_yaw</td><td>0°</td><td>3.1970</td><td class=r>159.9°</td>" in pages.calibration_tables() or "159.9°" in pages.calibration_tables()
+
+
+# --- HAND1-CAD-BOM-GUIDE-11: build guide citations, thumb axles, wiring SVGs, spool caveat, TPU density, paint pen, USB replug ---
+def test_guide_citations_thumb_axles_wiring_svgs_spool_caveat_paint_pen_and_replug():
+    """HAND1-CAD-BOM-GUIDE-11: verify all 6 guide/calibration generator fixes."""
+    from pathlib import Path
+
+    from tools.guide import book, data, pages
+
+    root = Path(__file__).resolve().parents[1]
+    by_title = {s.title: s for s in book.steps()}
+    assert by_title["Pinion and rotor"].src == "assembly 6.3"
+    assert by_title["Bearings into the thumb tongues"].src == "assembly 6.4"
+    cmc = by_title["Thumb onto the rotor (CMC)"]
+    assert cmc.src == "assembly 6.5" and "rotary" not in cmc.tools and "eyes" not in cmc.tools
+    assert by_title["Yaw pivots (J17)"].src == "assembly 7.4"
+
+    # Thumb gear axles must explode upward (+Z) with the gears, not downward (-Z)
+    gears_fig = by_title["Pinion and rotor"].fig
+    arrows = [m for m in gears_fig.marks if m[0] == "arrow"]
+    assert arrows and all(m[1][2] > m[2][2] for m in arrows), f"s-thumb-gears has downward-exploded arrow: {arrows}"
+
+    # Wiring SVGs must depict E11 rail sense (GP26, AGND, 10 kOhm) and star ground (pin 28)
+    pm = pages.pin_map_svg()
+    assert "GP26" in pm and "AGND" in pm and "10 kΩ" in pm and "pin 28" in pm
+    pw = pages.power_svg()
+    assert "GP26" in pw and "pin 28" in pw
+
+    # Print-it-yourself spool caveat and TPU density
+    pages_src = (root / "tools" / "guide" / "pages.py").read_text()
+    assert "One 1 kg spool covers it." not in pages_src
+    assert "0.82 kg" in pages_src
+    pad = data.PRINTED["index_pad"]
+    assert pad.grams == pytest.approx(pad.volume_mm3 * P.TPU_DENSITY / 1000.0)
+    assert P.TPU_DENSITY < P.PETG_DENSITY
+
+    # Fine paint pen in EXTRAS/CONSUMABLES and Centre the servos step
+    assert "paint_pen" in book.EXTRAS and "paint_pen" in book.CONSUMABLES
+    assert any(k == "paint_pen" for k, _ in by_title["Centre the servos"].extra)
+
+    # USB replug snippet in calibration.md reopens HandClient(SerialLink(PORT))
+    cal = (root / "docs" / "calibration.md").read_text()
+    sec4 = cal[cal.index("## 4. Trim each joint") : cal.index("## 5. Check the range and the scale")]
+    assert "HandClient(SerialLink(PORT))" in sec4 and "hc.link.close()" in sec4
+
+
+# --- HAND1-CAD-BOM-GUIDE-12: BOM bearing count, CAD fresh-export check, temp probe dir ---
+def test_bom_bearings_count_and_guide_measure_uses_tempdir():
+    """HAND1-CAD-BOM-GUIDE-12: test_bom must count all 34 MF63ZZ bearings (incl. M22 sheaves),
+    and tools/guide/__main__.py must not write .measure.html into tracked docs/guide/."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    test_bom_src = (root / "tests" / "test_bom.py").read_text()
+    assert "assert need == 34" in test_bom_src and "wrist_bay.sheaves()" in test_bom_src
+    guide_main_src = (root / "tools" / "guide" / "__main__.py").read_text()
+    assert 'html.with_name(".measure.html")' not in guide_main_src
+    assert "TemporaryDirectory" in guide_main_src and "<base href=" in guide_main_src

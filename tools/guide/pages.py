@@ -545,9 +545,11 @@ def shopping(doc: Doc) -> None:
     total_g = sum(p.qty * p.grams for p in D.PRINTED.values())
     printed.append(["**All prints**", f"**{sum(p.qty for p in D.PRINTED.values())}**", "", f"**{fmt(total_g, 0)}**"])
     note = (
-        f"<p>Filament estimate: each STL's volume from <code>stl/manifest.csv</code> times PETG at {fmt(P.PETG_DENSITY, 2)} g/cm³, as if "
-        f"printed solid. That is an upper bound of {fmt(total_g, 0)} g; at the docs' infill the parts weigh less, and supports and failed "
-        f"prints add to it. One 1 kg spool covers it. The five fingertip pads are {P.PAD_MATERIAL}, about 1 g in all.</p>"
+        f"<p>Filament estimate: each STL's volume from <code>stl/manifest.csv</code> times PETG at {fmt(P.PETG_DENSITY, 2)} g/cm³ "
+        f"(and {P.PAD_MATERIAL} at {fmt(P.TPU_DENSITY, 2)} g/cm³), as if printed solid. That is an upper bound of {fmt(total_g, 0)} g; "
+        f"at the docs' infill the parts weigh less, and supports and failed prints add to it. Allow 0.70–0.90 kg of PETG in all — "
+        f"note the linked SUNLU \"1 kg\" spool lists 0.82 kg item weight, so a second spool may be needed. The five fingertip pads are "
+        f"{P.PAD_MATERIAL}, about 1 g in all.</p>"
     )
     doc.page("0", B.STAGES[0], f"<h1>Print it yourself</h1>{note}{two_col(printed, right=(1, 2, 3))}")
 
@@ -849,20 +851,28 @@ def _t(x: float, y: float, s: str, size: float = 2.5, weight: int = 400, anchor:
 
 def pin_map_svg() -> str:
     rows = D.md_table("wiring.md", "### Pico to both PCA9685 boards")[1:]
-    w, h = 186.0, 62.0
+    w, h = 186.0, 68.0
     out = [f'<rect x="2" y="6" width="44" height="{h - 8}" rx="1.5"/>', _t(24, 4, "Raspberry Pi Pico", 2.8, 700, "middle")]
     for bx, name, addr in ((92, "PCA9685 board A", P.PCA9685_ADDRESSES[0]), (146, "PCA9685 board B", P.PCA9685_ADDRESSES[1])):
-        out.append(f'<rect x="{bx}" y="6" width="38" height="{h - 8}" rx="1.5"/>')
+        out.append(f'<rect x="{bx}" y="6" width="38" height="44" rx="1.5"/>')
         out.append(_t(bx + 19, 4, f"{name} · 0x{addr:02X}", 2.8, 700, "middle"))
+    dy = 8.4
     for k, (pin, signal, pca, note) in enumerate(rows):
-        y = 13 + k * 9.6
-        out.append(_t(44, y + 0.9, pin, 2.5, 700, "end") + _t(94, y + 0.9, pca.split(" ")[0], 2.5, 700) + _t(148, y + 0.9, pca.split(" ")[0], 2.5, 700))
-        out.append(f'<path d="M46 {y}H92M130 {y}H146" stroke-width=".45"/>' + _t(69, y - 1.2, signal, 2.2, anchor="middle"))
+        y = 12 + k * dy
+        out.append(_t(44, y + 0.9, pin, 2.3, 700, "end") + _t(94, y + 0.9, pca.split(" ")[0], 2.3, 700) + _t(148, y + 0.9, pca.split(" ")[0], 2.3, 700))
+        out.append(f'<path d="M46 {y}H92M130 {y}H146" stroke-width=".45"/>' + _t(69, y - 1.1, signal, 2.1, anchor="middle"))
         if note:
-            out.append(_t(69, y + 3.6, note.replace("(decisions E1)", "").strip(), 2.0, anchor="middle"))
-    oe = 13 + 2 * 9.6
-    v33 = 13 + 3 * 9.6
-    out.append(f'<path d="M50 {oe}V{v33}" stroke="{ACCENT_DARK}" stroke-width=".6"/><rect x="48.6" y="{oe + 2.6}" width="2.8" height="4.4" fill="#fff" stroke="{ACCENT_DARK}" stroke-width=".4"/>')
+            out.append(_t(69, y + 3.2, note.replace("(decisions E1)", "").strip(), 1.9, anchor="middle"))
+    oe = 12 + 2 * dy
+    v33 = 12 + 3 * dy
+    out.append(f'<path d="M50 {oe}V{v33}" stroke="{ACCENT_DARK}" stroke-width=".6"/><rect x="48.6" y="{oe + 2.2}" width="2.8" height="4.0" fill="#fff" stroke="{ACCENT_DARK}" stroke-width=".4"/>')
+    # E11 rail-sense divider (GP26 pin 31 / AGND pin 33, two 10 kOhm resistors) & star ground (GND pin 28)
+    y_rs = 12 + 5 * dy
+    y_sg = 12 + 6 * dy
+    out.append(_t(44, y_rs + 0.9, "GP26 (pin 31)", 2.1, 700, "end") + f'<path d="M46 {y_rs}H92" stroke="{ACCENT_DARK}" stroke-width=".45"/>')
+    out.append(f'<rect x="65" y="{y_rs - 1.4}" width="8" height="2.8" fill="#fff" stroke="{ACCENT_DARK}" stroke-width=".4"/>' + _t(69, y_rs - 2.2, "10 kΩ (top) to +V lever", 1.9, anchor="middle"))
+    out.append(_t(94, y_rs + 0.9, "+V lever · 10 kΩ bottom to AGND (pin 33) [rail sense E11]", 2.0))
+    out.append(_t(44, y_sg + 0.9, "GND (pin 28)", 2.1, 700, "end") + f'<path d="M46 {y_sg}H92" stroke-width=".45"/>' + _t(94, y_sg + 0.9, "ground lever connector [star ground E10/E11]", 2.0))
     return _svg(w, h, "".join(out))
 
 
@@ -903,8 +913,9 @@ def power_svg() -> str:
     out.append(_t(33, 6, f"+V, within {near} mm", 2.0, anchor="middle") + _t(53, 30.4, "-V, 16 AWG black", 2.0, anchor="middle"))
     out.append(_t(133, 30.4, "ground, 16 AWG black", 2.0, anchor="middle"))
     out.append(_t(73, 10.6, "16 AWG red", 1.9, anchor="middle") + _t(153, 10.6, "16 AWG red", 1.9, anchor="middle"))
-    out.append(f'<path d="M173 22V34" stroke-width=".7"/>' + _t(171, 33, "to board B (J18) and the forearm pair (J01–J17)", 2.0, anchor="end"))
-    return _svg(186.0, 36.0, "".join(out))
+    out.append(f'<path d="M173 22V38" stroke-width=".7"/>' + _t(171, 33, "to board B (J18) and the forearm pair (J01–J17)", 2.0, anchor="end"))
+    out.append(_t(171, 38.2, "+V via 10 kΩ / 10 kΩ divider to Pico GP26 (pin 31) & AGND (pin 33); ground to Pico GND (pin 28)", 1.9, anchor="end"))
+    return _svg(186.0, 41.0, "".join(out))
 
 
 RIBBON = "### 3.2 Ribbon clock spring (decisions E7, E10)"
@@ -974,7 +985,7 @@ def calibration_tables() -> str:
     mid = [["Joint", "Name", "Mid-range", "Ratio", "Servo travel"]]
     for j in P.JOINTS:
         waits = j.name in P.UNROUTED_JOINTS
-        mid.append([j.code, j.name, "no ropes yet" if waits else f"{fmt((j.lo + j.hi) / 2)}°", f"{j.ratio:.4f}", f"{j.ratio * (j.hi - j.lo):.1f}°"])
+        mid.append([j.code, j.name, "no ropes yet" if waits else f"{fmt((j.lo + j.hi) / 2)}°", f"{j.ratio:.4f}", f"{j.ratio * (j.hi - j.lo) + 1e-9:.1f}°"])
     unrouted = " and ".join(P.JOINT_BY_NAME[n].code for n in P.UNROUTED_JOINTS)
     waiting = f" {unrouted} are not set, trimmed or checked until their ropes have a route." if unrouted else ""
     return (

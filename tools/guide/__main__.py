@@ -63,19 +63,20 @@ document.body.innerHTML = '<pre id=measure>' + JSON.stringify(out) + '</pre>';
 
 def measure(html: Path) -> list[tuple[str, float, list[float]]]:
     """Per page: (id, mm by which its content passes the footer line (negative is room left),
-    the height of each step block). Chrome lays out a copy of the HTML with a measuring script."""
+    the height of each step block). Chrome lays out a copy of the HTML with a measuring script
+    in a temporary directory so docs/guide/ is never dirtied by an interrupted run."""
     import json
 
-    probe = html.with_name(".measure.html")
-    probe.write_text(html.read_text().replace("</body>", MEASURE + "</body>"))
-    try:
-        with tempfile.TemporaryDirectory() as profile:
-            dom = subprocess.run(
-                [CHROME, "--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={profile}", "--virtual-time-budget=20000",
-                 "--dump-dom", probe.as_uri()], check=True, capture_output=True, text=True, timeout=600,
-            ).stdout  # fmt: skip
-    finally:
-        probe.unlink()
+    base = f'<base href="{html.parent.resolve().as_uri()}/">'
+    source = html.read_text().replace("<head>", "<head>" + base, 1).replace("</body>", MEASURE + "</body>")
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = Path(tmp) / "measure.html"
+        profile = Path(tmp) / "profile"
+        probe.write_text(source)
+        dom = subprocess.run(
+            [CHROME, "--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={profile}", "--virtual-time-budget=20000",
+             "--dump-dom", probe.as_uri()], check=True, capture_output=True, text=True, timeout=600,
+        ).stdout  # fmt: skip
     return [tuple(row) for row in json.loads(re.search(r"<pre id=\"measure\">(.*?)</pre>", dom, re.S).group(1))]
 
 

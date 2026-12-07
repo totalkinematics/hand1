@@ -826,8 +826,9 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
     for key in ("hookup", "board", "jumpers", "stripboard", "headers", "tape", "resistor10k"):
         assert book.EXTRAS[key][1] == "BOM" and key in book.CONSUMABLES
     assert book.EXTRAS["labels"][1] == "not in the BOM" and "labels" in book.CONSUMABLES
+    assert book.EXTRAS["paint_pen"][1] == "not in the BOM" and "paint_pen" in book.CONSUMABLES
     consumables = next(b for b in page_bodies(committed).values() if "<h1>Consumables and bench parts</h1>" in b)
-    assert consumables.count("<span class=nb>not in the BOM</span>") == 1
+    assert consumables.count("<span class=nb>not in the BOM</span>") == 2
     firm = "stop when the head seats and the screw turns firm"
     assert firm in by_title["Forearm onto the hub"].text and firm in committed[committed.index("<h1>Screws and pins at 1:1</h1>") :]
 
@@ -864,6 +865,7 @@ def test_troubleshooting_and_pictures_say_what_the_cad_has(steps, built, committ
     loads = text_of(next(b for b in page_bodies(committed).values() if "<h1>Safety</h1>" in b))
     assert f"every servo stalled at once the bus carries {L.all_stalled_a():.1f} A, against the supply's limit of {L.supply_limit_a():.1f} A" in loads
     assert "215 × 115 × 30 mm" in loads and "215 x 115" not in doc
+    assert "servos go limp." not in loads and "holds its position without pulses" in loads and "inline switch" in loads
 
 
 def test_a_joint_wider_than_its_dowel_takes_the_whole_pin():

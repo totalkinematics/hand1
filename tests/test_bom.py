@@ -113,10 +113,12 @@ def test_servo_counts_cover_the_joint_map():
 
 def test_bearing_packs_cover_the_cad():
     """Two MF63ZZ per bearing joint in each finger and the thumb, two per thumb gear
-    axle, one per wrist pivot (decisions M7, M12, M13)."""
+    axle, one per wrist pivot, plus the wrist bay sheaves' bearings (decisions M7, M12, M13, M22)."""
+    from cad import wrist_bay
+
     per_chain = 2 * sum(1 for j in FINGER_JOINTS if j.pocket_d)
-    need = 5 * per_chain + 4 + 4
-    assert need == 28
+    need = 5 * per_chain + 4 + 4 + sum(at.bearings for at in wrist_bay.sheaves())
+    assert need == 34
     assert sum(pieces(line) for line in find("MF63ZZ")) >= need
 
 

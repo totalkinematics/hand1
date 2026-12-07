@@ -156,7 +156,7 @@ THUMB_GEAR_MODULE, THUMB_PINION_TEETH, THUMB_DRIVEN_TEETH = 0.8, 16, 24 # 1:1.5 
 Computed by `tools/loads.py` from `cad/parameters.py` and the STL meshes (docs/decisions.md L1). `tests/test_loads.py` checks that this section matches the model and fails if any safety factor is below 1.0.
 
 - **Servo and tendon:** MG90S stall torque 1.96 kg·cm at the 5.5 V bus, interpolated from TowerPro's datasheet (1.8 kg·cm at 4.8 V, 2.2 kg·cm at 6.6 V). On the 7.0 mm spool radius that is 27.4 N of tendon tension.
-- **Continuous duty:** 50% of stall. The spec's 8.5 A continuous grasp current (section 4.3) shared by the 17 forearm servos is 0.50 A each, against about 1.0 A at an MG90S's stall (section 2.1).
+- **Continuous duty:** 50% of stall. The spec's 8.5 A continuous grasp baseline (section 4.3, pre-L2 17 MG90S) is 0.50 A each, against about 1.0 A at an MG90S's stall (section 2.1); with L2's two wrist MG996R, continuous grasp is 9.8 A below.
 
 | Chain | Moment arm, MCP / PIP (mm) | Lever to tip, MCP / PIP (mm) | Fingertip force, stall (N) | Fingertip force, continuous (N) |
 |---|---|---|---|---|

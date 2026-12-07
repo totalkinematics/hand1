@@ -622,7 +622,7 @@ SPEC_CONTINUOUS_BUS_A = 8.5  # continuous five-finger grasp, low end of spec sec
 # loosco.com/cable-properties-2, read 2026-11-21. A rope is rated at the largest row not thicker than it.
 ROPE_7X7_BREAK_LB = ((0.018, 35.0), (0.024, 60.0), (0.027, 90.0), (0.031, 130.0), (0.042, 200.0))
 TENDON_MIN_SAFETY_FACTOR = 3.0  # rated breaking strength over the tendon's tension at servo stall
-PETG_DENSITY, STEEL_DENSITY, BRASS_DENSITY = 1.27, 7.85, 8.5  # g/cm^3; printed parts counted as solid
+PETG_DENSITY, TPU_DENSITY, STEEL_DENSITY, BRASS_DENSITY = 1.27, 1.21, 7.85, 8.5  # g/cm^3; printed parts counted as solid
 WRIST_PAYLOAD_G = 200.0  # object held at the fingertips for the wrist check
 GRIP_FRICTION = 0.5  # PETG or TPU on a dry object, assumed, not measured
 
