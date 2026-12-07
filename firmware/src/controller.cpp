@@ -99,6 +99,16 @@ int parse_joint(const char *s) {
 
 bool is_word(const char *s, char c) { return toupper((unsigned char)s[0]) == c && s[1] == '\0'; }
 
+bool is_alnum_token(const char *s) {
+  if (!*s) return false;
+  for (const char *p = s; *p; ++p) {
+    const unsigned char c = (unsigned char)*p;
+    const bool ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+    if (!ok) return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 LineReader::Result LineReader::feed(char c) {
@@ -225,8 +235,12 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
   if (cmd == 'H' && nt == 1) {
     w.put("OK H");
     ok = true;
-  } else if (cmd == 'V' && nt == 1) {
+  } else if (cmd == 'V' && (nt == 1 || (nt == 2 && is_alnum_token(tok[1])))) {
     w.put("V " HAND1_NAME " " HAND1_VERSION);
+    if (nt == 2) {
+      w.ch(' ');
+      w.put(tok[1]);
+    }
     ok = true;
   } else if (cmd == 'E' && nt == 1) {
     // From off, each board is set up from scratch and read back; the outputs are off, so that moves nothing. While on,

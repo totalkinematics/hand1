@@ -240,6 +240,13 @@ static void test_protocol_and_safety() {
   c.tick(10);
   CHECK(f.pulses == 0);                                            // disabled: no PWM writes
   CHECK(c.handle("V", 10, r, sizeof r) && std::strcmp(r, "V hand1 " HAND1_VERSION) == 0);
+  // NEON-R5-1: V accepts an optional ASCII alphanumeric sync tag and echoes it verbatim (read-only).
+  CHECK(c.handle("V 1", 10, r, sizeof r) && std::strcmp(r, "V hand1 " HAND1_VERSION " 1") == 0);
+  CHECK(c.handle("v Ab9z0", 10, r, sizeof r) && std::strcmp(r, "V hand1 " HAND1_VERSION " Ab9z0") == 0);
+  CHECK(!c.handle("V -1", 10, r, sizeof r) && std::strcmp(r, "ERR unknown command or wrong arguments") == 0);
+  CHECK(!c.handle("V 1!", 10, r, sizeof r) && std::strcmp(r, "ERR unknown command or wrong arguments") == 0);
+  CHECK(!c.handle("V 1 2", 10, r, sizeof r) && std::strcmp(r, "ERR unknown command or wrong arguments") == 0);
+  CHECK(!c.handle("V \xd9\xa1", 10, r, sizeof r) && std::strcmp(r, "ERR unknown command or wrong arguments") == 0);
   CHECK(c.handle("E", 10, r, sizeof r) && c.enabled() && f.oe);
   CHECK(f.pulses == NUM_JOINTS);                                   // E writes every channel
   CHECK(f.pulses_at_enable == NUM_JOINTS);                         // all of them before OE goes low (review 2026-12-02, C17)
@@ -285,7 +292,9 @@ static void test_protocol_and_safety() {
   CHECK(!c.handle("bogus", hb + 200, r, sizeof r));
   CHECK(c.handle("Q", hb + 100, r, sizeof r) && std::strncmp(r, "Q 1 none 100 ", 13) == 0);
   CHECK(c.handle("Q", hb + 200, r, sizeof r) && std::strncmp(r, "Q 1 none 200 ", 13) == 0);
-  CHECK(c.handle("L", hb + 250, r, sizeof r) && c.handle("V", hb + 260, r, sizeof r) && c.handle("C ?", hb + 270, r, sizeof r));
+  CHECK(c.handle("L", hb + 250, r, sizeof r) && c.handle("V", hb + 260, r, sizeof r) &&
+        c.handle("V 42", hb + 265, r, sizeof r) && std::strcmp(r, "V hand1 " HAND1_VERSION " 42") == 0 &&
+        c.handle("C ?", hb + 270, r, sizeof r));
   CHECK(c.handle("C J05 0", hb + 280, r, sizeof r));
   CHECK(c.handle("C R", hb + 290, r, sizeof r));  // nor does a trim reset (Neon re-check 2026-12-02, hand1-code-2 R2-2)
   while (t < hb + COMMAND_TIMEOUT_MS) c.tick(t += 10);

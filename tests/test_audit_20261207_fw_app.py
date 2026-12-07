@@ -1663,7 +1663,7 @@ def test_serial_link_flush_dirty_tx_poisons_partial_prefixes_without_executing()
         reply = link.request(follow_cmd)
         assert not port.oe_ever_true, f"truncated E energized outputs during {follow_cmd!r}!"
         assert not port.sim.enabled
-        assert port.executed == [follow_cmd], f"unexpected executed commands: {port.executed}"
+        assert port.executed == ["V 1", follow_cmd], f"unexpected executed commands: {port.executed}"
         assert reply.startswith("Q 0 boot") if follow_cmd == "Q" else reply == "OK X"
 
     # 2) Truncated 'C S' (3 bytes sent) followed by 'X': flash save must NEVER execute!
@@ -1674,7 +1674,7 @@ def test_serial_link_flush_dirty_tx_poisons_partial_prefixes_without_executing()
         link_cs.request("C S")
     assert link_cs.request("X") == "OK X"
     assert port_cs.sim.saved_trims is None
-    assert port_cs.executed == ["X"]
+    assert port_cs.executed == ["V 1", "X"]
 
     # 3) Truncated 'S J02 90.00' cut at 'S J02 9' followed by 'Q': goal[J02] must stay 0.0!
     port_s = ExactLineReaderPort(start_enabled=False)
@@ -1684,7 +1684,7 @@ def test_serial_link_flush_dirty_tx_poisons_partial_prefixes_without_executing()
         link_s.request("S J02 90.00")
     assert link_s.request("Q").startswith("Q 0 boot")
     assert port_s.sim.goal[1] == 0.0
-    assert port_s.executed == ["Q"]
+    assert port_s.executed == ["V 1", "Q"]
 
     # 4) Truncated 18-token 'P 0.00 ... -90.00' cut at '-9' followed by 'H': J18 goal must stay 0.0!
     port_p = ExactLineReaderPort(start_enabled=True)
@@ -1695,16 +1695,16 @@ def test_serial_link_flush_dirty_tx_poisons_partial_prefixes_without_executing()
         link_p.request(p_cmd)
     assert link_p.request("H") == "OK H"
     assert port_p.sim.goal[-1] == 0.0
-    assert port_p.executed == ["H"]
+    assert port_p.executed == ["V 1", "H"]
 
-    # 5) 0 bytes reached Pico before write timeout: b'\x00\n' still yields immediate ERR reply (no timeout stall).
+    # 5) 0 bytes reached Pico before write timeout: b'\x00\nV 1\n' still yields immediate sync reply (no timeout stall).
     port_zero = ExactLineReaderPort(start_enabled=True)
     port_zero.fail_prefix_len = 0
     link_zero = make_link(port_zero)
     with pytest.raises(LinkError):
         link_zero.request("H")
     assert link_zero.request("X") == "OK X"
-    assert b"\x00\n" in port_zero.writes
+    assert b"\x00\nV 1\n" in port_zero.writes
     assert not port_zero.sim.enabled
 
     # 6) Exhaustive cut-offset sweep across a full 18-joint P command (OPUS-1):
@@ -1717,7 +1717,7 @@ def test_serial_link_flush_dirty_tx_poisons_partial_prefixes_without_executing()
             link_k.request(p_cmd)
         assert link_k.request("H") == "OK H"
         assert all(g == 0.0 for g in port_k.sim.goal), f"goal mutated at cut offset {cut}: {port_k.sim.goal}"
-        assert port_k.executed == ["H"], f"truncated P executed at cut offset {cut}: {port_k.executed}"
+        assert port_k.executed == ["V 1", "H"], f"truncated P executed at cut offset {cut}: {port_k.executed}"
 
 
 def test_serial_link_skips_recovery_blank_lines_and_limits_validates_all_joints():
@@ -1762,9 +1762,9 @@ def test_serial_link_skips_recovery_blank_lines_and_limits_validates_all_joints(
     assert link.request("E") == "OK E"
     assert port.inbox == []
 
-    # 2) _flush_dirty_tx() skips a leading b"\r\n" before "ERR bad byte in line\r\n" so OK X is not displaced.
+    # 2) _flush_dirty_tx() skips leading b"\r\n" lines before poison ERR and sync reply so OK X is not displaced.
     port2 = FramedPort([
-        [b"\r\n", b"ERR bad byte in line\r\n"],
+        [b"\r\n", b"ERR bad byte in line\r\n", b"\r\n", f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} 1\r\n".encode("ascii")],
         [b"OK X\r\n"],
     ])
     link2 = SerialLink.__new__(SerialLink)
@@ -1772,7 +1772,7 @@ def test_serial_link_skips_recovery_blank_lines_and_limits_validates_all_joints(
     link2._dirty_tx = True
     link2.ser = port2
     assert link2.request("X") == "OK X"
-    assert port2.writes == [b"\x00\n", b"X\n"]
+    assert port2.writes == [b"\x00\nV 1\n", b"X\n"]
     assert port2.inbox == []
 
     # 3) Endless blank lines do not spin forever: stops cleanly and raises LinkError.
@@ -2303,7 +2303,7 @@ def test_serial_link_dirty_flush_validates_poison_err_drains_stale_and_bounds_st
     with pytest.raises(LinkError):
         hc_s.stop()
     elapsed = time.monotonic() - t0
-    assert silent.writes == [b"\x00\n"], f"caller command leaked during stalled flush: {silent.writes}"
+    assert silent.writes == [b"\x00\nV 1\n"], f"caller command leaked during stalled flush: {silent.writes}"
     assert silent.readline_calls == 1, f"blocked for {silent.readline_calls} read timeouts instead of 1"
     assert elapsed < 0.075, f"stalled flush blocked {elapsed * 1000:.1f} ms (> ~1x 40 ms timeout)"
     assert link_s._dirty_tx is True
@@ -2320,11 +2320,11 @@ def test_serial_link_dirty_flush_validates_poison_err_drains_stale_and_bounds_st
     link_t = make_link(trunc, timeout_s=0.04, dirty=True)
     with pytest.raises(LinkError):
         link_t.request("X")
-    assert trunc.writes == [b"\x00\n"]
+    assert trunc.writes == [b"\x00\nV 1\n"]
     assert link_t._dirty_tx is True
     assert trunc.out_resets >= 1
 
-    # (b) Late stale reply arriving ahead of the poison ERR (in-flight from ReplyTx, so
+    # (b) Late stale reply arriving ahead of the poison ERR and sync tag (in-flight from ReplyTx, so
     #     reset_input_buffer() cannot mask a missing or single-line drain — defeats OPUS M9).
     class InFlightStalePort:
         def __init__(self, poison_reply: bytes) -> None:
@@ -2342,9 +2342,12 @@ def test_serial_link_dirty_flush_validates_poison_err_drains_stale_and_bounds_st
 
         def write(self, data: bytes) -> int:
             self.writes.append(data)
-            if data == b"\x00\n":
-                # Stale OK H drains from ReplyTx first, followed by poison's ERR in flight.
-                self.in_flight.extend([b"OK H\r\n", self.poison_reply])
+            if data.startswith(b"\x00\nV "):
+                seq = data.split(b"V ", 1)[1].strip()
+                # Stale OK H drains from ReplyTx first, followed by poison's ERR and sync reply in flight.
+                self.in_flight.extend(
+                    [b"OK H\r\n", self.poison_reply, f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} ".encode("ascii") + seq + b"\r\n"]
+                )
             elif data == b"E\n":
                 self.in_flight.append(b"OK E\r\n")
             return len(data)
@@ -2360,14 +2363,13 @@ def test_serial_link_dirty_flush_validates_poison_err_drains_stale_and_bounds_st
         port_stale = InFlightStalePort(poison_err)
         link_stale = make_link(port_stale, timeout_s=0.05, dirty=True)
         hc_stale = HandClient(link_stale)
-        hc_stale.enable()  # must drain stale OK H and poison ERR, then read OK E cleanly
-        assert port_stale.writes == [b"\x00\n", b"E\n"]
+        hc_stale.enable()  # must drain stale OK H, poison ERR, and V ... 1, then read OK E cleanly
+        assert port_stale.writes == [b"\x00\nV 1\n", b"E\n"]
         assert not link_stale._dirty_tx
         assert port_stale.in_flight == []
 
-    # (c) Timed-out flush retry followed by late owed poison ERR arriving ahead of OK X (CARBON-R2-1
-    #     Scenario 2 + OPUS-3): tick 1 times out on poison #1, tick 2 writes poison #2, reads ERR #1,
-    #     and late ERR #2 arrives just ahead of OK X -> absorbed cleanly, returning OK X.
+    # (c) Timed-out flush #1 followed by flush #2 draining late ERR #1 + stale V ... 1 + ERR #2 until
+    #     exact V ... 2 arrives, then sending X and getting OK X (CARBON-R2-1, OPUS-3, NEON-R5-1).
     class DelayedPoisonRecoveryPort:
         def __init__(self) -> None:
             self.timeout = 0.04
@@ -2383,16 +2385,23 @@ def test_serial_link_dirty_flush_validates_poison_err_drains_stale_and_bounds_st
 
         def write(self, data: bytes) -> int:
             self.writes.append(data)
-            if data == b"\x00\n":
+            if data.startswith(b"\x00\nV "):
                 self.poison_writes += 1
                 if self.poison_writes == 1:
-                    # Pico stalled past 40 ms on first flush; ERR #1 has not arrived yet.
+                    # Pico stalled past 40 ms on first flush; replies for #1 have not arrived yet.
                     pass
                 else:
-                    # Pico unstalls: ERR #1 arrives during flush #2; ERR #2 arrives right after reset_input_buffer.
-                    self.in_flight.append(b"ERR bad byte in line\r\n")
+                    # Pico unstalls: replies for flush #1 arrive ahead of flush #2's replies.
+                    self.in_flight.extend(
+                        [
+                            b"ERR bad byte in line\r\n",
+                            f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} 1\r\n".encode("ascii"),
+                            b"ERR bad byte in line\r\n",
+                            f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} 2\r\n".encode("ascii"),
+                        ]
+                    )
             elif data == b"X\n":
-                self.in_flight.extend([b"ERR bad byte in line\r\n", b"OK X\r\n"])
+                self.in_flight.append(b"OK X\r\n")
             elif data == b"H\n":
                 self.in_flight.append(b"ERR bad byte in line\r\n")
             return len(data)
@@ -2405,15 +2414,15 @@ def test_serial_link_dirty_flush_validates_poison_err_drains_stale_and_bounds_st
     rec_hc = HandClient(rec_link)
     with pytest.raises(LinkError):
         rec_hc.stop()  # tick 1: stalled flush, X not sent
-    assert rec_port.writes == [b"\x00\n"]
+    assert rec_port.writes == [b"\x00\nV 1\n"]
     assert rec_link._dirty_tx is True
-    rec_hc.stop()  # tick 2: recovers, absorbs late ERR #2 ahead of OK X
-    assert rec_port.writes == [b"\x00\n", b"\x00\n", b"X\n"]
+    rec_hc.stop()  # tick 2: drains ERR #1, V ... 1, ERR #2, matches V ... 2, then gets OK X
+    assert rec_port.writes == [b"\x00\nV 1\n", b"\x00\nV 2\n", b"X\n"]
     assert rec_link._dirty_tx is False
-    # Once late ERR #2 has been absorbed and OK X received, owed count is 0 so a later genuine ERR is not swallowed.
+    # Once synchronized on V ... 2, a later genuine ERR is never swallowed.
     assert rec_link.request("H") == "ERR bad byte in line"
 
-    # (d) Endless stale non-poison replies during flush terminate cleanly with LinkError.
+    # (d) Endless stale non-matching replies during flush terminate cleanly with LinkError.
     class EndlessStalePort(SilentPort):
         def readline(self) -> bytes:
             self.readline_calls += 1
@@ -2423,15 +2432,14 @@ def test_serial_link_dirty_flush_validates_poison_err_drains_stale_and_bounds_st
     link_e = make_link(endless, timeout_s=0.02, dirty=True)
     with pytest.raises(LinkError):
         link_e.request("X")
-    assert endless.writes == [b"\x00\n"]
+    assert endless.writes == [b"\x00\nV 1\n"]
     assert link_e._dirty_tx is True
 
 
 def test_owed_poison_errs_reset_on_real_reply():
-    """OPUS-R3-2(a) & OPUS-3: Once a real reply arrives on the FIFO wire after a timed-out flush
-    whose late ERR was discarded by reset_input_buffer(), SerialLink.request() must reset
-    _owed_poison_errs to 0 so a subsequent genuine firmware 'ERR line too long' raises HandError
-    instead of being swallowed as a LinkError comm drop."""
+    """OPUS-R3-2(a), OPUS-3 & NEON-R5-1: After a timed-out flush whose late replies were discarded by
+    reset_input_buffer(), resyncing on 'V <seq>' leaves zero stale state so a subsequent genuine
+    firmware 'ERR line too long' raises HandError instead of being swallowed as a LinkError comm drop."""
     from app.client import HandClient, HandError, LinkError, SerialLink
 
     class ResetDiscardsLateErrPort:
@@ -2449,11 +2457,17 @@ def test_owed_poison_errs_reset_on_real_reply():
 
         def write(self, data: bytes) -> int:
             self.writes.append(data)
-            if data == b"\x00\n":
+            if data.startswith(b"\x00\nV "):
                 self.poison_writes += 1
+                seq = data.split(b"V ", 1)[1].strip()
                 if self.poison_writes >= 2:
-                    # Flush #1's late ERR was cleared by reset_input_buffer(); flush #2 gets its own ERR.
-                    self.rx_buf.append(b"ERR bad byte in line\r\n")
+                    # Flush #1's late replies were cleared by reset_input_buffer(); flush #2 gets its own replies.
+                    self.rx_buf.extend(
+                        [
+                            b"ERR bad byte in line\r\n",
+                            f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} ".encode("ascii") + seq + b"\r\n",
+                        ]
+                    )
             elif data == b"X\n":
                 self.rx_buf.append(b"OK X\r\n")
             elif data.startswith(b"S "):
@@ -2467,18 +2481,15 @@ def test_owed_poison_errs_reset_on_real_reply():
     link = SerialLink.__new__(SerialLink)
     link.timeout_s = 0.04
     link._dirty_tx = True
-    link._owed_poison_errs = 0
     link.ser = port
     hc = HandClient(link)
 
     with pytest.raises(LinkError):
         hc.stop()
     assert link._dirty_tx is True
-    assert link._owed_poison_errs == 1
 
     hc.stop()
     assert link._dirty_tx is False
-    assert link._owed_poison_errs == 0
 
     with pytest.raises(HandError, match="line too long"):
         hc.set_joint("index_pip_flex", 1e300)
@@ -2486,7 +2497,7 @@ def test_owed_poison_errs_reset_on_real_reply():
 
 def test_dirty_flush_drain_obeys_one_timeout():
     """OPUS-R3-2(b), NEON-R2-1 & CARBON-R2-1: _flush_dirty_tx() must bound draining a stream of
-    trickling stale non-poison lines to ~1x timeout_s rather than 10x or 64 * timeout_s."""
+    trickling stale non-matching lines to ~1x timeout_s rather than 10x or 64 * timeout_s."""
     import time
 
     from app.client import HandClient, LinkError, SerialLink
@@ -2516,7 +2527,6 @@ def test_dirty_flush_drain_obeys_one_timeout():
     link = SerialLink.__new__(SerialLink)
     link.timeout_s = 0.04
     link._dirty_tx = True
-    link._owed_poison_errs = 0
     link.ser = port
     hc = HandClient(link)
 
@@ -2524,7 +2534,7 @@ def test_dirty_flush_drain_obeys_one_timeout():
     with pytest.raises(LinkError):
         hc.stop()
     elapsed = time.monotonic() - t0
-    assert port.writes == [b"\x00\n"]
+    assert port.writes == [b"\x00\nV 1\n"]
     assert link._dirty_tx is True
     assert port.readline_calls <= 4, f"dirty flush drained {port.readline_calls} stale reads"
     assert elapsed < 0.075, f"dirty flush drain took {elapsed * 1000:.1f} ms (> ~1x 40 ms timeout)"
@@ -2963,7 +2973,6 @@ def test_readline_nonempty_restores_timeout_if_setter_raises_after_mutating():
     link.ser = port
     link.timeout_s = 0.05
     link._dirty_tx = False
-    link._owed_poison_errs = 0
     with pytest.raises(LinkError):
         link.request("C S", timeout_s=1.0)
     assert port.timeout == pytest.approx(0.05), f"ser.timeout stuck at {port.timeout} after setter error"
@@ -3241,14 +3250,13 @@ def test_camera_mid_session_disconnect_raises_surfaces_error_and_stops_hand(tmp_
 
 
 def test_stale_owed_poison_errs_does_not_swallow_immediate_err_line_too_long():
-    """CARBON-R4-2: After a timed-out dirty-TX flush whose late ERR was discarded by
-    reset_input_buffer(), stale _owed_poison_errs == 1 must not swallow a genuine
-    'ERR line too long' on the immediate recovery request (must raise HandError with drops == 1,
-    never LinkError with drops == 2), while still skipping genuine late 'ERR bad byte in line'
-    replies from retry poison writes."""
+    """CARBON-R4-2 & NEON-R5-1: After a timed-out dirty-TX flush whose late replies were discarded by
+    reset_input_buffer() or remained in flight, resyncing on 'V <seq>' drains all prior poison/sync
+    replies so a genuine 'ERR line too long' on the immediate recovery request always raises HandError
+    with drops == 1 (never LinkError with drops == 2)."""
     from app.client import HandClient, HandError, LinkError, SerialLink
 
-    # (a) Flush #1 times out, its late ERR arrives in OS RX buffer and is discarded by Flush #2's
+    # (a) Flush #1 times out, its late replies arrive in OS RX buffer and are discarded by Flush #2's
     #     reset_input_buffer(); immediate recovery command exceeds LINE_MAX_LEN -> HandError, drops == 1.
     class ImmediateOversizeRecoveryPort:
         def __init__(self) -> None:
@@ -3265,10 +3273,16 @@ def test_stale_owed_poison_errs_does_not_swallow_immediate_err_line_too_long():
 
         def write(self, data: bytes) -> int:
             self.writes.append(data)
-            if data == b"\x00\n":
+            if data.startswith(b"\x00\nV "):
                 self.poison_writes += 1
+                seq = data.split(b"V ", 1)[1].strip()
                 if self.poison_writes >= 2:
-                    self.rx_buf.append(b"ERR bad byte in line\r\n")
+                    self.rx_buf.extend(
+                        [
+                            b"ERR bad byte in line\r\n",
+                            f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} ".encode("ascii") + seq + b"\r\n",
+                        ]
+                    )
             elif len(data.rstrip(b"\r\n")) > 256:
                 self.rx_buf.append(b"ERR line too long\r\n")
             return len(data)
@@ -3280,27 +3294,24 @@ def test_stale_owed_poison_errs_does_not_swallow_immediate_err_line_too_long():
     link1 = SerialLink.__new__(SerialLink)
     link1.timeout_s = 0.04
     link1._dirty_tx = True
-    link1._owed_poison_errs = 0
     link1.ser = p1
     hc1 = HandClient(link1)
 
     with pytest.raises(LinkError):
         hc1.stop()
     assert link1._dirty_tx is True
-    assert link1._owed_poison_errs == 1
     assert hc1.drops == 1
 
-    # Flush #1's late ERR lands in OS RX buffer before the next call clears it
-    p1.rx_buf.append(b"ERR bad byte in line\r\n")
+    # Flush #1's late replies land in OS RX buffer before the next call clears it
+    p1.rx_buf.extend([b"ERR bad byte in line\r\n", f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} 1\r\n".encode("ascii")])
     with pytest.raises(HandError, match="line too long"):
         hc1.set_joint("index_pip_flex", 1e300)
     assert hc1.drops == 1, f"genuine ERR line too long was swallowed as a drop: drops={hc1.drops}"
     assert link1._dirty_tx is False
-    assert link1._owed_poison_errs == 0
 
     # (b) Flush #1 terminated a >256-byte partial line (so reply(P_1) == 'ERR line too long'), timed out;
-    #     Flush #2 consumes reply(P_1), leaving reply(P_2) == 'ERR bad byte in line' in flight ahead of
-    #     the immediate recovery command's own genuine 'ERR line too long'.
+    #     Flush #2 drains reply(P_1), stale V ... 1, and reply(P_2) until V ... 2 arrives, leaving
+    #     only the immediate recovery command's own genuine 'ERR line too long'.
     class LateBadByteThenTooLongPort:
         def __init__(self) -> None:
             self.timeout = 0.04
@@ -3316,14 +3327,19 @@ def test_stale_owed_poison_errs_does_not_swallow_immediate_err_line_too_long():
 
         def write(self, data: bytes) -> int:
             self.writes.append(data)
-            if data == b"\x00\n":
+            if data.startswith(b"\x00\nV "):
                 self.poison_writes += 1
                 if self.poison_writes == 2:
-                    # reply(P_1) arrives during Flush #2
-                    self.in_flight.append(b"ERR line too long\r\n")
+                    self.in_flight.extend(
+                        [
+                            b"ERR line too long\r\n",
+                            f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} 1\r\n".encode("ascii"),
+                            b"ERR bad byte in line\r\n",
+                            f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} 2\r\n".encode("ascii"),
+                        ]
+                    )
             elif len(data.rstrip(b"\r\n")) > 256:
-                # reply(P_2) arrives first, followed by genuine ERR line too long for this command
-                self.in_flight.extend([b"ERR bad byte in line\r\n", b"ERR line too long\r\n"])
+                self.in_flight.append(b"ERR line too long\r\n")
             return len(data)
 
         def readline(self) -> bytes:
@@ -3333,19 +3349,16 @@ def test_stale_owed_poison_errs_does_not_swallow_immediate_err_line_too_long():
     link2 = SerialLink.__new__(SerialLink)
     link2.timeout_s = 0.04
     link2._dirty_tx = True
-    link2._owed_poison_errs = 0
     link2.ser = p2
     hc2 = HandClient(link2)
 
     with pytest.raises(LinkError):
         hc2.stop()
-    assert link2._owed_poison_errs == 1
     assert hc2.drops == 1
 
     with pytest.raises(HandError, match="line too long"):
         hc2.set_joint("index_pip_flex", 1e300)
     assert hc2.drops == 1
-    assert link2._owed_poison_errs == 0
     assert p2.in_flight == []
 
 
@@ -3455,19 +3468,18 @@ def test_hold_until_enter_ctrl_c_propagates_when_stop_raises_oserror(monkeypatch
 
 
 def test_poison_write_raising_after_delivering_bytes_still_counts_owed_err():
-    """OPUS-R4-1: pyserial Serial.write() can hand b'\\x00\\n' to the OS via os.write() and then
-    raise SerialTimeoutException('Write timeout'). _flush_dirty_tx() must increment
-    _owed_poison_errs BEFORE calling _write_all(b'\\x00\\n') so the resulting late
-    'ERR bad byte in line' is absorbed instead of failing the next command with HandError
-    (while leaving an over-count harmless if the poison bytes were genuinely lost)."""
+    """OPUS-R4-1 & NEON-R5-1: pyserial Serial.write() can hand b'\\x00\\nV <seq>\\n' to the OS via
+    os.write() and then raise SerialTimeoutException('Write timeout'). The next _flush_dirty_tx()
+    sends a higher sync tag 'V <seq+1>' and drains all earlier poison/sync replies until exact
+    'V ... <seq+1>' arrives, whether flush #1 reached the Pico or was dropped."""
     import serial
 
     from app.client import HandClient, HandError, LinkError, SerialLink
 
     class PostWriteRaiseLineReaderPort:
         """Exact firmware LineReader + SimulatedHand port whose replies stay in flight across
-        reset_input_buffer() and whose first poison write can raise SerialTimeoutException after
-        (or before) delivering b'\\x00\\n' to the Pico."""
+        reset_input_buffer() and whose first flush write can raise SerialTimeoutException after
+        (or before) delivering bytes to the Pico."""
 
         def __init__(self, *, deliver_on_poison_raise: bool) -> None:
             self.sim = SimulatedHand()
@@ -3522,7 +3534,7 @@ def test_poison_write_raising_after_delivering_bytes_still_counts_owed_err():
                 if n > 0:
                     self.feed_pico(data[:n])
                 raise serial.SerialTimeoutException("Write timeout")
-            if data == b"\x00\n" and self.fail_first_poison:
+            if data.startswith(b"\x00\n") and self.fail_first_poison:
                 self.fail_first_poison = False
                 if self.deliver_on_poison_raise:
                     self.feed_pico(data)
@@ -3541,12 +3553,11 @@ def test_poison_write_raising_after_delivering_bytes_still_counts_owed_err():
         link = SerialLink.__new__(SerialLink)
         link.timeout_s = 0.05
         link._dirty_tx = False
-        link._owed_poison_errs = 0
         link.ser = port
         return link
 
-    # (a) Core OPUS-R4-1 reproduction: partial P fails -> poison #1 delivers b"\x00\n" to Pico
-    #     and then raises SerialTimeoutException -> next hc.stop() must absorb late ERR and see OK X.
+    # (a) Core OPUS-R4-1 reproduction: partial P fails -> flush #1 delivers b"\x00\nV 1\n" to Pico
+    #     and then raises SerialTimeoutException -> next hc.stop() resyncs on V 2 and sees OK X.
     p1 = PostWriteRaiseLineReaderPort(deliver_on_poison_raise=True)
     p1.fail_prefix_len = 5  # leaves partial P in Pico LineReader
     link1 = make_link(p1)
@@ -3557,21 +3568,17 @@ def test_poison_write_raising_after_delivering_bytes_still_counts_owed_err():
     assert link1._dirty_tx is True
 
     with pytest.raises(LinkError):
-        hc1.heartbeat()  # triggers poison #1, which reaches Pico then raises Write timeout
+        hc1.heartbeat()  # triggers flush #1, which reaches Pico then raises Write timeout
     assert link1._dirty_tx is True
 
-    # Next command: flush #2 sends poison #2, consumes poison #1's ERR, leaving poison #2's ERR
-    # in flight ahead of OK X; request("X") must absorb it and return OK X cleanly (not HandError).
     hc1.stop()
     assert link1._dirty_tx is False
-    assert link1._owed_poison_errs == 0
     assert not p1.sim.enabled and p1.sim.reason == "host"
     assert p1.in_flight == [], f"real reply left in flight: {p1.in_flight}"
     assert hc1.query().reason == "host"
 
-    # (b) >256-byte partial line + post-write raise on poison #1 (interaction with CARBON-R4-2):
-    #     poison #1 produces ERR line too long (consumed by flush #2), poison #2 produces
-    #     ERR bad byte in line (absorbed by _is_late_poison_err), hc.stop() sees OK X.
+    # (b) >256-byte partial line + post-write raise on flush #1 (interaction with CARBON-R4-2):
+    #     flush #2 drains ERR line too long, V ... 1, ERR bad byte in line, and stops on V ... 2.
     p2 = PostWriteRaiseLineReaderPort(deliver_on_poison_raise=True)
     p2.fail_prefix_len = P.LINE_MAX_LEN + 10
     link2 = make_link(p2)
@@ -3581,15 +3588,13 @@ def test_poison_write_raising_after_delivering_bytes_still_counts_owed_err():
         hc2.request("S " + "0" * (P.LINE_MAX_LEN + 20))
     with pytest.raises(LinkError):
         hc2.heartbeat()
-    assert link2._owed_poison_errs == 1
 
     hc2.stop()
     assert link2._dirty_tx is False
-    assert link2._owed_poison_errs == 0
     assert p2.in_flight == []
 
-    # (c) Over-count is harmless when poison #1 truly never reached the Pico before raising:
-    #     next command succeeds, clears _owed_poison_errs to 0, and subsequent genuine ERR raises HandError.
+    # (c) Flush #1 truly never reached the Pico before raising: flush #2 resyncs on V 2 cleanly,
+    #     and subsequent genuine ERR raises HandError.
     p3 = PostWriteRaiseLineReaderPort(deliver_on_poison_raise=False)
     p3.fail_prefix_len = 5
     link3 = make_link(p3)
@@ -3599,11 +3604,228 @@ def test_poison_write_raising_after_delivering_bytes_still_counts_owed_err():
         hc3.set_pose({"index_mcp_flex": 30.0})
     with pytest.raises(LinkError):
         hc3.heartbeat()
-    assert link3._owed_poison_errs == 1
 
     hc3.stop()
     assert link3._dirty_tx is False
-    assert link3._owed_poison_errs == 0
     assert p3.in_flight == []
     with pytest.raises(HandError, match="line too long"):
         hc3.set_joint("index_pip_flex", 1e300)
+
+
+# --- Council Round 6 fixes (NEON-R5-1..2, OPUS-R5-1..2) ---
+def test_dirty_tx_sync_tag_prevents_early_return_and_desync_under_stacked_timeouts():
+    """NEON-R5-1: SerialLink._flush_dirty_tx() must use a monotonic read-only 'V <seq>' sync tag
+    (dropping fragile _owed_poison_errs counting) so:
+    (a) multiple stacked post-write timeouts + late poison ERRs + stale Q replies NEVER cause early
+        return, failed hc.stop(), stale enabled=True on hc.query(), or stream desync;
+    (b) an overlong (>256 B) partial write while a prior poison ERR is in flight does not leak
+        'ERR line too long' into the next command;
+    (c) a genuine 'ERR line too long' on the immediate recovery request still raises HandError;
+    (d) bare 'V' remains 100% backwards-compatible and 'V <seq>' is read-only."""
+    import serial
+
+    from app.client import HandClient, HandError, LinkError, SerialLink
+
+    assert not hasattr(SerialLink, "_owed_poison_errs"), "_owed_poison_errs counter should be removed"
+
+    class StackedTimeoutLineReaderPort:
+        """Exact firmware LineReader + SimulatedHand port that reproduces pyserial's real
+        os.write()-before-SerialTimeoutException behavior across arbitrary stacked failures."""
+
+        def __init__(self) -> None:
+            self.sim = SimulatedHand()
+            self.sim.begin(0)
+            self.sim.handle("E", 0)
+            self.buf = bytearray()
+            self.bad_byte = False
+            self.too_long = False
+            self.rx_ready: list[bytes] = []
+            self.in_flight: list[bytes] = []
+            self.timeout = 0.05
+            self.writes: list[bytes] = []
+            self.actions: list[tuple[str, int]] = []  # ("partial", n) | ("post_raise", 0) | ("drop_raise", 0) | ("ok", 0)
+
+        def reset_input_buffer(self) -> None:
+            self.rx_ready.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def feed_pico(self, data: bytes) -> None:
+            for b in data:
+                if b in (10, 13):
+                    if self.too_long:
+                        rep = "ERR line too long"
+                    elif self.bad_byte:
+                        rep = "ERR bad byte in line"
+                    elif self.buf:
+                        line = self.buf.decode("ascii", "replace")
+                        _, rep = self.sim.handle(line, 10)
+                    else:
+                        rep = None
+                    self.buf.clear()
+                    self.bad_byte = False
+                    self.too_long = False
+                    if rep is not None:
+                        self.in_flight.append((rep + "\r\n").encode("ascii"))
+                elif b == 0:
+                    self.bad_byte = True
+                elif len(self.buf) < P.LINE_MAX_LEN:
+                    self.buf.append(b)
+                else:
+                    self.too_long = True
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            kind, arg = self.actions.pop(0) if self.actions else ("ok", 0)
+            if kind == "partial":
+                if arg > 0:
+                    self.feed_pico(data[:arg])
+                raise serial.SerialTimeoutException("Write timeout")
+            if kind == "post_raise":
+                self.feed_pico(data)
+                raise serial.SerialTimeoutException("Write timeout")
+            if kind == "drop_raise":
+                raise serial.SerialTimeoutException("Write timeout")
+            self.feed_pico(data)
+            return len(data)
+
+        def readline(self) -> bytes:
+            if self.rx_ready:
+                return self.rx_ready.pop(0)
+            if self.in_flight:
+                return self.in_flight.pop(0)
+            return b""
+
+    def make_link(port: StackedTimeoutLineReaderPort) -> SerialLink:
+        link = SerialLink.__new__(SerialLink)
+        link.timeout_s = 0.05
+        link._dirty_tx = False
+        link._sync_seq = 0
+        link.ser = port
+        return link
+
+    # (a1) Exact 8-step NEON-R5-1 repro ending with hc.stop() + hc.query() + hc.heartbeat() + hc.version()
+    p1 = StackedTimeoutLineReaderPort()
+    p1.actions = [
+        ("partial", 5),     # Call 1: set_pose partial write -> dirty
+        ("post_raise", 0),  # Call 2: heartbeat -> flush #1 delivered then raises Write timeout
+        ("ok", 0),          # Call 3a: query -> flush #2 succeeds
+        ("post_raise", 0),  # Call 3b: query -> Q\n delivered then raises Write timeout (stale Q 1 in flight!)
+        ("ok", 0),          # Call 4a: stop -> flush #3 must drain stale Q 1 and stop only on V ... 3
+        ("ok", 0),          # Call 4b: stop -> X\n
+    ]
+    link1 = make_link(p1)
+    hc1 = HandClient(link1)
+
+    with pytest.raises(LinkError):
+        hc1.set_pose({"index_mcp_flex": 30.0})
+    with pytest.raises(LinkError):
+        hc1.heartbeat()
+    with pytest.raises(LinkError):
+        hc1.query()
+
+    # Call 4: hc.stop() MUST succeed on the first attempt with zero desync!
+    hc1.stop()
+    assert link1._dirty_tx is False
+    assert not p1.sim.enabled and p1.sim.reason == "host"
+    assert p1.in_flight == [], f"replies left in flight after stop(): {p1.in_flight}"
+
+    # Call 5-7: subsequent query, heartbeat, and bare V are 100% synchronized and backwards-compatible
+    st1 = hc1.query()
+    assert not st1.enabled and st1.reason == "host"
+    hc1.heartbeat()
+    assert hc1.version() == f"{P.FIRMWARE_NAME} {P.FIRMWARE_VERSION}"
+    assert p1.in_flight == []
+
+    # (a2) Safety-critical variant: Call 4 is hc.query() after a real rail drop (hand is stopped/limp).
+    #      Must see enabled=False (reason='rail'), NEVER the stale 'Q 1 none ...' from Call 3!
+    p2 = StackedTimeoutLineReaderPort()
+    p2.actions = [
+        ("partial", 5),     # Call 1: set_pose partial write
+        ("post_raise", 0),  # Call 2: flush #1 delivered then raises
+        ("ok", 0),          # Call 3a: flush #2 succeeds
+        ("post_raise", 0),  # Call 3b: Q\n delivered while still enabled -> queues stale 'Q 1 none ...'
+    ]
+    link2 = make_link(p2)
+    hc2 = HandClient(link2)
+    with pytest.raises(LinkError):
+        hc2.set_pose({"index_mcp_flex": 30.0})
+    with pytest.raises(LinkError):
+        hc2.heartbeat()
+    with pytest.raises(LinkError):
+        hc2.query()
+    # Now rail drops and stops the hand before Call 4
+    p2.sim.rail_v = 0.0
+    for step_ms in (10, 20, 30):
+        p2.sim.tick(step_ms)
+    assert not p2.sim.enabled and p2.sim.reason == "rail"
+    st2 = hc2.query()
+    assert not st2.enabled and st2.reason == "rail", f"got stale query status: {st2}"
+    assert p2.in_flight == []
+
+    # (b) NEON-R5-1 Scenario B: overlong (>256 B) partial write while a prior poison ERR is in flight
+    p3 = StackedTimeoutLineReaderPort()
+    p3.actions = [
+        ("partial", 5),                      # Call 1: partial P
+        ("post_raise", 0),                   # Call 2: flush #1 delivered then raises
+        ("ok", 0),                           # Call 3a: flush #2
+        ("partial", P.LINE_MAX_LEN + 10),    # Call 3b: overlong partial line left in LineReader
+    ]
+    link3 = make_link(p3)
+    hc3 = HandClient(link3)
+    with pytest.raises(LinkError):
+        hc3.set_pose({"index_mcp_flex": 30.0})
+    with pytest.raises(LinkError):
+        hc3.heartbeat()
+    with pytest.raises(LinkError):
+        hc3.request("S " + "0" * (P.LINE_MAX_LEN + 20))
+    # Call 4: flush #3 poisons the overlong partial (-> ERR line too long) and syncs on V ... 3; H gets OK H!
+    hc3.heartbeat()
+    assert link3._dirty_tx is False
+    assert p3.in_flight == []
+
+    # (c) Genuine 'ERR line too long' on the immediate recovery request still raises HandError (not swallowed)
+    p4 = StackedTimeoutLineReaderPort()
+    p4.actions = [
+        ("partial", 5),     # Call 1: partial write
+        ("post_raise", 0),  # Call 2: flush #1 delivered then raises
+    ]
+    link4 = make_link(p4)
+    hc4 = HandClient(link4)
+    with pytest.raises(LinkError):
+        hc4.set_pose({"index_mcp_flex": 30.0})
+    with pytest.raises(LinkError):
+        hc4.heartbeat()
+    drops_before = hc4.drops
+    with pytest.raises(HandError, match="line too long"):
+        hc4.set_joint("index_pip_flex", 1e300)
+    assert hc4.drops == drops_before, f"genuine ERR line too long counted as comm drop: {hc4.drops}"
+    assert p4.in_flight == []
+
+    # (d) Partial flush write (cut mid-'V 1') still recovers on the next flush with seq=2
+    p5 = StackedTimeoutLineReaderPort()
+    p5.actions = [
+        ("partial", 5),  # Call 1: partial P
+        ("partial", 4),  # Call 2: flush #1 delivers b"\x00\nV " (no newline) then raises
+    ]
+    link5 = make_link(p5)
+    hc5 = HandClient(link5)
+    with pytest.raises(LinkError):
+        hc5.set_pose({"index_mcp_flex": 30.0})
+    with pytest.raises(LinkError):
+        hc5.heartbeat()
+    hc5.stop()
+    assert not p5.sim.enabled and p5.sim.reason == "host"
+    assert p5.in_flight == []
+
+    # (e) V <seq> is read-only and never refreshes the 300 ms command timeout in SimulatedHand
+    sim_ro = SimulatedHand()
+    sim_ro.begin(0)
+    assert sim_ro.handle("E", 0) == (True, "OK E")
+    assert sim_ro.handle("V", 100) == (True, f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION}")
+    assert sim_ro.handle("V 99", 250) == (True, f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} 99")
+    assert sim_ro.handle("V -1", 260) == (False, "ERR unknown command or wrong arguments")
+    assert sim_ro.handle("V 1 2", 260) == (False, "ERR unknown command or wrong arguments")
+    sim_ro.tick(P.COMMAND_TIMEOUT_MS + 10)
+    assert not sim_ro.enabled and sim_ro.reason == "timeout"

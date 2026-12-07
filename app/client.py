@@ -26,19 +26,7 @@ except ImportError:  # pragma: no cover - non-POSIX
 _SERIAL_ERRORS: tuple[type[BaseException], ...] = (
     (OSError, _termios.error) if _termios is not None else (OSError,)
 )
-_BAD_BYTE_ERR = b"ERR bad byte in line"
-_POISON_ERR_PREFIXES = (_BAD_BYTE_ERR, b"ERR line too long")
-
-
-def _is_poison_err(raw: bytes) -> bool:
-    return raw.startswith(_POISON_ERR_PREFIXES)
-
-
-def _is_late_poison_err(raw: bytes) -> bool:
-    """Only retry poison writes (P_2, P_3, ... -> 2-byte b'\\x00\\n' into a reset LineReader) can
-    remain owed after _flush_dirty_tx() consumes a poison reply; those can only elicit
-    'ERR bad byte in line', never 'ERR line too long' (CARBON-R4-2)."""
-    return raw.startswith(_BAD_BYTE_ERR)
+_V_NAME = P.FIRMWARE_NAME.encode("ascii")
 
 
 NAMES = K.JOINT_NAMES
@@ -101,7 +89,7 @@ class SerialLink:
     """USB CDC serial link to the Pico (115200 baud, one reply line per command)."""
 
     _dirty_tx: bool = False
-    _owed_poison_errs: int = 0
+    _sync_seq: int = 0
 
     def __init__(self, port: str, baud: int = P.SERIAL_BAUD, timeout_s: float = 0.05) -> None:
         import serial  # pyserial, imported here so the simulator needs no serial port
@@ -111,7 +99,7 @@ class SerialLink:
         # stops reading cannot hold the app's window (review 2026-12-02, M18; Neon re-check, hand1-code-5 F1).
         self.timeout_s = timeout_s
         self._dirty_tx = False
-        self._owed_poison_errs = 0
+        self._sync_seq = 0
         serial_exc = getattr(serial, "SerialException", None)
         serial_errors = (
             (*_SERIAL_ERRORS, serial_exc)
@@ -143,12 +131,11 @@ class SerialLink:
         if written is not None and written < len(data):
             raise OSError(f"short serial write ({written}/{len(data)})")
 
-    def _readline_nonempty(self, timeout_s: float | None = None, *, skip_poison_err: bool = False) -> bytes:
+    def _readline_nonempty(self, timeout_s: float | None = None) -> bytes:
         """Read one newline-terminated non-empty reply line within the deadline, skipping any
-        blank CR/LF framing lines emitted by ReplyTx after a TX stall (NEON-2, CARBON-R1-1)
-        and, when requested, any late owed poison ERR replies (OPUS-3). Only mutates ser.timeout
-        when a different timeout is needed so normal 20 Hz requests do zero port reconfigurations
-        (NEON-R2-2, CARBON-R2-1)."""
+        blank CR/LF framing lines emitted by ReplyTx after a TX stall (NEON-2, CARBON-R1-1).
+        Only mutates ser.timeout when a different timeout is needed so normal 20 Hz requests do
+        zero port reconfigurations (NEON-R2-2, CARBON-R2-1)."""
         budget = self.timeout_s if timeout_s is None else timeout_s
         deadline = time.monotonic() + budget
         prev = self.ser.timeout
@@ -162,10 +149,7 @@ class SerialLink:
                 if not raw.endswith(b"\n"):
                     return raw
                 if raw.strip(b"\r\n"):
-                    if skip_poison_err and self._owed_poison_errs > 0 and _is_late_poison_err(raw):
-                        self._owed_poison_errs -= 1
-                    else:
-                        return raw
+                    return raw
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
                     return b""
@@ -182,27 +166,45 @@ class SerialLink:
     def _flush_dirty_tx(self) -> None:
         """Poison and discard any truncated line left in the Pico's LineReader after a write error
         using b'\\x00\\n' (never bare b'\\n', which would execute valid prefixes such as E, C S,
-        S J02 9, or truncated P), then drain until its guaranteed ERR reply arrives within
-        timeout_s (NEON-1, CARBON-R1-2, NEON-R2-1, CARBON-R2-1, OPUS-3, OPUS-R4-1)."""
+        S J02 9, or truncated P), then send a monotonic read-only sync tag 'V <seq>\\n' and drain
+        replies within timeout_s until the exact 'V hand1 ... <seq>' reply arrives (NEON-1,
+        CARBON-R1-2, NEON-R2-1, CARBON-R2-1, OPUS-3, OPUS-R4-1, NEON-R5-1)."""
         self.ser.reset_input_buffer()
-        # Count the owed poison ERR before attempting the write: pyserial can hand the bytes to
-        # the OS via os.write() and then raise SerialTimeoutException('Write timeout') (OPUS-R4-1).
-        self._owed_poison_errs += 1
-        self._write_all(b"\x00\n")
+        self._sync_seq += 1
+        seq_bytes = str(self._sync_seq).encode("ascii")
+        self._write_all(b"\x00\nV " + seq_bytes + b"\n")
         deadline = time.monotonic() + self.timeout_s
-        wait: float | None = None
-        for _ in range(64):
-            raw = self._readline_nonempty(wait)
-            if not raw.endswith(b"\n") or not raw.strip(b"\r\n"):
-                break
-            if _is_poison_err(raw):
-                self._owed_poison_errs = max(0, self._owed_poison_errs - 1)
-                self.ser.reset_input_buffer()
-                self._dirty_tx = False
-                return
-            wait = deadline - time.monotonic()
-            if wait <= 0.0:
-                break
+        prev = self.ser.timeout
+        timeout_changed = False
+        try:
+            for _ in range(1024):
+                raw = self.ser.readline()
+                if not raw.endswith(b"\n"):
+                    break
+                stripped = raw.rstrip(b"\r\n")
+                if stripped:
+                    parts = stripped.split(b" ")
+                    if (
+                        len(parts) == 4
+                        and parts[0] == b"V"
+                        and parts[1] == _V_NAME
+                        and parts[2]
+                        and parts[3] == seq_bytes
+                    ):
+                        self.ser.reset_input_buffer()
+                        self._dirty_tx = False
+                        return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    break
+                timeout_changed = True
+                self.ser.timeout = remaining
+        finally:
+            if timeout_changed:
+                try:
+                    self.ser.timeout = prev
+                except _SERIAL_ERRORS:
+                    pass
         try:
             self.ser.reset_output_buffer()
         except _SERIAL_ERRORS:
@@ -215,7 +217,7 @@ class SerialLink:
                 self._flush_dirty_tx()
             self.ser.reset_input_buffer()  # a reply that came after its request timed out must not answer this one
             self._write_all((line + "\n").encode("ascii"))
-            raw = self._readline_nonempty(timeout_s, skip_poison_err=self._owed_poison_errs > 0)
+            raw = self._readline_nonempty(timeout_s)
         except _SERIAL_ERRORS as exc:  # serial.SerialException / termios.error on cable pull or write timeout
             self._dirty_tx = True
             try:
@@ -226,7 +228,6 @@ class SerialLink:
         reply = raw.decode("ascii", "replace").strip()
         if not reply or not raw.endswith(b"\n"):  # nothing, or a line the timeout cut short
             raise LinkError(f"no reply to {line!r}")
-        self._owed_poison_errs = 0  # FIFO wire: a real reply to `line` means all earlier poison ERRs are gone
         return reply
 
     def close(self) -> None:
