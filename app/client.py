@@ -421,7 +421,7 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
         if not answered:  # Ctrl-C or an error: the outputs off now, not 300 ms later
             try:
                 hc.stop()
-            except (HandError, LinkError):
+            except (HandError, LinkError, OSError):
                 pass
     if failed:
         raise failed[0]

@@ -3418,3 +3418,23 @@ def test_serial_link_init_closes_port_and_wraps_errors_on_post_open_failure(monk
     with pytest.raises(LinkError, match="/dev/cu.usbmodem1"):
         M.main(["--port", "/dev/cu.usbmodem1"])
     assert main_closed == [True]
+
+
+def test_hold_until_enter_ctrl_c_propagates_when_stop_raises_oserror(monkeypatch):
+    """CARBON-R4-4: hold_until_enter()'s !answered cleanup must catch (HandError, LinkError, OSError)
+    so an OSError from hc.stop() never masks the user's KeyboardInterrupt (or EOFError)."""
+    from app.client import HandClient, SimLink, hold_until_enter
+
+    for input_exc in (KeyboardInterrupt, EOFError):
+        stop_calls: list[bool] = []
+
+        class BrokenStop(HandClient):
+            def stop(self) -> None:
+                stop_calls.append(True)
+                raise OSError("port closed")
+
+        hc = BrokenStop(SimLink())
+        monkeypatch.setattr("builtins.input", lambda _p, _e=input_exc: (_ for _ in ()).throw(_e()))
+        with pytest.raises(input_exc):
+            hold_until_enter(hc, "measure")
+        assert stop_calls == [True], f"stop() was not attempted during {input_exc.__name__} cleanup"
