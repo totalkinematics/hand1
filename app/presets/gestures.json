@@ -39,6 +39,6 @@
     "thumb_cmc_rot": 80, "thumb_cmc_abd": 40, "thumb_mcp_flex": 30
   },
   "wrist_wave": {
-    "wrist_pitch": -30, "wrist_yaw": 20, "forearm_roll": 45
+    "wrist_pitch": -8, "wrist_yaw": 20, "forearm_roll": 45
   }
 }

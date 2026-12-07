@@ -83,16 +83,51 @@ class SerialLink:
         # A reply takes a few milliseconds. 50 ms for the read and for the write, and no query on a tick whose command
         # was lost, keep two ticks' waits and a lost command well inside the firmware's 300 ms timeout, and a Pico that
         # stops reading cannot hold the app's window (review 2026-12-02, M18; Neon re-check, hand1-code-5 F1).
+        self.port = port
+        self.baud = baud
         self.timeout_s = timeout_s
+        self._dirty_tx = False
         self.ser = serial.Serial(port, baud, timeout=timeout_s, write_timeout=timeout_s)
+        time.sleep(0.1)
+        self.ser.reset_input_buffer()
+
+    def reconnect(self) -> None:
+        """Close and reopen the serial port cleanly without enabling outputs (hand1-firmware-app-12)."""
+        import serial
+
+        try:
+            self.ser.close()
+        except OSError:
+            pass
+        self._dirty_tx = False
+        self.ser = serial.Serial(self.port, self.baud, timeout=self.timeout_s, write_timeout=self.timeout_s)
         time.sleep(0.1)
         self.ser.reset_input_buffer()
 
     def poll(self) -> None:
         pass
 
+    def _flush_dirty_tx(self) -> None:
+        """Terminate any truncated line left in the Pico's LineReader after a write timeout and
+        drain its single ERR reply before sending the next command (Audit 2026-12-07, hand1-firmware-app-9)."""
+        self.ser.reset_input_buffer()
+        self.ser.write(b"\n")
+        if hasattr(self.ser, "timeout") and hasattr(self, "timeout_s"):
+            prev = self.ser.timeout
+            self.ser.timeout = min(self.timeout_s, 0.015)
+            try:
+                self.ser.readline()
+            finally:
+                self.ser.timeout = prev
+        else:
+            self.ser.readline()
+        self.ser.reset_input_buffer()
+        self._dirty_tx = False
+
     def request(self, line: str, timeout_s: float | None = None) -> str:
         try:
+            if getattr(self, "_dirty_tx", False):
+                self._flush_dirty_tx()
             self.ser.reset_input_buffer()  # a reply that came after its request timed out must not answer this one
             self.ser.write((line + "\n").encode("ascii"))
             if timeout_s is None:
@@ -104,6 +139,12 @@ class SerialLink:
                 finally:
                     self.ser.timeout = self.timeout_s
         except OSError as exc:  # serial.SerialException: the cable pulled, the Pico reset, a write that timed out
+            self._dirty_tx = True
+            if hasattr(self.ser, "reset_output_buffer"):
+                try:
+                    self.ser.reset_output_buffer()
+                except OSError:
+                    pass
             raise LinkError(f"{line!r}: {exc}") from exc
         reply = raw.decode("ascii", "replace").strip()
         if not reply or not raw.endswith(b"\n"):  # nothing, or a line the timeout cut short
@@ -139,7 +180,7 @@ class HandClient:
         self.drops = 0  # requests that got no reply
 
     def request(self, line: str, timeout_s: float | None = None) -> str:
-        if "\n" in line or "\r" in line or not line.isascii():  # one command, one line (review 2026-12-02, M18)
+        if "\n" in line or "\r" in line or "\x00" in line or not line.isascii():  # one command, one line (M18; hand1-firmware-app-6)
             raise ValueError(f"not a single ASCII command line: {line!r}")
         try:
             return self.link.request(line) if timeout_s is None else self.link.request(line, timeout_s)
@@ -147,10 +188,11 @@ class HandClient:
             self.drops += 1
             raise
 
-    def _ok(self, line: str, prefix: str | None = None, timeout_s: float | None = None) -> str:
-        """Send a command and check its reply starts with prefix, by default OK and the command's letter."""
+    def _ok(self, line: str, prefix: str | None = None, timeout_s: float | None = None, *, exact: bool = False) -> str:
+        """Send a command and check its reply starts with (or exactly equals) prefix."""
         reply = self.request(line, timeout_s)
-        if not reply.startswith(prefix or f"OK {line.split()[0]}"):
+        want = prefix or f"OK {line.split()[0]}"
+        if reply != want if exact else not reply.startswith(want):
             raise HandError(f"{line!r} -> {reply!r}")
         return reply
 
@@ -176,16 +218,16 @@ class HandClient:
                 raise HandError(f"{j.name}: hand reports {got}, parameters say {(j.lo, j.hi, j.home)}")
 
     def enable(self) -> None:
-        self._ok("E")
+        self._ok("E", "OK E", exact=True)
 
     def stop(self) -> None:
-        self._ok("X")
+        self._ok("X", "OK X", exact=True)
 
     def heartbeat(self) -> None:
-        self._ok("H")
+        self._ok("H", "OK H", exact=True)
 
     def set_joint(self, name: str, deg: float) -> str:
-        return self._ok(f"S {name} {deg:.2f}")
+        return self._ok(f"S {name} {deg:.2f}", "OK S ")
 
     def set_pose(self, pose: Mapping[str, float]) -> int:
         """Send every joint at once (missing joints go home). Returns how many the hand clamped."""
@@ -214,32 +256,62 @@ class HandClient:
         return dict(zip(NAMES, _floats(self._ok("C ?", "C ").split()[1:], "trims")))
 
     def set_trim(self, name: str, deg: float) -> None:
-        self._ok(f"C {name} {deg:.2f}")
+        reply = self._ok(f"C {name} {deg:.2f}", "OK C ")
+        if len(reply.split()) != 4:
+            raise HandError(f"'C {name} {deg:.2f}' -> {reply!r}")
 
     def save_trims(self) -> None:
-        self._ok("C S", timeout_s=SAVE_TIMEOUT_S)
+        self._ok("C S", "OK C S", timeout_s=SAVE_TIMEOUT_S, exact=True)
 
     def reset_trims(self) -> None:
-        self._ok("C R")
+        self._ok("C R", "OK C R", exact=True)
 
 
 def hold_until_enter(hc: HandClient, prompt: str) -> None:
     """Enable the hand and keep it enabled until the builder presses Enter (docs/calibration.md). Send the pose first:
     E takes every servo straight to it, and after a stop the firmware refuses E until a new pose has been sent. A thread sends the heartbeat every 50 ms while input() waits, inside the
-    firmware's 300 ms timeout, so a joint being crimped or measured stays held by its servo. If a heartbeat fails, the
-    outputs go off within 300 ms: that is printed at once and raised after Enter, so a joint measured limp is not
-    taken for one measured held. Ctrl-C sends X, so the outputs go off at once."""
+    firmware's 300 ms timeout, so a joint being crimped or measured stays held by its servo. A single transient LinkError
+    is retried once; on persistent heartbeat failure the thread sends X and prints whether outputs are confirmed off or
+    stopping within 300 ms, and raises after Enter so a joint measured limp is not taken for one measured held. Ctrl-C
+    sends X, so the outputs go off at once."""
     hc.enable()
     done = threading.Event()
     failed: list[Exception] = []
 
     def beat() -> None:
+        consecutive_drops = 0
         while not done.wait(0.05):
             try:
                 hc.heartbeat()
-            except Exception as exc:  # any failure: the outputs go off and the joint is limp, so say so
+                consecutive_drops = 0
+            except LinkError as exc:
+                consecutive_drops += 1
+                if consecutive_drops < 2:  # tolerate one transient 50 ms drop inside the 300 ms timeout (hand1-firmware-app-9)
+                    continue
                 failed.append(exc)
-                print(f"\nheartbeat failed ({exc}): the outputs are off and the joint is limp", flush=True)
+                try:
+                    hc.stop()
+                except (HandError, LinkError, OSError):
+                    print(
+                        f"\nheartbeat failed ({exc}): stop not confirmed — wait {P.COMMAND_TIMEOUT_MS} ms "
+                        f"before touching until outputs time out and the joint is limp",
+                        flush=True,
+                    )
+                else:
+                    print(f"\nheartbeat failed ({exc}): outputs stopped (X confirmed) and the joint is limp", flush=True)
+                return
+            except Exception as exc:  # any other failure: attempt X and report honestly (hand1-firmware-app-9)
+                failed.append(exc)
+                try:
+                    hc.stop()
+                except (HandError, LinkError, OSError):
+                    print(
+                        f"\nheartbeat failed ({exc}): stop not confirmed — wait {P.COMMAND_TIMEOUT_MS} ms "
+                        f"before touching until outputs time out and the joint is limp",
+                        flush=True,
+                    )
+                else:
+                    print(f"\nheartbeat failed ({exc}): outputs stopped (X confirmed) and the joint is limp", flush=True)
                 return
 
     thread = threading.Thread(target=beat, daemon=True)

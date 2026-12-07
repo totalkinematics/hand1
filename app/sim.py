@@ -187,8 +187,10 @@ class SimulatedHand:
         """Handle one command line. Returns (accepted, reply without newline)."""
         if self.enabled and now_ms - self.last_cmd > P.COMMAND_TIMEOUT_MS:
             self._stop("timeout")
-        if len(line.encode()) > P.LINE_MAX_LEN:
+        if len(line.replace("\x00", "").encode()) > P.LINE_MAX_LEN:
             return False, "ERR line too long"
+        if "\x00" in line:
+            return False, "ERR bad byte in line"
         tok = [t for t in _SEP.split(line) if t]
         if len(tok) > N + 2:
             return False, "ERR too many fields"

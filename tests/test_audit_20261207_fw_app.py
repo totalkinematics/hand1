@@ -969,4 +969,256 @@ def test_poses_interpolate_nan_posestore_write_rollback_and_app_close_after_dest
     assert link.closed
 
 
+# --- hand1-firmware-app-5: presets stay inside C21 yaw-rope eyelet contact envelope ---
+def test_presets_stay_inside_c21_yaw_rope_contact_envelope():
+    """hand1-firmware-app-5: every preset must keep wrist pitch strictly below both yaw ropes'
+    eyelet lug contact angles (cad.wrist.yaw_rope_contact_deg) and inside docs/assembly.md:198."""
+    from app.poses import load_presets
+    from cad import wrist
+
+    presets = load_presets()
+    assert "wrist_wave" in presets
+    wave = presets["wrist_wave"]
+    assert wave["wrist_pitch"] != 0.0 and wave["wrist_yaw"] != 0.0 and wave["forearm_roll"] != 0.0
+    for name, q in presets.items():
+        pitch = abs(q["wrist_pitch"])
+        yaw = q["wrist_yaw"]
+        if pitch == 0.0:
+            continue
+        limit = min(wrist.yaw_rope_contact_deg(yaw), wrist.yaw_rope_contact_deg(-yaw))
+        assert pitch < limit, f"{name}: |wrist_pitch|={pitch} >= C21 yaw-rope contact {limit:.2f} at yaw={yaw}"
+        assert (abs(yaw) <= 5.0 and pitch <= 25.0) or pitch <= 8.0, (
+            f"{name}: violates docs/assembly.md:198 safe hold box (pitch={q['wrist_pitch']}, yaw={yaw})"
+        )
+
+
+# --- hand1-firmware-app-6: exact reply checks and NUL-byte rejection ---
+def test_hand_client_exact_replies_and_nul_byte_rejection():
+    """hand1-firmware-app-6: save_trims()/reset_trims()/enable()/stop()/heartbeat() validate exact
+    replies, and both HandClient.request() and SimulatedHand.handle() reject NUL bytes."""
+    from app.client import HandClient, HandError
+
+    class FixedReply:
+        def __init__(self, reply: str) -> None:
+            self.reply = reply
+
+        def request(self, _line: str, _timeout_s: float | None = None) -> str:
+            return self.reply
+
+    # save_trims / reset_trims must reject wrong OK C replies
+    for bad in ("OK C J02 1.50", "OK C R", "OK C S extra"):
+        with pytest.raises(HandError):
+            HandClient(FixedReply(bad)).save_trims()
+    HandClient(FixedReply("OK C S")).save_trims()
+
+    for bad in ("OK C J02 1.50", "OK C S", "OK C R extra"):
+        with pytest.raises(HandError):
+            HandClient(FixedReply(bad)).reset_trims()
+    HandClient(FixedReply("OK C R")).reset_trims()
+
+    # set_trim must reject OK C S / OK C R
+    for bad in ("OK C S", "OK C R"):
+        with pytest.raises(HandError):
+            HandClient(FixedReply(bad)).set_trim("J02", 1.5)
+    HandClient(FixedReply("OK C J02 1.50")).set_trim("J02", 1.5)
+
+    # Parameterless E / X / H require exact match
+    with pytest.raises(HandError):
+        HandClient(FixedReply("OK E extra")).enable()
+    with pytest.raises(HandError):
+        HandClient(FixedReply("OK X extra")).stop()
+    with pytest.raises(HandError):
+        HandClient(FixedReply("OK H extra")).heartbeat()
+
+    # HandClient.request() rejects NUL bytes
+    hc = HandClient(FixedReply("OK H"))
+    for bad in ("H\x00X", "\x00", "S J02 10\x00"):
+        with pytest.raises(ValueError):
+            hc.request(bad)
+
+    # SimulatedHand.handle() mirrors firmware LineReader BAD_BYTE on NUL
+    sim = SimulatedHand()
+    sim.begin(0)
+    ok, reply = sim.handle("X\x00H", 0)
+    assert not ok and reply == "ERR bad byte in line"
+
+
+# --- hand1-firmware-app-9 & -12 (SerialLink write-timeout recovery, reconnect, hold_until_enter) ---
+def test_serial_link_recovers_from_partial_write_timeout_before_emergency_stop():
+    """hand1-firmware-app-9: after a partial write timeout leaves truncated bytes in the Pico's
+    LineReader buffer, the very next request('X') flushes the partial line and succeeds with 'OK X'."""
+    from app.client import LinkError, SerialLink
+
+    class PartialLinePort:
+        """Simulates a Pico LineReader + Controller attached to a serial port whose first write
+        leaves a truncated command without newline and raises OSError."""
+
+        def __init__(self, truncate_on_first: bool = True) -> None:
+            self.sim = SimulatedHand()
+            self.sim.begin(0)
+            self.sim.handle("E", 0)
+            self.line_buf = bytearray()
+            self.rx_lines: list[bytes] = []
+            self.timeout = 0.05
+            self.truncate_on_first = truncate_on_first
+            self.out_resets = 0
+
+        def reset_input_buffer(self) -> None:
+            self.rx_lines.clear()
+
+        def reset_output_buffer(self) -> None:
+            self.out_resets += 1
+
+        def _feed_pico(self, data: bytes) -> None:
+            for b in data:
+                if b in (10, 13):
+                    if self.line_buf:
+                        _, rep = self.sim.handle(self.line_buf.decode("ascii"), 10)
+                        self.rx_lines.append((rep + "\r\n").encode("ascii"))
+                        self.line_buf.clear()
+                else:
+                    self.line_buf.append(b)
+
+        def write(self, data: bytes) -> int:
+            if self.truncate_on_first:
+                self.truncate_on_first = False
+                if len(data) > 6:
+                    self._feed_pico(data[:10])  # partial line without \n left in Pico LineReader
+                raise OSError("write timeout")
+            self._feed_pico(data)
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.rx_lines.pop(0) if self.rx_lines else b""
+
+    # Subcase A: partial bytes left in Pico LineReader
+    link = SerialLink.__new__(SerialLink)
+    link.timeout_s = 0.05
+    link.ser = PartialLinePort(truncate_on_first=True)
+    with pytest.raises(LinkError):
+        link.request("P " + " ".join(["10.00"] * len(P.JOINTS)))
+    assert link.ser.out_resets == 1
+    assert link.request("X") == "OK X"
+    assert not link.ser.sim.enabled and link.ser.sim.reason == "host"
+
+    # Subcase B: write() failed before any byte reached Pico (empty LineReader)
+    link2 = SerialLink.__new__(SerialLink)
+    link2.timeout_s = 0.05
+    port2 = PartialLinePort(truncate_on_first=False)
+    # Fail on a short command so 0 bytes hit _feed_pico
+    orig_write = port2.write
+    first = [True]
+
+    def fail_zero(data: bytes) -> int:
+        if first[0]:
+            first[0] = False
+            raise OSError("write timeout")
+        return orig_write(data)
+
+    port2.write = fail_zero
+    link2.ser = port2
+    with pytest.raises(LinkError):
+        link2.request("H")
+    assert link2.request("X") == "OK X"
+    assert not port2.sim.enabled
+
+
+def test_serial_link_reconnect_reopens_without_auto_enabling(monkeypatch):
+    """hand1-firmware-app-12: SerialLink.reconnect() closes the old port, reopens with the same
+    parameters, clears dirty TX state, and never sends E."""
+    import serial
+
+    from app.client import SerialLink
+
+    opened: list[object] = []
+
+    class FakeSer:
+        def __init__(self, port, baud, **kw) -> None:
+            self.port, self.baud, self.kw = port, baud, kw
+            self.closed = False
+            self.writes: list[bytes] = []
+            self.timeout = kw["timeout"]
+            opened.append(self)
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            return len(data)
+
+        def readline(self) -> bytes:
+            return b"OK H\r\n"
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(serial, "Serial", FakeSer)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    link = SerialLink("/dev/null", baud=115200, timeout_s=0.05)
+    link._dirty_tx = True
+    link.reconnect()
+    assert len(opened) == 2
+    assert opened[0].closed and not opened[1].closed
+    assert not link._dirty_tx
+    assert opened[1].writes == []  # never auto-enables outputs
+
+
+def test_hold_until_enter_tolerates_single_drop_and_stops_or_warns_honestly(monkeypatch, capsys):
+    """hand1-firmware-app-9: hold_until_enter() tolerates one transient LinkError heartbeat,
+    sends hc.stop() on persistent failure, and warns to wait 300 ms when stop cannot be confirmed."""
+    import time
+
+    from app.client import HandClient, LinkError, SimLink, hold_until_enter
+
+    # 1) Single transient LinkError does not abort the hold
+    class FlakyOnce(HandClient):
+        def __init__(self, link) -> None:
+            super().__init__(link)
+            self.calls = 0
+
+        def heartbeat(self) -> None:
+            self.calls += 1
+            if self.calls == 1:
+                raise LinkError("one transient drop")
+            super().heartbeat()
+
+    hc1 = FlakyOnce(SimLink())
+    monkeypatch.setattr("builtins.input", lambda _p: time.sleep(0.18))
+    hold_until_enter(hc1, "measure")
+    assert hc1.calls >= 2 and hc1.query().enabled
+
+    # 2) Persistent LinkError on heartbeat with working stop() actually stops outputs immediately
+    class DropHeartbeat(HandClient):
+        def heartbeat(self) -> None:
+            raise LinkError("no reply to 'H'")
+
+    link2 = SimLink()
+    hc2 = DropHeartbeat(link2)
+    monkeypatch.setattr("builtins.input", lambda _p: time.sleep(0.2))
+    with pytest.raises(LinkError):
+        hold_until_enter(hc2, "measure")
+    out2 = capsys.readouterr().out
+    assert not link2.sim.enabled and link2.sim.reason == "host"
+    assert "the joint is limp" in out2 and "X confirmed" in out2
+
+    # 3) Dead link (both heartbeat and stop fail): warns to wait COMMAND_TIMEOUT_MS, never claims already off
+    class DeadLink(HandClient):
+        def heartbeat(self) -> None:
+            raise LinkError("cable pulled")
+
+        def stop(self) -> None:
+            raise LinkError("cable pulled")
+
+    hc3 = DeadLink(SimLink())
+    monkeypatch.setattr("builtins.input", lambda _p: time.sleep(0.2))
+    with pytest.raises(LinkError):
+        hold_until_enter(hc3, "measure")
+    out3 = capsys.readouterr().out
+    assert str(P.COMMAND_TIMEOUT_MS) in out3
+    assert "stop not confirmed" in out3.lower()
+    assert "the outputs are off" not in out3.lower()
+
+
+
 
