@@ -14,8 +14,8 @@
 //   X                   stop: every output off, OE high
 //   Q                   query: enabled, stop reason, ms since the last H, S, P or E, targets | estimates
 //   L                   list joint limits
-//   C <joint> <trim>    set a calibration trim (while on, the pulse moves to it at SLEW_DEG_PER_S servo degrees per
-//                       second); C ? lists, C R resets, C S saves to flash (refused while on)
+//   C <joint> <trim>    set a calibration trim (while on, once the joint's pose has arrived, the pulse moves to it at
+//                       TRIM_SLEW_DEG_PER_S servo degrees per second); C ? lists, C R resets, C S saves to flash (refused while on)
 //   V                   firmware name and version
 // Goals are clamped to the joint limits. Targets slew towards goals at SLEW_DEG_PER_S.
 // With no accepted H, S, P or E for COMMAND_TIMEOUT_MS while enabled (other commands do not count), the servo rail below RAIL_MIN_V for
@@ -87,7 +87,7 @@ class Controller {
 
  private:
   void stop(const char *reason);
-  int write_all();  // -1, or the board of the first write that was not taken
+  int write_all(const float *q, const float *trims);  // -1, or the board of the first write that was not taken
 
   Output &out_;
   Calibration cal_;

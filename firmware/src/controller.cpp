@@ -86,7 +86,7 @@ bool parse_float(const char *s, float *out) {
 int parse_joint(const char *s) {
   const char *p = s;
   if (*p == 'J' || *p == 'j') ++p;
-  if (*p) {
+  if (*p && (isdigit((unsigned char)*p) || *p == '+' || *p == '-')) {
     char *end = nullptr;
     const long n = strtol(p, &end, 10);
     if (end != p && *end == '\0') return (n >= 1 && n <= NUM_JOINTS) ? (int)n - 1 : -1;
@@ -150,10 +150,10 @@ void Controller::stop(const char *reason) {
   out_.all_off();
 }
 
-int Controller::write_all() {
+int Controller::write_all(const float *q, const float *trims) {
   for (int j = 0; j < NUM_JOINTS; ++j) {
     const JointConfig &c = JOINTS[j];
-    if (!out_.set_pulse(c.board, c.channel, pulse_us(servo_deg(j, target_, trim_now_[j])))) return c.board;
+    if (!out_.set_pulse(c.board, c.channel, pulse_us(servo_deg(j, q, trims[j])))) return c.board;
   }
   return -1;
 }
@@ -185,7 +185,7 @@ void Controller::tick(uint32_t now_ms) {
   }
   // A write the board did not take, or a board that reads back reset (its supply dipped: asleep, no pulses), stops
   // the whole hand, so one board never drives on alone (review 2026-12-02, C16).
-  int dead = write_all();
+  int dead = write_all(target_, trim_now_);
   for (int b = 0; b < NUM_BOARDS && dead < 0; ++b) {
     if (!out_.board_check((uint8_t)b)) dead = b;
   }
@@ -193,6 +193,9 @@ void Controller::tick(uint32_t now_ms) {
 }
 
 bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t cap) {
+  // Enforce the command timeout before accepting any command that arrived past COMMAND_TIMEOUT_MS,
+  // even before the next CONTROL_PERIOD_MS tick boundary (Audit 2026-12-07, hand1-firmware-app-7).
+  if (enabled_ && now_ms - last_cmd_ms_ > COMMAND_TIMEOUT_MS) stop("timeout");
   Writer w(reply, cap);
   const size_t n = strlen(line);
   if (n > LINE_MAX_LEN) {
@@ -236,13 +239,17 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
     if (dead < 0 && rail >= RAIL_MIN_V && !enabled_ && !need_pose_) {
       // The servos go straight to the latest pose the host sent, never back to the pose at the stop (H1E-05). Every
       // channel is written while OE is still high, so no output starts on an old or half-written value (review
-      // 2026-12-02, C17).
-      for (int j = 0; j < NUM_JOINTS; ++j) {
-        target_[j] = goal_[j];
-        trim_now_[j] = cal_.trim[j];
+      // 2026-12-02, C17). Commit target_ and trim_now_ only after every channel succeeds (Audit 2026-12-07,
+      // hand1-firmware-app-8).
+      dead = write_all(goal_, cal_.trim);
+      if (dead >= 0) {
+        out_.all_off();
+      } else {
+        for (int j = 0; j < NUM_JOINTS; ++j) {
+          target_[j] = goal_[j];
+          trim_now_[j] = cal_.trim[j];
+        }
       }
-      dead = write_all();
-      if (dead >= 0) out_.all_off();
     }
     if (dead >= 0) {
       if (enabled_) stop("board");  // a redundant E that finds a board gone stops the hand (review 2026-12-02, M16)
