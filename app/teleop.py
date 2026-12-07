@@ -328,10 +328,16 @@ def camera_landmarks(camera: int = 0, stop: threading.Event | None = None) -> It
         raise RuntimeError(f"camera {camera} did not open")
     try:
         with mp.solutions.hands.Hands(max_num_hands=1) as hands:
-            while cap.isOpened() and not (stop is not None and stop.is_set()):
+            while not (stop is not None and stop.is_set()):
+                if not cap.isOpened():
+                    if stop is not None and stop.is_set():
+                        break
+                    raise RuntimeError(f"camera {camera} disconnected")
                 ok, frame = cap.read()
-                if not ok or (stop is not None and stop.is_set()):
+                if stop is not None and stop.is_set():
                     break
+                if not ok or frame is None:
+                    raise RuntimeError(f"camera {camera} disconnected / failed to read frame")
                 pts = hand_from_result(hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
                 if stop is not None and stop.is_set():
                     break

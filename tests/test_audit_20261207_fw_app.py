@@ -2954,3 +2954,273 @@ def test_readline_nonempty_restores_timeout_if_setter_raises_after_mutating():
         link.request("C S", timeout_s=1.0)
     assert port.timeout == pytest.approx(0.05), f"ser.timeout stuck at {port.timeout} after setter error"
 
+
+# --- Council Round 5 fixes (CARBON-R4-1..4) ---
+def test_camera_mid_session_disconnect_raises_surfaces_error_and_stops_hand(tmp_path: Path, monkeypatch):
+    """CARBON-R4-1: Mid-session OpenCV VideoCapture.read() -> (False, None) or isOpened() -> False
+    while stop is unset must raise RuntimeError in teleop.camera_landmarks() (while still calling
+    cap.release()), surface camera_error through App.camera_loop(), and immediately stop and
+    de-energize the hand instead of leaving H heartbeats holding the last grasp."""
+    import sys
+    import threading
+    from types import SimpleNamespace
+
+    from app import teleop
+    from app.client import LinkError, ManualClock, SimLink
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    fist = load_presets()["fist"]
+    lm_fist = teleop.landmarks_from_pose(fist, scale=0.001)
+
+    def _mp_result(pts):
+        hand = SimpleNamespace(landmark=[SimpleNamespace(x=float(a), y=float(b), z=float(c)) for a, b, c in pts])
+        return SimpleNamespace(
+            multi_hand_world_landmarks=[hand],
+            multi_handedness=[SimpleNamespace(classification=[SimpleNamespace(label="Left")])],
+        )
+
+    class FakeHands:
+        def __init__(self, **_kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            pass
+
+        def process(self, frame):
+            return _mp_result(lm_fist) if frame == "hand" else SimpleNamespace(
+                multi_hand_world_landmarks=None, multi_handedness=None
+            )
+
+    fake_mp = SimpleNamespace(solutions=SimpleNamespace(hands=SimpleNamespace(Hands=FakeHands)))
+    monkeypatch.setitem(sys.modules, "mediapipe", fake_mp)
+
+    # 1a) Direct camera_landmarks(): 1 valid frame then (False, None) with stop unset -> raises RuntimeError & releases
+    caps_1a: list = []
+
+    class UnplugReadCap:
+        def __init__(self, _cam):
+            self.opened = True
+            self.released = False
+            self.reads = 0
+            caps_1a.append(self)
+
+        def isOpened(self):
+            return self.opened
+
+        def read(self):
+            self.reads += 1
+            if self.reads == 1:
+                return True, "hand"
+            return False, None
+
+        def release(self):
+            self.opened = False
+            self.released = True
+
+    monkeypatch.setitem(
+        sys.modules, "cv2", SimpleNamespace(VideoCapture=UnplugReadCap, COLOR_BGR2RGB=1, cvtColor=lambda f, _c: f)
+    )
+    stop_unset = threading.Event()
+    got_1a = []
+    with pytest.raises(RuntimeError, match="camera 0"):
+        for pts in teleop.camera_landmarks(0, stop=stop_unset):
+            got_1a.append(pts)
+    assert len(got_1a) == 1
+    assert caps_1a and caps_1a[0].released, "cap.release() was not called after mid-session read failure"
+
+    # 1b) Direct camera_landmarks(): isOpened() drops to False mid-session with stop unset -> raises RuntimeError & releases
+    caps_1b: list = []
+
+    class UnplugOpenedCap(UnplugReadCap):
+        def __init__(self, _cam):
+            super().__init__(_cam)
+            caps_1b.append(self)
+
+        def isOpened(self):
+            return self.opened and self.reads < 1
+
+    monkeypatch.setitem(
+        sys.modules, "cv2", SimpleNamespace(VideoCapture=UnplugOpenedCap, COLOR_BGR2RGB=1, cvtColor=lambda f, _c: f)
+    )
+    got_1b = []
+    with pytest.raises(RuntimeError, match="camera 0"):
+        for pts in teleop.camera_landmarks(0, stop=threading.Event()):
+            got_1b.append(pts)
+    assert len(got_1b) == 1
+    assert caps_1b and caps_1b[0].released, "cap.release() was not called after isOpened() turned False"
+
+    # 1c) Stop event set during cap.read() returning (False, None) -> clean exit without raising RuntimeError
+    stop_during_read = threading.Event()
+    caps_1c: list = []
+
+    class StopInterruptedCap:
+        def __init__(self, _cam):
+            self.released = False
+            caps_1c.append(self)
+
+        def isOpened(self):
+            return not self.released
+
+        def read(self):
+            stop_during_read.set()
+            return False, None
+
+        def release(self):
+            self.released = True
+
+    monkeypatch.setitem(
+        sys.modules, "cv2", SimpleNamespace(VideoCapture=StopInterruptedCap, COLOR_BGR2RGB=1, cvtColor=lambda f, _c: f)
+    )
+    assert list(teleop.camera_landmarks(0, stop=stop_during_read)) == []
+    assert caps_1c and caps_1c[0].released
+
+    # 2) End-to-end App(..., camera=0): real _camera_thread tracks a live grasp -> mid-session webcam
+    #    disconnect -> camera_error surfaced, cap released, and hand stopped/de-energized.
+    caps_e2e: list = []
+    enable_done = threading.Event()
+    allow_unplug = threading.Event()
+
+    class MidSessionUnplugCap:
+        def __init__(self, _cam):
+            self.released = False
+            self.live_reads = 0
+            caps_e2e.append(self)
+
+        def isOpened(self):
+            return not self.released
+
+        def read(self):
+            if not enable_done.wait(timeout=2.0):
+                return False, None
+            self.live_reads += 1
+            if self.live_reads <= 2:
+                return True, "hand"
+            allow_unplug.wait(timeout=2.0)
+            return False, None
+
+        def release(self):
+            self.released = True
+
+    monkeypatch.setitem(
+        sys.modules, "cv2", SimpleNamespace(VideoCapture=MidSessionUnplugCap, COLOR_BGR2RGB=1, cvtColor=lambda f, _c: f)
+    )
+    import tkinter as tk
+
+    from app.client import HandClient
+    from app.main import App
+    from app.poses import PoseStore
+
+    clock = ManualClock()
+    link = SimLink(clock=clock)
+    root = tk.Tk()
+    root.withdraw()
+    hc = HandClient(link)
+    app = App(root, hc, link, camera=0, store=PoseStore(tmp_path / "poses_r5_cam.json"))
+    try:
+        assert app._camera_thread is not None
+        app.enable()
+        assert link.sim.enabled and link.sim.oe
+        enable_done.set()
+        # Wait until _camera_thread publishes the confirmed fist pose (frame 2 clears confirm_frames=2)
+        for _ in range(200):
+            tp = app.teleop_pose
+            if tp is not None and tp["index_pip_flex"] > 0.0:
+                break
+            threading.Event().wait(0.01)
+        app.step()
+        assert app.pose["index_pip_flex"] > 0.0, "expected tracked grasp before webcam disconnect"
+        assert link.sim.enabled and link.sim.oe
+
+        # Unplug webcam mid-grasp
+        allow_unplug.set()
+        app._camera_thread.join(timeout=2.0)
+        assert not app._camera_thread.is_alive(), "camera thread did not exit on disconnect"
+        assert caps_e2e and caps_e2e[0].released, "VideoCapture.release() was not called on disconnect"
+
+        clock.advance(250)
+        app.last_query = 0
+        app.step()
+        assert app.camera_error.startswith("camera: camera 0"), repr(app.camera_error)
+        assert not link.sim.enabled and not link.sim.oe and not link.sim.pulses, (
+            f"hand stayed energized after camera disconnect: enabled={link.sim.enabled}, oe={link.sim.oe}"
+        )
+        assert link.sim.reason == "host"
+        assert not app.was_enabled
+        assert app.pose == K.HOME
+        assert "outputs off (host)" in app.status.get()
+        assert app.status.get().endswith(app.camera_error), app.status.get()
+
+        # Subsequent 50 ms ticks must keep the hand off and preserve camera_error in status
+        for _ in range(5):
+            clock.advance(50)
+            app.step()
+        assert not link.sim.enabled and not link.sim.oe
+        assert app.camera_error in app.status.get()
+    finally:
+        enable_done.set()
+        allow_unplug.set()
+        app.close()
+
+    # 3) Simultaneous USB hub disconnect (camera unplug + X fails with LinkError): sends only X, no H/P,
+    #    preserves camera_error in STOP warning, and firmware 300 ms timeout still de-energizes the hand.
+    class DropXLink(SimLink):
+        def __init__(self, clock):
+            super().__init__(clock=clock)
+            self.sent: list[str] = []
+            self.drop_x = False
+
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            self.sent.append(line)
+            if self.drop_x and line == "X":
+                raise LinkError("usb hub lost")
+            return super().request(line, timeout_s)
+
+    caps_hub: list = []
+
+    class ImmediateUnplugCap:
+        def __init__(self, _cam):
+            self.released = False
+            caps_hub.append(self)
+
+        def isOpened(self):
+            return not self.released
+
+        def read(self):
+            return False, None
+
+        def release(self):
+            self.released = True
+
+    monkeypatch.setitem(
+        sys.modules, "cv2", SimpleNamespace(VideoCapture=ImmediateUnplugCap, COLOR_BGR2RGB=1, cvtColor=lambda f, _c: f)
+    )
+    clock_h = ManualClock()
+    link_h = DropXLink(clock_h)
+    root_h, hc_h, app_h = _make_gui(tmp_path, link_h)
+    try:
+        app_h.apply(fist)
+        app_h.enable()
+        link_h.drop_x = True
+        app_h.camera_loop(0)
+        start = len(link_h.sent)
+        app_h.step()
+        assert app_h.stop_pending
+        assert app_h.camera_error in app_h.status.get()
+        assert "STOP not confirmed" in app_h.status.get()
+        for _ in range(10):  # advance until firmware 300 ms command timeout turns outputs off
+            if not app_h.stop_pending:
+                break
+            clock_h.advance(50)
+            app_h.last_query = 0
+            app_h.step()
+        cmds = [ln.split()[0] for ln in link_h.sent[start:]]
+        assert "X" in cmds and not {"H", "P", "E"} & set(cmds), cmds
+        assert not app_h.stop_pending
+        assert not link_h.sim.enabled and link_h.sim.reason == "timeout"
+        assert app_h.camera_error in app_h.status.get()
+    finally:
+        app_h.close()

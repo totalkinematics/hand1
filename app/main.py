@@ -326,7 +326,7 @@ class App:
 
     def enable(self) -> None:
         if self.stop_pending:  # P would feed the hand's timeout while a STOP has not got through (hand1-code-3 F2)
-            self.status.set(f"STOP not confirmed: Enable waits until the hand takes the stop. {STOP_NOTE}")
+            self.status.set(self._compose_status("STOP not confirmed: Enable waits until the hand takes the stop"))
             return
 
         def go() -> None:
@@ -363,8 +363,10 @@ class App:
             self.hc.stop()
         except (HandError, LinkError) as exc:
             self.status.set(
-                f"STOP not confirmed ({exc}): sending only X, so the hand turns its outputs off by itself within "
-                f"{P.COMMAND_TIMEOUT_MS} ms. {STOP_NOTE}"
+                self._compose_status(
+                    f"STOP not confirmed ({exc}): sending only X, so the hand turns its outputs off by itself within "
+                    f"{P.COMMAND_TIMEOUT_MS} ms"
+                )
             )
             return
         self.stop_pending = False
@@ -396,7 +398,15 @@ class App:
             cam_err, self._camera_error = self._camera_error, None
         if cam_err is not None:
             self.camera_error = cam_err
-            self.status.set(self._compose_status(""))
+            pose = None
+            if self.was_enabled and not self.stop_pending:
+                # Mid-session camera failure/disconnect while outputs are on: stop and de-energize the hand
+                # immediately instead of letting 50 ms H heartbeats hold the last tracked grasp (CARBON-R4-1).
+                self.action_error = ""
+                self.stop_pending = True
+                self.release()
+            else:
+                self.status.set(self._compose_status(""))
         if pose is not None and self.was_enabled and not self.stop_pending:
             # Hand tracking moves only the 15 hand sliders while outputs are on, so Enable always sends the sliders,
             # tracked poses slew cleanly, and wrist/roll sliders are never stomped (review 2026-12-02, C18; hand1-firmware-app-4).
@@ -506,12 +516,16 @@ class App:
                     self._teleop_pose = {n: filtered[n] for n in teleop.HAND_JOINTS}
         except RuntimeError as exc:
             with self._teleop_lock:
-                self._camera_error = f"camera: {str(exc).strip() or type(exc).__name__}"
+                self._teleop_pose = None
+                if not self.closing and not self._camera_stop.is_set():
+                    self._camera_error = f"camera: {str(exc).strip() or type(exc).__name__}"
         except Exception as exc:  # noqa: BLE001 - cv2.error, AttributeError (mediapipe API), driver errors (NEON-6)
             with self._teleop_lock:
-                msg = str(exc).strip()
-                detail = f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
-                self._camera_error = f"camera: {detail}"
+                self._teleop_pose = None
+                if not self.closing and not self._camera_stop.is_set():
+                    msg = str(exc).strip()
+                    detail = f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+                    self._camera_error = f"camera: {detail}"
 
     def close(self) -> None:
         if self.closing:
