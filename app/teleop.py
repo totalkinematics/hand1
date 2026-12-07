@@ -245,22 +245,28 @@ class TeleopFilter:
         self.outlier_deg = float(outlier_deg)
         self.confirm_frames = int(confirm_frames)
         self._state: dict[str, float] | None = None
+        self._last_raw: dict[str, float] | None = None
         self._pending: dict[str, float] | None = None
         self._pending_count = 0
 
     def reset(self) -> None:
         self._state = None
+        self._last_raw = None
         self._pending = None
         self._pending_count = 0
 
     def update(self, pose: Mapping[str, float]) -> dict[str, float]:
         q = K.clamp(pose)
-        if self._state is None:
+        if self._state is None or self._last_raw is None:
             self._state = dict(q)
+            self._last_raw = dict(q)
             self._pending = None
             self._pending_count = 0
             return dict(self._state)
-        jump = max(abs(q[n] - self._state[n]) for n in HAND_JOINTS)
+        # Compare against the last accepted raw input (not the lagging EMA _state) so smooth fast
+        # ramps (25-35 deg/frame) and confirmed step transitions converge monotonically without
+        # false staircase stalls while single-frame glitches are still rejected (NEON-5, CARBON-R1-3).
+        jump = max(abs(q[n] - self._last_raw[n]) for n in HAND_JOINTS)
         if jump > self.outlier_deg and self.confirm_frames > 1:
             if self._pending is not None and max(abs(q[n] - self._pending[n]) for n in HAND_JOINTS) <= self.outlier_deg:
                 self._pending_count += 1
@@ -272,6 +278,7 @@ class TeleopFilter:
                 for n in ARM_JOINTS:
                     held[n] = q[n]
                 return held
+        self._last_raw = dict(q)
         self._pending = None
         self._pending_count = 0
         for n in HAND_JOINTS:

@@ -1883,6 +1883,208 @@ def test_hold_until_enter_detects_rail_board_and_fast_enter_stops(monkeypatch, c
     assert "timeout" in out4 and "the joint is limp" in out4
 
 
+def test_teleop_filter_tracks_fast_ramps_and_steps_without_staircase_stalls():
+    """NEON-5 & CARBON-R1-3: TeleopFilter compares jumps against last accepted raw input (not lagging EMA),
+    so smooth 25-35 deg/frame ramps and confirmed step transitions converge strictly monotonically at any
+    alpha with zero Frame-3 or alternating-frame staircase freezes, while still rejecting single-frame glitches."""
+    from app import teleop
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    # 1) Smooth fast ramps (25 deg/frame and 30 deg/frame): zero stalled frames
+    for step_deg in (25.0, 30.0):
+        filt = teleop.TeleopFilter(alpha=0.4, outlier_deg=45.0, confirm_frames=2)
+        seq = [0.0, step_deg, 2 * step_deg, min(3 * step_deg, 95.0), 95.0, 95.0]
+        outs = [filt.update(dict(K.HOME, index_pip_flex=v))["index_pip_flex"] for v in seq]
+        for i in range(1, len(outs)):
+            assert outs[i] > outs[i - 1], f"step={step_deg} stalled at frame {i}: {outs}"
+
+    # 2) Instant step transitions (fist->open and open->fist) at alpha=0.4 and alpha=0.25:
+    #    Frame 1 holds (outlier gate), Frame 2 confirms, then EVERY subsequent frame moves monotonically.
+    fist = load_presets()["fist"]
+    open_pose = dict(K.HOME)
+    for alpha in (0.4, 0.25):
+        # fist (95) -> open (0)
+        filt = teleop.TeleopFilter(alpha=alpha, outlier_deg=45.0, confirm_frames=2)
+        assert filt.update(fist)["index_pip_flex"] == pytest.approx(95.0)
+        assert filt.update(open_pose)["index_pip_flex"] == pytest.approx(95.0)  # frame 1 held
+        traj = [filt.update(open_pose)["index_pip_flex"] for _ in range(6)]
+        assert traj[0] == pytest.approx(95.0 * (1.0 - alpha))
+        for i in range(1, len(traj)):
+            assert traj[i] < traj[i - 1], f"alpha={alpha} fist->open staircase stall at {i}: {traj}"
+
+        # open (0) -> fist (95)
+        filt2 = teleop.TeleopFilter(alpha=alpha, outlier_deg=45.0, confirm_frames=2)
+        assert filt2.update(open_pose)["index_pip_flex"] == pytest.approx(0.0)
+        assert filt2.update(fist)["index_pip_flex"] == pytest.approx(0.0)  # frame 1 held
+        traj2 = [filt2.update(fist)["index_pip_flex"] for _ in range(6)]
+        assert traj2[0] == pytest.approx(95.0 * alpha)
+        for i in range(1, len(traj2)):
+            assert traj2[i] > traj2[i - 1], f"alpha={alpha} open->fist staircase stall at {i}: {traj2}"
+
+    # 3) Single-frame glitch mid-ramp is still rejected without stalling the ramp
+    filt3 = teleop.TeleopFilter(alpha=0.4, outlier_deg=45.0, confirm_frames=2)
+    o0 = filt3.update(dict(K.HOME, index_pip_flex=0.0))["index_pip_flex"]
+    o1 = filt3.update(dict(K.HOME, index_pip_flex=30.0))["index_pip_flex"]
+    o_glitch = filt3.update(dict(K.HOME, index_pip_flex=95.0))["index_pip_flex"]
+    o2 = filt3.update(dict(K.HOME, index_pip_flex=60.0))["index_pip_flex"]
+    assert o0 == pytest.approx(0.0) and o1 == pytest.approx(12.0)
+    assert o_glitch == pytest.approx(o1)  # single-frame jump of +65 deg rejected
+    assert o2 > o1  # ramp resumes immediately on 60 deg (30 deg from last_raw=30)
+
+
+def test_gui_apply_and_hand_slider_reset_teleop_filter_without_affecting_wrist_sliders(tmp_path: Path):
+    """NEON-5: App.apply() and hand-joint App.on_slider() reset teleop_filter and clear queued
+    teleop_pose so picking a preset (e.g., 'open') never jumps back to stale pre-preset fist state
+    on the next camera frame, while wrist/roll slider drags leave teleop_filter intact."""
+    from app.client import ManualClock, SimLink
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    clock = ManualClock()
+    link = SimLink(clock=clock)
+    root, hc, app = _make_gui(tmp_path, link)
+    try:
+        fist = load_presets()["fist"]
+        # Seed teleop_filter at fist (95 deg)
+        assert app.teleop_filter.update(fist)["index_pip_flex"] == pytest.approx(95.0)
+        app.teleop_pose = dict(fist)
+
+        # Operator clicks 'open' preset -> clears stale teleop_pose and resets teleop_filter
+        app.apply(K.HOME)
+        assert app.teleop_pose is None
+        out_after_preset = app.teleop_filter.update(K.HOME)
+        assert out_after_preset["index_pip_flex"] == pytest.approx(0.0), (
+            f"stale pre-preset fist leaked after apply(HOME): {out_after_preset['index_pip_flex']}"
+        )
+
+        # Seed again at fist, then drag a hand slider -> resets teleop_filter
+        app.teleop_filter.update(fist)
+        app.teleop_filter.update(fist)
+        app.teleop_filter.reset()
+        assert app.teleop_filter.update(fist)["index_pip_flex"] == pytest.approx(95.0)
+        app.on_slider("index_pip_flex", 0.0)
+        assert app.teleop_pose is None
+        assert app.teleop_filter.update(K.HOME)["index_pip_flex"] == pytest.approx(0.0)
+
+        # Dragging a wrist/roll slider must NOT reset teleop_filter
+        app.teleop_filter.reset()
+        assert app.teleop_filter.update(fist)["index_pip_flex"] == pytest.approx(95.0)
+        app.on_slider("wrist_pitch", -8.0)
+        # Single-frame open glitch is STILL rejected because wrist drag did not reset filter
+        assert app.teleop_filter.update(K.HOME)["index_pip_flex"] == pytest.approx(95.0)
+    finally:
+        app.close()
+
+
+def test_gui_enable_link_error_camera_exceptions_and_close_link_oserror(tmp_path: Path, monkeypatch):
+    """NEON-6: App.enable() clears teleop queue even on LinkError, App.camera_loop() catches
+    non-RuntimeError exceptions (cv2.error, AttributeError) cleanly into status, and App.close()
+    still stops/joins the camera thread and destroys root if link.close() raises OSError."""
+    import threading
+
+    from app import teleop
+    from app.client import LinkError, ManualClock, SimLink
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    # 1) App.enable() LinkError path still clears mid-enable camera frame
+    clock = ManualClock()
+    fist = K.clamp(load_presets()["fist"])
+
+    class EnableDropLink(SimLink):
+        def __init__(self) -> None:
+            super().__init__(clock=clock)
+            self.on_enable = None
+
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            if line == "E" and self.on_enable is not None:
+                self.on_enable()
+                raise LinkError("reply to E lost")
+            return super().request(line, timeout_s)
+
+    link1 = EnableDropLink()
+    root1, hc1, app1 = _make_gui(tmp_path, link1)
+    try:
+        link1.on_enable = lambda: setattr(app1, "teleop_pose", dict(fist))
+        app1.enable()
+        assert app1.was_enabled
+        assert app1.teleop_pose is None, "mid-enable camera frame survived enable() LinkError"
+        app1.step()
+        assert app1.pose == K.HOME, f"mid-enable frame applied after enable() LinkError: {app1.pose['index_mcp_flex']}"
+    finally:
+        app1.close()
+
+    # 2) App.camera_loop() catches non-RuntimeError exceptions (AttributeError, custom cv2-like error)
+    class FakeCv2Error(Exception):
+        pass
+
+    clock2 = ManualClock()
+    link2 = SimLink(clock=clock2)
+    root2, hc2, app2 = _make_gui(tmp_path, link2)
+    try:
+        for exc_obj, needle in (
+            (AttributeError("module 'mediapipe' has no attribute 'solutions'"), "solutions"),
+            (FakeCv2Error("OpenCV(4.x) grab failed"), "grab failed"),
+        ):
+            uncaught: list[BaseException] = []
+
+            def failing_camera(_cam, stop=None, _exc=exc_obj):
+                raise _exc
+                yield  # pragma: no cover
+
+            monkeypatch.setattr(teleop, "camera_landmarks", failing_camera)
+
+            def run_loop():
+                try:
+                    app2.camera_loop(0)
+                except BaseException as exc:  # noqa: BLE001
+                    uncaught.append(exc)
+
+            th = threading.Thread(target=run_loop)
+            th.start()
+            th.join(timeout=2.0)
+            assert not uncaught, f"camera_loop let exception escape: {uncaught}"
+            clock2.advance(250)
+            app2.last_query = 0
+            app2.step()
+            assert "camera:" in app2.status.get() and needle in app2.status.get(), app2.status.get()
+    finally:
+        app2.close()
+
+    # 3) App.close() still joins camera thread and destroys root when link.close() raises OSError
+    clock3 = ManualClock()
+
+    class BadCloseLink(SimLink):
+        def close(self) -> None:
+            raise OSError("usb gone")
+
+    link3 = BadCloseLink(clock=clock3)
+    root3, hc3, app3 = _make_gui(tmp_path, link3)
+    destroyed = {"flag": False}
+    orig_destroy = root3.destroy
+
+    def tracked_destroy():
+        destroyed["flag"] = True
+        orig_destroy()
+
+    root3.destroy = tracked_destroy
+    cam_stopped = threading.Event()
+
+    def dummy_cam():
+        app3._camera_stop.wait(timeout=2.0)
+        cam_stopped.set()
+
+    cam_thread = threading.Thread(target=dummy_cam, daemon=True)
+    app3._camera_thread = cam_thread
+    cam_thread.start()
+
+    app3.close()  # must NOT raise OSError
+    assert cam_stopped.is_set() and not cam_thread.is_alive(), "camera thread was not stopped and joined"
+    assert destroyed["flag"], "root.destroy() was skipped after link.close() OSError"
+
+
+
 
 
 

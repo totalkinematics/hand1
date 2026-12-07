@@ -283,6 +283,9 @@ class App:
         if name in self._hand_base:
             with self._teleop_lock:
                 self._hand_base[name] = value
+                self._teleop_pose = None
+                self._teleop_gen += 1
+                self.teleop_filter.reset()
         self.dirty = True
         self.clear_stop_note()
 
@@ -294,6 +297,9 @@ class App:
         with self._teleop_lock:
             for n in teleop.HAND_JOINTS:
                 self._hand_base[n] = q[n]
+            self._teleop_pose = None
+            self._teleop_gen += 1
+            self.teleop_filter.reset()
         self.dirty = True
         self.clear_stop_note()
 
@@ -325,20 +331,22 @@ class App:
 
         def go() -> None:
             self._clear_teleop()  # discard any pre-enable or in-flight camera frame before going live (hand1-firmware-app-4)
-            self.hc.set_pose(self.pose)  # E goes to the last pose sent: the sliders, never the pose at the last stop
             try:
-                self.hc.enable()
-            except LinkError:
-                # E may have reached the hand with only its reply lost: count the outputs on, so a stop it reports
-                # before the next query still opens the sliders (hand1-code-3 F2)
+                self.hc.set_pose(self.pose)  # E goes to the last pose sent: the sliders, never the pose at the last stop
+                try:
+                    self.hc.enable()
+                except LinkError:
+                    # E may have reached the hand with only its reply lost: count the outputs on, so a stop it reports
+                    # before the next query still opens the sliders (hand1-code-3 F2)
+                    self.was_enabled = True
+                    raise
+                self.note = ENABLE_NOTE
+                # On from now, not from the next status query, so a stop the hand reports before that query still puts the
+                # sliders back at the open pose (review 2026-12-02, C18).
                 self.was_enabled = True
-                raise
-            self.note = ENABLE_NOTE
-            # On from now, not from the next status query, so a stop the hand reports before that query still puts the
-            # sliders back at the open pose (review 2026-12-02, C18).
-            self.was_enabled = True
-            self.stop_pending = False
-            self._clear_teleop()
+                self.stop_pending = False
+            finally:
+                self._clear_teleop()  # discard any frame delivered during set_pose()/enable() even on LinkError (NEON-6)
 
         self.call(go, "outputs on", action=True)
 
@@ -498,7 +506,11 @@ class App:
                     self._teleop_pose = {n: filtered[n] for n in teleop.HAND_JOINTS}
         except RuntimeError as exc:
             with self._teleop_lock:
-                self._camera_error = f"camera: {exc}"
+                self._camera_error = f"camera: {exc or type(exc).__name__}"
+        except Exception as exc:  # noqa: BLE001 - cv2.error, AttributeError (mediapipe API), driver errors (NEON-6)
+            with self._teleop_lock:
+                detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+                self._camera_error = f"camera: {detail}"
 
     def close(self) -> None:
         if self.closing:
@@ -511,13 +523,17 @@ class App:
             except (HandError, LinkError, OSError):
                 pass
         finally:
-            self.link.close()
-        if self._camera_thread is not None and self._camera_thread is not threading.current_thread():
-            self._camera_thread.join(timeout=0.5)
-        try:
-            self.root.destroy()
-        except Exception:  # noqa: BLE001 - tkinter.TclError: the window is already gone
-            pass
+            try:
+                self.link.close()
+            except OSError:
+                pass
+            finally:
+                if self._camera_thread is not None and self._camera_thread is not threading.current_thread():
+                    self._camera_thread.join(timeout=0.5)
+                try:
+                    self.root.destroy()
+                except Exception:  # noqa: BLE001 - tkinter.TclError: the window is already gone
+                    pass
 
 
 def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
@@ -557,7 +573,10 @@ def main(argv: list[str] | None = None) -> int:
         hc.check_limits()
         return run_gui(hc, link, title, args.camera)
     finally:
-        link.close()  # a refused limit check or a window that did not open still frees the serial port
+        try:
+            link.close()  # a refused limit check or a window that did not open still frees the serial port
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":
