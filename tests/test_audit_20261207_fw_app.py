@@ -3333,3 +3333,88 @@ def test_stale_owed_poison_errs_does_not_swallow_immediate_err_line_too_long():
     assert hc2.drops == 1
     assert link2._owed_poison_errs == 0
     assert p2.in_flight == []
+
+
+def test_serial_link_init_closes_port_and_wraps_errors_on_post_open_failure(monkeypatch):
+    """CARBON-R4-3: SerialLink.__init__() must close self.ser and convert OSError /
+    serial.SerialException / termios.error to LinkError if post-open sleep or
+    reset_input_buffer() fails, and close self.ser before re-raising KeyboardInterrupt
+    or other BaseException (even if close() itself raises a serial error)."""
+    import serial
+    import termios
+
+    import app.main as M
+    from app.client import LinkError, SerialLink
+
+    for exc_obj in (
+        termios.error(6, "Device not configured"),
+        serial.SerialException("usb disconnected"),
+        OSError("EIO"),
+    ):
+        for close_fails in (False, True):
+            closed: list[bool] = []
+
+            class FailingResetPort:
+                def __init__(self, *_a, **_kw):
+                    self.is_open = True
+
+                def reset_input_buffer(self):
+                    raise exc_obj
+
+                def close(self):
+                    closed.append(True)
+                    self.is_open = False
+                    if close_fails:
+                        raise OSError("already gone")
+
+            monkeypatch.setattr(serial, "Serial", FailingResetPort)
+            monkeypatch.setattr("time.sleep", lambda _s: None)
+            with pytest.raises(LinkError, match="/dev/cu.usbmodem1") as ei:
+                SerialLink("/dev/cu.usbmodem1")
+            assert ei.value.__cause__ is exc_obj
+            assert closed == [True], f"port leaked on {type(exc_obj).__name__} (close_fails={close_fails})"
+
+    # KeyboardInterrupt during time.sleep(0.1): closes port (suppressing close error) and propagates
+    for close_fails in (False, True):
+        closed_kb: list[bool] = []
+
+        class OpenPort:
+            def __init__(self, *_a, **_kw):
+                self.is_open = True
+
+            def reset_input_buffer(self):
+                raise AssertionError("should not reach reset_input_buffer after sleep interrupt")
+
+            def close(self):
+                closed_kb.append(True)
+                self.is_open = False
+                if close_fails:
+                    raise termios.error(6, "Device not configured")
+
+        def interrupt_sleep(_s):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(serial, "Serial", OpenPort)
+        monkeypatch.setattr("time.sleep", interrupt_sleep)
+        with pytest.raises(KeyboardInterrupt):
+            SerialLink("/dev/cu.usbmodem1")
+        assert closed_kb == [True], f"port leaked on KeyboardInterrupt (close_fails={close_fails})"
+
+    # End-to-end through app.main.main(["--port", ...]): closes port and surfaces LinkError
+    main_closed: list[bool] = []
+
+    class MainFailResetPort:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def reset_input_buffer(self):
+            raise termios.error(6, "Device not configured")
+
+        def close(self):
+            main_closed.append(True)
+
+    monkeypatch.setattr(serial, "Serial", MainFailResetPort)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    with pytest.raises(LinkError, match="/dev/cu.usbmodem1"):
+        M.main(["--port", "/dev/cu.usbmodem1"])
+    assert main_closed == [True]

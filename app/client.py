@@ -112,9 +112,28 @@ class SerialLink:
         self.timeout_s = timeout_s
         self._dirty_tx = False
         self._owed_poison_errs = 0
+        serial_exc = getattr(serial, "SerialException", None)
+        serial_errors = (
+            (*_SERIAL_ERRORS, serial_exc)
+            if isinstance(serial_exc, type) and issubclass(serial_exc, BaseException)
+            else _SERIAL_ERRORS
+        )
         self.ser = serial.Serial(port, baud, timeout=timeout_s, write_timeout=timeout_s)
-        time.sleep(0.1)
-        self.ser.reset_input_buffer()
+        try:
+            time.sleep(0.1)
+            self.ser.reset_input_buffer()
+        except serial_errors as exc:
+            try:
+                self.ser.close()
+            except serial_errors:
+                pass
+            raise LinkError(f"{port!r}: {exc}") from exc
+        except BaseException:
+            try:
+                self.ser.close()
+            except serial_errors:
+                pass
+            raise
 
     def poll(self) -> None:
         pass
