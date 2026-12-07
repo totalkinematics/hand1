@@ -2212,10 +2212,256 @@ int main() {
     assert "failures=0" in run.stdout
 
 
+# --- Council Round 3 fixes (NEON-R2-1..2, CARBON-R2-1..2, OPUS-1..5) ---
+def test_serial_link_dirty_flush_validates_poison_err_drains_stale_and_bounds_stall():
+    """NEON-R2-1, CARBON-R2-1 & OPUS-3: _flush_dirty_tx() must (a) fail within ~1x timeout_s without
+    sending the caller's command and keep _dirty_tx=True on a silent or truncated port, (b) drain late
+    stale replies arriving ahead of the poison's ERR ('ERR bad byte in line' or 'ERR line too long')
+    without letting the ERR displace the next command, and (c) absorb any late owed poison ERR after
+    a timed-out flush retry without swallowing legitimate ERRs once resynchronized."""
+    import time
+
+    from app.client import HandClient, LinkError, SerialLink
+
+    def make_link(port: object, *, timeout_s: float = 0.04, dirty: bool = True) -> SerialLink:
+        link = SerialLink.__new__(SerialLink)
+        link.timeout_s = timeout_s
+        link._dirty_tx = dirty
+        link.ser = port
+        return link
+
+    # (a) Silent port during dirty flush: <= 1x timeout_s, X never sent, _dirty_tx stays True.
+    class SilentPort:
+        def __init__(self) -> None:
+            self.timeout = 0.04
+            self.writes: list[bytes] = []
+            self.readline_calls = 0
+            self.out_resets = 0
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+        def reset_output_buffer(self) -> None:
+            self.out_resets += 1
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            return len(data)
+
+        def readline(self) -> bytes:
+            self.readline_calls += 1
+            time.sleep(self.timeout)
+            return b""
+
+    silent = SilentPort()
+    link_s = make_link(silent, timeout_s=0.04, dirty=True)
+    hc_s = HandClient(link_s)
+    t0 = time.monotonic()
+    with pytest.raises(LinkError):
+        hc_s.stop()
+    elapsed = time.monotonic() - t0
+    assert silent.writes == [b"\x00\n"], f"caller command leaked during stalled flush: {silent.writes}"
+    assert silent.readline_calls == 1, f"blocked for {silent.readline_calls} read timeouts instead of 1"
+    assert elapsed < 0.075, f"stalled flush blocked {elapsed * 1000:.1f} ms (> ~1x 40 ms timeout)"
+    assert link_s._dirty_tx is True
+    assert silent.out_resets >= 1
+    assert hc_s.drops == 1
+
+    # Truncated non-LF chunk during dirty flush also fails safe without clearing _dirty_tx or sending X.
+    class TruncatedFlushPort(SilentPort):
+        def readline(self) -> bytes:
+            self.readline_calls += 1
+            return b"ERR bad"
+
+    trunc = TruncatedFlushPort()
+    link_t = make_link(trunc, timeout_s=0.04, dirty=True)
+    with pytest.raises(LinkError):
+        link_t.request("X")
+    assert trunc.writes == [b"\x00\n"]
+    assert link_t._dirty_tx is True
+    assert trunc.out_resets >= 1
+
+    # (b) Late stale reply arriving ahead of the poison ERR (in-flight from ReplyTx, so
+    #     reset_input_buffer() cannot mask a missing or single-line drain — defeats OPUS M9).
+    class InFlightStalePort:
+        def __init__(self, poison_reply: bytes) -> None:
+            self.timeout = 0.05
+            self.poison_reply = poison_reply
+            self.writes: list[bytes] = []
+            self.rx_ready: list[bytes] = []
+            self.in_flight: list[bytes] = []  # arrives on the wire as readline() reads
+
+        def reset_input_buffer(self) -> None:
+            self.rx_ready.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            if data == b"\x00\n":
+                # Stale OK H drains from ReplyTx first, followed by poison's ERR in flight.
+                self.in_flight.extend([b"OK H\r\n", self.poison_reply])
+            elif data == b"E\n":
+                self.in_flight.append(b"OK E\r\n")
+            return len(data)
+
+        def readline(self) -> bytes:
+            if self.rx_ready:
+                return self.rx_ready.pop(0)
+            if self.in_flight:
+                return self.in_flight.pop(0)
+            return b""
+
+    for poison_err in (b"ERR bad byte in line\r\n", b"ERR line too long\r\n"):
+        port_stale = InFlightStalePort(poison_err)
+        link_stale = make_link(port_stale, timeout_s=0.05, dirty=True)
+        hc_stale = HandClient(link_stale)
+        hc_stale.enable()  # must drain stale OK H and poison ERR, then read OK E cleanly
+        assert port_stale.writes == [b"\x00\n", b"E\n"]
+        assert not link_stale._dirty_tx
+        assert port_stale.in_flight == []
+
+    # (c) Timed-out flush retry followed by late owed poison ERR arriving ahead of OK X (CARBON-R2-1
+    #     Scenario 2 + OPUS-3): tick 1 times out on poison #1, tick 2 writes poison #2, reads ERR #1,
+    #     and late ERR #2 arrives just ahead of OK X -> absorbed cleanly, returning OK X.
+    class DelayedPoisonRecoveryPort:
+        def __init__(self) -> None:
+            self.timeout = 0.04
+            self.writes: list[bytes] = []
+            self.in_flight: list[bytes] = []
+            self.poison_writes = 0
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            if data == b"\x00\n":
+                self.poison_writes += 1
+                if self.poison_writes == 1:
+                    # Pico stalled past 40 ms on first flush; ERR #1 has not arrived yet.
+                    pass
+                else:
+                    # Pico unstalls: ERR #1 arrives during flush #2; ERR #2 arrives right after reset_input_buffer.
+                    self.in_flight.append(b"ERR bad byte in line\r\n")
+            elif data == b"X\n":
+                self.in_flight.extend([b"ERR bad byte in line\r\n", b"OK X\r\n"])
+            elif data == b"H\n":
+                self.in_flight.append(b"ERR bad byte in line\r\n")
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.in_flight.pop(0) if self.in_flight else b""
+
+    rec_port = DelayedPoisonRecoveryPort()
+    rec_link = make_link(rec_port, timeout_s=0.04, dirty=True)
+    rec_hc = HandClient(rec_link)
+    with pytest.raises(LinkError):
+        rec_hc.stop()  # tick 1: stalled flush, X not sent
+    assert rec_port.writes == [b"\x00\n"]
+    assert rec_link._dirty_tx is True
+    rec_hc.stop()  # tick 2: recovers, absorbs late ERR #2 ahead of OK X
+    assert rec_port.writes == [b"\x00\n", b"\x00\n", b"X\n"]
+    assert rec_link._dirty_tx is False
+    # Once synced on a real reply, owed poison ERRs reset to 0 so a later genuine ERR is not swallowed.
+    assert rec_link.request("H") == "ERR bad byte in line"
+
+    # (d) Endless stale non-poison replies during flush terminate cleanly with LinkError.
+    class EndlessStalePort(SilentPort):
+        def readline(self) -> bytes:
+            self.readline_calls += 1
+            return b"OK H\r\n"
+
+    endless = EndlessStalePort()
+    link_e = make_link(endless, timeout_s=0.02, dirty=True)
+    with pytest.raises(LinkError):
+        link_e.request("X")
+    assert endless.writes == [b"\x00\n"]
+    assert link_e._dirty_tx is True
 
 
+def test_serial_link_normal_request_never_writes_ser_timeout():
+    """NEON-R2-2 & CARBON-R2-1: _readline_nonempty() must not assign self.ser.timeout on normal
+    requests (avoiding pyserial._reconfigure_port / tcgetattr syscalls on every 20 Hz command),
+    must still adjust and restore timeout for SAVE_TIMEOUT_S and blank-line recovery, and must
+    suppress _SERIAL_ERRORS during finally timeout restoration."""
+    import termios
 
+    from app.client import SAVE_TIMEOUT_S, LinkError, SerialLink
 
+    class CountingTimeoutPort:
+        def __init__(self, replies: list[bytes], *, fail_restore: bool = False) -> None:
+            self._timeout = 0.05
+            self.timeout_writes: list[float] = []
+            self.replies = list(replies)
+            self.fail_restore = fail_restore
 
+        @property
+        def timeout(self) -> float:
+            return self._timeout
 
+        @timeout.setter
+        def timeout(self, value: float) -> None:
+            self.timeout_writes.append(value)
+            if self.fail_restore and value == 0.05:
+                raise termios.error(5, "Input/output error")
+            self._timeout = value
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.replies.pop(0) if self.replies else b""
+
+    # 1) Normal request with timeout_s=None and zero blank lines -> 0 timeout writes!
+    p1 = CountingTimeoutPort([b"OK H\r\n"])
+    link1 = SerialLink.__new__(SerialLink)
+    link1.timeout_s = 0.05
+    link1._dirty_tx = False
+    link1.ser = p1
+    assert link1.request("H") == "OK H"
+    assert p1.timeout_writes == [], f"normal request wrote ser.timeout: {p1.timeout_writes}"
+
+    # 2) Explicit SAVE_TIMEOUT_S writes new timeout and restores 0.05 in finally.
+    p2 = CountingTimeoutPort([b"OK C S\r\n"])
+    link2 = SerialLink.__new__(SerialLink)
+    link2.timeout_s = 0.05
+    link2._dirty_tx = False
+    link2.ser = p2
+    assert link2.request("C S", timeout_s=SAVE_TIMEOUT_S) == "OK C S"
+    assert p2.timeout_writes == [SAVE_TIMEOUT_S, 0.05]
+    assert p2.timeout == 0.05
+
+    # 3) Blank-line skip adjusts remaining timeout and restores 0.05 in finally.
+    p3 = CountingTimeoutPort([b"\r\n", b"OK X\r\n"])
+    link3 = SerialLink.__new__(SerialLink)
+    link3.timeout_s = 0.05
+    link3._dirty_tx = False
+    link3.ser = p3
+    assert link3.request("X") == "OK X"
+    assert len(p3.timeout_writes) == 2 and p3.timeout == 0.05
+
+    # 4) termios.error during finally timeout restore after a disconnect does not mask primary LinkError.
+    class DisconnectReadPort(CountingTimeoutPort):
+        def readline(self) -> bytes:
+            raise termios.error(5, "device unplugged")
+
+    p4 = DisconnectReadPort([], fail_restore=True)
+    link4 = SerialLink.__new__(SerialLink)
+    link4.timeout_s = 0.05
+    link4._dirty_tx = False
+    link4.ser = p4
+    with pytest.raises(LinkError, match="device unplugged"):
+        link4.request("C S", timeout_s=SAVE_TIMEOUT_S)
+    assert link4._dirty_tx is True
 
