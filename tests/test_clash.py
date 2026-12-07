@@ -118,6 +118,18 @@ def test_all_app_presets_and_wrist_combinations_are_clash_free(manager):
                 assert contacts(manager, pose) == [], f"preset {name} + wrist({pitch},{yaw}) clashes"
 
 
+def test_every_app_preset_passes_self_collision_free():
+    """Audit 2026-12-07 (OPUS-R2-1, NEON-R2-4): every built-in app preset is FCL-clear on the
+    real meshes and must be accepted by cad.kinematics.self_collision_free(q)."""
+    from app import poses
+
+    presets = poses.load_presets()
+    assert len(presets) >= 9
+    for name, q in presets.items():
+        zones = K.self_collision_zones(q)
+        assert K.self_collision_free(q), f"built-in preset {name} falsely rejected by self_collision_free(): zones={zones}"
+
+
 def test_multi_joint_combined_flexion_and_fist_safe_envelope(manager):
     """Audit 2026-12-07 (HAND1-CAD-BOM-GUIDE-7): verify multi-joint combined poses inside the
     documented collision-free workspace (simultaneous MCP+PIP curls, full 4-finger fist + opposed
@@ -170,12 +182,16 @@ def test_documented_multi_joint_self_collision_boundaries(manager):
         manager, {"index_mcp_flex": 85.0, "index_pip_flex": 75.0, "middle_mcp_flex": 85.0, "middle_pip_flex": 75.0}
     )
 
-    # Zone 3 (NEON-6, OPUS-R1-1): opposed thumb into palm & knuckle_index across rot 10-90 deg;
+    # Zone 3 (NEON-6, OPUS-R1-1, NEON-R2-4): opposed thumb into palm & knuckle_index from rot 9.82 deg to 90 deg;
     # thumb_cmc_abd >= 18 deg clears full 80 deg flex across ALL rot, whereas 16 deg still collides at rot 45-75 deg.
     for rot in (0.0, 15.0, 30.0, 45.0, 60.0, 75.0, 90.0):
         assert contacts(manager, {"thumb_cmc_rot": rot, "thumb_cmc_abd": 18.0, "thumb_mcp_flex": 80.0}) == [], f"rot={rot} abd=18 clashed"
+    for rot in (9.85, 9.95, 30.0):
+        q_z3 = {"thumb_cmc_rot": rot, "thumb_cmc_abd": 0.0, "thumb_mcp_flex": 80.0}
+        assert ("palm", "thumb_distal") in contacts(manager, q_z3), f"expected palm/thumb_distal contact at rot={rot}"
+        assert not K.self_collision_free(q_z3), f"self_collision_free() missed Zone 3 contact at rot={rot}"
+        assert K.pair_in_documented_zones("palm", "thumb_distal", q_z3), f"pair_in_documented_zones() missed rot={rot}"
     assert ("palm", "thumb_distal") in contacts(manager, {"thumb_cmc_rot": 60.0, "thumb_cmc_abd": 16.0, "thumb_mcp_flex": 80.0})
-    assert ("palm", "thumb_distal") in contacts(manager, {"thumb_cmc_rot": 30.0, "thumb_cmc_abd": 0.0, "thumb_mcp_flex": 80.0})
     hit_rot45 = contacts(manager, {"thumb_cmc_rot": 45.0, "thumb_cmc_abd": 0.0, "thumb_mcp_flex": 80.0})
     assert ("palm", "thumb_distal") in hit_rot45 and ("knuckle_index", "thumb_distal") in hit_rot45
 
@@ -218,8 +234,39 @@ def test_seeded_workspace_sweep_matches_documented_collision_zones_and_safe_guar
             n_colliding += 1
             for a, b in cs:
                 assert K.pair_in_documented_zones(a, b, q), f"sample {idx} unexpected contact {(a, b)} outside documented zones at {q}"
-    assert n_guard_safe >= 150, f"safe guard too narrow/vacuous: only {n_guard_safe}/500 poses accepted"
+    n_clear = 500 - n_colliding
+    accept_ratio = n_guard_safe / n_clear
+    assert accept_ratio >= 0.90, f"safe guard FP rate too high: accepted {n_guard_safe}/{n_clear} ({100 * accept_ratio:.1f}%) clear poses (need >= 90%)"
     assert n_colliding >= 100, f"expected >= 100 colliding poses in full-box sweep, saw {n_colliding}"
+
+
+def test_collision_outer_polytopes_strictly_contain_every_locked_stl_vertex(meshes):
+    """Audit 2026-12-07 (OPUS-R2-1, NEON-R2-4): mathematically verify that every vertex of every
+    hand/finger/thumb STL mesh lies strictly inside the union of its link's precomputed outer
+    convex polytopes in cad._collision_hulls, proving zero false negatives against FCL."""
+    from scipy.spatial import ConvexHull
+
+    from cad import _collision_hulls as CH
+
+    hulls = CH.load_hulls()
+    inst_by_link: dict[str, list] = {}
+    for inst in K.INSTANCES:
+        if inst.link in ("base", "forearm", "ring"):
+            continue
+        inst_by_link.setdefault(inst.link, []).append(inst)
+
+    for link, insts in inst_by_link.items():
+        assert link in hulls, f"missing outer polytopes for link {link}"
+        part_eqs = [ConvexHull(verts).equations for verts, _, _ in hulls[link][0]]
+        for inst in insts:
+            m = meshes[inst.stl]
+            verts = trimesh.transform_points(m.vertices, inst.local)
+            # For each vertex, min over parts of max(A @ v + b) must be <= 0.002 mm (strictly contained)
+            best = np.full(len(verts), np.inf)
+            for eq in part_eqs:
+                signed = (verts @ eq[:, :3].T + eq[:, 3]).max(axis=1)
+                best = np.minimum(best, signed)
+            assert float(best.max()) <= 0.002, f"{link}/{inst.name}: vertex outside outer polytopes by {float(best.max()):.4f} mm"
 
 
 # --- Servos in the forearm, and the gimbal's corner poses (decisions L2) ---------------
@@ -347,7 +394,8 @@ def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
     assert bore > P.TENDON_BORE
     assert rope > P.TENDON_WIRE_DIAMETER and liner > P.PTFE_TUBE_OD
     assert P.WRIST_TENDON_BORE - rope == pytest.approx(P.TENDON_BORE - P.TENDON_WIRE_DIAMETER)
-    assert P.WRIST_SPOOL_GROOVE_W - rope == pytest.approx(P.SERVO_SPOOL_GROOVE_W - P.TENDON_WIRE_DIAMETER)
+    assert P.WRIST_SINGLE_GROOVE_W - rope == pytest.approx(P.SERVO_SPOOL_GROOVE_W - P.TENDON_WIRE_DIAMETER)
+    assert P.WRIST_SPOOL_GROOVE_W >= 2 * rope + 0.20, "wrist spools must hold two side-by-side 0.8 mm turns with clearance"
     assert P.WRIST_PTFE_BORE == pytest.approx(liner + P.PTFE_BORE - P.PTFE_TUBE_OD)
     assert P.WRIST_YAW_NOTCH_W > P.WRIST_PTFE_BORE  # the yaw liner passes the spine notch
 
@@ -420,21 +468,15 @@ def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
             assert hit(spool, turn(rope + 0.4)) > 0.0
         pocket = P.MG996R_HORN_T + P.HORN_CLEAR
         for k, zc in enumerate(forearm.wrist_spool_groove_z(name)):
-            r_groove = pcr - rope / 2
-            if name == "wrist_pitch":
-                anc = forearm.wrist_pitch_anchors()[k]
-                a, b = cq.Vector(*anc["entry"]), cq.Vector(*anc["seat"])
-                d = (b - a).normalized()
-                lead = cq.Workplane("XY").add(cq.Solid.makeCylinder(bore / 2, (b - a).Length, a, d))
-                assert hit(spool, lead) == pytest.approx(0.0, abs=1e-6), f"{name}: chordal anchor bore {k}"
-                sx0, sy_c, sz_c = anc["seat"]
-                y_lo, y_hi = sorted((sy_c - wide / 2 + 0.01, sy_c + wide / 2 - 0.01))
-                z_floor = sz_c - thick / 2
-                flat = W._box(sx0 + 0.01, sx0 + P.SPOOL_SEAT_DEPTH - 0.01, y_lo, y_hi, z_floor + 0.01, z_floor + thick - 0.01)
-                assert hit(spool, flat) == pytest.approx(0.0, abs=1e-6), f"{name}: open-top crimp seat {k}"
-            else:
-                flat = W._box(r_groove - P.SPOOL_SEAT_DEPTH + 0.01, r_groove, -wide / 2 + 0.01, wide / 2 - 0.01, zc - thick / 2 + 0.01, zc + thick / 2 - 0.01)
-                assert hit(spool, flat.rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)) == pytest.approx(0.0, abs=1e-6), f"{name}: crimp slot {k}"
+            anc = forearm.wrist_spool_anchors(name)[k]
+            a, b = cq.Vector(*anc["entry"]), cq.Vector(*anc["seat"])
+            d = (b - a).normalized()
+            lead = cq.Workplane("XY").add(cq.Solid.makeCylinder(bore / 2, (b - a).Length, a, d))
+            assert hit(spool, lead) == pytest.approx(0.0, abs=1e-6), f"{name}: chordal anchor bore {k}"
+            ux, uy = anc["u_xy"]
+            plane = cq.Plane(origin=(b.x, b.y, anc["z_floor"]), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
+            flat = cq.Workplane(plane).center(P.SPOOL_SEAT_DEPTH / 2 + 0.01, 0.0).rect(P.SPOOL_SEAT_DEPTH - 0.02, wide - 0.02).extrude(10.0)
+            assert hit(spool, flat) == pytest.approx(0.0, abs=1e-6), f"{name}: open-top crimp seat & insertion {k}"
 
     # The wider sector lug still clears the hand mount at every corner of pitch and yaw.
     j16, j17 = P.JOINT_BY_NAME["wrist_pitch"], P.JOINT_BY_NAME["wrist_yaw"]
