@@ -124,21 +124,8 @@ def _script(seed: int = 3) -> list[tuple[str, int, str]]:
 
 
 def _same(a: str, b: str) -> bool:
-    ta, tb = a.split(), b.split()
-    if len(ta) != len(tb):
-        return False
-    if ta[0] == "O" == tb[0]:  # pulses in microseconds: float (firmware) and double (Python) may round a half either way
-        return all(abs(int(x) - int(y)) <= 1 for x, y in zip(ta[1:], tb[1:]))
-    for x, y in zip(ta, tb):
-        if x == y:
-            continue
-        try:
-            fx, fy = float(x), float(y)
-        except ValueError:
-            return False
-        if abs(fx - fy) > 0.011:  # float (firmware) vs double (Python) rounding
-            return False
-    return True
+    """Exact bit-for-bit firmware <-> simulator reply and pulse parity (0 us / 0.00 diff, NEON-R7-1, CARBON-R7-3)."""
+    return a == b
 
 
 def _build_replay(tmp_path: Path, fw: Path = FW) -> Path:
@@ -147,8 +134,9 @@ def _build_replay(tmp_path: Path, fw: Path = FW) -> Path:
         pytest.skip("no host C++ compiler")
     exe = tmp_path / f"replay_{fw.parent.name}"
     build = subprocess.run(
-        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(fw), str(fw / "src" / "controller.cpp"),
-         str(fw / "src" / "kinematics.cpp"), str(ROOT / "tests" / "firmware_replay.cpp"), "-o", str(exe)],
+        [cxx, "-std=c++17", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-I", str(fw),
+         str(fw / "src" / "controller.cpp"), str(fw / "src" / "kinematics.cpp"),
+         str(ROOT / "tests" / "firmware_replay.cpp"), "-o", str(exe)],
         capture_output=True, text=True, timeout=300,
     )  # fmt: skip
     assert build.returncode == 0, build.stderr

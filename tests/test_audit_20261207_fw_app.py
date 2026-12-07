@@ -29,6 +29,7 @@ def _compile_and_run_cpp(tmp_path: Path, name: str, source: str, extra_srcs: lis
     cmd = [
         cxx,
         "-std=c++17",
+        "-ffp-contract=off",
         "-Wall",
         "-Wextra",
         "-Werror",
@@ -3860,3 +3861,53 @@ def test_carbon_r5_3_serial_link_init_wraps_serial_open_errors_as_link_error(mon
         monkeypatch.setattr(serial, "Serial", _fail)
         with pytest.raises(LinkError, match="/dev/ttyFAKE"):
             SerialLink("/dev/ttyFAKE", baud=115200, timeout_s=0.1)
+
+
+def test_r7_sim_float32_overflow_rail_monkeypatch_and_zero_fma_parity(tmp_path: Path, monkeypatch) -> None:
+    """NEON-R7-1, NEON-R7-3, CARBON-R7-1, CARBON-R7-3, CARBON-R7-4:
+    1. _f32 saturates >FLT_MAX to +-inf like C float (no OverflowError on 1e39 / 1e300).
+    2. rail_v comparisons use float32 (R 4.4999999 rounds to 4.50f and enables like firmware).
+    3. Monkeypatching P.SERVO_PULSE_MIN_US / P.SLEW_DEG_PER_S takes effect live (no import-time freeze).
+    4. Host replay built with -ffp-contract=off matches app/sim.py bit-for-bit on FMA-sensitive inputs."""
+    from app import sim as sim_mod
+    from cad import parameters as P
+    from tests.test_app import _build_replay, _replayed, _simulated
+
+    # 1. Float32 overflow saturates like C float without raising OverflowError.
+    assert sim_mod.clamp_joint(0, 1e39) == sim_mod._f32(P.JOINTS[0].hi)
+    assert sim_mod.clamp_joint(0, -1e300) == sim_mod._f32(P.JOINTS[0].lo)
+    assert sim_mod.pulse_us(1e39) == P.SERVO_PULSE_MAX_US
+    assert sim_mod.pulse_us(-1e300) == P.SERVO_PULSE_MIN_US
+    assert sim_mod.approach(0.0, 1e39, 10.0) == 10.0
+    assert sim_mod.servo_deg(0, [1e39] * len(P.JOINTS), 0.0) <= P.SERVO_RANGE_DEG
+
+    # 2. Float32 rail_v parity on 4.4999999 vs 4.50f threshold.
+    exe = _build_replay(tmp_path)
+    rail_script = [("R", 0, "4.4999999"), ("C", 0, "E"), ("T", 10, ""), ("C", 10, "Q")]
+    assert _simulated(rail_script) == _replayed(exe, rail_script)
+
+    # 3. Exact 0-us parity on FMA-sensitive commands (J01=-1.75; C J13 17.82 + S J13 34.47).
+    fma_script = [
+        ("C", 0, "E"),
+        ("C", 10, "S J01 -1.75"),
+        ("C", 20, "C J13 17.82"),
+        ("C", 30, "S J13 34.47"),
+        ("T", 100, ""),
+        ("T", 200, ""),
+        ("T", 300, ""),
+        ("O", 300, ""),
+        ("C", 310, "Q"),
+    ]
+    assert _simulated(fma_script) == _replayed(exe, fma_script)
+
+    # 4. Live monkeypatching of cad.parameters constants (no import-time frozen caches).
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "SERVO_PULSE_MIN_US", 600)
+        assert sim_mod.pulse_us(0.0) == 600
+        mp.setattr(P, "SLEW_DEG_PER_S", 100.0)
+        s = sim_mod.SimulatedHand()
+        s.begin(0)
+        s.handle("E", 0)
+        s.handle("S J02 90", 0)
+        s.tick(10)
+        assert abs(s.target[1] - (P.JOINTS[1].home + 1.0)) < 1e-4

@@ -275,6 +275,7 @@ def test_firmware_core_host_unit_tests(tmp_path: Path):
         [
             cxx,
             "-std=c++17",
+            "-ffp-contract=off",
             "-Wall",
             "-Wextra",
             "-Werror",

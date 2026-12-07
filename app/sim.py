@@ -32,32 +32,17 @@ def _ascii_upper(s: str) -> str:
 
 
 def _f32(v: float) -> float:
-    """Round a finite float to IEEE-754 binary32 (float32), matching C float."""
-    return struct.unpack("<f", struct.pack("<f", v))[0]
-
-
-_JOINT_BOUNDS_F32 = tuple((_f32(c.lo), _f32(c.hi), _f32(c.home)) for c in JOINTS)
-_CAL_TRIM_LIMIT_F32 = _f32(P.CAL_TRIM_LIMIT_DEG)
-_SERVO_RANGE_F32 = _f32(P.SERVO_RANGE_DEG)
-_HALF_SERVO_RANGE_F32 = _f32(0.5 * _SERVO_RANGE_F32)
-_PULSE_MIN_F32 = _f32(P.SERVO_PULSE_MIN_US)
-_PULSE_SPAN_F32 = _f32(P.SERVO_PULSE_MAX_US - P.SERVO_PULSE_MIN_US)
-_SLEW_F32 = _f32(P.SLEW_DEG_PER_S)
-_TRIM_SLEW_F32 = _f32(P.TRIM_SLEW_DEG_PER_S)
-_JOINT_KIN_F32 = tuple(
-    (
-        _f32(c.ratio),
-        _f32(c.cross),
-        _f32(P.SERVO_SPEED_DEG_PER_S[c.servo]),
-        _f32(0.5 * _f32(_f32(c.lo) + _f32(c.hi))),
-    )
-    for c in JOINTS
-)
+    """Round a float to IEEE-754 binary32 (float32), saturating finite overflow to +-inf like C float."""
+    try:
+        return struct.unpack("<f", struct.pack("<f", v))[0]
+    except OverflowError:
+        return math.copysign(math.inf, v)
 
 
 # --- kinematics.cpp ------------------------------------------------------------------
 def clamp_joint(j: int, deg: float) -> float:
-    lo, hi, home = _JOINT_BOUNDS_F32[j]
+    c = JOINTS[j]
+    lo, hi, home = _f32(c.lo), _f32(c.hi), _f32(c.home)
     if math.isnan(deg):
         return home
     deg = _f32(deg)
@@ -69,32 +54,40 @@ def clamp_joint(j: int, deg: float) -> float:
 
 
 def _mid(j: int) -> float:
-    return _JOINT_KIN_F32[j][3]
+    c = JOINTS[j]
+    return _f32(0.5 * _f32(_f32(c.lo) + _f32(c.hi)))
 
 
 CROSS_FROM = [JOINTS.index(P.JOINT_BY_NAME[c.cross_from]) if c.cross_from else -1 for c in JOINTS]
 
 
 def servo_deg(j: int, q, trim: float) -> float:
-    ratio, cross, _, mid_j = _JOINT_KIN_F32[j]
-    sign = _f32(float(JOINTS[j].sign))  # read live so monkeypatching P.SERVO_PULSE_TURN works
+    c = JOINTS[j]
+    ratio = _f32(c.ratio)
+    cross = _f32(c.cross)
+    sign = _f32(float(c.sign))
+    servo_range = _f32(P.SERVO_RANGE_DEG)
+    half_range = _f32(0.5 * servo_range)
     k = CROSS_FROM[j]
-    d = _f32(ratio * _f32(clamp_joint(j, q[j]) - mid_j))
+    d = _f32(ratio * _f32(clamp_joint(j, q[j]) - _mid(j)))
     if k >= 0:
-        d = _f32(d + _f32(cross * _f32(clamp_joint(k, q[k]) - _JOINT_KIN_F32[k][3])))
-    s = _f32(_HALF_SERVO_RANGE_F32 + _f32(sign * _f32(d + _f32(trim))))
+        d = _f32(d + _f32(cross * _f32(clamp_joint(k, q[k]) - _mid(k))))
+    s = _f32(half_range + _f32(sign * _f32(d + _f32(trim))))
     if not s > 0.0:
         return 0.0
-    return _SERVO_RANGE_F32 if s > _SERVO_RANGE_F32 else s
+    return servo_range if s > servo_range else s
 
 
 def pulse_us(s: float) -> int:
+    servo_range = _f32(P.SERVO_RANGE_DEG)
+    pulse_min = _f32(P.SERVO_PULSE_MIN_US)
+    pulse_span = _f32(P.SERVO_PULSE_MAX_US - P.SERVO_PULSE_MIN_US)
     s = _f32(s)
     if not s > 0.0:
         s = 0.0
-    elif s > _SERVO_RANGE_F32:
-        s = _SERVO_RANGE_F32
-    us = _f32(_PULSE_MIN_F32 + _f32(_PULSE_SPAN_F32 * _f32(s / _SERVO_RANGE_F32)))
+    elif s > servo_range:
+        s = servo_range
+    us = _f32(pulse_min + _f32(pulse_span * _f32(s / servo_range)))
     return int(_f32(us + 0.5))
 
 
@@ -145,7 +138,8 @@ def parse_joint(s: str) -> int:
 
 
 def trims_ok(trims) -> bool:
-    return len(trims) == N and all(-_CAL_TRIM_LIMIT_F32 <= t <= _CAL_TRIM_LIMIT_F32 for t in trims)
+    lim = _f32(P.CAL_TRIM_LIMIT_DEG)
+    return len(trims) == N and all(-lim <= t <= lim for t in trims)
 
 
 class SimulatedHand:
@@ -155,7 +149,7 @@ class SimulatedHand:
         self.trims = [0.0] * N
         self.trim_now = [0.0] * N  # the trims the pulses use: while on they slew to self.trims (review 2026-12-02, M16)
         self.saved_trims: list[float] | None = None
-        self.goal = [b[2] for b in _JOINT_BOUNDS_F32]
+        self.goal = [_f32(c.home) for c in JOINTS]
         self.target = list(self.goal)
         self.estimate = list(self.goal)
         self.enabled = False
@@ -173,7 +167,7 @@ class SimulatedHand:
     def begin(self, now_ms: int, trims=None) -> None:
         self.trims = [_f32(float(t)) for t in trims] if trims is not None and trims_ok(trims) else [0.0] * N
         self.trim_now = list(self.trims)
-        self.goal = [b[2] for b in _JOINT_BOUNDS_F32]
+        self.goal = [_f32(c.home) for c in JOINTS]
         self.target = list(self.goal)
         self.estimate = list(self.goal)
         self.last_cmd = self.last_tick = now_ms
@@ -216,7 +210,7 @@ class SimulatedHand:
         if now_ms - self.last_cmd > P.COMMAND_TIMEOUT_MS:
             self._stop("timeout")
             return
-        if not self.rail_v >= P.RAIL_MIN_V:
+        if not _f32(self.rail_v) >= _f32(P.RAIL_MIN_V):
             self.low_rail += 1
             if self.low_rail >= P.RAIL_LOW_PERIODS:
                 self._stop("rail")
@@ -224,10 +218,12 @@ class SimulatedHand:
         else:
             self.low_rail = 0
         dt = _f32(_f32(float(dt_ms)) / 1000.0)
-        trim_step = _f32(_TRIM_SLEW_F32 * dt)
-        slew_step = _f32(_SLEW_F32 * dt)
+        trim_step = _f32(_f32(P.TRIM_SLEW_DEG_PER_S) * dt)
+        slew_step = _f32(_f32(P.SLEW_DEG_PER_S) * dt)
         for j in range(N):
-            ratio, _, speed, _ = _JOINT_KIN_F32[j]
+            c = JOINTS[j]
+            ratio = _f32(c.ratio)
+            speed = _f32(P.SERVO_SPEED_DEG_PER_S[c.servo])
             if self.target[j] == self.goal[j]:  # a trim slews only once the pose has arrived (hand1-code-4 F1)
                 self.trim_now[j] = approach(self.trim_now[j], self.trims[j], trim_step)
             self.target[j] = approach(self.target[j], self.goal[j], slew_step)
@@ -274,7 +270,7 @@ class SimulatedHand:
         if cmd == "E" and nt == 1:
             ready = self._board_check if self.enabled else self._board_setup
             dead = next((b for b in range(len(self.boards_answer)) if not ready(b)), None)
-            rail_ok = self.rail_v >= P.RAIL_MIN_V
+            rail_ok = _f32(self.rail_v) >= _f32(P.RAIL_MIN_V)
             if dead is None and rail_ok and not self.enabled and not self.need_pose:
                 dead = self._write_all(self.goal, self.trims)  # every channel written before OE goes low
                 if dead is not None:
@@ -341,8 +337,9 @@ class SimulatedHand:
                 return False, "ERR unknown joint"
             if v is None:
                 return False, "ERR bad trim"
-            if not -_CAL_TRIM_LIMIT_F32 <= v <= _CAL_TRIM_LIMIT_F32:
-                return False, f"ERR trim outside +/-{fixed2(_CAL_TRIM_LIMIT_F32)}"
+            trim_limit = _f32(P.CAL_TRIM_LIMIT_DEG)
+            if not -trim_limit <= v <= trim_limit:
+                return False, f"ERR trim outside +/-{fixed2(trim_limit)}"
             self.trims[j] = v  # while on, tick() slews the pulse to it
             return True, f"OK C {JOINTS[j].code} {fixed2(v)}"
         return False, "ERR unknown command or wrong arguments"

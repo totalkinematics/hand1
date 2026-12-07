@@ -28,6 +28,16 @@ addopts = "-ra"
 
 [tool.ruff]
 line-length = 140
+include = [
+    "app/**/*.py",
+    "firmware/**/*.py",
+    "tests/test_app.py",
+    "tests/test_firmware.py",
+    "tests/test_audit_20261207_fw_app.py",
+]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "B023", "I001", "BLE001", "S102", "S110", "RUF059", "RUF100"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "cad", "firmware", "tools"]
