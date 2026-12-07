@@ -476,7 +476,10 @@ def spool_grooves(joint: str) -> tuple[np.ndarray, list[np.ndarray], list[np.nda
         anchors = F.wrist_spool_anchors(joint)
         seats = [trimesh.transform_points(np.array([anc["seat"]]), M)[0] for anc in anchors]
     else:
-        seats = [trimesh.transform_points(np.array([[r * np.cos(a), r * np.sin(a), z]]), M)[0] for z, a in zip(zs, (np.pi / 2, 3 * np.pi / 2))]
+        seats = [
+            trimesh.transform_points(np.array([[r * np.cos(a), r * np.sin(a), z]]), M)[0]
+            for z, a in zip(P.SERVO_SPOOL_SLOT_Z, (np.pi / 2, 3 * np.pi / 2))
+        ]
     return M, circles, seats
 
 

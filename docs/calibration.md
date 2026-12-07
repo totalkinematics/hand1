@@ -116,9 +116,10 @@ A positive trim raises the joint's angle and a negative one lowers it, on every 
 ```python
 hc.stop()           # the firmware refuses to write flash while the outputs are on
 hc.save_trims()
+hc.link.close()     # release the port before unplugging USB so Linux keeps the same /dev/ttyACM* name
 ```
 
-Switch servo power off, unplug and reconnect the Pico's USB cable, then open a fresh serial handle (in the same Python session, close the old handle first with `hc.link.close()`) and confirm the trims survived:
+Switch servo power off, unplug and reconnect the Pico's USB cable, then open a fresh serial handle and confirm the trims survived:
 
 ```python
 hc = HandClient(SerialLink(PORT))
@@ -129,7 +130,7 @@ print(hc.trims())
 
 ## 5. Check the range and the scale
 
-Command each joint 10° above its mid-range, then to its low and its high limit, and watch or measure it each time. Each limit is reached from a pose halfway to it, so a ratio that is wrong shows at the halfway pose, before the joint is driven into a stop (review 2026-12-02, M17):
+Switch servo power back on. Command each joint 10° above its mid-range, then to its low and its high limit, and watch or measure it each time. Each limit is reached from a pose halfway to it, so a ratio that is wrong shows at the halfway pose, before the joint is driven into a stop (review 2026-12-02, M17):
 
 ```python
 try:

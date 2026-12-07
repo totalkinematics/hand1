@@ -810,10 +810,20 @@ def test_print_plan_says_once_how_the_long_prints_lie():
     assert long == ["forearm_spine"] and pages.is_diagonal(data.PRINTED["forearm_spine"])
 
 
+class _RecordingLink:
+    def __init__(self, port):
+        self.port = port
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
 class _RecordingHand:
     """Stands in for app.client.HandClient: keeps every joint a doc's code names in a command."""
 
-    def __init__(self, *_):
+    def __init__(self, link=None, *_):
+        self.link = link if link is not None else _RecordingLink(None)
         self.poses: list[dict[str, float]] = []
         self.named: list[str] = []
 
@@ -851,11 +861,21 @@ def _run_doc_python(monkeypatch) -> _RecordingHand:
         hands.append(h)
         return h
 
+    links: list[_RecordingLink] = []
+
+    def _make_link(port, *_args, **_kwargs):
+        for prev in links:
+            if prev.port == port:
+                assert prev.closed, f"previous SerialLink({port!r}) was not closed before reopening"
+        link = _RecordingLink(port)
+        links.append(link)
+        return link
+
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     monkeypatch.setattr(builtins, "input", lambda *_: "")
     monkeypatch.setattr(client, "HandClient", _make_hand)
-    monkeypatch.setattr(client, "SerialLink", lambda *_: None)
+    monkeypatch.setattr(client, "SerialLink", _make_link)
     blocks = re.findall(r"```python\n(.*?)```", (DOCS / "calibration.md").read_text(), re.S)
     blocks += re.findall(r"```python\n(.*?)```", (DOCS / "assembly.md").read_text(), re.S)
     assert len(blocks) >= 6
