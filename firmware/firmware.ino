@@ -85,20 +85,21 @@ void loop() {
     case hand1::LineReader::LINE: {
       const uint32_t cmd_now = millis();
       controller.handle(reader.line(), cmd_now, reply_buf, sizeof reply_buf);
-      reply_tx.send_line(reply_buf, cmd_now);
-      reply_tx.pump(Serial, cmd_now);
+      const uint32_t tx_now = millis();  // post-handle timestamp so C S flash erase / I2C timeout never burns TX stall window (NEON-3)
+      reply_tx.send_line(reply_buf, tx_now, tx_now - cmd_now);
+      reply_tx.pump(Serial, tx_now);
       break;
     }
     case hand1::LineReader::TOO_LONG: {
-      const uint32_t cmd_now = millis();
-      reply_tx.send_line("ERR line too long", cmd_now);
-      reply_tx.pump(Serial, cmd_now);
+      const uint32_t tx_now = millis();
+      reply_tx.send_line("ERR line too long", tx_now);
+      reply_tx.pump(Serial, tx_now);
       break;
     }
     case hand1::LineReader::BAD_BYTE: {
-      const uint32_t cmd_now = millis();
-      reply_tx.send_line("ERR bad byte in line", cmd_now);
-      reply_tx.pump(Serial, cmd_now);
+      const uint32_t tx_now = millis();
+      reply_tx.send_line("ERR bad byte in line", tx_now);
+      reply_tx.pump(Serial, tx_now);
       break;
     }
     case hand1::LineReader::NONE:

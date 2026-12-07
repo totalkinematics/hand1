@@ -1,11 +1,13 @@
-// Non-blocking line transmitter for USB CDC replies (Audit 2026-12-07, hand1-firmware-app-1).
+// Non-blocking multi-reply FIFO ring transmitter for USB CDC replies
+// (Audit 2026-12-07, hand1-firmware-app-1, NEON-2, NEON-3, CARBON-R1-1).
 // Hardware-free: shared by firmware/firmware.ino and the host tests.
 //
 // RP2040 TinyUSB CDC has a 256-byte TX FIFO and SerialUSB::write() busy-waits for 1.0 s if the
 // host stops draining USB IN while DTR is asserted—bypassing the 300 ms command timeout, 30 ms
-// rail stop and 10 ms board check and tripping the 1 s watchdog. ReplyTx only writes up to
-// sink.availableForWrite() bytes per loop() pass and abandons any stalled remainder after
-// STALL_TIMEOUT_MS without ever blocking.
+// rail stop and 10 ms board check and tripping the 1 s watchdog. ReplyTx queues complete reply
+// lines in a bounded FIFO byte ring (>= 2 maximal replies), writes at most
+// sink.availableForWrite() bytes per loop() pass without ever blocking, drops stalled replies
+// after STALL_TIMEOUT_MS, and drains a recovery CR/LF terminator as soon as TX space reopens.
 #pragma once
 
 #include <stddef.h>
@@ -18,76 +20,122 @@ namespace hand1 {
 
 class ReplyTx {
  public:
-  static const uint32_t STALL_TIMEOUT_MS = 25;
+  // Exceeds SerialLink.timeout_s (50 ms) so a brief host pause never drops a healthy reply,
+  // while staying well within COMMAND_TIMEOUT_MS (300 ms).
+  static const uint32_t STALL_TIMEOUT_MS = 60;
+  // Holds >= 2 maximal REPLY_MAX_LEN replies (2 * 1538 = 3076 B) or 6 full L replies (~652 B)
+  // without truncating pipelined traffic (< 1.6% of RP2040's 264 KB SRAM).
+  static const size_t CAPACITY = 4096;
+  static_assert(CAPACITY >= 2 * (REPLY_MAX_LEN + 2) + 2, "ReplyTx ring must hold at least 2 full replies");
 
-  ReplyTx() : len_(0), pos_(0), sep_len_(0), last_progress_ms_(0), dropped_(0), needs_sep_(false) {}
+  ReplyTx() : head_(0), count_(0), last_progress_ms_(0), dropped_(0), mid_line_(false), sep_pending_(0) {}
 
-  bool pending() const { return pos_ < len_; }
+  bool pending() const { return count_ > 0; }
   uint32_t dropped() const { return dropped_; }
 
-  // Queue one reply line (without trailing CR/LF). If an earlier reply was still unsent, it is
-  // dropped so newer replies (such as OK X) are never held behind a stalled stream; if partial
-  // bytes of that earlier line had already left into the USB FIFO, a leading CR/LF terminates it
-  // cleanly before the new line starts.
-  void send_line(const char *s, uint32_t now_ms) {
-    if (pending()) {
-      if (pos_ > sep_len_) needs_sep_ = true;
-      ++dropped_;
-    }
-    pos_ = 0;
-    len_ = 0;
-    sep_len_ = 0;
-    if (needs_sep_) {
-      buf_[len_++] = '\r';
-      buf_[len_++] = '\n';
-      sep_len_ = 2;
-    }
+  // Queue one reply line (without trailing CR/LF) in FIFO order. If the ring does not have enough
+  // space, whole oldest queued lines are dropped first so newer replies (such as OK X) are never
+  // lost behind a stalled backlog; if a dropped line was already partially on the wire, a recovery
+  // CR/LF separator is latched to terminate it before the next line begins.
+  //
+  // `now_ms` should be sampled AFTER controller.handle() returns; `blocked_ms` is the duration
+  // spent inside controller.handle() (e.g. a 45-400 ms C S flash erase or 10-20 ms I2C timeout)
+  // so time spent blocking the CPU is not charged against the host TX stall deadline.
+  void send_line(const char *s, uint32_t now_ms, uint32_t blocked_ms = 0) {
     size_t n = s ? strlen(s) : 0;
     if (n > REPLY_MAX_LEN) n = REPLY_MAX_LEN;
-    if (n) {
-      memcpy(buf_ + len_, s, n);
-      len_ += n;
+    const size_t need = n + 2;  // payload + "\r\n"
+
+    while (CAPACITY - count_ < need) {
+      drop_oldest_line();
     }
-    buf_[len_++] = '\r';
-    buf_[len_++] = '\n';
-    last_progress_ms_ = now_ms;
+    if (count_ == 0) {
+      last_progress_ms_ = now_ms;
+    } else if (blocked_ms > 0) {
+      const uint32_t elapsed = now_ms - last_progress_ms_;
+      last_progress_ms_ = elapsed >= blocked_ms ? (uint32_t)(last_progress_ms_ + blocked_ms) : now_ms;
+    }
+    for (size_t i = 0; i < n; ++i) {
+      const char c = s[i];
+      push_byte((c == '\r' || c == '\n') ? ' ' : c);
+    }
+    push_byte('\r');
+    push_byte('\n');
   }
 
-  // Write at most sink.availableForWrite() bytes without blocking. Drops the unsent remainder if
-  // no byte has been accepted for STALL_TIMEOUT_MS.
+  // Write at most sink.availableForWrite() bytes without blocking. Opportunistically drains any
+  // pending recovery CR/LF as soon as TX space opens (even when no reply is queued). Drops queued
+  // replies if no byte has been accepted for STALL_TIMEOUT_MS.
   template <class Sink>
   void pump(Sink &sink, uint32_t now_ms) {
-    if (!pending()) return;
-    const int avail = sink.availableForWrite();
-    if (avail > 0) {
-      const size_t rem = len_ - pos_;
-      const size_t chunk = (size_t)avail < rem ? (size_t)avail : rem;
-      const size_t wrote = sink.write(reinterpret_cast<const uint8_t *>(buf_ + pos_), chunk);
+    if (sep_pending_ == 0 && count_ == 0) return;
+
+    int avail = sink.availableForWrite();
+    bool made_progress = false;
+
+    if (sep_pending_ > 0 && avail > 0) {
+      static const uint8_t SEP[2] = {'\r', '\n'};
+      const size_t offset = 2U - sep_pending_;
+      const size_t chunk = (size_t)avail < (size_t)sep_pending_ ? (size_t)avail : (size_t)sep_pending_;
+      const size_t wrote = sink.write(SEP + offset, chunk);
       if (wrote > 0) {
-        pos_ += wrote;
+        sep_pending_ = (uint8_t)(sep_pending_ - wrote);
+        if (sep_pending_ == 0) mid_line_ = false;
+        avail = wrote < chunk ? 0 : avail - (int)wrote;
         last_progress_ms_ = now_ms;
-        if (pos_ >= sep_len_) needs_sep_ = false;
-        if (pos_ >= len_) {
-          pos_ = len_ = sep_len_ = 0;
-        }
-        return;
+        made_progress = true;
+      } else {
+        avail = 0;  // sink refused write (e.g. disconnected): do not retry this pass
       }
     }
-    if (now_ms - last_progress_ms_ >= STALL_TIMEOUT_MS) {
-      if (pos_ > sep_len_) needs_sep_ = true;
-      pos_ = len_ = sep_len_ = 0;
-      ++dropped_;
+
+    while (sep_pending_ == 0 && count_ > 0 && avail > 0) {
+      const size_t contig = CAPACITY - head_;
+      size_t chunk = count_ < contig ? count_ : contig;
+      if ((size_t)avail < chunk) chunk = (size_t)avail;
+      const size_t wrote = sink.write(reinterpret_cast<const uint8_t *>(buf_ + head_), chunk);
+      if (wrote == 0) break;
+      mid_line_ = (buf_[head_ + wrote - 1] != '\n');
+      head_ = (head_ + wrote) % CAPACITY;
+      count_ -= wrote;
+      avail -= (int)wrote;
+      last_progress_ms_ = now_ms;
+      made_progress = true;
+      if (wrote < chunk) break;
+    }
+
+    if (!made_progress && count_ > 0 && (uint32_t)(now_ms - last_progress_ms_) >= STALL_TIMEOUT_MS) {
+      while (count_ > 0) {
+        drop_oldest_line();
+      }
     }
   }
 
  private:
-  char buf_[REPLY_MAX_LEN + 4];  // optional leading "\r\n" + reply + trailing "\r\n"
-  size_t len_;
-  size_t pos_;
-  size_t sep_len_;
+  void push_byte(char c) {
+    buf_[(head_ + count_) % CAPACITY] = c;
+    ++count_;
+  }
+
+  void drop_oldest_line() {
+    if (count_ == 0) return;
+    if (mid_line_ && sep_pending_ == 0) sep_pending_ = 2;
+    while (count_ > 0) {
+      const char c = buf_[head_];
+      head_ = (head_ + 1) % CAPACITY;
+      --count_;
+      if (c == '\n') break;
+    }
+    ++dropped_;
+  }
+
+  char buf_[CAPACITY];
+  size_t head_;
+  size_t count_;
   uint32_t last_progress_ms_;
   uint32_t dropped_;
-  bool needs_sep_;
+  bool mid_line_;
+  uint8_t sep_pending_;
 };
 
 }  // namespace hand1

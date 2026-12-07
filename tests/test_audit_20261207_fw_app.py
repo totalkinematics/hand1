@@ -44,14 +44,21 @@ def _compile_and_run_cpp(tmp_path: Path, name: str, source: str, extra_srcs: lis
 
 # --- hand1-firmware-app-1 & hand1-firmware-app-7: non-blocking TX and tick-before-command ---
 def test_firmware_ino_uses_non_blocking_tx_and_ticks_before_commands():
-    """hand1-firmware-app-1 & -7: firmware.ino must never call blocking Serial.println() in loop()
-    and must run controller.tick() before reader.pump()."""
+    """hand1-firmware-app-1, -7 & NEON-3: firmware.ino must never call blocking Serial.println() in loop(),
+    must run controller.tick() before reader.pump(), and must sample millis() AFTER controller.handle()
+    before stamping ReplyTx (so a 45-400 ms C S flash erase or slow I2C fault never burns the TX stall window)."""
     ino = (FW / "firmware.ino").read_text()
     loop_body = ino.split("void loop()", 1)[1]
     assert "Serial.println(" not in loop_body, "blocking Serial.println() can stall RP2040 TinyUSB CDC for 1.0 s"
     assert "controller.tick(" in loop_body and "reader.pump(" in loop_body
     assert loop_body.index("controller.tick(") < loop_body.index("reader.pump("), (
         "controller.tick() must run before reader.pump() so a buffered command cannot suppress a timeout stop"
+    )
+    line_case = loop_body.split("LineReader::LINE:", 1)[1].split("break;", 1)[0]
+    after_handle = line_case.split("controller.handle(", 1)[1]
+    assert "millis()" in after_handle, "firmware.ino must sample millis() after controller.handle() before ReplyTx"
+    assert after_handle.index("millis()") < after_handle.index("reply_tx.send_line("), (
+        "post-handle millis() must be captured before reply_tx.send_line()"
     )
 
 
@@ -162,7 +169,8 @@ int main() {
         ctl.tick(now);
       }
       tx.pump(ser, now);
-      if (now == 30) CHECK(!tx.pending() && tx.dropped() == 1);  // dropped after stall timeout
+      if (now == 30) CHECK(tx.pending() && tx.dropped() == 0);  // 30 ms pause stays alive (< STALL_TIMEOUT_MS)
+      if (now == hand1::ReplyTx::STALL_TIMEOUT_MS + 5) CHECK(!tx.pending() && tx.dropped() == 1);  // dropped after stall timeout
       if (now == 300) CHECK(ctl.enabled());
       if (now == 310) CHECK(!ctl.enabled() && std::strcmp(ctl.stop_reason(), "timeout") == 0);
     }
@@ -197,9 +205,11 @@ int main() {
     CHECK(ctl.handle(rd.line(), 1, reply, sizeof reply));
     CHECK(!ctl.enabled() && !out.oe && std::strcmp(ctl.stop_reason(), "host") == 0);
     tx.send_line(reply, 1);
-    ser.avail_write = 256;
-    tx.pump(ser, 1);
-    CHECK(!tx.pending());
+    for (int p = 0; p < 10 && tx.pending(); ++p) {
+      ser.avail_write = 256;
+      tx.pump(ser, 1 + (uint32_t)p);
+    }
+    CHECK(!tx.pending() && tx.dropped() == 0);  // healthy pipelined L + OK X both complete intact
     CHECK(ser.tx.find("\r\nOK X\r\n") != std::string::npos);
   }
 
@@ -1274,6 +1284,283 @@ def test_gui_camera_loop_filters_single_frame_glitch_end_to_end(tmp_path: Path, 
         assert not t.is_alive()
     finally:
         app.close()
+
+
+# --- Council Round 2 fixes (NEON-1..6, CARBON-R1-1..4) ---
+def test_reply_tx_ring_queues_pipelined_replies_and_handles_slow_cs_flash_erase(tmp_path: Path):
+    """NEON-2, CARBON-R1-1 & NEON-3: ReplyTx uses a bounded multi-reply FIFO ring (>= 2 full replies)
+    with STALL_TIMEOUT_MS >= 60 ms so pipelined L/V and Q/Q/H never truncate on a healthy 256-byte
+    TinyUSB FIFO, brief 30 ms host pauses never drop L, overflow drops whole oldest lines while keeping
+    framing intact, recovery CRLF drains opportunistically when TX space opens, and a 60 ms C S flash
+    erase or 25 ms I2C fault never burns the TX stall deadline before sending OK C S / ERR board."""
+    cpp = r"""
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "src/controller.h"
+#include "src/serial_tx.hpp"
+
+struct SlowClockOut : hand1::Output {
+  uint32_t *clock_ms = nullptr;
+  uint32_t save_delay_ms = 0;
+  uint32_t setup_delay_ms = 0;
+  bool answers[NUM_BOARDS] = {true, true};
+  bool set_pulse(uint8_t b, uint8_t, uint16_t) override { return answers[b]; }
+  void all_off() override {}
+  void enable_outputs() override {}
+  bool save_calibration(const hand1::Calibration &) override {
+    if (clock_ms) *clock_ms += save_delay_ms;
+    return true;
+  }
+  bool board_setup(uint8_t b) override {
+    if (!answers[b] && clock_ms) *clock_ms += setup_delay_ms;
+    return answers[b];
+  }
+  bool board_check(uint8_t b) override { return answers[b]; }
+  float rail_volts() override { return 5.5f; }
+};
+
+struct UsbFifo {
+  static const int FIFO_CAP = 256;  // rp2040 CFG_TUD_CDC_TX_BUFSIZE
+  std::string rx;
+  size_t rx_pos = 0;
+  std::string tx;
+  int fifo_used = 0;
+
+  int available() const { return rx_pos < rx.size() ? 1 : 0; }
+  int read() { return rx_pos < rx.size() ? (unsigned char)rx[rx_pos++] : -1; }
+  int availableForWrite() const { return FIFO_CAP - fifo_used; }
+  size_t write(const uint8_t *buf, size_t n) {
+    if ((int)n > availableForWrite()) return 0;
+    tx.append(reinterpret_cast<const char *>(buf), n);
+    fifo_used += (int)n;
+    return n;
+  }
+  void host_drain(int bytes) {
+    fifo_used = bytes >= fifo_used ? 0 : fifo_used - bytes;
+  }
+};
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+  static_assert(hand1::ReplyTx::CAPACITY >= 2 * (REPLY_MAX_LEN + 2), "must hold >= 2 full replies");
+  static_assert(hand1::ReplyTx::STALL_TIMEOUT_MS >= 60, "must exceed 50 ms SerialLink timeout");
+
+  // 1) Pipelined "L\nV\n" over 256-byte TinyUSB FIFO draining 64 B/ms: zero drops, both complete.
+  {
+    SlowClockOut out;
+    hand1::Controller ctl(out);
+    hand1::LineReader rd;
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, 0);
+    ser.rx = "L\nV\n";
+    uint32_t now = 0;
+    for (int pass = 0; pass < 30; ++pass) {
+      tx.pump(ser, now);
+      if (rd.pump(ser, LINE_MAX_LEN + 2) == hand1::LineReader::LINE) {
+        ctl.handle(rd.line(), now, reply, sizeof reply);
+        tx.send_line(reply, now);
+        tx.pump(ser, now);
+      }
+      ser.host_drain(64);
+      now += 1;
+    }
+    CHECK(!tx.pending() && tx.dropped() == 0);
+    CHECK(ser.tx.find("J18 forearm_roll -90.00 90.00 0.00\r\nV hand1 " HAND1_VERSION "\r\n") != std::string::npos);
+  }
+
+  // 2) Pipelined "Q\nQ\nH\n" over 256-byte FIFO draining 64 B/ms: zero drops, all 3 intact.
+  {
+    SlowClockOut out;
+    hand1::Controller ctl(out);
+    hand1::LineReader rd;
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, 0);
+    ser.rx = "Q\nQ\nH\n";
+    uint32_t now = 0;
+    for (int pass = 0; pass < 20; ++pass) {
+      tx.pump(ser, now);
+      if (rd.pump(ser, LINE_MAX_LEN + 2) == hand1::LineReader::LINE) {
+        ctl.handle(rd.line(), now, reply, sizeof reply);
+        tx.send_line(reply, now);
+        tx.pump(ser, now);
+      }
+      ser.host_drain(64);
+      now += 1;
+    }
+    CHECK(!tx.pending() && tx.dropped() == 0);
+    size_t lines = 0;
+    for (size_t i = 0; i + 1 < ser.tx.size(); ++i) {
+      if (ser.tx[i] == '\r' && ser.tx[i + 1] == '\n') ++lines;
+    }
+    CHECK(lines == 3);
+    CHECK(ser.tx.size() >= 6 && ser.tx.substr(ser.tx.size() - 6) == "OK H\r\n");
+  }
+
+  // 3) Two maximal REPLY_MAX_LEN replies queued back-to-back fit with zero drops.
+  {
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    std::string big1(REPLY_MAX_LEN, 'A');
+    std::string big2(REPLY_MAX_LEN, 'B');
+    tx.send_line(big1.c_str(), 0);
+    tx.send_line(big2.c_str(), 0);
+    CHECK(tx.dropped() == 0);
+    uint32_t now = 0;
+    while (tx.pending() && now < 200) {
+      tx.pump(ser, now);
+      ser.host_drain(64);
+      ++now;
+    }
+    CHECK(!tx.pending() && tx.dropped() == 0);
+    CHECK(ser.tx == big1 + "\r\n" + big2 + "\r\n");
+  }
+
+  // 4) Brief 30 ms host OS/GC pause between write and read does NOT drop L (< STALL_TIMEOUT_MS).
+  {
+    SlowClockOut out;
+    hand1::Controller ctl(out);
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, 0);
+    ctl.handle("L", 0, reply, sizeof reply);
+    tx.send_line(reply, 0);
+    tx.pump(ser, 0);  // fills 256-byte TinyUSB FIFO
+    CHECK(tx.pending() && ser.availableForWrite() == 0);
+    for (uint32_t t = 1; t <= 30; ++t) tx.pump(ser, t);
+    CHECK(tx.pending() && tx.dropped() == 0);
+    for (uint32_t t = 31; t <= 60; ++t) {
+      ser.host_drain(64);
+      tx.pump(ser, t);
+    }
+    CHECK(!tx.pending() && tx.dropped() == 0);
+    CHECK(ser.tx == std::string(reply) + "\r\n");
+  }
+
+  // 5) Ring overflow while mid-line: drops oldest line(s), preserves newest OK X, terminates partial line
+  //    even across a 1-byte partial separator write ('\r' then '\n').
+  {
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    std::string chunk(1000, 'L');
+    tx.send_line(chunk.c_str(), 0);
+    ser.fifo_used = UsbFifo::FIFO_CAP - 50;  // accept only 50 bytes -> mid-line
+    tx.pump(ser, 0);
+    CHECK(ser.tx.size() == 50 && tx.pending());
+    // Fill past CAPACITY (4096) with more large lines then OK X
+    for (int i = 0; i < 6; ++i) tx.send_line(chunk.c_str(), 1);
+    tx.send_line("OK X", 1);
+    CHECK(tx.dropped() >= 2);
+    // Re-open with just 1 byte free so separator splits into '\r' then '\n'
+    ser.fifo_used = UsbFifo::FIFO_CAP - 1;
+    tx.pump(ser, 2);
+    CHECK(ser.tx.size() == 51 && ser.tx.back() == '\r');
+    ser.fifo_used = UsbFifo::FIFO_CAP - 1;
+    tx.pump(ser, 3);
+    CHECK(ser.tx.size() == 52 && ser.tx.substr(50, 2) == "\r\n");
+    // Drain the rest cleanly
+    for (uint32_t t = 4; t < 200 && tx.pending(); ++t) {
+      ser.host_drain(64);
+      tx.pump(ser, t);
+    }
+    CHECK(!tx.pending());
+    CHECK(ser.tx.size() >= 8 && ser.tx.substr(ser.tx.size() - 8) == "\r\nOK X\r\n");
+  }
+
+  // 6) Opportunistic recovery CRLF drain: after a stall drop, once TX opens BEFORE any next command,
+  //    pump() immediately drains "\r\n" so the next reply starts cleanly with no stray leading blank line.
+  {
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    std::string line(400, 'Q');
+    tx.send_line(line.c_str(), 0);
+    ser.fifo_used = UsbFifo::FIFO_CAP - 40;
+    tx.pump(ser, 0);
+    CHECK(ser.tx.size() == 40 && tx.pending());
+    tx.pump(ser, hand1::ReplyTx::STALL_TIMEOUT_MS);  // stall drops remainder
+    CHECK(!tx.pending() && tx.dropped() == 1);
+    // TX opens BEFORE next command arrives
+    ser.host_drain(256);
+    tx.pump(ser, hand1::ReplyTx::STALL_TIMEOUT_MS + 1);
+    CHECK(ser.tx.size() == 42 && ser.tx.substr(40, 2) == "\r\n");
+    // Now next reply starts cleanly with no extra leading \r\n
+    ser.tx.clear();
+    tx.send_line("V hand1 0.1.0", hand1::ReplyTx::STALL_TIMEOUT_MS + 2);
+    tx.pump(ser, hand1::ReplyTx::STALL_TIMEOUT_MS + 2);
+    CHECK(ser.tx == "V hand1 0.1.0\r\n");
+  }
+
+  // 7) NEON-3: 60 ms C S flash erase (and 25 ms I2C fault) with post-handle tx_now never drops
+  //    OK C S or ERR board at 0 ms actual TX wait, even when availableForWrite == 0 at return,
+  //    and even across uint32_t wraparound or with an earlier reply still draining.
+  {
+    uint32_t clock_ms = 0xFFFFFFE0U;
+    SlowClockOut out;
+    out.clock_ms = &clock_ms;
+    out.save_delay_ms = 75;  // > STALL_TIMEOUT_MS, crosses 0xFFFFFFFF -> 0 wraparound
+    hand1::Controller ctl(out);
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, clock_ms);
+    const uint32_t cmd_now = clock_ms;
+    CHECK(ctl.handle("C S", cmd_now, reply, sizeof reply));
+    CHECK(std::strcmp(reply, "OK C S") == 0);
+    const uint32_t tx_now = clock_ms;
+    ser.fifo_used = UsbFifo::FIFO_CAP;  // USB briefly unavailable right as interrupts re-enable
+    tx.send_line(reply, tx_now, tx_now - cmd_now);
+    tx.pump(ser, tx_now);
+    CHECK(tx.pending() && tx.dropped() == 0);  // NOT dropped at 0 ms wait!
+    ser.host_drain(256);
+    tx.pump(ser, tx_now + 1);
+    CHECK(!tx.pending() && tx.dropped() == 0 && ser.tx == "OK C S\r\n");
+  }
+  {
+    // Pipelined reply still pending when C S blocks for 75 ms: blocked_ms prevents instant drop.
+    uint32_t clock_ms = 1000;
+    SlowClockOut out;
+    out.clock_ms = &clock_ms;
+    out.save_delay_ms = 75;
+    hand1::Controller ctl(out);
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, clock_ms);
+    tx.send_line("OK H", clock_ms);
+    ser.fifo_used = UsbFifo::FIFO_CAP;  // 0 bytes free
+    tx.pump(ser, clock_ms);
+    clock_ms += 10;  // 10 ms elapsed before C S starts
+    const uint32_t cmd_now = clock_ms;
+    CHECK(ctl.handle("C S", cmd_now, reply, sizeof reply));
+    const uint32_t tx_now = clock_ms;
+    tx.send_line(reply, tx_now, tx_now - cmd_now);
+    tx.pump(ser, tx_now);
+    CHECK(tx.pending() && tx.dropped() == 0);
+    ser.host_drain(256);
+    tx.pump(ser, tx_now + 1);
+    CHECK(!tx.pending() && tx.dropped() == 0 && ser.tx == "OK H\r\nOK C S\r\n");
+  }
+
+  std::printf("done failures=%d\n", failures);
+  return failures ? 1 : 0;
+}
+"""
+    out = _compile_and_run_cpp(
+        tmp_path,
+        "test_reply_tx_ring_r2",
+        cpp,
+        [FW / "src" / "controller.cpp", FW / "src" / "kinematics.cpp"],
+    )
+    assert "failures=0" in out
+
 
 
 
