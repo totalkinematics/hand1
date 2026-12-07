@@ -580,9 +580,9 @@ def test_wrist_ropes_run_clear_from_the_wrist_to_their_spools_over_the_roll_rang
             for p in at.turn.arc():
                 x, y, z = (local @ np.array([*p, 1.0]))[:3]
                 assert abs(z) < 1e-9 and math.hypot(x, y) == pytest.approx(wrist_bay.SHEAVE_R)
-    # HAND1-CAD-BOM-GUIDE-2 nudged WRIST_YAW_TURN Y to -18.30 mm: Y- passes 1.09 mm from mg90s_t0pu (decisions M22)
+    # HAND1-CAD-BOM-GUIDE-2 nudged WRIST_YAW_TURN Y to -18.30 mm: symmetric Y+/Y- pass 1.09 mm from mg90s_t0p* (decisions M22)
     # while P- in its spine slot keeps its 1.10 mm clearance.
-    assert worst[0] == pytest.approx(1.09, abs=0.02) and worst[1].startswith("mg90s_") and worst[2] == "Y-", worst
+    assert worst[0] == pytest.approx(1.09, abs=0.02) and worst[1].startswith("mg90s_") and worst[2] in ("Y+", "Y-"), worst
     assert by_rope["P-"][0] == pytest.approx(1.10, abs=0.02) and by_rope["P-"][1].startswith(("wrist_fork", "forearm_spine")), by_rope["P-"]
     # a wrist liner's tail touches nothing but its own hole and the corner cut for it
     for name in ropes:

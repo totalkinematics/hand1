@@ -38,7 +38,7 @@ T2 = P.SPINE_THICKNESS / 2
 ROPE_R = P.WRIST_TENDON_WIRE_DIAMETER / 2
 SHEAVE_R = P.WRIST_SHEAVE_ROOT_D / 2 + ROPE_R  # the rope's centreline on a sheave
 SHEAVE_RIM_R = SHEAVE_R + P.WRIST_SHEAVE_FLANGE
-SHEAVE_RIM_W = P.WRIST_SPOOL_GROOVE_W + 2 * P.WRIST_SHEAVE_RIM_WALL
+SHEAVE_RIM_W = P.WRIST_SINGLE_GROOVE_W + 2 * P.WRIST_SHEAVE_RIM_WALL
 BEARING_SEAT = P.PIVOT_BEARING_W - P.BEARING_FLANGE_W  # how deep an MF63ZZ sits in its pocket
 ROPES = ("P+", "P-", "Y+", "Y-")
 JOINT_OF = {"P+": "wrist_pitch", "P-": "wrist_pitch", "Y+": "wrist_yaw", "Y-": "wrist_yaw"}
@@ -351,7 +351,7 @@ def sheave(bearings: int) -> cq.Workplane:
     back to back, flanges outward."""
     w, rw = sheave_width(bearings), SHEAVE_RIM_W
     part = _zcyl(SHEAVE_RIM_R, -rw / 2, rw / 2).union(_zcyl(P.WRIST_SHEAVE_HUB_D / 2, -w / 2, w / 2))
-    gw = P.WRIST_SPOOL_GROOVE_W
+    gw = P.WRIST_SINGLE_GROOVE_W
     part = part.cut(_zcyl(SHEAVE_RIM_R + 1.0, -gw / 2, gw / 2).cut(_zcyl(P.WRIST_SHEAVE_ROOT_D / 2, -gw, gw)))
     part = part.cut(_zcyl(P.AXLE_CLEAR_BORE / 2, -w, w))
     part = part.cut(_zcyl(P.BEARING_POCKET_D / 2, w / 2 - BEARING_SEAT, w))

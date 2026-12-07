@@ -776,10 +776,12 @@ def test_every_tendon_and_wrist_liner_has_a_length_from_the_cad_routes(steps):
     assert total / 1000 <= metres and f"{total / 1000:.1f}".rstrip("0").rstrip(".") + " m in all" in step.text
     assert abs(total / 1000 - float(re.search(r"at least (\d+) m needed", bought.note).group(1))) < 1.0, "the BOM's note and the table disagree"
     rope_spare = float(data.doc_num("assembly.md", r"Leave (\d+) mm spare at each spool"))
+    wrist_word, wrist_turns = book._wrist_turns()
+    assert (wrist_word, wrist_turns) == ("two", 2)
     wrist_total = 0.0
     for name in WB.ROPES:
         rope = WB.ropes()[name]
-        run = S.wrist_rope_length(name, turns)
+        run = S.wrist_rope_length(name, wrist_turns)
         mm = book.wrist_rope_cut(name)
         assert run > RT.length(np.array(rope.points())) and 0 <= mm - (run + rope_spare) < 5, name
         cutter = by_title["Yaw anchors" if rope.joint == "wrist_yaw" else "Wrist pitch tendons (J16)"]

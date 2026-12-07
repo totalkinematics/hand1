@@ -455,7 +455,7 @@ def test_wrist_base_clears_the_hand_mount_by_half_a_millimetre(wrist_cad):
 
     square = P.WRIST_TENDON_R - P.WRIST_PTFE_BORE / 2 - P.WRIST_BASE_BORE / 2
     assert square == pytest.approx(0.40)  # what it was with the holes square to the flange
-    for rope, figure in (("P+", 1.28), ("P-", 1.02)):
+    for rope, figure in (("P+", 1.34), ("P-", 1.02)):
         wall = wrist_bay.pitch_hole_wall(rope)
         assert wall == pytest.approx(figure, abs=0.005) and wall > square and wall >= P.NOZZLE
         a, b = wrist_bay.ropes()[rope].runs()[0]

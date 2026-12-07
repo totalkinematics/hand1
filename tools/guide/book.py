@@ -251,8 +251,15 @@ NUMBER_WORDS = ("zero", "one", "two", "three", "four", "five")
 
 
 def _turns() -> tuple[str, int]:
-    """How many turns the docs wind a rope round its spool: (the docs' word, the number)."""
+    """How many turns the docs cut a finger/thumb rope for on its spool: (the docs' word, the number)."""
     word = D.doc_num("assembly.md", r"wind it (\w+) turns")
+    return word, NUMBER_WORDS.index(word)
+
+
+def _wrist_turns() -> tuple[str, int]:
+    """How many turns the docs cut a wrist rope for on its 1.85 mm groove spool: read from the wrist section
+    of docs/assembly.md rather than borrowed from the finger spool sentence (audit 2026-12-07, OPUS-R2-2)."""
+    word = D.doc_num("assembly.md", r"up to (\w+) turns on the spool \(one full extra turn")
     return word, NUMBER_WORDS.index(word)
 
 
@@ -275,7 +282,7 @@ def tendon_cut(joint: str, i: int) -> int:
 
 def wrist_rope_cut(name: str) -> int:
     """A wrist rope, cut: its run in the CAD from its crimp at the hand to its spool and the docs' spare at the spool."""
-    return _up5(S.wrist_rope_length(name, _turns()[1]) + float(_rope_spare()))
+    return _up5(S.wrist_rope_length(name, _wrist_turns()[1]) + float(_rope_spare()))
 
 
 WRIST_ROPE_WORDS = {"P+": "dorsal (+Y)", "P-": "palmar (-Y)", "Y+": "+X", "Y-": "-X"}
@@ -421,8 +428,10 @@ def _stage0() -> list[Step]:
              f"<tr><td>Horn centre screws, once per model</td><td>The shaft's thread depth and the bag's screw: a kit screw longer by the part's "
              f"plastic over the horn ({fmt(min(D.horn_plastic().values()))}–{fmt(max(D.horn_plastic().values()))} mm) and 1 mm short of the "
              "thread's bottom</td><td>Write the numbers down before any spool is printed: the counterbores may need deepening</td></tr>"
-             "<tr><td>Small screws in each MG996R bag</td><td>Four that fit the round horn's holes, for the roll hub and each wrist spool</td>"
-             "<td>The BOM does not buy them: buy screws that fit before you build</td></tr></table>"),
+             "<tr><td>Small screws in each MG996R bag</td><td>Four that fit the round horn's holes, for the roll hub and each wrist spool; "
+             f"dry-fit on an MG996R spline from the horn's underside and verify all four screw heads clear the gear-tower boss across a full "
+             f"turn inside the nominal {fmt(P.HORN_GAP)} mm <code>HORN_GAP</code></td>"
+             "<td>The BOM does not buy them: buy screws that fit, and use flat/countersunk heads or countersink the horn if pan heads rub</td></tr></table>"),
     ]  # fmt: skip
 
 
@@ -695,14 +704,14 @@ def _wrist() -> list[Step]:
              hw=[("dowel3", 2, f"cut to {fmt(S.WRIST_DOWEL_LEN)} mm")], tools=["rotary", "punch", "press", "eyes"], fig=s2,
              checks=[Check(f"Handle the wrist base gently: the wall between each pitch liner hole and the {fmt(P.WRIST_BASE_BORE)} mm bore is "
                            f"{fmt(ts['liner_wall'], 2)} mm at its thinnest. Check both walls printed whole.")]),
-        Step(4, "Pull-test one wrist crimp", f"Crimp one #2 tube flat on an offcut of the {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm rope, seat it "
-             f"in the slot of the wrist yaw spool, <code>wrist_yaw_spool</code> from the forearm tray, and hang {fmt(D.PULL_TEST_KG, 0)} kg "
+        Step(4, "Pull-test one wrist crimp", f"Crimp one #2 tube flat on an offcut of the {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm rope, thread it "
+             f"through a chordal bore onto the open-top crimp bay of <code>wrist_yaw_spool</code> from the forearm tray, and hang {fmt(D.PULL_TEST_KG, 0)} kg "
              f"({fmt(D.PULL_TEST_N, 0)} N) from the rope.", "assembly 9",
              extra=[("rope08", "offcut"), ("crimp2_test", "1")], tools=["crimper", "weight", "cutters", "eyes"], fig=s3, key="pull",
              checks=[Check(f"{fmt(D.PULL_TEST_N, 0)} N is {fmt(P.TENDON_MIN_SAFETY_FACTOR)} times the yaw tendon's {fmt(tens['wrist_yaw'].tension_n)} N "
-                           "at stall. No seller rates what a crimp tube holds. If the crimp slips or the slot cracks, do not power the wrist.")]),
+                           "at stall. No seller rates what a crimp tube holds. If the crimp slips or the seat cracks, do not power the wrist.")]),
         Step(4, "Yaw anchors", f"Cut the two yaw ropes from the {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm rope: {_wrist_cuts('wrist_yaw')}. That is each "
-             f"rope's run in the CAD from its ear to its spool, {_turns()[0]} turns on the spool and {_rope_spare()} mm to spare. Thread one "
+             f"rope's run in the CAD from its ear to its spool, up to {_wrist_turns()[0]} turns on the spool (one full extra turn in the {fmt(P.WRIST_SPOOL_GROOVE_W, 2)} mm groove) and {_rope_spare()} mm to spare. Thread one "
              f"down through each ear of the hand mount. Squeeze "
              f"a #2 tube flat on its top end and seat it in the ear's pocket, flat side across the slot's {fmt(slot_w)} mm width.",
              "assembly 9 (yaw), decisions M22", printed=["wrist_hand_mount"], hw=[("crimp2", 2)], extra=[("rope08", "2 lengths")],
@@ -1294,10 +1303,11 @@ def _tendons() -> list[Step]:
         Step(6, "Onto the spools", "Push each rope down its liner until it comes out of the liner's seat beside its spool. The rope from an "
              "inner seat goes in the groove nearer the servo, round the side of the spool that faces the middle of the forearm; the rope "
              f"from an outer seat goes in the other groove, round the spool's outer side. Through the shell's windows, wind each {turns} turns "
-             "and seat its second crimp tube in the spool's seat. Leave that crimp loose until calibration. The four wrist ropes are already "
-             f"at their spools ([[wristropes]]): wind each pitch rope round its groove through the dorsal shell's last window, push its straight end "
-             "through the angled 1.5 mm chordal bore onto the open-top crimp seat on the spool's top face, and thread a #2 crimp tube onto it; wind each yaw "
-             "rope through the palmar shell's window and thread a #2 crimp tube onto it for the yaw spool's slot. Leave those crimps loose too.",
+             "(one full extra turn past the anchor — at most two side-by-side passes in the 1.2 mm groove) and seat its second crimp tube in the "
+             "spool's radial slot. Leave that crimp loose until calibration. The four wrist ropes are already at their spools ([[wristropes]]): "
+             f"wind each pitch rope round its groove through the dorsal shell's last window (one full extra turn in the {fmt(P.WRIST_SPOOL_GROOVE_W, 2)} mm groove, up to two side-by-side passes across the stroke, never a third pass), push its straight end "
+             "through the angled 1.5 mm chordal bore onto the open-top crimp bay on the spool's stepped top cap, and thread a #2 crimp tube onto it; "
+             f"do the same for each yaw rope through the palmar shell's window, winding one full extra turn round its {fmt(P.WRIST_SPOOL_GROOVE_W, 2)} mm groove and threading through its chordal bore into its open-top crimp bay. Leave those crimps loose too.",
              "assembly 9 (down the forearm), 9.5, decisions M4, M21, M22",
              hw=[("crimp1", D.N_FINGER_TENDONS), ("crimp2", D.N_WRIST_TENDONS)], tools=["crimper"],
              fig=s6, more=[s6b, s5], full=True),

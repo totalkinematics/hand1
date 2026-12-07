@@ -227,13 +227,25 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
 
 
 # --- Branch lock vs main (decisions E9 / Audit 2026-12-07) -----------------------------
-# Files under stl/ this Round 2 branch intentionally redraws relative to main (all Round 1
-# entries already merged into main are cleared; test_every_committed_stl_and_manifest_matches_fresh_export
-# above checks ALL 54 STLs + manifest.csv against fresh cad/build_all.py with zero exclusions).
+# Files under stl/ this Round 3 branch intentionally redraws relative to main (all locked finger,
+# thumb, coupler, pad, palm, hand_mount, wrist_ring, wrist_sheave, forearm_shell, and roll STLs
+# stay byte-identical to main; test_every_committed_stl_and_manifest_matches_fresh_export checks
+# ALL 54 STLs + manifest.csv against fresh cad/build_all.py with zero exclusions, and the staleness
+# guard below fails if any REDRAWN entry matches main after merge).
 # Clear to () after merge to main:
-# - NEON-1: wrist_pitch_spool (chordal through-bores + open-top crimp seats), manifest.csv
+# - NEON-R2-1/2/3 + OPUS-R2-2/3: wrist_pitch_spool, wrist_yaw_spool (1.85 mm grooves + stepped
+#   anchor cap + chordal bores), servo_spool (obround radial through-flange slots), and the wrist
+#   bay brackets/forks/spine/wrist_base driven by the widened wrist spool groove planes; manifest.csv
 REDRAWN: tuple[str, ...] = (
+    "forearm/forearm_spine.stl",
+    "forearm/servo_spool.stl",
+    "forearm/wrist_fork_dorsal.stl",
+    "forearm/wrist_fork_palmar.stl",
     "forearm/wrist_pitch_spool.stl",
+    "forearm/wrist_yaw_bracket_radial.stl",
+    "forearm/wrist_yaw_bracket_ulnar.stl",
+    "forearm/wrist_yaw_spool.stl",
+    "wrist/wrist_base.stl",
     "manifest.csv",
 )
 
@@ -254,3 +266,8 @@ def test_every_stl_and_the_manifest_are_byte_identical_to_main(fresh_export):
         want = hashlib.sha256(_on_main(name)).hexdigest()
         assert hashlib.sha256((STL_DIR / name).read_bytes()).hexdigest() == want, f"stl/{name} differs from main"
         assert hashlib.sha256((out / name).read_bytes()).hexdigest() == want, f"cad/build_all.py no longer writes main's {name}"
+    # OPUS-R2-4: REDRAWN must never carry stale exemptions after merge to main
+    for name in REDRAWN:
+        assert hashlib.sha256((STL_DIR / name).read_bytes()).hexdigest() != hashlib.sha256(_on_main(name)).hexdigest(), (
+            f"stl/{name} now matches main: remove it from REDRAWN"
+        )

@@ -209,7 +209,9 @@ WRIST_TENDON_R, WRIST_PITCH_ANCHOR_X = 22.0, 7.0  # pitch tendons meet the ring 
 # mount is WRIST_FERRULE_SEAT_DEPTH deep, which leaves 1.5 mm of the 4 mm plate under the crimp.
 WRIST_TENDON_WIRE_DIAMETER = 0.8
 WRIST_TENDON_BORE = TENDON_BORE + WRIST_TENDON_WIRE_DIAMETER - TENDON_WIRE_DIAMETER  # 1.5
-WRIST_SPOOL_GROOVE_W = SERVO_SPOOL_GROOVE_W + WRIST_TENDON_WIRE_DIAMETER - TENDON_WIRE_DIAMETER  # 1.5
+WRIST_SINGLE_GROOVE_W = SERVO_SPOOL_GROOVE_W + WRIST_TENDON_WIRE_DIAMETER - TENDON_WIRE_DIAMETER  # 1.5 (single-pass ring sector & idler sheaves)
+WRIST_SPOOL_GROOVE_W = 1.85  # holds two side-by-side 0.80 mm turns (1.60 mm + 0.25 mm flatten/FDM clearance; audit 2026-12-07, NEON-R2-1)
+WRIST_SPOOL_EXTRA_TURNS = 1  # one full extra turn past bore entry -> 1.18..1.89 turns across stroke + trim (<= 2 side-by-side passes)
 WRIST_PTFE_TUBE_OD, WRIST_PTFE_TUBE_ID = 3.0, 2.0
 WRIST_PTFE_BORE = WRIST_PTFE_TUBE_OD + 0.2  # printed hole for the wrist liner
 WRIST_FERRULE_SEAT, WRIST_FERRULE_SEAT_DEPTH = (3.0, 2.2), 2.5
@@ -274,7 +276,7 @@ STEEL_E_MPA = 200.0e3  # estimate: Young's modulus of steel, for the rod's Euler
 # The pitch servo stays as L2 put it. The yaw servo lies along the forearm, put in shaft first from the dorsal
 # face: its body centre across the forearm, and how far its tabs start below the pitch servo's body.
 WRIST_YAW_SERVO_X, WRIST_YAW_SERVO_DROP = -3.7, 5.5
-WRIST_YAW_DRUM_RISE = 1.75  # the yaw spool's drum stands this much higher than the pitch spool's, so its two grooves lie either side of where the yaw ropes arrive
+WRIST_YAW_DRUM_RISE = 1.40  # the yaw spool's drum stands this much higher than the pitch spool's, so its two 1.85 mm grooves straddle WRIST_YAW_TURN[1] (-18.30 mm; decisions M22, audit 2026-12-07)
 # Where each yaw rope turns on its sheave: it leans straight from its eyelet to this point, (x on its own side, y, z).
 WRIST_YAW_TURN = (28.05, -18.30, -224.0)
 # The palmar pitch rope crosses to the dorsal face on two sheaves: it leans from its sector under the pitch servo
@@ -317,12 +319,9 @@ WRIST_SERVO_X = 2.25  # body centre offset from the forearm axis, away from the 
 MG996R_HOLE_PITCH_W = 10.0  # the two holes in each MG996R tab, across the body width (nominal, measure yours)
 WRIST_SPOOL_PCD = {"wrist_pitch": 23.5, "wrist_yaw": 20.6}  # tendon pitch circle of each wrist spool
 WRIST_SPOOL_FLANGE, WRIST_SPOOL_WEB = 1.5, 1.2  # flange above the pitch radius; pocket roof, rib and top flange
-WRIST_PITCH_ANCHOR_WALL, WRIST_PITCH_ROOF_MIN = 1.70, 1.50  # pitch spool chordal through-bore + open-top crimp seat bearing wall & horn-pocket interior roof minimum (audit 2026-12-07, NEON-1)
-WRIST_PITCH_ANCHOR_Y_IN, WRIST_PITCH_ANCHOR_Y_SEAT = 8.40, 7.90  # chordal entry/seat Y offsets (+/- for grooves 0/1; clears M3 counterbore & horn screw pilots)
-WRIST_PITCH_ENTRY_Z = (4.65, 7.50)  # groove entry Z for grooves 0 and 1 (groove 1 clears middle flange for straight 0.8 mm rope)
-WRIST_PITCH_SEAT_X, WRIST_PITCH_SEAT_Z = (-0.80, -2.20), (8.35, 8.45)  # vertical bearing-wall X and crimp-centre Z for grooves 0 and 1
-WRIST_PITCH_SEAT_LEN, WRIST_PITCH_JAW_BAY_Z = 3.20, 8.20  # seat length along +X and open-top crimper-jaw bay floor Z (above groove 1 = 8.10 mm)
-WRIST_PITCH_JAW_BAY_Y = (4.55, 10.50)  # open-top crimper-jaw bay Y span (5.95 mm wide, keeps >= 0.58 mm inside groove 1 root and >= 1.65 mm from horn screw pilots)
+WRIST_SPOOL_CAP_H, WRIST_SPOOL_CAP_R = 3.55, 9.10  # stepped open-top crimp anchor cap above the intact top flange (audit 2026-12-07, NEON-R2-1/2/3)
+WRIST_SPOOL_FLANGE_BEVEL, WRIST_SPOOL_CAP_BEVEL = 0.60, 0.75  # 45 deg top outer bevels keeping pitch spool >= 1.23 mm clear of dorsal shell and >= 0.55 mm clear of R_IN
+WRIST_PITCH_ROOF_MIN = 1.50  # minimum 3D B-Rep roof PETG above every wrist spool chordal bore exit (actual >= 1.59 mm)
 WRIST_RING_SEAT_INSET = 0.35  # radial inset of pitch sector lug crimp seat toward ring interior, raising outer wall from 0.69 to 1.04 mm (audit 2026-12-07)
 WRIST_SERVO_END_MARGIN_DEG = 10.0  # servo travel each wrist servo keeps unused at both ends
 FOREARM_BASE_LENGTH = 70.0  # MG996R roll housing below the forearm envelope: 60 mm, plus ROLL_HUB_SPIGOT for the clock spring (decisions E10)
@@ -338,7 +337,9 @@ HORN_CLEAR = 0.2  # horn pocket clearance
 MG90S_HORN_HUB_D, MG90S_HORN_HUB_H = 7.0, 4.0  # stock single-arm horn (nominal, measure yours)
 MG90S_HORN_ARM_W, MG90S_HORN_ARM_T, MG90S_HORN_ARM_LEN = 5.5, 2.0, 4.5  # arm trimmed to 4.5 mm from the centre
 HORN_SCREW_CLEAR, HORN_SCREW_HEAD_D, HORN_SCREW_HEAD_H = 2.4, 4.4, 1.0
-SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat in each spool groove
+SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat depth in wrist ring sector lug
+SERVO_SPOOL_SLOT_W, SERVO_SPOOL_SLOT_H = 2.00, 1.60  # obround radial through-flange #1 crimp slot (tangential x axial; audit 2026-12-07, NEON-R2-2)
+SERVO_SPOOL_SLOT_R0, SERVO_SPOOL_SLOT_Z = 4.95, (2.06, 4.94)  # radial floor (>= 1.25 mm from horn hub) and groove-0/1 axial centres (>= 1.20 mm from faces & other groove)
 SHELL_EAR_Z = (-32.0, -115.0, -180.0, -262.0)  # clamshell ears: M3 bolt through shell, spine, shell. Two rows on each printed length of a shell, none on a joint
 SHELL_EAR_REACH, SHELL_EAR_T, SHELL_EAR_LEN, SHELL_EAR_BOLT_X = 8.0, 4.0, 10.0, 42.0
 M3_NUT_AF, M3_NUT_T = 5.5, 2.4

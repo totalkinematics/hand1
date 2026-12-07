@@ -531,85 +531,160 @@ def wrist_spool_groove_z(joint: str = "wrist_pitch") -> tuple[float, float]:
     return (z_drum + gw / 2, z_drum + gw / 2 + gw + web)
 
 
+def _zcone(r0: float, r1: float, z0: float, z1: float) -> cq.Workplane:
+    return cq.Workplane("XY").workplane(offset=z0).circle(r0).workplane(offset=z1 - z0).circle(r1).loft()
+
+
 def wrist_spool_height(joint: str) -> float:
-    return _wrist_drum_z(joint) + 2 * (P.WRIST_SPOOL_GROOVE_W + P.WRIST_SPOOL_WEB)
+    return _wrist_drum_z(joint) + 2 * (P.WRIST_SPOOL_GROOVE_W + P.WRIST_SPOOL_WEB) + P.WRIST_SPOOL_CAP_H
 
 
-def wrist_pitch_anchors() -> tuple[dict, dict]:
-    """Chordal through-bore and open-top crimp-seat geometry for wrist_pitch_spool's two grooves
-    (audit 2026-12-07, NEON-1). Groove 0 (P-, wraps CW across +Y from -X -> +X) and groove 1
-    (P+, wraps CCW across -Y from -X -> +X) each enter a straight 1.5 mm bore that exits cleanly
-    onto an open-top seat with a vertical bearing wall and a 5.95 mm wide crimper-jaw bay in the
-    top flange (z >= 8.20 mm), allowing straight-line 0.8 mm rope threading and in-situ crimping
-    through the dorsal shell window while preserving >= 1.50 mm interior roof above the horn
-    pocket and intact 360 deg middle and top flanges."""
-    r_groove = P.WRIST_SPOOL_PCD["wrist_pitch"] / 2 - P.WRIST_TENDON_WIRE_DIAMETER / 2
-    x_in = -math.sqrt(r_groove**2 - P.WRIST_PITCH_ANCHOR_Y_IN**2)
+def wrist_spool_anchors(joint: str) -> tuple[dict, dict]:
+    """Chordal through-bore and open-top crimp-bay geometry on the stepped anchor cap of both
+    wrist spools (audit 2026-12-07, NEON-R2-1/2/3, OPUS-R2-2/3).
+
+    Every groove enters a straight 1.5 mm chordal bore at the groove root (groove 0 via a 45 deg
+    diagonal corridor between the M3 shaft and the four horn-screw pilots; groove 1 along the
+    opposite outer sector) and exits cleanly onto an open-top crimp bay resting directly on the
+    intact top flange (z_floor = z_fl_top) in the stepped WRIST_SPOOL_CAP_R anchor cap.
+    Every 3D B-Rep wall (bore roof, horn pocket, pilots, M3 shaft/head, opposite groove, and
+    bay walls) stays >= WRIST_SPOOL_WEB (1.20 mm), all three flanges stay intact 360 deg,
+    there is zero top-face overshoot trench, and #2 crimps (uncrimped 2.0 mm OD or flattened
+    3.0 x 2.2 / 2.2 x 3.0 mm) plus wide crimper jaws drop straight down from +Z to z_fl_top."""
+    gw, web = P.WRIST_SPOOL_GROOVE_W, P.WRIST_SPOOL_WEB
+    z_drum = _wrist_drum_z(joint)
+    z_fl_top = z_drum + 2 * (gw + web)
+    grooves_z = wrist_spool_groove_z(joint)
+    r_groove = P.WRIST_SPOOL_PCD[joint] / 2 - P.WRIST_TENDON_WIRE_DIAMETER / 2
+    s2 = math.sqrt(2.0)
+
+    if joint == "wrist_pitch":
+        # Groove 0 (P-, wraps CW from tan=0 deg): 135 deg diagonal corridor (r_min=4.12, sb=6.60) -> wrap0=156.3 deg
+        rm0, sb0 = 4.12, 6.60
+        si0 = -math.sqrt(r_groove**2 - rm0**2)
+        a0 = ((-rm0 + si0) / s2, (rm0 + si0) / s2, z_drum + 0.85)
+        b0 = ((-rm0 + sb0) / s2, (rm0 + sb0) / s2, z_fl_top + 1.00)
+        # Groove 1 (P+, wraps CCW from tan=356.3 deg): -Y chordal bore -> wrap0=228.5 deg
+        y1_in = -8.10
+        a1 = (-math.sqrt(r_groove**2 - y1_in**2), y1_in, grooves_z[1])
+        b1 = (-1.10, -7.55, z_fl_top + 1.00)
+        specs = ((a0, b0, 1.85), (a1, b1, 1.75))
+    elif joint == "wrist_yaw":
+        # Groove 0 (Y+, wraps CW from tan=327.5 deg): 45 deg diagonal corridor (r_min=3.97, sb=7.00) -> wrap0=216.2 deg
+        rm0, sb0 = 3.97, 7.00
+        si0 = -math.sqrt(r_groove**2 - rm0**2)
+        a0 = ((rm0 + si0) / s2, (rm0 - si0) / s2, z_drum + 0.70)
+        b0 = ((rm0 + sb0) / s2, (rm0 - sb0) / s2, z_fl_top + 1.00)
+        # Groove 1 (Y-, wraps CCW from tan=203.2 deg): +Y chordal bore -> wrap0=211.2 deg (never unwinds!)
+        y1_in = 8.05
+        a1 = (math.sqrt(r_groove**2 - y1_in**2), y1_in, grooves_z[1] - 0.05)
+        b1 = (1.10, 7.55, z_fl_top + 1.00)
+        specs = ((a0, b0, 1.75), (a1, b1, 1.75))
+    else:
+        raise ValueError(f"unknown wrist joint {joint!r}")
+
     out = []
-    for k, sy in ((0, 1.0), (1, -1.0)):
+    for k, (a_pt, b_pt, y_in_w) in enumerate(specs):
+        ux, uy = b_pt[0] - a_pt[0], b_pt[1] - a_pt[1]
+        un = math.hypot(ux, uy)
+        ux, uy = ux / un, uy / un
+        vx, vy = -uy, ux
+        out_sign = 1.0 if (vx * b_pt[0] + vy * b_pt[1]) >= 0 else -1.0
         out.append(
             {
                 "groove": k,
-                "sy": sy,
-                "entry": (x_in, sy * P.WRIST_PITCH_ANCHOR_Y_IN, P.WRIST_PITCH_ENTRY_Z[k]),
-                "seat": (P.WRIST_PITCH_SEAT_X[k], sy * P.WRIST_PITCH_ANCHOR_Y_SEAT, P.WRIST_PITCH_SEAT_Z[k]),
-                "seat_len": P.WRIST_PITCH_SEAT_LEN,
-                "jaw_y": P.WRIST_PITCH_JAW_BAY_Y,
-                "jaw_z": P.WRIST_PITCH_JAW_BAY_Z,
-                "cut_flange": k == 0,
+                "entry": a_pt,
+                "seat": b_pt,
+                "z_floor": z_fl_top,
+                "u_xy": (ux, uy),
+                "out_sign": out_sign,
+                "y_in_w": y_in_w,
             }
         )
     return (out[0], out[1])
 
 
+def wrist_pitch_anchors() -> tuple[dict, dict]:
+    """Alias for wrist_spool_anchors('wrist_pitch')."""
+    return wrist_spool_anchors("wrist_pitch")
+
+
+def _wrist_anchor_bore(joint: str, k: int) -> cq.Workplane:
+    """Chordal through-bore solid for groove k of a wrist spool, clipped cleanly to the groove
+    axial span outside r_groove (zero flange cut) and terminated at the bearing wall (zero overshoot)."""
+    gw, web, hc = P.WRIST_SPOOL_GROOVE_W, P.WRIST_SPOOL_WEB, P.HORN_CLEAR
+    r = P.WRIST_SPOOL_PCD[joint] / 2
+    r_flange = r + P.WRIST_SPOOL_FLANGE
+    r_base = max(r_flange, P.MG996R_HORN_D / 2 + hc + web)
+    r_groove = r - P.WRIST_TENDON_WIRE_DIAMETER / 2
+    h = wrist_spool_height(joint)
+    zc = wrist_spool_groove_z(joint)[k]
+    anc = wrist_spool_anchors(joint)[k]
+    a, b = cq.Vector(*anc["entry"]), cq.Vector(*anc["seat"])
+    d = (b - a).normalized()
+    p0, p1 = a - d * 0.35, b + d * 0.6
+    raw = cq.Workplane("XY").add(cq.Solid.makeCylinder(P.WRIST_TENDON_BORE / 2, (p1 - p0).Length, p0, d))
+    clip = _zcyl(r_groove + 0.25, 0.0, h + 2.0).union(_zcyl(r_base + 2.0, zc - gw / 2 + 0.02, zc + gw / 2 - 0.02))
+    return raw.intersect(clip)
+
+
+def _wrist_anchor_bay(joint: str, k: int) -> cq.Workplane:
+    """Open-top crimp and crimper-jaw bay cut into the anchor cap above the intact top flange."""
+    anc = wrist_spool_anchors(joint)[k]
+    b = anc["seat"]
+    ux, uy = anc["u_xy"]
+    out_sign, y_in_w = anc["out_sign"], anc["y_in_w"]
+    plane = cq.Plane(origin=(b[0], b[1], anc["z_floor"]), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
+    yi, yo = -out_sign * y_in_w, out_sign * 7.0
+    pts = [(0.0, yi), (2.9, yi), (7.5, yi + out_sign * 3.5), (7.5, yo), (0.0, yo)]
+    if out_sign < 0:
+        pts = list(reversed(pts))
+    return cq.Workplane(plane).polyline(pts).close().extrude(P.WRIST_SPOOL_CAP_H + 2.0)
+
+
 def wrist_spool(joint: str) -> cq.Workplane:
-    """Two-groove antagonistic spool for a wrist MG996R: the stock round horn sits in a
-    pocket in the base disc, and the drum above it carries the joint's pitch circle."""
+    """Two-groove antagonistic spool for a wrist MG996R: the stock round horn sits in a pocket
+    in the base disc, the drum carries two 1.85 mm grooves (two side-by-side 0.8 mm turns each),
+    and the stepped top anchor cap provides chordal through-bores and open-top crimp/jaw bays."""
     r = P.WRIST_SPOOL_PCD[joint] / 2
     web, gw, hc = P.WRIST_SPOOL_WEB, P.WRIST_SPOOL_GROOVE_W, P.HORN_CLEAR
     pocket = P.MG996R_HORN_T + hc
     z_drum = _wrist_drum_z(joint)
+    z_fl_top = z_drum + 2 * (gw + web)
     h = wrist_spool_height(joint)
     r_flange = r + P.WRIST_SPOOL_FLANGE
     r_base = max(r_flange, P.MG996R_HORN_D / 2 + hc + web)
-    part = _zcyl(r_base, 0.0, z_drum).union(_zcyl(r_flange, z_drum, h))
     r_groove = r - P.WRIST_TENDON_WIRE_DIAMETER / 2
-    wide, thick = P.WRIST_FERRULE_SEAT
-    grooves = wrist_spool_groove_z(joint)
-    anchors = wrist_pitch_anchors() if joint == "wrist_pitch" else None
-    for k, zc in enumerate(grooves):
+    fl_bev, cap_bev, r_cap = P.WRIST_SPOOL_FLANGE_BEVEL, P.WRIST_SPOOL_CAP_BEVEL, P.WRIST_SPOOL_CAP_R
+
+    drum = _zcyl(r_base, 0.0, z_drum).union(_zcyl(r_flange, z_drum, z_fl_top - fl_bev)).union(
+        _zcone(r_flange, r_flange - fl_bev, z_fl_top - fl_bev, z_fl_top)
+    )
+    cap = _zcyl(r_cap, z_fl_top - 0.1, h - cap_bev).union(_zcone(r_cap, r_cap - cap_bev, h - cap_bev, h))
+    part = drum.union(cap)
+    for k, zc in enumerate(wrist_spool_groove_z(joint)):
         part = part.cut(_zcyl(r_base + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw)))
-        if anchors is not None:
-            anc = anchors[k]
-            a, b = cq.Vector(*anc["entry"]), cq.Vector(*anc["seat"])
-            d = (b - a).normalized()
-            p0 = a - d * (4.5 if anc["cut_flange"] else 0.60)
-            p1 = b + d * 10.0
-            bore = cq.Workplane("XY").add(cq.Solid.makeCylinder(P.WRIST_TENDON_BORE / 2, (p1 - p0).Length, p0, d))
-            if not anc["cut_flange"]:
-                bore = bore.intersect(_zcyl(r_flange + 2.0, grooves[1] - gw / 2 + 0.01, h + 5.0))
-            part = part.cut(bore)
-            sx0, sy_c, sz_c = anc["seat"]
-            y_lo, y_hi = sorted((sy_c - wide / 2, sy_c + wide / 2))
-            z_floor = sz_c - thick / 2
-            part = part.cut(_box(sx0, sx0 + anc["seat_len"], y_lo, y_hi, z_floor, h + 2.0))
-            jy0, jy1 = sorted((anc["sy"] * anc["jaw_y"][0], anc["sy"] * anc["jaw_y"][1]))
-            part = part.cut(_box(sx0, sx0 + anc["seat_len"], jy0, jy1, anc["jaw_z"], h + 2.0))
-        else:
-            seat = (  # a slot along the groove for the flat crimp (decisions L4)
-                cq.Workplane("YZ", origin=(r_groove - P.SPOOL_SEAT_DEPTH, 0, zc))
-                .rect(*P.WRIST_FERRULE_SEAT)
-                .extrude(P.SPOOL_SEAT_DEPTH + 0.5)
-                .rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)
-            )
-            part = part.cut(seat)
+        part = part.cut(_wrist_anchor_bore(joint, k)).cut(_wrist_anchor_bay(joint, k))
     part = part.cut(_zcyl(P.MG996R_HORN_D / 2 + hc, -1.0, pocket))
     part = part.cut(_zcyl(P.M3_CLEAR / 2, -1.0, h + 1.0)).cut(_zcyl(P.M3_HEAD_D / 2, h - P.M3_HEAD_H, h + 1.0))
-    for k in range(4):  # horn screws, turned 45 degrees away from the ferrule seats
+    for k in range(4):  # horn screws, turned 45 degrees away from the cardinal sectors
         a = math.radians(45.0 + 90.0 * k)
         x, y = P.MG996R_HORN_SCREW_PCD / 2 * math.cos(a), P.MG996R_HORN_SCREW_PCD / 2 * math.sin(a)
         part = part.cut(_zcyl(P.MG996R_HORN_SCREW_PILOT / 2, -1.0, h + 1.0, x, y))
     return part
+
+
+def _servo_spool_slot(k: int) -> cq.Workplane:
+    """Obround radial through-flange #1 crimp slot for groove k of servo_spool (audit 2026-12-07, NEON-R2-2)."""
+    r = P.SPOOL_FLANGE_D / 2
+    r0 = P.SERVO_SPOOL_SLOT_R0
+    zc = P.SERVO_SPOOL_SLOT_Z[k]
+    return (
+        cq.Workplane("YZ", origin=(r0, 0.0, zc))
+        .slot2D(P.SERVO_SPOOL_SLOT_W, P.SERVO_SPOOL_SLOT_H, 0.0)
+        .extrude(r + 0.5 - r0)
+        .rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)
+    )
 
 
 def servo_spool() -> cq.Workplane:
@@ -620,13 +695,7 @@ def servo_spool() -> cq.Workplane:
     gw = P.SERVO_SPOOL_GROOVE_W
     for k, zc in enumerate(SPOOL_GROOVE_Z):
         part = part.cut(_zcyl(r + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw)))
-        seat = (
-            cq.Workplane("YZ", origin=(r_groove - P.SPOOL_SEAT_DEPTH, 0, zc))
-            .circle(P.FERRULE_POCKET_D / 2)
-            .extrude(P.SPOOL_SEAT_DEPTH + 0.5)
-            .rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)
-        )
-        part = part.cut(seat)
+        part = part.cut(_servo_spool_slot(k))
     hc = P.HORN_CLEAR
     aw = P.MG90S_HORN_ARM_W / 2 + hc
     pocket = _zcyl(P.MG90S_HORN_HUB_D / 2 + hc, -1.0, P.MG90S_HORN_HUB_H + hc).union(

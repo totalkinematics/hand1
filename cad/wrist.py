@@ -139,7 +139,7 @@ def _sector_cuts(s: int) -> cq.Workplane:
     """Tendon groove over the wrap range, then a tangent bore through the lug with the
     crimp seat at its far end, a slot that is wide across the rib. The groove also slots
     the ring wall under the tendon."""
-    xc, gw = P.WRIST_PITCH_ANCHOR_X, P.WRIST_SPOOL_GROOVE_W / 2
+    xc, gw = P.WRIST_PITCH_ANCHOR_X, P.WRIST_SINGLE_GROOVE_W / 2
     a0, a_anchor, a1 = P.WRIST_SECTOR_DEG
     floor = _seg("x", SECTOR_R - P.WRIST_TENDON_WIRE_DIAMETER / 2, xc - gw - 1, xc + gw + 1)
     groove = _seg("x", P.WRIST_GIMBAL_OD, xc - gw, xc + gw).cut(floor).intersect(_wedge(a0 - 1, a_anchor, s, xc - gw, xc + gw))
