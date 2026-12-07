@@ -1292,15 +1292,17 @@ def _tendons() -> list[Step]:
              "inner seat goes in the groove nearer the servo, round the side of the spool that faces the middle of the forearm; the rope "
              f"from an outer seat goes in the other groove, round the spool's outer side. Through the shell's windows, wind each {turns} turns "
              "and seat its second crimp tube in the spool's seat. Leave that crimp loose until calibration. The four wrist ropes are already "
-             f"at their spools ([[wristropes]]): wind each pitch rope round its groove through the dorsal shell's last window and each yaw "
-             "rope through the palmar shell's, and thread a #2 crimp tube onto each for the spool's slot. Leave those crimps loose too.",
+             f"at their spools ([[wristropes]]): wind each pitch rope round its groove through the dorsal shell's last window, feed its end through "
+             "the 1.5 mm anchor bore into the top-open crimp pocket behind the groove, and thread a #2 crimp tube onto it; wind each yaw "
+             "rope through the palmar shell's window and thread a #2 crimp tube onto it for the yaw spool's slot. Leave those crimps loose too.",
              "assembly 9 (down the forearm), 9.5, decisions M4, M21, M22",
              hw=[("crimp1", D.N_FINGER_TENDONS), ("crimp2", D.N_WRIST_TENDONS)], tools=["crimper"],
              fig=s6, more=[s6b, s5], full=True),
         Step(6, "Backlash springs", f"Fit one {P.SPRING_PART} spring, {fmt(P.SPRING_OD, 2)} mm across and {fmt(P.SPRING_FREE_LENGTH)} mm long, "
-             "in series with each finger's MCP extensor, in the palm, on the straight run between the liner comb and the knuckle block. Cut "
-             "the tendon there, pass each end through one of the spring's end loops and back, and close each rope loop with a #2 crimp "
-             f"tube. It stretches about {stretch} mm under a firm pull and takes up backlash. Never stretch it more than "
+             "in series with each finger's MCP extensor, in the palm, on the straight run between the liner comb and the knuckle block, before "
+             "closing the spool crimps in calibration. Cut the tendon there, pass each end through one of the spring's end loops and back, and "
+             "close each rope loop with a #2 crimp tube. Leave slack at the spool end so the spring sits mid-span in the palm cavity with ~1–2 mm "
+             f"of preload when taut. It stretches about {stretch} mm under a firm pull and takes up backlash. Never stretch it more than "
              f"{fmt(P.SPRING_MAX_DEFLECTION, 2)} mm.", "assembly 9.6, decisions M19", hw=[("spring", 1), ("crimp2", 2)],
              tools=["crimper", "cutters", "eyes"], repeat=4, fig=s_spring),
     ]  # fmt: skip
@@ -1491,7 +1493,8 @@ def _calibration() -> list[Step]:
              code=code_blocks("calibration.md", "## 3. Set the tendons")[0]),
         Step(8, "Trim each joint", f"Hold mid-range, measure the joint, and set its trim to minus the error times the joint's ratio (a "
              f"positive trim raises the angle on every joint), within "
-             f"±{fmt(P.CAL_TRIM_LIMIT_DEG)} servo degrees, and within ±{fmt(P.WRIST_SERVO_END_MARGIN_DEG)} for a wrist joint. Repeat until every "
+             f"±{fmt(P.CAL_TRIM_LIMIT_DEG)} servo degrees, and within ±{fmt(P.WRIST_SERVO_END_MARGIN_DEG)} for a wrist joint (J18 forearm roll uses "
+             "all 180° and has 0° spare travel, so any non-zero trim clips one end). Repeat until every "
              f"fitted joint is within {within}°, then save the trims with the outputs off: hc.stop(), hc.save_trims(), and "
              "print(hc.trims()) after a power cycle." + (f" {unrouted} get no trim until their ropes are routed." if unrouted else ""),
              "calibration 4", tools=["gauge", "computer"], code=trim[0], key="trim"),

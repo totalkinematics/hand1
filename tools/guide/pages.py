@@ -1004,8 +1004,11 @@ def safety_pages(doc: Doc, steps: list[B.Step]) -> None:
         f"<h1>Safety</h1><p class=lead>hand1 runs from a mains supply and moves {len(P.JOINTS)} geared servos. Go through the checklist "
         "before every session.</p>"
         f"<div class=cols2><div><h2>Before every session</h2>{lst(checklist, 'ol')}<h2>Stopping the hand</h2>{table(stop)}"
-        "<p style='margin-top:2mm'>After any stop the hand stays off until you press Enable or send <code>E</code>. With the outputs off the "
-        f"servos go limp. On a stop the app puts its sliders back at the open pose, so its next Enable opens the hand.</p><h2>Loads</h2>{table(loads)}{all_stalled}</div>"
+        "<p style='margin-top:2mm'>After any stop the hand stays off until you press Enable or send <code>E</code>. With the outputs off, a servo "
+        "that goes limp without pulses lets go; a servo that holds its position without pulses (common on digital MG996R) keeps pulling until you "
+        "cut servo power at the inline switch (bench-tested in assembly section 1). On a stop the app puts its sliders back at the open pose, so its "
+        "next Enable opens the hand.</p><h2>Loads</h2>"
+        f"{table(loads)}{all_stalled}</div>"
         f"<div><h2>Mains and the supply</h2>{lst(mains)}<h2>Moving parts</h2>{lst(moving)}</div></div>"
     )
     doc.page("S", "Safety", body, anchor="safety")

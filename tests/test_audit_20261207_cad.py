@@ -188,3 +188,54 @@ def test_horn_screw_instructions_drive_up_from_horn_underside_into_petg_pilots()
     assert "down the pocket from the hub's " not in book
     assert "from the horn's underside" in assembly or "from the horn underside" in assembly
     assert "from the horn's underside" in book or "from the horn underside" in book
+
+
+# --- HAND1-CAD-BOM-GUIDE-4: mains safety consistency on Check 1 and Check 2 ---
+def test_wiring_meter_checks_1_and_2_match_mains_safety_rules():
+    """HAND1-CAD-BOM-GUIDE-4: Check 1 must unplug both mains and XT60 before measuring resistance
+    across the lever connectors; Check 2 must never instruct live +V ADJ. trimming and must
+    unplug mains before Check 3 (consistent with docs/safety.md section 1)."""
+    from tools.guide import data
+
+    rows = data.md_table("wiring.md", "## 4. Meter checks before the first power-up")[1:]
+    c1, c2, c3 = rows[0], rows[1], rows[2]
+    assert "xt60 unplugged" in c1[1].lower() and "mains cord unplugged" in c1[1].lower(), c1
+    assert "lever connectors" in c1[2].lower() and "psu +v" not in c1[2].lower(), c1
+    assert "psu on" not in c2[1].lower(), f"Check 2 setup still leaves PSU on: {c2[1]}"
+    assert "unplug" in c2[4].lower() and "60 s" in c2[4].lower() and "never adjust +v adj." in c2[4].lower(), c2
+    assert "unplugged" in c3[1].lower(), f"Check 3 does not confirm mains cord unplugged: {c3[1]}"
+
+
+# --- HAND1-CAD-BOM-GUIDE-5: guide Safety page matches docs/safety.md on holding servos ---
+def test_guide_safety_page_warns_about_pulse_holding_servos():
+    """HAND1-CAD-BOM-GUIDE-5: tools/guide/pages.py must not claim servos go limp without pulses;
+    it must match docs/safety.md section 4 and name the inline switch for holding servos."""
+    from pathlib import Path
+
+    pages = (Path(__file__).resolve().parents[1] / "tools" / "guide" / "pages.py").read_text()
+    assert "servos go limp." not in pages
+    assert "holds its position without pulses" in pages and "inline switch" in pages
+
+
+# --- HAND1-CAD-BOM-GUIDE-9: backlash spring fitted in Stage 6, checked in calibration ---
+def test_calibration_checks_backlash_spring_instead_of_fitting_it_live():
+    """HAND1-CAD-BOM-GUIDE-9: docs/calibration.md section 3 must not instruct cutting/fitting
+    the backlash spring live after crimping the spool; it checks the spring already fitted in
+    assembly section 9, step 6."""
+    from pathlib import Path
+
+    cal = (Path(__file__).resolve().parents[1] / "docs" / "calibration.md").read_text()
+    sec3 = cal[cal.index("## 3. Set the tendons") : cal.index("## 4. Trim each joint")]
+    assert "Fit the finger's backlash spring" not in sec3
+    assert "Check that the finger's backlash spring" in sec3 and "preload" in sec3
+
+
+# --- hand1-firmware-app-13: J18 forearm_roll zero trim headroom note ---
+def test_calibration_notes_j18_zero_trim_headroom():
+    """hand1-firmware-app-13: docs/calibration.md section 4 must note that J18 (forearm_roll)
+    uses all 180 deg of servo travel and has 0 deg spare trim headroom at either end."""
+    from pathlib import Path
+
+    cal = (Path(__file__).resolve().parents[1] / "docs" / "calibration.md").read_text()
+    sec4 = cal[cal.index("## 4. Trim each joint") : cal.index("## 5. Check the range and the scale")]
+    assert "J18" in sec4 and "0°" in sec4 and "clips" in sec4

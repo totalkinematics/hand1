@@ -88,7 +88,7 @@ For the joint the loop names, while it holds:
 2. Set the joint to its mid-range angle from the table in section 2, using the angle gauge.
 3. Pull both halves of the pair taut by hand. The joint must not move, and the witness mark must stay lined up, while you do this.
 4. Close the second crimp tube against the spool's ferrule seat. The wrist pairs are set the same way, with #2 tubes in the wrist spools' slots: the pitch pair through the dorsal shell's last window, the yaw pair through the palmar shell's.
-5. Fit the finger's backlash spring on the MCP extensor (`docs/assembly.md` section 9, step 6).
+5. Check that the finger's backlash spring (fitted in `docs/assembly.md` section 9, step 6, before crimping the spool) sits clear inside the palm cavity with ~1–2 mm of preload and is not overstretched.
 6. Rock the joint gently by hand. It should hold its mid-range angle with less than 2° of play.
 
 The firmware drives all 18 outputs whenever they are on, so while one joint is crimped every other servo holds its centre too. That moves nothing: a joint already crimped was crimped at that angle, and the spool of one not yet crimped stays on its mark. A servo whose lead is unplugged is simply left out. The wrist pairs, J16 and J17, come last in the loop: until then their crimps are open and their MG996R hold spools that pull on nothing, but keep your fingers off the wrist and the roll hub all the same. If a heartbeat fails, the outputs go off: start the code again with your hands clear.
@@ -110,7 +110,7 @@ finally:
     hc.stop()
 ```
 
-A positive trim raises the joint's angle and a negative one lowers it, on every joint, whichever way its servo turns (decisions E9). Trim with every joint at mid-range, as the code does: there no cross term acts (section 5), so a PIP's trim does not depend on its MCP. If the joint measures `e` degrees past its commanded angle, set its trim to `-e` × ratio, with the joint's ratio from the table in section 5. A wrist servo has 10° of travel spare at each end, so keep a wrist trim within ±10°. Repeat until each joint is within 1° at mid-range. Then save the trims to the Pico's flash and confirm they survive a power cycle:
+A positive trim raises the joint's angle and a negative one lowers it, on every joint, whichever way its servo turns (decisions E9). Trim with every joint at mid-range, as the code does: there no cross term acts (section 5), so a PIP's trim does not depend on its MCP. If the joint measures `e` degrees past its commanded angle, set its trim to `-e` × ratio, with the joint's ratio from the table in section 5. A wrist servo has 10° of travel spare at each end, so keep a wrist trim within ±10°. Forearm roll (J18, ±90° at 1:1) uses all 180° of servo travel and has 0° of spare travel at either end, so any non-zero trim clips one end of its ±90° stroke — seat the roll hub on the centred spline as close to true 0° as possible. Repeat until each joint is within 1° at mid-range. Then save the trims to the Pico's flash and confirm they survive a power cycle:
 
 ```python
 hc.stop()           # the firmware refuses to write flash while the outputs are on
