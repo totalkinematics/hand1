@@ -677,6 +677,9 @@ static void test_line_reader() {
   CHECK(sink.out == "ERR bad byte in line\r\nOK H\r\n");
   dispatch_stream(std::string(LINE_MAX_LEN + 5, 'S') + std::string(1, '\0') + "\nH\n");
   CHECK(sink.out == "ERR line too long\r\nOK H\r\n");
+  // OPUS-R5-2: empty line produces no reply (LineReader::NONE), while spaces-only line yields ERR empty command.
+  dispatch_stream("\n   \nV\n");
+  CHECK(sink.out == "ERR empty command\r\nV hand1 " HAND1_VERSION "\r\n");
   Stream flood;
   flood.endless = true;
   CHECK(rd.pump(flood, LINE_MAX_LEN + 2) == R::NONE && flood.reads == LINE_MAX_LEN + 2);  // the pass ends on its budget

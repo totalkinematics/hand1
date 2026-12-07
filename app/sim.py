@@ -208,8 +208,11 @@ class SimulatedHand:
         if dead is not None:
             self._stop("board")
 
-    def handle(self, line: str, now_ms: int) -> tuple[bool, str]:
-        """Handle one command line. Returns (accepted, reply without newline)."""
+    def handle(self, line: str, now_ms: int) -> tuple[bool, str | None]:
+        """Handle one command line. Returns (accepted, reply without newline), or (False, None)
+        for an empty line (0 bytes before the line end), matching firmware.ino LineReader::NONE."""
+        if not line:
+            return False, None
         if self.enabled and now_ms - self.last_cmd > P.COMMAND_TIMEOUT_MS:
             self._stop("timeout")
         if len(line.replace("\x00", "").encode()) > P.LINE_MAX_LEN:

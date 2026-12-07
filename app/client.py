@@ -79,7 +79,10 @@ class SimLink:
 
     def request(self, line: str, timeout_s: float | None = None) -> str:
         self.poll()
-        return self.sim.handle(line, self.clock())[1]
+        _, reply = self.sim.handle(line, self.clock())
+        if reply is None:
+            raise LinkError(f"no reply to {line!r}")
+        return reply
 
     def close(self) -> None:
         pass
@@ -259,7 +262,7 @@ class HandClient:
         self.drops = 0  # requests that got no reply
 
     def request(self, line: str, timeout_s: float | None = None) -> str:
-        if "\n" in line or "\r" in line or "\x00" in line or not line.isascii():  # one command, one line (M18; hand1-firmware-app-6)
+        if not line or "\n" in line or "\r" in line or "\x00" in line or not line.isascii():  # one non-empty command, one line (M18; hand1-firmware-app-6; OPUS-R5-2)
             raise ValueError(f"not a single ASCII command line: {line!r}")
         try:
             return self.link.request(line) if timeout_s is None else self.link.request(line, timeout_s)

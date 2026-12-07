@@ -181,7 +181,8 @@ def _simulated(script) -> list[str]:
             sim.boards_reset[int(board)] = state == "2"
         else:
             ok, reply = sim.handle(cmd, t)
-            py.append(f"{int(ok)} {reply}")
+            if reply is not None:
+                py.append(f"{int(ok)} {reply}")
     return py
 
 
@@ -198,7 +199,7 @@ def test_simulated_hand_matches_firmware_core(tmp_path: Path):
     for said in ("1 Q 1 none", "1 Q 0 rail", "0 ERR no servo power: rail 4.20 V, needs 4.50 V", "0 ERR board B not answering",
                  "1 Q 0 board", "0 ERR board A not answering", "0 ERR no servo power: rail 4.00 V, needs 4.50 V",
                  "0 ERR send P first: after a stop E needs a new pose", "0 ERR no servo power: rail nan V, needs 4.50 V",
-                 "0 ERR bad byte in line", "0 ERR line too long"):
+                 "0 ERR empty command", "0 ERR bad byte in line", "0 ERR line too long"):
         assert any(line.startswith(said) for line in py), f"script never showed {said!r}"
     pulses = [[int(v) for v in line.split()[1:]] for line in py if line.startswith("O")]
     assert len(pulses) > 300 and all(len(row) == N for row in pulses)
@@ -287,6 +288,65 @@ def test_simulated_hand_ascii_only_parsing_matches_firmware(tmp_path: Path):
     sim.begin(0)
     assert sim.handle("C \u017f", 0) == (False, "ERR unknown command or wrong arguments")
     assert sim.saved_trims is None
+
+
+def test_empty_line_silent_in_replay_sim_and_links_matching_firmware_ino(tmp_path: Path):
+    """OPUS-R5-2: firmware.ino ignores empty lines (LineReader::NONE -> no reply) while replying
+    'ERR empty command' to whitespace-only lines (LineReader::LINE). firmware_replay.cpp,
+    SimulatedHand, SimLink, and SerialLink must agree 100%, and HandClient.request('') raises ValueError."""
+    script = [("C", 0, ""), ("C", 0, "   "), ("C", 0, "V")]
+    want = ["0 ERR empty command", f"1 V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION}"]
+    fw = _replayed(_build_replay(tmp_path), script)
+    py = _simulated(script)
+    assert fw == want, f"firmware_replay mismatch on empty/spaces lines: {fw!r}"
+    assert py == want, f"SimulatedHand mismatch on empty/spaces lines: {py!r}"
+
+    sim = SimulatedHand()
+    sim.begin(0)
+    assert sim.handle("", 0) == (False, None)
+    assert sim.handle("   ", 0) == (False, "ERR empty command")
+
+    sim_link = SimLink(clock=ManualClock())
+    with pytest.raises(LinkError, match="no reply"):
+        sim_link.request("")
+    assert sim_link.request("   ") == "ERR empty command"
+
+    # SerialLink over an exact firmware LineReader behaves identically to SimLink on "" and "   "
+    class ExactBlankPort:
+        def __init__(self) -> None:
+            self.sim = SimulatedHand()
+            self.sim.begin(0)
+            self.rx: list[bytes] = []
+            self.timeout = 0.05
+
+        def reset_input_buffer(self) -> None:
+            self.rx.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            for raw_line in data.splitlines():
+                _, rep = self.sim.handle(raw_line.decode("ascii"), 0)
+                if rep is not None:
+                    self.rx.append((rep + "\r\n").encode("ascii"))
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.rx.pop(0) if self.rx else b""
+
+    ser_link = _make_serial_link(ExactBlankPort())
+    with pytest.raises(LinkError, match="no reply"):
+        ser_link.request("")
+    assert ser_link.request("   ") == "ERR empty command"
+
+    # HandClient.request("") rejects empty lines up front on both SimLink and SerialLink without counting a drop
+    for link in (sim_link, ser_link):
+        hc = HandClient(link)
+        with pytest.raises(ValueError, match="not a single ASCII command line"):
+            hc.request("")
+        assert hc.drops == 0
+        assert hc.request("   ") == "ERR empty command"
 
 
 def test_firmware_for_servos_that_turn_the_other_way_only_mirrors_their_pulses(tmp_path: Path, monkeypatch):

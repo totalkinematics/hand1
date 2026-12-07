@@ -1,5 +1,5 @@
 // Replays a command script through the hardware-free firmware core and prints one reply
-// per command. tests/test_app.py runs the same script through app/sim.py and compares.
+// per command (empty lines produce no reply, matching firmware.ino). tests/test_app.py runs the same script through app/sim.py and compares.
 // Script lines: "T <ms>" ticks the controller; "C <ms> <command>" handles a command; "O" prints the pulse on
 // every joint's output, in joint order, in microseconds (0: off); "R <volts>" sets the servo rail; "B <board> <0|1|2>"
 // says whether that PCA9685 answers (0: no, 1: yes, 2: yes, but it lost its setup).
@@ -82,11 +82,8 @@ int main() {
           std::printf("%d %s\n", ok ? 1 : 0, reply);
           break;
         }
-        case hand1::LineReader::NONE: {
-          const bool ok = c.handle("", t, reply, sizeof reply);
-          std::printf("%d %s\n", ok ? 1 : 0, reply);
-          break;
-        }
+        case hand1::LineReader::NONE:
+          break;  // firmware.ino ignores empty lines silently (OPUS-R5-2)
       }
     }
   }
