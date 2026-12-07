@@ -283,10 +283,10 @@ def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
 
         plane = cq.Plane(origin=(xc, s * r * math.cos(t), r * math.sin(t)), xDir=(1, 0, 0), normal=tangent)
         assert hit(ring, cq.Workplane(plane).circle(bore / 2).extrude(end)) == pytest.approx(0.0, abs=1e-6)
-        flat = cq.Workplane(plane).workplane(offset=end - P.SPOOL_SEAT_DEPTH + 0.01).rect(wide - 0.02, thick - 0.02)
+        flat = cq.Workplane(plane).workplane(offset=end - P.SPOOL_SEAT_DEPTH + 0.01).center(0.0, -s * P.WRIST_RING_SEAT_INSET).rect(wide - 0.02, thick - 0.02)
         assert hit(ring, flat.extrude(P.SPOOL_SEAT_DEPTH)) == pytest.approx(0.0, abs=1e-6), "crimp slot in the lug"
 
-    # Spools: the rope lies on each groove's pitch circle, and the flat crimp fits its slot.
+    # Spools: the rope lies on each groove's pitch circle, and the flat crimp fits its slot/pocket.
     for name in P.WRIST_SERVO_JOINTS:
         spool, pcr = parts[f"{name}_spool"], P.WRIST_SPOOL_PCD[name] / 2
         for zc in forearm.wrist_spool_groove_z(name):
@@ -295,10 +295,23 @@ def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
 
             assert hit(spool, turn(rope)) == pytest.approx(0.0, abs=1e-6), f"{name}: rope in the spool groove"
             assert hit(spool, turn(rope + 0.4)) > 0.0
+        pocket = P.MG996R_HORN_T + P.HORN_CLEAR
         for k, zc in enumerate(forearm.wrist_spool_groove_z(name)):
             r_groove = pcr - rope / 2
-            flat = W._box(r_groove - P.SPOOL_SEAT_DEPTH + 0.01, r_groove, -wide / 2 + 0.01, wide / 2 - 0.01, zc - thick / 2 + 0.01, zc + thick / 2 - 0.01)
-            assert hit(spool, flat.rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)) == pytest.approx(0.0, abs=1e-6), f"{name}: crimp slot {k}"
+            if name == "wrist_pitch":
+                r_p1 = r_groove - P.WRIST_PITCH_ANCHOR_WALL
+                r_p0 = r_p1 - thick
+                z_floor = max(pocket + P.WRIST_PITCH_ROOF_MIN, zc - thick / 2)
+                z_entry = max(zc + 0.25, z_floor + thick / 2)
+                flat = W._box(r_p0 + 0.01, r_p1 - 0.01, -wide / 2 + 0.01, wide / 2 - 0.01, z_floor + 0.01, z_floor + thick - 0.01)
+                assert hit(spool, flat.rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)) == pytest.approx(0.0, abs=1e-6), f"{name}: top-open crimp pocket {k}"
+                a, b = cq.Vector(r_groove, 0.0, zc), cq.Vector(r_p1, 0.0, z_entry)
+                d = (b - a).normalized()
+                lead = cq.Workplane("XY").add(cq.Solid.makeCylinder(bore / 2, (b - a).Length, a, d)).rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)
+                assert hit(spool, lead) == pytest.approx(0.0, abs=1e-6), f"{name}: anchor bore {k}"
+            else:
+                flat = W._box(r_groove - P.SPOOL_SEAT_DEPTH + 0.01, r_groove, -wide / 2 + 0.01, wide / 2 - 0.01, zc - thick / 2 + 0.01, zc + thick / 2 - 0.01)
+                assert hit(spool, flat.rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)) == pytest.approx(0.0, abs=1e-6), f"{name}: crimp slot {k}"
 
     # The wider sector lug still clears the hand mount at every corner of pitch and yaw.
     j16, j17 = P.JOINT_BY_NAME["wrist_pitch"], P.JOINT_BY_NAME["wrist_yaw"]

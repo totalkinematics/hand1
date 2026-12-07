@@ -152,7 +152,9 @@ def _sector_cuts(s: int) -> cq.Workplane:
         return cq.Workplane(cq.Plane(origin=origin, xDir=(1, 0, 0), normal=tangent))
 
     bore = plane(-0.5).circle(P.WRIST_TENDON_BORE / 2).extrude(end + 1.5)
-    seat = plane(end - P.SPOOL_SEAT_DEPTH).rect(*P.WRIST_FERRULE_SEAT).extrude(P.SPOOL_SEAT_DEPTH + 1.0)
+    # plane's yDir points radially outward for s=+1 and radially inward for s=-1; shift inward by WRIST_RING_SEAT_INSET
+    # so the outer lug wall stays >= 1.04 mm while keeping the 1.5 mm bore fully enclosed and the 0.74 mm mount gap intact.
+    seat = plane(end - P.SPOOL_SEAT_DEPTH).center(0.0, -s * P.WRIST_RING_SEAT_INSET).rect(*P.WRIST_FERRULE_SEAT).extrude(P.SPOOL_SEAT_DEPTH + 1.0)
     return groove.union(bore).union(seat)
 
 

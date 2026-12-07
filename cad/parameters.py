@@ -317,6 +317,8 @@ WRIST_SERVO_X = 2.25  # body centre offset from the forearm axis, away from the 
 MG996R_HOLE_PITCH_W = 10.0  # the two holes in each MG996R tab, across the body width (nominal, measure yours)
 WRIST_SPOOL_PCD = {"wrist_pitch": 23.5, "wrist_yaw": 20.6}  # tendon pitch circle of each wrist spool
 WRIST_SPOOL_FLANGE, WRIST_SPOOL_WEB = 1.5, 1.2  # flange above the pitch radius; pocket roof, rib and top flange
+WRIST_PITCH_ANCHOR_WALL, WRIST_PITCH_ROOF_MIN = 1.70, 1.50  # pitch spool top-open crimp pocket behind solid radial wall, keeping >= 1.5 mm roof over horn pocket (audit 2026-12-07)
+WRIST_RING_SEAT_INSET = 0.35  # radial inset of pitch sector lug crimp seat toward ring interior, raising outer wall from 0.69 to 1.04 mm (audit 2026-12-07)
 WRIST_SERVO_END_MARGIN_DEG = 10.0  # servo travel each wrist servo keeps unused at both ends
 FOREARM_BASE_LENGTH = 70.0  # MG996R roll housing below the forearm envelope: 60 mm, plus ROLL_HUB_SPIGOT for the clock spring (decisions E10)
 FOREARM_BASE_DIAMETER = 86.0

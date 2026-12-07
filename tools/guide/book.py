@@ -932,7 +932,8 @@ def _forearm() -> list[Step]:
              checks=[Check(f"Not checked on hardware: the MG996R's fit in the cutout and its four tab holes. The spine's holes are "
                            f"{fmt(P.MG996R.hole_spacing)} mm apart along the tabs and {fmt(P.MG996R_HOLE_PITCH_W)} mm across. Hold a servo against "
                            "them before you fix it.")]),
-        Step(5, "Wrist spools", f"Fix a round horn in each wrist spool's pocket with four screws from the servo bag. The pitch spool, "
+        Step(5, "Wrist spools", f"Before fitting each wrist spool onto its servo, set a round horn in its pocket and drive four small screws from "
+             f"the servo bag up from the horn's underside into the four {fmt(P.MG996R_HORN_SCREW_PILOT)} mm PETG pilots. The pitch spool, "
              f"{fmt(D.PRINTED['wrist_pitch_spool'].bbox[0])} mm across, goes on {wj[0].code}, on the +Y face; the yaw spool, "
              f"{fmt(D.PRINTED['wrist_yaw_spool'].bbox[0])} mm across and the taller of the two, on {wj[1].code}, on the -Y face. Fit each with "
              "the M3 horn screw.", "assembly 8.5",
@@ -1350,8 +1351,9 @@ def _roll_base() -> list[Step]:
              "assembly 10.4, wiring 3, 3.3, 4",
              hw=[("screw_bench", len(P.BASE_MOUNT_ANGLES)), ("nut_m4", len(P.BASE_MOUNT_ANGLES))], extra=[("board", "1"), ("tape", "")],
              tools=["hex", "spanner", "drill"], key="base-wiring"),
-        Step(7, "Hub onto the roll servo", "Fix the round horn in the hub with four screws from the servo bag, down the pocket from the hub's "
-             "top face, and press an M3 insert into each post from outside. With the servo centred, feed the band's upper lead up through the "
+        Step(7, "Hub onto the roll servo", f"Before fitting the hub onto the servo spline, set the round horn in the hub's pocket and drive four "
+             f"small screws from the servo bag up from the horn's underside into the four {fmt(P.MG996R_HORN_SCREW_PILOT)} mm PETG pilots, and press "
+             "an M3 insert into each post from outside. With the servo centred, feed the band's upper lead up through the "
              "hub's slot and the supply pair through its two power holes, fit the hub on the servo's spline and fit the horn's M3 centre screw "
              "from above.", "assembly 10.5, decisions M17, E10",
              printed=["roll_hub"], hw=[("insert_m3", n_hub)],

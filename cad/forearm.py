@@ -547,15 +547,30 @@ def wrist_spool(joint: str) -> cq.Workplane:
     r_base = max(r_flange, P.MG996R_HORN_D / 2 + hc + web)
     part = _zcyl(r_base, 0.0, z_drum).union(_zcyl(r_flange, z_drum, h))
     r_groove = r - P.WRIST_TENDON_WIRE_DIAMETER / 2
+    wide, thick = P.WRIST_FERRULE_SEAT
     for k, zc in enumerate(wrist_spool_groove_z(joint)):
         part = part.cut(_zcyl(r_base + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw)))
-        seat = (  # a slot along the groove for the flat crimp (decisions L4)
-            cq.Workplane("YZ", origin=(r_groove - P.SPOOL_SEAT_DEPTH, 0, zc))
-            .rect(*P.WRIST_FERRULE_SEAT)
-            .extrude(P.SPOOL_SEAT_DEPTH + 0.5)
-            .rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)
-        )
-        part = part.cut(seat)
+        if joint == "wrist_pitch":
+            # Top-open crimp pocket behind a solid radial anchor wall (audit 2026-12-07, HAND1-CAD-BOM-GUIDE-6):
+            # keeps >= 1.50 mm roof over the horn pocket, 1.70 mm radial wall behind the flat crimp, and intact flanges.
+            r_p1 = r_groove - P.WRIST_PITCH_ANCHOR_WALL
+            r_p0 = r_p1 - thick
+            z_floor = max(pocket + P.WRIST_PITCH_ROOF_MIN, zc - thick / 2)
+            z_entry = max(zc + 0.25, z_floor + thick / 2)
+            pbox = _box(r_p0, r_p1, -wide / 2, wide / 2, z_floor, h + 1.0).rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)
+            a, b = cq.Vector(r_groove, 0.0, zc), cq.Vector(r_p1, 0.0, z_entry)
+            d = (b - a).normalized()
+            p0, p1 = a - d * 0.5, b + d * 0.5
+            bore = cq.Workplane("XY").add(cq.Solid.makeCylinder(P.WRIST_TENDON_BORE / 2, (p1 - p0).Length, p0, d))
+            part = part.cut(pbox).cut(bore.rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k))
+        else:
+            seat = (  # a slot along the groove for the flat crimp (decisions L4)
+                cq.Workplane("YZ", origin=(r_groove - P.SPOOL_SEAT_DEPTH, 0, zc))
+                .rect(*P.WRIST_FERRULE_SEAT)
+                .extrude(P.SPOOL_SEAT_DEPTH + 0.5)
+                .rotate((0, 0, 0), (0, 0, 1), 90.0 + 180.0 * k)
+            )
+            part = part.cut(seat)
     part = part.cut(_zcyl(P.MG996R_HORN_D / 2 + hc, -1.0, pocket))
     part = part.cut(_zcyl(P.M3_CLEAR / 2, -1.0, h + 1.0)).cut(_zcyl(P.M3_HEAD_D / 2, h - P.M3_HEAD_H, h + 1.0))
     for k in range(4):  # horn screws, turned 45 degrees away from the ferrule seats
@@ -601,10 +616,11 @@ def _band_box(r0: float, r1: float, z0: float, z1: float) -> cq.Workplane:
 
 
 def roll_hub() -> cq.Workplane:
-    """Disc on the MG996R horn that runs in the base bore and carries the shells. Every
-    fastener is fitted from above or from outside (decisions M17): the horn's four screws and
-    its centre screw from the bottom of the pocket in the top face, before the forearm is on, and
-    then one screw through each shell wall into an insert in a post. Under the disc (decisions E10):
+    """Disc on the MG996R horn that runs in the base bore and carries the shells. Before the
+    hub goes on the servo spline, the round horn's four small screws drive up from the horn's
+    underside into the four 1.8 mm PETG pilots (audit 2026-12-07); once fitted, the centre screw
+    goes in from the pocket in the hub's top face (decisions M17, E10), and one screw per post
+    goes radially through each shell wall from outside. Under the disc (decisions E10):
     a spigot that reaches down to the horn, so the roll servo sits ROLL_HUB_SPIGOT lower, and a skirt
     the clock spring is wound round. The band leaves the coil through the skirt's opening and goes up
     through a slot inside it; the two supply wires go through two holes."""
@@ -617,7 +633,7 @@ def roll_hub() -> cq.Workplane:
     part = part.cut(_zcyl(P.MG996R_HORN_D / 2 + hc, horn_z0 - 1.0, horn_z0 + P.MG996R_HORN_T + hc))
     part = part.cut(_zcyl(P.ROLL_HUB_POCKET_R, horn_z0 + P.ROLL_HUB_T, Z_END + 1.0))  # above the horn, as thick as the hub was
     part = part.cut(_zcyl(P.M3_CLEAR / 2, horn_z0 - 1.0, Z_END + 1.0))
-    for k in range(4):  # horn screws, turned 45 degrees so their heads stand clear of the spine's edge
+    for k in range(4):  # horn screws driven up from the horn underside into these 1.8 mm PETG pilots before fitting onto the spline
         a = math.radians(45.0 + 90.0 * k)
         x, y = P.MG996R_HORN_SCREW_PCD / 2 * math.cos(a), P.MG996R_HORN_SCREW_PCD / 2 * math.sin(a)
         part = part.cut(_zcyl(P.MG996R_HORN_SCREW_PILOT / 2, horn_z0 - 1.0, Z_END + 1.0, x, y))

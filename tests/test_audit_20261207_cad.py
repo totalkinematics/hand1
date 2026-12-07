@@ -113,3 +113,78 @@ def test_yaw_bracket_blind_dowel_bore_keeps_dowel_engaged_in_outer_cheek():
             f"yaw_bracket({sx:+d}) blind bore ends at +{bore_end:.2f} mm; bottomed {at.dowel_length:.1f} mm dowel "
             f"leaves only {engagement:.2f} mm in the outer cheek (need >= {t - 0.3:.2f} mm)"
         )
+
+
+# --- HAND1-CAD-BOM-GUIDE-6: wrist pitch spool roof, wrist ring lug wall, horn screw direction ---
+def test_wrist_pitch_spool_crimp_roof_and_anchor_wall_strength():
+    """HAND1-CAD-BOM-GUIDE-6: wrist_pitch_spool must retain >= 1.45 mm of solid PETG roof
+    above the horn pocket beneath groove 0's crimp anchor (was 0.85 mm) and keep its middle
+    flange intact instead of notching it for the crimp seat."""
+    from cad import forearm as F
+    from cad import wrist as W
+    from cad.palm import _box
+
+    spool = F.wrist_spool("wrist_pitch")
+    assert spool.val().isValid() and len(spool.solids().vals()) == 1
+    pocket = P.MG996R_HORN_T + P.HORN_CLEAR
+    # Verify a 1.48 mm solid roof band exists over the horn pocket under groove 0's anchor sector (angle 90 deg -> +Y)
+    # Check across the entire anchor radial span r in [7.5, 11.1] at x in [-1.45, 1.45], z in [pocket + 0.02, pocket + 1.48]
+    roof_box = _box(-1.45, 1.45, 7.50, 9.60, pocket + 0.02, pocket + 1.48)
+    fill = W._overlap(spool, roof_box) / roof_box.val().Volume()
+    assert fill > 0.99, f"wrist_pitch_spool roof over horn pocket has void/cut (fill={fill:.3f}, need >= 1.48 mm solid)"
+    # Check outer ring of groove 0 anchor at r in [9.7, 11.1] keeps >= 1.20 mm solid above horn pocket too
+    outer_roof = _box(-1.45, 1.45, 9.70, 11.10, pocket + 0.02, pocket + 1.20)
+    outer_fill = W._overlap(spool, outer_roof) / outer_roof.val().Volume()
+    assert outer_fill > 0.99, f"wrist_pitch_spool outer roof under groove 0 cut too thin (fill={outer_fill:.3f})"
+    # Middle flange between groove 0 and groove 1 at angle 90 deg must stay intact (not notched by 2.2 mm seat)
+    g0, g1 = F.wrist_spool_groove_z("wrist_pitch")
+    r_groove = P.WRIST_SPOOL_PCD["wrist_pitch"] / 2 - P.WRIST_TENDON_WIRE_DIAMETER / 2
+    r_flange = P.WRIST_SPOOL_PCD["wrist_pitch"] / 2 + P.WRIST_SPOOL_FLANGE
+    mid_flange = _box(-1.45, 1.45, r_groove + 0.05, r_flange - 0.05, g0 + P.WRIST_SPOOL_GROOVE_W / 2 + 0.05, g1 - P.WRIST_SPOOL_GROOVE_W / 2 - 0.05)
+    assert W._overlap(spool, mid_flange) / mid_flange.val().Volume() > 0.99, "groove 0 crimp seat still notches the middle flange"
+
+
+def test_wrist_ring_pitch_lug_outer_wall_keeps_1mm_without_shrinking_mount_gap():
+    """HAND1-CAD-BOM-GUIDE-6: wrist_ring's pitch anchor lugs must keep >= 1.00 mm outer radial
+    PETG wall around the 86 N crimp seat (was 0.694 mm) without shrinking the 0.74 mm
+    ring-to-hand-mount clearance verified by test_buildable.py."""
+    import itertools
+
+    from cad import wrist as W
+
+    ring = W.wrist_ring()
+    mount = W.wrist_hand_mount()
+    assert ring.val().isValid() and len(ring.solids().vals()) == 1
+    a0, a_anchor, a1 = P.WRIST_SECTOR_DEG
+    t = math.radians(a_anchor)
+    end = W.SECTOR_R * math.tan(math.radians(a1 - a_anchor))
+    r_lug = W.SECTOR_R + P.WRIST_SECTOR_RIM + P.WRIST_SECTOR_LUG
+    # Probe actual solid outer radial wall 1.00 mm inside r_lug at the crimp seat's outermost angle (a1)
+    for s in (1, -1):
+        # At radius r_lug - 0.98 mm, angle a1 - 0.6 deg, a 0.08 mm cube across the lug center X must be solid PETG
+        # (With the old 0.694 mm wall, r_lug - 0.90 mm is already inside the cut crimp seat!)
+        r_probe = r_lug - 0.92
+        ang = math.radians(a1) - math.radians(0.8)
+        cx = P.WRIST_PITCH_ANCHOR_X
+        cy, cz = s * r_probe * math.cos(ang), r_probe * math.sin(ang)
+        probe = cq.Workplane("XY").box(2.0, 0.12, 0.12).translate((cx, cy, cz))
+        fill = W._overlap(ring, probe) / probe.val().Volume()
+        assert fill > 0.95, f"wrist_ring(s={s:+d}) pitch lug outer wall < 1.00 mm at seat exit (probe at r_lug-0.92 fill={fill:.3f})"
+    j16, j17 = P.JOINT_BY_NAME["wrist_pitch"], P.JOINT_BY_NAME["wrist_yaw"]
+    lugs = [W.pose_ring(ring, p).val().distance(W.pose_hand(mount, p, y).val()) for p, y in itertools.product((j16.lo, 0.0, j16.hi), (j17.lo, 0.0, j17.hi))]
+    assert min(lugs) == pytest.approx(0.74, abs=0.01)
+
+
+def test_horn_screw_instructions_drive_up_from_horn_underside_into_petg_pilots():
+    """HAND1-CAD-BOM-GUIDE-6: docs/assembly.md and tools/guide/book.py must instruct driving
+    the four small round-horn screws up from the horn underside into the 1.8 mm PETG pilots
+    before fitting onto the servo spline, not top-down through 5.3-8.35 mm of solid PETG."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    assembly = (root / "docs" / "assembly.md").read_text()
+    book = (root / "tools" / "guide" / "book.py").read_text()
+    assert "down the pocket from the hub's top face" not in assembly
+    assert "down the pocket from the hub's " not in book
+    assert "from the horn's underside" in assembly or "from the horn underside" in assembly
+    assert "from the horn's underside" in book or "from the horn underside" in book
