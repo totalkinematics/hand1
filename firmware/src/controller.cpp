@@ -71,13 +71,19 @@ int split(char *s, char **tok, int max_tok) {
 }
 
 bool parse_float(const char *s, float *out) {
-  // Plain decimals only: strtof would also take hex (0x10), "nan" and "inf".
+  // Plain decimals only: strtod would also take hex (0x10), "nan" and "inf".
   for (const char *p = s; *p; ++p) {
     if (!(isdigit((unsigned char)*p) || *p == '+' || *p == '-' || *p == '.' || *p == 'e' || *p == 'E')) return false;
   }
   char *end = nullptr;
-  const float v = strtof(s, &end);
-  if (end == s || *end != '\0' || !(v > -1.0e6f && v < 1.0e6f)) return false;
+  double d = strtod(s, &end);
+  if (end == s || *end != '\0' || !(d > -1.0e7 && d < 1.0e7)) return false;
+  // Match RP2040 semantics identically on host and Pico (OPUS-R5-1): Pico's newlib strtof is
+  // (float)strtod and its ROM double-to-float flushes subnormals, so parse as double, flush tiny
+  // magnitudes (< 1e-30) to 0.0, then narrow to float32.
+  if (d > -1.0e-30 && d < 1.0e-30) d = 0.0;
+  const float v = static_cast<float>(d);
+  if (!(v > -1.0e6f && v < 1.0e6f)) return false;
   *out = v;
   return true;
 }

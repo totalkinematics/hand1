@@ -12,7 +12,6 @@ Times are integer milliseconds supplied by the caller, so runs are deterministic
 
 from __future__ import annotations
 
-from fractions import Fraction
 import math
 import re
 import struct
@@ -97,24 +96,11 @@ def parse_float(s: str) -> float | None:
     if not _FLOAT.fullmatch(s):
         return None
     v = float(s)
-    if not math.isfinite(v) or abs(v) >= 1.0e7:
+    if not math.isfinite(v) or not -1.0e7 < v < 1.0e7:
         return None
-    if v != 0.0:
-        absv = abs(v)
-        if absv < 2.0**-150:
-            v = math.copysign(0.0, v)
-        else:
-            # Double rounding (decimal -> float64 -> float32) can occur only when float64(s)
-            # lands on an exact float32 midpoint or in the float32 subnormal range; resolve via
-            # Fraction so parse_float() matches C strtof() single-rounded semantics (OPUS-R4-2).
-            bits = struct.unpack("<Q", struct.pack("<d", v))[0]
-            if absv < 2.0**-126 or (bits & ((1 << 29) - 1)) == (1 << 28):
-                exact = Fraction(s)
-                fv = Fraction(v)
-                if exact > fv:
-                    v = math.nextafter(v, math.inf)
-                elif exact < fv:
-                    v = math.nextafter(v, -math.inf)
+    # Match controller.cpp parse_float(): double -> flush tiny (< 1e-30) to 0 -> float32 (OPUS-R5-1).
+    if abs(v) < 1.0e-30:
+        v = 0.0
     v = _f32(v)
     return v if -1.0e6 < v < 1.0e6 else None
 

@@ -257,6 +257,15 @@ static void test_protocol_and_safety() {
   CHECK(c.handle("S pinky_mcp_abd -99", 10, r, sizeof r) && c.goal(9) == -20.0f);
   CHECK(!c.handle("S J19 1", 10, r, sizeof r));
   CHECK(!c.handle("S J02 abc", 10, r, sizeof r));
+  // OPUS-R5-1: parse_float uses strtod + subnormal flush (< 1e-30 -> 0) + float32 narrowing (matching RP2040).
+  CHECK(!c.handle("S J01 999999.96874999999999", 10, r, sizeof r) && std::strcmp(r, "ERR bad angle") == 0);
+  CHECK(!c.handle("S J01 -999999.96874999999999", 10, r, sizeof r) && std::strcmp(r, "ERR bad angle") == 0);
+  CHECK(c.handle("S J01 15.0000004768371582031251", 10, r, sizeof r) && std::strcmp(r, "OK S J01 15.00") == 0);
+  CHECK(c.handle("S J02 90.0000038146972656250001", 10, r, sizeof r) && std::strcmp(r, "OK S J02 90.00") == 0);
+  CHECK(c.handle("S J02 -1e-45", 10, r, sizeof r) && std::strcmp(r, "OK S J02 0.00") == 0);
+  CHECK(!c.handle("S J01 1e39", 10, r, sizeof r) && std::strcmp(r, "ERR bad angle") == 0);
+  CHECK(!c.handle("S J01 1e400", 10, r, sizeof r) && std::strcmp(r, "ERR bad angle") == 0);
+  CHECK(c.handle("S J02 0", 10, r, sizeof r));  // restore J02 goal to 0 for P all-or-nothing check below
 
   // P is all-or-nothing.
   std::string bad = "P";

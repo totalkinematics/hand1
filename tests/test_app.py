@@ -209,8 +209,9 @@ def test_simulated_hand_matches_firmware_core(tmp_path: Path):
 
 
 def test_simulated_hand_float32_parsing_and_clamping_matches_firmware(tmp_path: Path):
-    """OPUS-R4-2: app/sim.py must match firmware strtof() float32 parsing, (-1e6, 1e6) range check,
-    subnormal/huge handling, single-rounded midpoint tie-breaking, and clamp/trim comparisons."""
+    """OPUS-R4-2 & OPUS-R5-1: app/sim.py and host firmware builds must match RP2040 Pico semantics
+    (correctly rounded double via strtod, subnormal-magnitude flush < 1e-30 to 0, then float32
+    narrowing, (-1e6, 1e6) range check, and float32 clamp/trim comparisons)."""
     zeros_tail = " ".join(["0"] * (N - 1))
     cases = [
         # All 7 OPUS-R4-2 reproduced divergences
@@ -221,15 +222,19 @@ def test_simulated_hand_float32_parsing_and_clamping_matches_firmware(tmp_path: 
         ("C J02 20.0000001", "1 OK C J02 20.00"),
         ("C J02 999999.99", "0 ERR bad trim"),
         (f"P 15.0000001 {zeros_tail}", "1 OK P clamped=0"),
-        # Exact float32 midpoints, double-rounding traps, subnormals, huge overflows, and trim bounds
+        # OPUS-R5-1 RP2040 (float)strtod + subnormal flush cases (all 5 double-rounding traps + subnormals)
         ("S J01 14.99", "1 OK S J01 14.99"),
         ("S J01 999999.96875", "0 ERR bad angle"),
-        ("S J01 999999.96874999999999", "1 OK S J01 15.00 clamped"),
+        ("S J01 999999.96874999999999", "0 ERR bad angle"),
         ("S J01 -999999.96875", "0 ERR bad angle"),
-        ("S J01 -999999.96874999999999", "1 OK S J01 -15.00 clamped"),
+        ("S J01 -999999.96874999999999", "0 ERR bad angle"),
         ("S J01 15.000000476837158203125", "1 OK S J01 15.00"),
-        ("S J01 15.0000004768371582031251", "1 OK S J01 15.00 clamped"),
-        ("S J02 -1e-45", "1 OK S J02 0.00 clamped"),
+        ("S J01 15.0000004768371582031251", "1 OK S J01 15.00"),
+        ("S J02 90.0000038146972656250001", "1 OK S J02 90.00"),
+        ("C J02 20.0000009536743164062501", "1 OK C J02 20.00"),
+        ("S J02 -1e-30", "1 OK S J02 0.00 clamped"),
+        ("S J02 -1e-31", "1 OK S J02 0.00"),
+        ("S J02 -1e-45", "1 OK S J02 0.00"),
         ("S J02 -1e-46", "1 OK S J02 0.00"),
         ("S J02 1e-400", "1 OK S J02 0.00"),
         ("S J02 -1e-400", "1 OK S J02 0.00"),
