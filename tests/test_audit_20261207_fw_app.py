@@ -466,7 +466,7 @@ int main() {
     out = _compile_and_run_cpp(tmp_path, "test_pca9685_audit", cpp)
     assert "failures=0" in out
     pca_cpp = (FW / "src" / "pca9685.cpp").read_text()
-    assert "channel_on_tick(" in pca_cpp and "channel_off_tick(" in pca_cpp
+    assert "channel_counts(" in pca_cpp and "full_off(" in pca_cpp
 
 
 def test_firmware_header_comment_parse_joint_whitespace_and_sim_backward_tick(tmp_path: Path):
@@ -2082,6 +2082,149 @@ def test_gui_enable_link_error_camera_exceptions_and_close_link_oserror(tmp_path
     app3.close()  # must NOT raise OSError
     assert cam_stopped.is_set() and not cam_thread.is_alive(), "camera thread was not stopped and joined"
     assert destroyed["flag"], "root.destroy() was skipped after link.close() OSError"
+
+
+def test_pca9685_full_off_full_on_never_programs_equal_on_off(tmp_path: Path):
+    """CARBON-R1-4: PCA9685 datasheet §7.3.3 forbids LEDn_ON == LEDn_OFF with FULL_BIT == 0.
+    ticks == 0 must program full OFF (on=0, off=FULL_BIT), ticks >= 4096 must program full ON
+    (on=FULL_BIT, off=0), channel_off_tick must never equal channel_on_tick, and Pca9685::set_pulse_us()
+    must emit full OFF over I2C for us = 0..2 and staggered non-equal counts for all other duties."""
+    # Provide minimal host stubs for Arduino.h and Wire.h so we compile and verify the real pca9685.cpp!
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "Arduino.h").write_text("#pragma once\n#include <stdint.h>\ninline void delay(uint32_t) {}\n")
+    (stubs / "Wire.h").write_text(
+        r"""#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <vector>
+
+class TwoWire {
+ public:
+  uint8_t last_addr = 0;
+  std::vector<uint8_t> last_tx;
+  uint8_t reg_mode1 = 0x20;
+  uint8_t reg_prescale = 121;
+  uint8_t pending_reg = 0;
+
+  void beginTransmission(uint8_t addr) {
+    last_addr = addr;
+    last_tx.clear();
+  }
+  size_t write(uint8_t b) {
+    last_tx.push_back(b);
+    return 1;
+  }
+  uint8_t endTransmission(bool = true) {
+    if (last_tx.size() == 1) pending_reg = last_tx[0];
+    return 0;
+  }
+  size_t requestFrom(uint8_t, size_t n) { return n; }
+  int read() { return pending_reg == 0x00 ? reg_mode1 : reg_prescale; }
+};
+"""
+    )
+
+    cpp = r"""
+#include <cstdio>
+
+#include "src/pca9685.h"
+#include "src/pca9685_regs.h"
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+  using namespace hand1::pca;
+  const uint8_t p50 = prescale_for(50);
+
+  // 1) Exhaustive register-rule checks across all 16 channels and critical + full-range pulse_ticks.
+  for (uint8_t ch = 0; ch < 16; ++ch) {
+    const uint16_t on = channel_on_tick(ch);
+    CHECK(channel_off_tick(ch, 0) == FULL_BIT);
+    CHECK(channel_off_tick(ch, 0) != on);
+    CHECK(channel_off_tick(ch, 4095) != on);
+    CHECK(channel_off_tick(ch, 4096) != on);
+    CHECK(channel_off_tick(ch, 65535) != on);
+
+    const ChannelCounts c_off = channel_counts(ch, 0);
+    CHECK(c_off.on == 0 && c_off.off == FULL_BIT);
+
+    for (uint16_t high : {uint16_t(4096), uint16_t(4097), uint16_t(8192), uint16_t(65535)}) {
+      const ChannelCounts c_on = channel_counts(ch, high);
+      CHECK(c_on.on == FULL_BIT && c_on.off == 0);
+    }
+
+    for (uint16_t pt = 1; pt <= 4095; ++pt) {
+      const ChannelCounts c = channel_counts(ch, pt);
+      CHECK((c.on & FULL_BIT) == 0 && (c.off & FULL_BIT) == 0);
+      CHECK(c.on == on && c.on != c.off);
+      CHECK(((c.off + 4096U - c.on) & 0x0FFFU) == pt);
+    }
+  }
+
+  // 2) Real Pca9685::set_pulse_us() I2C wire-byte verification for us = 0, 1, 2, 500, 1500, 2500, 20000, 65535.
+  TwoWire wire;
+  hand1::Pca9685 pca(wire, 0x40);
+  CHECK(pca.begin(50));
+  for (uint8_t ch = 0; ch < 16; ++ch) {
+    for (uint16_t us : {uint16_t(0), uint16_t(1), uint16_t(2)}) {
+      CHECK(ticks_for(us, p50) == 0);
+      CHECK(pca.set_pulse_us(ch, us));
+      CHECK(wire.last_tx.size() == 5);
+      const uint16_t reg_on = (uint16_t)(wire.last_tx[1] | ((uint16_t)wire.last_tx[2] << 8));
+      const uint16_t reg_off = (uint16_t)(wire.last_tx[3] | ((uint16_t)wire.last_tx[4] << 8));
+      CHECK(reg_on == 0 && reg_off == FULL_BIT);
+    }
+    for (uint16_t us : {uint16_t(3), uint16_t(500), uint16_t(1500), uint16_t(2500), uint16_t(20000), uint16_t(65535)}) {
+      CHECK(pca.set_pulse_us(ch, us));
+      CHECK(wire.last_tx.size() == 5);
+      const uint16_t reg_on = (uint16_t)(wire.last_tx[1] | ((uint16_t)wire.last_tx[2] << 8));
+      const uint16_t reg_off = (uint16_t)(wire.last_tx[3] | ((uint16_t)wire.last_tx[4] << 8));
+      const bool has_full = ((reg_on | reg_off) & FULL_BIT) != 0;
+      CHECK(has_full || reg_on != reg_off);
+      if (us == 1500) {
+        const uint16_t want_t = ticks_for(1500, p50);
+        CHECK(reg_on == channel_on_tick(ch) && reg_off == channel_off_tick(ch, want_t));
+      }
+    }
+  }
+
+  std::printf("done failures=%d\n", failures);
+  return failures ? 1 : 0;
+}
+"""
+    cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+    if not cxx:
+        pytest.skip("no host C++ compiler")
+    src = tmp_path / "test_pca9685_r2.cpp"
+    exe = tmp_path / "test_pca9685_r2"
+    src.write_text(cpp)
+    build = subprocess.run(
+        [
+            cxx,
+            "-std=c++17",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            str(stubs),
+            "-I",
+            str(FW),
+            str(FW / "src" / "pca9685.cpp"),
+            str(src),
+            "-o",
+            str(exe),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "failures=0" in run.stdout
+
 
 
 
