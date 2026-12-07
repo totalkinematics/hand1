@@ -283,3 +283,17 @@ def test_bom_buys_what_the_build_uses():
         assert figure in spring.note
     tpu = one(r"TPU")
     assert P.PAD_MATERIAL.split()[1] in tpu.part and "direct-drive extruder" in tpu.note and "1.6 mm" in tpu.note
+
+
+def test_wrist_rope_bom_matches_guide_cuts_and_assembly_spare():
+    """NEON-R2-6: bom/bom.csv 0.8 mm wrist rope total and spare length must match
+    sum(tools.guide.book.wrist_rope_cut(...)) and docs/assembly.md."""
+    from cad import wrist_bay as WB
+    from tools.guide import book
+
+    spare_mm = int(book._rope_spare())
+    wrist_total_m = sum(book.wrist_rope_cut(name) for name in WB.ROPES) / 1000.0
+    note = one(r"wire rope 0\.8 mm").note
+    assert f"about {wrist_total_m:.2f} m needed with {spare_mm} mm spare each" in note, (
+        f"BOM 0.8 mm rope note drifts from guide cuts ({wrist_total_m:.2f} m, {spare_mm} mm spare): {note}"
+    )

@@ -3,7 +3,7 @@
 The four guides and the README exist and cover what the build task asks for. The wiring
 guide's pin map and channel table match cad/parameters.py, which the firmware and the
 app also read. The project is called hand1 everywhere. The old name may appear only in
-the local folder path and in decisions D8, the row that records the rename.
+decisions D8, the row that records the rename.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
 GUIDES = ("assembly.md", "wiring.md", "calibration.md", "safety.md")
 OLD = "tk" + "hand"  # built from parts so this file does not contain the old name
-FOLDER = "/users/tarushvkosgi/.t3/projects/" + OLD
 
 
 @pytest.mark.parametrize("name", GUIDES)
@@ -105,8 +104,7 @@ def test_old_name_only_in_folder_path_and_rename_record():
                 continue
             if rel == "docs/decisions.md" and line.startswith("| D8 |"):
                 continue
-            if OLD in low.replace(FOLDER, ""):
-                bad.append(f"{rel}:{n}: {line.strip()[:100]}")
+            bad.append(f"{rel}:{n}: {line.strip()[:100]}")
     assert not bad, bad
 
 
