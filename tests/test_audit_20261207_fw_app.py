@@ -2033,11 +2033,16 @@ def test_gui_enable_link_error_camera_exceptions_and_close_link_oserror(tmp_path
     link2 = SimLink(clock=clock2)
     root2, hc2, app2 = _make_gui(tmp_path, link2)
     try:
-        for exc_obj, needle in (
-            (AttributeError("module 'mediapipe' has no attribute 'solutions'"), "solutions"),
-            (FakeCv2Error("OpenCV(4.x) grab failed"), "grab failed"),
+        for exc_obj, expected in (
+            (
+                AttributeError("module 'mediapipe' has no attribute 'solutions'"),
+                "camera: AttributeError: module 'mediapipe' has no attribute 'solutions'",
+            ),
+            (FakeCv2Error("OpenCV(4.x) grab failed"), "camera: FakeCv2Error: OpenCV(4.x) grab failed"),
             (RuntimeError(), "camera: RuntimeError"),
             (FakeCv2Error(), "camera: FakeCv2Error"),
+            (RuntimeError("   "), "camera: RuntimeError"),
+            (FakeCv2Error(" \n"), "camera: FakeCv2Error"),
         ):
             uncaught: list[BaseException] = []
 
@@ -2060,7 +2065,8 @@ def test_gui_enable_link_error_camera_exceptions_and_close_link_oserror(tmp_path
             clock2.advance(250)
             app2.last_query = 0
             app2.step()
-            assert "camera:" in app2.status.get() and needle in app2.status.get(), app2.status.get()
+            assert app2.camera_error == expected, app2.camera_error
+            assert app2.status.get().endswith(expected), app2.status.get()
     finally:
         app2.close()
 
@@ -2386,7 +2392,7 @@ def test_serial_link_dirty_flush_validates_poison_err_drains_stale_and_bounds_st
     rec_hc.stop()  # tick 2: recovers, absorbs late ERR #2 ahead of OK X
     assert rec_port.writes == [b"\x00\n", b"\x00\n", b"X\n"]
     assert rec_link._dirty_tx is False
-    # Once synced on a real reply, owed poison ERRs reset to 0 so a later genuine ERR is not swallowed.
+    # Once late ERR #2 has been absorbed and OK X received, owed count is 0 so a later genuine ERR is not swallowed.
     assert rec_link.request("H") == "ERR bad byte in line"
 
     # (d) Endless stale non-poison replies during flush terminate cleanly with LinkError.
@@ -2401,6 +2407,109 @@ def test_serial_link_dirty_flush_validates_poison_err_drains_stale_and_bounds_st
         link_e.request("X")
     assert endless.writes == [b"\x00\n"]
     assert link_e._dirty_tx is True
+
+
+def test_owed_poison_errs_reset_on_real_reply():
+    """OPUS-R3-2(a) & OPUS-3: Once a real reply arrives on the FIFO wire after a timed-out flush
+    whose late ERR was discarded by reset_input_buffer(), SerialLink.request() must reset
+    _owed_poison_errs to 0 so a subsequent genuine firmware 'ERR line too long' raises HandError
+    instead of being swallowed as a LinkError comm drop."""
+    from app.client import HandClient, HandError, LinkError, SerialLink
+
+    class ResetDiscardsLateErrPort:
+        def __init__(self) -> None:
+            self.timeout = 0.04
+            self.writes: list[bytes] = []
+            self.rx_buf: list[bytes] = []
+            self.poison_writes = 0
+
+        def reset_input_buffer(self) -> None:
+            self.rx_buf.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            if data == b"\x00\n":
+                self.poison_writes += 1
+                if self.poison_writes >= 2:
+                    # Flush #1's late ERR was cleared by reset_input_buffer(); flush #2 gets its own ERR.
+                    self.rx_buf.append(b"ERR bad byte in line\r\n")
+            elif data == b"X\n":
+                self.rx_buf.append(b"OK X\r\n")
+            elif data.startswith(b"S "):
+                self.rx_buf.append(b"ERR line too long\r\n")
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.rx_buf.pop(0) if self.rx_buf else b""
+
+    port = ResetDiscardsLateErrPort()
+    link = SerialLink.__new__(SerialLink)
+    link.timeout_s = 0.04
+    link._dirty_tx = True
+    link._owed_poison_errs = 0
+    link.ser = port
+    hc = HandClient(link)
+
+    with pytest.raises(LinkError):
+        hc.stop()
+    assert link._dirty_tx is True
+    assert link._owed_poison_errs == 1
+
+    hc.stop()
+    assert link._dirty_tx is False
+    assert link._owed_poison_errs == 0
+
+    with pytest.raises(HandError, match="line too long"):
+        hc.set_joint("index_pip_flex", 1e300)
+
+
+def test_dirty_flush_drain_obeys_one_timeout():
+    """OPUS-R3-2(b), NEON-R2-1 & CARBON-R2-1: _flush_dirty_tx() must bound draining a stream of
+    trickling stale non-poison lines to ~1x timeout_s rather than 10x or 64 * timeout_s."""
+    import time
+
+    from app.client import HandClient, LinkError, SerialLink
+
+    class TricklingStalePort:
+        def __init__(self, timeout_s: float) -> None:
+            self.timeout = timeout_s
+            self.writes: list[bytes] = []
+            self.readline_calls = 0
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            return len(data)
+
+        def readline(self) -> bytes:
+            self.readline_calls += 1
+            time.sleep(min(0.03, max(0.0, self.timeout)))
+            return b"OK H\r\n"
+
+    port = TricklingStalePort(0.04)
+    link = SerialLink.__new__(SerialLink)
+    link.timeout_s = 0.04
+    link._dirty_tx = True
+    link._owed_poison_errs = 0
+    link.ser = port
+    hc = HandClient(link)
+
+    t0 = time.monotonic()
+    with pytest.raises(LinkError):
+        hc.stop()
+    elapsed = time.monotonic() - t0
+    assert port.writes == [b"\x00\n"]
+    assert link._dirty_tx is True
+    assert port.readline_calls <= 4, f"dirty flush drained {port.readline_calls} stale reads"
+    assert elapsed < 0.075, f"dirty flush drain took {elapsed * 1000:.1f} ms (> ~1x 40 ms timeout)"
 
 
 def test_serial_link_normal_request_never_writes_ser_timeout():
@@ -2767,5 +2876,28 @@ def test_teleop_filter_seeded_reset_rejects_first_frame_glitch_and_accepts_confi
         app.enable()
         assert app.teleop_filter.update(fist)["index_pip_flex"] == pytest.approx(0.0)
         assert app.teleop_filter.update(fist)["index_pip_flex"] == pytest.approx(95.0 * 0.4)
+    finally:
+        app.close()
+
+
+def test_app_construction_seeds_teleop_filter_with_live_hand_base(tmp_path: Path):
+    """OPUS-R3-2(c) & OPUS-4: App.__init__() must seed teleop_filter from _hand_base immediately
+    so a frame-1 glitch arriving right after construction (before any preset, slider, or Enable
+    click) is rejected while a confirmed second frame still tracks."""
+    from app import teleop
+    from app.client import ManualClock, SimLink
+    from cad import kinematics as K
+
+    link = SimLink(clock=ManualClock())
+    root, hc, app = _make_gui(tmp_path, link)
+    try:
+        glitch = K.clamp({**K.HOME, **{n: K.HOME[n] + 60.0 for n in teleop.HAND_JOINTS}})
+        out1 = app.teleop_filter.update(glitch)
+        for n in teleop.HAND_JOINTS:
+            assert out1[n] == pytest.approx(K.HOME[n]), (
+                f"first-frame glitch leaked on {n} right after App(): {out1[n]} != {K.HOME[n]}"
+            )
+        out2 = app.teleop_filter.update(glitch)
+        assert out2["index_pip_flex"] > K.HOME["index_pip_flex"]
     finally:
         app.close()
