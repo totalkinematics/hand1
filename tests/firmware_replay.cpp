@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include "src/controller.h"
 
@@ -33,34 +34,60 @@ struct Fake : hand1::Output {
 int main() {
   Fake f;
   hand1::Controller c(f);
+  hand1::LineReader reader;
   c.begin(nullptr, 0);
-  static char line[4096];
+  std::string raw;
   char reply[REPLY_MAX_LEN];
-  while (std::fgets(line, sizeof line, stdin)) {
-    size_t n = std::strlen(line);
-    while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
-    if (line[0] == 'O') {
+  int ch = 0;
+  while ((ch = std::fgetc(stdin)) != EOF) {
+    raw.clear();
+    while (ch != EOF && ch != '\n') {
+      raw.push_back((char)ch);
+      ch = std::fgetc(stdin);
+    }
+    if (!raw.empty() && raw.back() == '\r') raw.pop_back();
+    if (raw.empty()) continue;
+    if (raw[0] == 'O') {
       std::printf("O");
       for (int j = 0; j < NUM_JOINTS; ++j) std::printf(" %u", (unsigned)f.us[JOINTS[j].board][JOINTS[j].channel]);
       std::printf("\n");
-    } else if (line[0] == 'R') {
-      f.rail = std::strtof(line + 2, nullptr);
-    } else if (line[0] == 'B') {
+    } else if (raw[0] == 'R' && raw.size() >= 2) {
+      f.rail = std::strtof(raw.c_str() + 2, nullptr);
+    } else if (raw[0] == 'B' && raw.size() >= 2) {
       char *end = nullptr;
-      const unsigned long b = std::strtoul(line + 2, &end, 10);
+      const unsigned long b = std::strtoul(raw.c_str() + 2, &end, 10);
       const unsigned long s = std::strtoul(end, nullptr, 10);
       if (b < NUM_BOARDS) {
         f.dead[b] = s == 0;
         f.reset[b] = s == 2;
       }
-    } else if (line[0] == 'T') {
-      c.tick((uint32_t)std::strtoul(line + 2, nullptr, 10));
-    } else if (line[0] == 'C') {
+    } else if (raw[0] == 'T' && raw.size() >= 2) {
+      c.tick((uint32_t)std::strtoul(raw.c_str() + 2, nullptr, 10));
+    } else if (raw[0] == 'C' && raw.size() >= 2) {
       char *end = nullptr;
-      const uint32_t t = (uint32_t)std::strtoul(line + 2, &end, 10);
-      const char *cmd = (*end == ' ') ? end + 1 : end;
-      const bool ok = c.handle(cmd, t, reply, sizeof reply);
-      std::printf("%d %s\n", ok ? 1 : 0, reply);
+      const uint32_t t = (uint32_t)std::strtoul(raw.c_str() + 2, &end, 10);
+      size_t off = (size_t)(end - raw.c_str());
+      if (off < raw.size() && raw[off] == ' ') ++off;
+      // Route raw bytes (including embedded NULs) through LineReader exactly as firmware.ino does (OPUS-R4-3).
+      for (size_t i = off; i < raw.size(); ++i) (void)reader.feed(raw[i]);
+      switch (reader.feed('\n')) {
+        case hand1::LineReader::TOO_LONG:
+          std::printf("0 ERR line too long\n");
+          break;
+        case hand1::LineReader::BAD_BYTE:
+          std::printf("0 ERR bad byte in line\n");
+          break;
+        case hand1::LineReader::LINE: {
+          const bool ok = c.handle(reader.line(), t, reply, sizeof reply);
+          std::printf("%d %s\n", ok ? 1 : 0, reply);
+          break;
+        }
+        case hand1::LineReader::NONE: {
+          const bool ok = c.handle("", t, reply, sizeof reply);
+          std::printf("%d %s\n", ok ? 1 : 0, reply);
+          break;
+        }
+      }
     }
   }
   return 0;

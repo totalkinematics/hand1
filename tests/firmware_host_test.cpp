@@ -9,6 +9,7 @@
 #include "src/controller.h"
 #include "src/kinematics.h"
 #include "src/pca9685_regs.h"
+#include "src/serial_tx.hpp"
 
 static int failures = 0, checks = 0;
 #define CHECK(cond)                                              \
@@ -590,6 +591,74 @@ static void test_line_reader() {
   s.pos = 0;
   CHECK(rd.pump(s, 1000) == R::TOO_LONG);
   CHECK(rd.pump(s, 1000) == R::LINE && std::strcmp(rd.line(), "V") == 0);
+  // OPUS-R4-3: dirty-TX flush sends bare "\0\n" and relies on BAD_BYTE even when len_ == 0 (kills M10).
+  s.data = std::string(1, '\0') + "\nH\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 100) == R::BAD_BYTE);
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "H") == 0);
+  // Bare "\0\r\n" emits exactly one BAD_BYTE (the trailing LF is an empty line -> NONE, not a second ERR).
+  s.data = std::string(1, '\0') + "\r\nH\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 100) == R::BAD_BYTE);
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "H") == 0);
+  // Overlong line containing a NUL (in either order) reports TOO_LONG ahead of BAD_BYTE (kills M32).
+  s.data = std::string(LINE_MAX_LEN + 5, 'S') + std::string(1, '\0') + "\nQ\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 1000) == R::TOO_LONG);
+  CHECK(rd.pump(s, 1000) == R::LINE && std::strcmp(rd.line(), "Q") == 0);
+  s.data = std::string(1, '\0') + std::string(LINE_MAX_LEN + 5, 'S') + "\nV\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 1000) == R::TOO_LONG);
+  CHECK(rd.pump(s, 1000) == R::LINE && std::strcmp(rd.line(), "V") == 0);
+  // Exact LINE_MAX_LEN non-NUL bytes plus a NUL is BAD_BYTE (NUL does not increment len_).
+  s.data = std::string(LINE_MAX_LEN, 'S') + std::string(1, '\0') + "\nE\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 1000) == R::BAD_BYTE);
+  CHECK(rd.pump(s, 1000) == R::LINE && std::strcmp(rd.line(), "E") == 0);
+  // End-to-end firmware.ino framing dispatch: bare "\0\n" produces "ERR bad byte in line\r\n" via ReplyTx.
+  struct TxSink {
+    std::string out;
+    int availableForWrite() const { return 512; }
+    size_t write(const uint8_t *buf, size_t n) {
+      out.append(reinterpret_cast<const char *>(buf), n);
+      return n;
+    }
+  };
+  Fake fk;
+  hand1::Controller ctl(fk);
+  ctl.begin(nullptr, 0);
+  hand1::ReplyTx tx;
+  TxSink sink;
+  char reply[REPLY_MAX_LEN];
+  uint32_t now_ms = 10;
+  auto dispatch_stream = [&](const std::string &wire) {
+    s.data = wire;
+    s.pos = 0;
+    sink.out.clear();
+    while (s.available()) {
+      switch (rd.pump(s, LINE_MAX_LEN + 2)) {
+        case R::LINE:
+          hand1::serve_line(ctl, tx, sink, rd.line(), reply, sizeof reply, [&]() { return now_ms; });
+          break;
+        case R::TOO_LONG:
+          tx.send_line("ERR line too long", now_ms);
+          tx.pump(sink, now_ms);
+          break;
+        case R::BAD_BYTE:
+          tx.send_line("ERR bad byte in line", now_ms);
+          tx.pump(sink, now_ms);
+          break;
+        case R::NONE:
+          break;
+      }
+    }
+  };
+  dispatch_stream(std::string(1, '\0') + "\nH\n");
+  CHECK(sink.out == "ERR bad byte in line\r\nOK H\r\n");
+  dispatch_stream(std::string(1, '\0') + "\r\nH\n");
+  CHECK(sink.out == "ERR bad byte in line\r\nOK H\r\n");
+  dispatch_stream(std::string(LINE_MAX_LEN + 5, 'S') + std::string(1, '\0') + "\nH\n");
+  CHECK(sink.out == "ERR line too long\r\nOK H\r\n");
   Stream flood;
   flood.endless = true;
   CHECK(rd.pump(flood, LINE_MAX_LEN + 2) == R::NONE && flood.reads == LINE_MAX_LEN + 2);  // the pass ends on its budget

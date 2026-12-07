@@ -63,6 +63,10 @@ def test_firmware_ino_uses_non_blocking_tx_and_ticks_before_commands():
         "hand1::serve_line(controller, reply_tx, Serial, reader.line(), reply_buf, sizeof reply_buf, millis);"
         in line_case
     ), "firmware.ino must delegate LineReader::LINE to hand1::serve_line(..., millis) so post-handle tx_now and blocked_ms are host-tested"
+    bad_byte_case = loop_body.split("LineReader::BAD_BYTE:", 1)[1].split("break;", 1)[0]
+    assert 'reply_tx.send_line("ERR bad byte in line",' in bad_byte_case
+    too_long_case = loop_body.split("LineReader::TOO_LONG:", 1)[1].split("break;", 1)[0]
+    assert 'reply_tx.send_line("ERR line too long",' in too_long_case
 
 
 def test_firmware_non_blocking_tx_never_stalls_safety_timers(tmp_path: Path):
