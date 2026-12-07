@@ -3224,3 +3224,112 @@ def test_camera_mid_session_disconnect_raises_surfaces_error_and_stops_hand(tmp_
         assert app_h.camera_error in app_h.status.get()
     finally:
         app_h.close()
+
+
+def test_stale_owed_poison_errs_does_not_swallow_immediate_err_line_too_long():
+    """CARBON-R4-2: After a timed-out dirty-TX flush whose late ERR was discarded by
+    reset_input_buffer(), stale _owed_poison_errs == 1 must not swallow a genuine
+    'ERR line too long' on the immediate recovery request (must raise HandError with drops == 1,
+    never LinkError with drops == 2), while still skipping genuine late 'ERR bad byte in line'
+    replies from retry poison writes."""
+    from app.client import HandClient, HandError, LinkError, SerialLink
+
+    # (a) Flush #1 times out, its late ERR arrives in OS RX buffer and is discarded by Flush #2's
+    #     reset_input_buffer(); immediate recovery command exceeds LINE_MAX_LEN -> HandError, drops == 1.
+    class ImmediateOversizeRecoveryPort:
+        def __init__(self) -> None:
+            self.timeout = 0.04
+            self.writes: list[bytes] = []
+            self.rx_buf: list[bytes] = []
+            self.poison_writes = 0
+
+        def reset_input_buffer(self) -> None:
+            self.rx_buf.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            if data == b"\x00\n":
+                self.poison_writes += 1
+                if self.poison_writes >= 2:
+                    self.rx_buf.append(b"ERR bad byte in line\r\n")
+            elif len(data.rstrip(b"\r\n")) > 256:
+                self.rx_buf.append(b"ERR line too long\r\n")
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.rx_buf.pop(0) if self.rx_buf else b""
+
+    p1 = ImmediateOversizeRecoveryPort()
+    link1 = SerialLink.__new__(SerialLink)
+    link1.timeout_s = 0.04
+    link1._dirty_tx = True
+    link1._owed_poison_errs = 0
+    link1.ser = p1
+    hc1 = HandClient(link1)
+
+    with pytest.raises(LinkError):
+        hc1.stop()
+    assert link1._dirty_tx is True
+    assert link1._owed_poison_errs == 1
+    assert hc1.drops == 1
+
+    # Flush #1's late ERR lands in OS RX buffer before the next call clears it
+    p1.rx_buf.append(b"ERR bad byte in line\r\n")
+    with pytest.raises(HandError, match="line too long"):
+        hc1.set_joint("index_pip_flex", 1e300)
+    assert hc1.drops == 1, f"genuine ERR line too long was swallowed as a drop: drops={hc1.drops}"
+    assert link1._dirty_tx is False
+    assert link1._owed_poison_errs == 0
+
+    # (b) Flush #1 terminated a >256-byte partial line (so reply(P_1) == 'ERR line too long'), timed out;
+    #     Flush #2 consumes reply(P_1), leaving reply(P_2) == 'ERR bad byte in line' in flight ahead of
+    #     the immediate recovery command's own genuine 'ERR line too long'.
+    class LateBadByteThenTooLongPort:
+        def __init__(self) -> None:
+            self.timeout = 0.04
+            self.writes: list[bytes] = []
+            self.in_flight: list[bytes] = []
+            self.poison_writes = 0
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            if data == b"\x00\n":
+                self.poison_writes += 1
+                if self.poison_writes == 2:
+                    # reply(P_1) arrives during Flush #2
+                    self.in_flight.append(b"ERR line too long\r\n")
+            elif len(data.rstrip(b"\r\n")) > 256:
+                # reply(P_2) arrives first, followed by genuine ERR line too long for this command
+                self.in_flight.extend([b"ERR bad byte in line\r\n", b"ERR line too long\r\n"])
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.in_flight.pop(0) if self.in_flight else b""
+
+    p2 = LateBadByteThenTooLongPort()
+    link2 = SerialLink.__new__(SerialLink)
+    link2.timeout_s = 0.04
+    link2._dirty_tx = True
+    link2._owed_poison_errs = 0
+    link2.ser = p2
+    hc2 = HandClient(link2)
+
+    with pytest.raises(LinkError):
+        hc2.stop()
+    assert link2._owed_poison_errs == 1
+    assert hc2.drops == 1
+
+    with pytest.raises(HandError, match="line too long"):
+        hc2.set_joint("index_pip_flex", 1e300)
+    assert hc2.drops == 1
+    assert link2._owed_poison_errs == 0
+    assert p2.in_flight == []

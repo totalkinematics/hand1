@@ -26,11 +26,19 @@ except ImportError:  # pragma: no cover - non-POSIX
 _SERIAL_ERRORS: tuple[type[BaseException], ...] = (
     (OSError, _termios.error) if _termios is not None else (OSError,)
 )
-_POISON_ERR_PREFIXES = (b"ERR bad byte in line", b"ERR line too long")
+_BAD_BYTE_ERR = b"ERR bad byte in line"
+_POISON_ERR_PREFIXES = (_BAD_BYTE_ERR, b"ERR line too long")
 
 
 def _is_poison_err(raw: bytes) -> bool:
     return raw.startswith(_POISON_ERR_PREFIXES)
+
+
+def _is_late_poison_err(raw: bytes) -> bool:
+    """Only retry poison writes (P_2, P_3, ... -> 2-byte b'\\x00\\n' into a reset LineReader) can
+    remain owed after _flush_dirty_tx() consumes a poison reply; those can only elicit
+    'ERR bad byte in line', never 'ERR line too long' (CARBON-R4-2)."""
+    return raw.startswith(_BAD_BYTE_ERR)
 
 
 NAMES = K.JOINT_NAMES
@@ -135,7 +143,7 @@ class SerialLink:
                 if not raw.endswith(b"\n"):
                     return raw
                 if raw.strip(b"\r\n"):
-                    if skip_poison_err and self._owed_poison_errs > 0 and _is_poison_err(raw):
+                    if skip_poison_err and self._owed_poison_errs > 0 and _is_late_poison_err(raw):
                         self._owed_poison_errs -= 1
                     else:
                         return raw
