@@ -42,7 +42,7 @@ forearm,forearm_shell_palmar_wrist,forearm/forearm_shell_palmar_wrist.stl,1,PETG
 forearm,forearm_shell_palmar_hub,forearm/forearm_shell_palmar_hub.stl,1,PETG,92.00,36.00,143.80,31500
 forearm,forearm_spine,forearm/forearm_spine.stl,1,PETG,92.00,39.13,251.00,65155
 forearm,servo_spool,forearm/servo_spool.stl,15,PETG,18.00,18.00,7.00,1278
-forearm,wrist_pitch_spool,forearm/wrist_pitch_spool.stl,1,PETG,26.50,26.50,9.30,3380
+forearm,wrist_pitch_spool,forearm/wrist_pitch_spool.stl,1,PETG,26.50,26.50,9.30,3352
 forearm,wrist_yaw_spool,forearm/wrist_yaw_spool.stl,1,PETG,24.80,24.80,11.05,3392
 forearm,wrist_fork_palmar,forearm/wrist_fork_palmar.stl,1,PETG,21.74,25.14,22.56,1418
 forearm,wrist_fork_dorsal,forearm/wrist_fork_dorsal.stl,1,PETG,17.19,18.62,20.00,1097

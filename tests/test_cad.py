@@ -226,22 +226,14 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
         assert hashlib.sha256((out / name).read_bytes()).hexdigest() == want, f"cad/build_all.py no longer writes main's {name}"
 
 
-# --- Branch lock vs main (decisions E9 / Audit 2026-12-07 HAND1-CAD-BOM-GUIDE-12) ------
-# Files under stl/ this branch intentionally redraws relative to main (stale E10 roll_* entries
-# cleared; test_every_committed_stl_and_manifest_matches_fresh_export above checks ALL 54 STLs +
-# manifest.csv against fresh cad/build_all.py with zero exclusions). Clear to () after merge to main:
-# - HAND1-CAD-BOM-GUIDE-1 / CROSS-01, -2, -3: forearm_spine, wrist_fork_{palmar,dorsal},
-#   wrist_yaw_bracket_{radial,ulnar}, wrist_base (yaw liner angle follows WRIST_YAW_TURN)
-# - HAND1-CAD-BOM-GUIDE-6: wrist_pitch_spool, wrist_ring
+# --- Branch lock vs main (decisions E9 / Audit 2026-12-07) -----------------------------
+# Files under stl/ this Round 2 branch intentionally redraws relative to main (all Round 1
+# entries already merged into main are cleared; test_every_committed_stl_and_manifest_matches_fresh_export
+# above checks ALL 54 STLs + manifest.csv against fresh cad/build_all.py with zero exclusions).
+# Clear to () after merge to main:
+# - NEON-1: wrist_pitch_spool (chordal through-bores + open-top crimp seats), manifest.csv
 REDRAWN: tuple[str, ...] = (
-    "wrist/wrist_base.stl",
-    "wrist/wrist_ring.stl",
-    "forearm/forearm_spine.stl",
     "forearm/wrist_pitch_spool.stl",
-    "forearm/wrist_fork_palmar.stl",
-    "forearm/wrist_fork_dorsal.stl",
-    "forearm/wrist_yaw_bracket_radial.stl",
-    "forearm/wrist_yaw_bracket_ulnar.stl",
     "manifest.csv",
 )
 
