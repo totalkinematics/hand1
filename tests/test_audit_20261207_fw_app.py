@@ -2527,10 +2527,12 @@ def test_hold_until_enter_fails_safe_when_query_returns_non_status(monkeypatch, 
 
 
 def test_firmware_serve_line_credits_400ms_cs_behind_queued_l(tmp_path: Path):
-    """OPUS-2(b) & NEON-3: hand1::serve_line() (called directly by firmware/firmware.ino) samples
-    cmd_now before handle() and tx_now after handle() and credits (tx_now - cmd_now) to ReplyTx,
-    so a 400 ms C S flash erase behind a half-sent queued L reply with availableForWrite()==0 drops
-    zero replies and delivers both L and OK C S intact (defeats M13 and M14)."""
+    """OPUS-2(b), NEON-3 & OPUS-R3-1: hand1::serve_line() (called directly by firmware/firmware.ino)
+    samples cmd_now before handle() and tx_now after handle() and credits (tx_now - cmd_now) to
+    ReplyTx, so a 400 ms C S flash erase behind a half-sent queued L reply with
+    availableForWrite()==0 drops zero replies even on the next loop() pass before the host drains
+    the FIFO, delivering both L and OK C S intact (defeats single-clock cmd_now revert, pre-handle
+    tx_now, and missing blocked_ms credit)."""
     cpp = r"""
 #include <cstdio>
 #include <cstring>
@@ -2573,7 +2575,7 @@ static int failures = 0;
 
 int main() {
   // 1) 400 ms C S flash erase behind a queued 650-byte L with availableForWrite() == 0
-  //    (pins BOTH post-handle tx_now [M14] and blocked_ms credit [M13]).
+  //    (defeats single-clock cmd_now revert, pre-handle tx_now, and missing blocked_ms credit).
   {
     uint32_t clock_ms = 1000;
     auto clock = [&]() -> uint32_t { return clock_ms; };
@@ -2601,7 +2603,13 @@ int main() {
     CHECK(std::strcmp(reply, "OK C S") == 0);
     CHECK(tx.pending() && tx.dropped() == 0);
 
+    // Next loop() pass before the host drains the FIFO: a single pre-handle cmd_now sample leaves
+    // last_progress_ms_ 411 ms stale (>= 60 ms) and drops both the queued L remainder and OK C S.
+    tx.pump(ser, clock_ms + 1);
+    CHECK(tx.pending() && tx.dropped() == 0);
+
     // Host drains FIFO: both L and OK C S must arrive byte-for-byte intact with 0 drops.
+    ++clock_ms;
     for (int i = 0; i < 40 && tx.pending(); ++i) {
       ser.host_drain(64);
       ++clock_ms;
@@ -2612,7 +2620,7 @@ int main() {
   }
 
   // 2) Standalone 400 ms C S across uint32_t millis() wraparound with availableForWrite() == 0
-  //    at return (pins post-handle tx_now [M14] even when ring was initially empty).
+  //    at return (defeats single-clock cmd_now revert and pre-handle tx_now when ring was empty).
   {
     uint32_t clock_ms = 0xFFFFFF00U;
     auto clock = [&]() -> uint32_t { return clock_ms; };
@@ -2628,8 +2636,10 @@ int main() {
     ser.fifo_used = UsbFifo::FIFO_CAP;  // 0 bytes free when C S completes
     hand1::serve_line(ctl, tx, ser, "C S", reply, sizeof reply, clock);
     CHECK(tx.pending() && tx.dropped() == 0);
+    tx.pump(ser, clock_ms + 1);  // next loop() pass: the host has not drained the FIFO yet
+    CHECK(tx.pending() && tx.dropped() == 0);
     ser.host_drain(256);
-    tx.pump(ser, clock_ms + 1);
+    tx.pump(ser, clock_ms + 2);
     CHECK(!tx.pending() && tx.dropped() == 0 && ser.tx == "OK C S\r\n");
   }
 
