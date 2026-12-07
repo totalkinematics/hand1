@@ -138,4 +138,23 @@ class ReplyTx {
   uint8_t sep_pending_;
 };
 
+// Execute one complete command line and queue/pump its reply using an injected millisecond clock.
+// Sampling `cmd_now` before handle() and `tx_now` after handle() credits `tx_now - cmd_now` to any
+// already queued reply so blocking handlers (such as a 45-400 ms C S flash erase or 10-20 ms I2C
+// timeout) never burn ReplyTx::STALL_TIMEOUT_MS (NEON-3, OPUS-2).
+template <class ControllerT, class Sink, class Clock>
+void serve_line(ControllerT &controller,
+                ReplyTx &reply_tx,
+                Sink &sink,
+                const char *line,
+                char *reply_buf,
+                size_t reply_cap,
+                Clock now_ms) {
+  const uint32_t cmd_now = now_ms();
+  controller.handle(line, cmd_now, reply_buf, reply_cap);
+  const uint32_t tx_now = now_ms();
+  reply_tx.send_line(reply_buf, tx_now, tx_now - cmd_now);
+  reply_tx.pump(sink, tx_now);
+}
+
 }  // namespace hand1

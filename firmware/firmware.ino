@@ -82,14 +82,9 @@ void loop() {
   // At most one line per pass, so a stream of bytes cannot starve the tick above or the watchdog reset (review
   // 2026-12-02, M16).
   switch (reader.pump(Serial, SERIAL_BYTES_PER_PASS)) {
-    case hand1::LineReader::LINE: {
-      const uint32_t cmd_now = millis();
-      controller.handle(reader.line(), cmd_now, reply_buf, sizeof reply_buf);
-      const uint32_t tx_now = millis();  // post-handle timestamp so C S flash erase / I2C timeout never burns TX stall window (NEON-3)
-      reply_tx.send_line(reply_buf, tx_now, tx_now - cmd_now);
-      reply_tx.pump(Serial, tx_now);
+    case hand1::LineReader::LINE:
+      hand1::serve_line(controller, reply_tx, Serial, reader.line(), reply_buf, sizeof reply_buf, millis);
       break;
-    }
     case hand1::LineReader::TOO_LONG: {
       const uint32_t tx_now = millis();
       reply_tx.send_line("ERR line too long", tx_now);

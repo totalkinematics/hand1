@@ -55,11 +55,10 @@ def test_firmware_ino_uses_non_blocking_tx_and_ticks_before_commands():
         "controller.tick() must run before reader.pump() so a buffered command cannot suppress a timeout stop"
     )
     line_case = loop_body.split("LineReader::LINE:", 1)[1].split("break;", 1)[0]
-    after_handle = line_case.split("controller.handle(", 1)[1]
-    assert "millis()" in after_handle, "firmware.ino must sample millis() after controller.handle() before ReplyTx"
-    assert after_handle.index("millis()") < after_handle.index("reply_tx.send_line("), (
-        "post-handle millis() must be captured before reply_tx.send_line()"
-    )
+    assert (
+        "hand1::serve_line(controller, reply_tx, Serial, reader.line(), reply_buf, sizeof reply_buf, millis);"
+        in line_case
+    ), "firmware.ino must delegate LineReader::LINE to hand1::serve_line(..., millis) so post-handle tx_now and blocked_ms are host-tested"
 
 
 def test_firmware_non_blocking_tx_never_stalls_safety_timers(tmp_path: Path):
@@ -1798,46 +1797,66 @@ def test_serial_link_skips_recovery_blank_lines_and_limits_validates_all_joints(
 
 
 def test_hold_until_enter_detects_rail_board_and_fast_enter_stops(monkeypatch, capsys):
-    """NEON-4: hold_until_enter() must detect rail, board, and timeout stops during calibration holds
-    (both during the hold via periodic Q checks and before returning on a fast Enter press), alert
-    immediately, and raise HandError so a limp joint is never mistaken for one held."""
+    """NEON-4 & OPUS-2(a): hold_until_enter() must detect rail, board, and timeout stops during
+    calibration holds (both immediately during the hold via periodic Q checks—verified BEFORE
+    input() returns so reverting beat()'s query fails—and before returning on a fast Enter press),
+    alert immediately, and raise HandError so a limp joint is never mistaken for one held."""
     import time
 
     from app.client import HandClient, HandError, SimLink, hold_until_enter
 
-    # 1) Rail loss mid-hold -> printed immediately and raises HandError
+    def wait_for_alert(needle: str, timeout_s: float = 0.5) -> str:
+        seen = ""
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            seen += capsys.readouterr().out
+            if needle in seen:
+                return seen
+            time.sleep(0.01)
+        seen += capsys.readouterr().out
+        return seen
+
+    # 1) Rail loss mid-hold -> printed immediately BEFORE input() returns (pins M2)
     link1 = SimLink()
     hc1 = HandClient(link1)
+    seen1 = ""
 
     def drop_rail_mid_hold(_prompt: str) -> str:
+        nonlocal seen1
         time.sleep(0.06)
         link1.sim.rail_v = 0.0
-        time.sleep(0.22)
+        seen1 = wait_for_alert("hand stopped (rail)")
         return ""
 
+    capsys.readouterr()
     monkeypatch.setattr("builtins.input", drop_rail_mid_hold)
     with pytest.raises(HandError, match="rail"):
         hold_until_enter(hc1, "measure")
-    out1 = capsys.readouterr().out
-    assert "rail" in out1 and "the joint is limp" in out1
+    assert "hand stopped (rail)" in seen1 and "the joint is limp" in seen1, (
+        f"rail stop was not printed during the hold before Enter: {seen1!r}"
+    )
 
-    # 2) Board dip mid-hold -> printed immediately and raises HandError
+    # 2) Board dip mid-hold -> printed immediately BEFORE input() returns (pins M2)
     link2 = SimLink()
     hc2 = HandClient(link2)
+    seen2 = ""
 
     def dip_board_mid_hold(_prompt: str) -> str:
+        nonlocal seen2
         time.sleep(0.06)
         link2.sim.boards_reset[1] = True
-        time.sleep(0.22)
+        seen2 = wait_for_alert("hand stopped (board)")
         return ""
 
+    capsys.readouterr()
     monkeypatch.setattr("builtins.input", dip_board_mid_hold)
     with pytest.raises(HandError, match="board"):
         hold_until_enter(hc2, "measure")
-    out2 = capsys.readouterr().out
-    assert "board" in out2 and "the joint is limp" in out2
+    assert "hand stopped (board)" in seen2 and "the joint is limp" in seen2, (
+        f"board stop was not printed during the hold before Enter: {seen2!r}"
+    )
 
-    # 3) Stop occurs just before a fast Enter press (before the first periodic Q inside beat())
+    # 3) Stop occurs just before a fast Enter press (before the first periodic Q inside beat(); pins M3)
     link3 = SimLink()
     hc3 = HandClient(link3)
 
@@ -1846,27 +1865,32 @@ def test_hold_until_enter_detects_rail_board_and_fast_enter_stops(monkeypatch, c
         time.sleep(0.045)  # rail stop trips at 30 ms, Enter arrives before beat()'s 2nd heartbeat
         return ""
 
+    capsys.readouterr()
     monkeypatch.setattr("builtins.input", fast_enter_after_rail_drop)
     with pytest.raises(HandError, match="rail"):
         hold_until_enter(hc3, "measure")
     out3 = capsys.readouterr().out
-    assert "rail" in out3 and "the joint is limp" in out3
+    assert "hand stopped (rail)" in out3 and "the joint is limp" in out3
 
-    # 4) Timeout stop mid-hold (e.g., host OS stall > COMMAND_TIMEOUT_MS before late H returns OK H)
+    # 4) Timeout stop mid-hold -> printed immediately BEFORE input() returns (pins M2)
     link4 = SimLink()
     hc4 = HandClient(link4)
+    seen4 = ""
 
     def force_timeout_mid_hold(_prompt: str) -> str:
+        nonlocal seen4
         time.sleep(0.06)
         link4.sim.last_cmd -= P.COMMAND_TIMEOUT_MS + 50  # simulates host pause > 300 ms
-        time.sleep(0.22)
+        seen4 = wait_for_alert("hand stopped (timeout)")
         return ""
 
+    capsys.readouterr()
     monkeypatch.setattr("builtins.input", force_timeout_mid_hold)
     with pytest.raises(HandError, match="timeout"):
         hold_until_enter(hc4, "measure")
-    out4 = capsys.readouterr().out
-    assert "timeout" in out4 and "the joint is limp" in out4
+    assert "hand stopped (timeout)" in seen4 and "the joint is limp" in seen4, (
+        f"timeout stop was not printed during the hold before Enter: {seen4!r}"
+    )
 
 
 def test_teleop_filter_tracks_fast_ramps_and_steps_without_staircase_stalls():
@@ -2505,5 +2529,126 @@ def test_hold_until_enter_fails_safe_when_query_returns_non_status(monkeypatch, 
             f"mid-hold non-Status {bad_val!r} failed open without sending X"
         )
         assert "the joint is limp" in out
+
+
+def test_firmware_serve_line_credits_400ms_cs_behind_queued_l(tmp_path: Path):
+    """OPUS-2(b) & NEON-3: hand1::serve_line() (called directly by firmware/firmware.ino) samples
+    cmd_now before handle() and tx_now after handle() and credits (tx_now - cmd_now) to ReplyTx,
+    so a 400 ms C S flash erase behind a half-sent queued L reply with availableForWrite()==0 drops
+    zero replies and delivers both L and OK C S intact (defeats M13 and M14)."""
+    cpp = r"""
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "src/controller.h"
+#include "src/serial_tx.hpp"
+
+struct SlowFlashOut : hand1::Output {
+  uint32_t *clock_ms = nullptr;
+  uint32_t save_delay_ms = 0;
+  bool set_pulse(uint8_t, uint8_t, uint16_t) override { return true; }
+  void all_off() override {}
+  void enable_outputs() override {}
+  bool save_calibration(const hand1::Calibration &) override {
+    if (clock_ms) *clock_ms += save_delay_ms;
+    return true;
+  }
+  bool board_setup(uint8_t) override { return true; }
+  bool board_check(uint8_t) override { return true; }
+  float rail_volts() override { return 5.5f; }
+};
+
+struct UsbFifo {
+  static const int FIFO_CAP = 256;
+  std::string tx;
+  int fifo_used = 0;
+  int availableForWrite() const { return FIFO_CAP - fifo_used; }
+  size_t write(const uint8_t *buf, size_t n) {
+    if ((int)n > availableForWrite()) return 0;
+    tx.append(reinterpret_cast<const char *>(buf), n);
+    fifo_used += (int)n;
+    return n;
+  }
+  void host_drain(int bytes) { fifo_used = bytes >= fifo_used ? 0 : fifo_used - bytes; }
+};
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+  // 1) 400 ms C S flash erase behind a queued 650-byte L with availableForWrite() == 0
+  //    (pins BOTH post-handle tx_now [M14] and blocked_ms credit [M13]).
+  {
+    uint32_t clock_ms = 1000;
+    auto clock = [&]() -> uint32_t { return clock_ms; };
+    SlowFlashOut out;
+    out.clock_ms = &clock_ms;
+    out.save_delay_ms = 400;
+    hand1::Controller ctl(out);
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, clock_ms);
+
+    // Compute exact expected L reply first.
+    char want_l[REPLY_MAX_LEN];
+    CHECK(ctl.handle("L", clock_ms, want_l, sizeof want_l));
+    const std::string expected = std::string(want_l) + "\r\nOK C S\r\n";
+
+    // Queue L via serve_line: fills 256-byte TinyUSB FIFO, leaving remainder queued with avail == 0.
+    hand1::serve_line(ctl, tx, ser, "L", reply, sizeof reply, clock);
+    CHECK(tx.pending() && tx.dropped() == 0 && ser.availableForWrite() == 0);
+
+    // 10 ms pass, then C S runs and blocks for 400 ms while L is still queued and FIFO is full.
+    clock_ms += 10;
+    hand1::serve_line(ctl, tx, ser, "C S", reply, sizeof reply, clock);
+    CHECK(std::strcmp(reply, "OK C S") == 0);
+    CHECK(tx.pending() && tx.dropped() == 0);
+
+    // Host drains FIFO: both L and OK C S must arrive byte-for-byte intact with 0 drops.
+    for (int i = 0; i < 40 && tx.pending(); ++i) {
+      ser.host_drain(64);
+      ++clock_ms;
+      tx.pump(ser, clock_ms);
+    }
+    CHECK(!tx.pending() && tx.dropped() == 0);
+    CHECK(ser.tx == expected);
+  }
+
+  // 2) Standalone 400 ms C S across uint32_t millis() wraparound with availableForWrite() == 0
+  //    at return (pins post-handle tx_now [M14] even when ring was initially empty).
+  {
+    uint32_t clock_ms = 0xFFFFFF00U;
+    auto clock = [&]() -> uint32_t { return clock_ms; };
+    SlowFlashOut out;
+    out.clock_ms = &clock_ms;
+    out.save_delay_ms = 400;
+    hand1::Controller ctl(out);
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, clock_ms);
+
+    ser.fifo_used = UsbFifo::FIFO_CAP;  // 0 bytes free when C S completes
+    hand1::serve_line(ctl, tx, ser, "C S", reply, sizeof reply, clock);
+    CHECK(tx.pending() && tx.dropped() == 0);
+    ser.host_drain(256);
+    tx.pump(ser, clock_ms + 1);
+    CHECK(!tx.pending() && tx.dropped() == 0 && ser.tx == "OK C S\r\n");
+  }
+
+  std::printf("done failures=%d\n", failures);
+  return failures ? 1 : 0;
+}
+"""
+    out = _compile_and_run_cpp(
+        tmp_path,
+        "test_serve_line_400ms",
+        cpp,
+        [FW / "src" / "controller.cpp", FW / "src" / "kinematics.cpp"],
+    )
+    assert "failures=0" in out
+
 
 
