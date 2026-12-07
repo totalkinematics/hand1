@@ -1220,5 +1220,62 @@ def test_hold_until_enter_tolerates_single_drop_and_stops_or_warns_honestly(monk
     assert "the outputs are off" not in out3.lower()
 
 
+def test_gui_camera_loop_filters_single_frame_glitch_end_to_end(tmp_path: Path, monkeypatch):
+    """hand1-firmware-app-12 & -13: App.camera_loop() routes frames through TeleopFilter so a
+    single-frame handedness glitch does not snap live sliders open."""
+    import threading
+
+    from app import teleop
+    from app.client import ManualClock, SimLink
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    clock = ManualClock()
+    link = SimLink(clock=clock)
+    root, hc, app = _make_gui(tmp_path, link)
+    try:
+        fist = load_presets()["fist"]
+        lm_fist = teleop.landmarks_from_pose(fist, scale=0.001)
+        lm_open = teleop.landmarks_from_pose(K.HOME, scale=0.001)
+
+        step_ev = threading.Event()
+        frames = [lm_fist, lm_open, lm_fist]
+
+        def scripted_camera(_cam, stop=None):
+            for lm in frames:
+                yield lm
+                step_ev.wait(timeout=2.0)
+                step_ev.clear()
+
+        monkeypatch.setattr(teleop, "camera_landmarks", scripted_camera)
+        app.enable()
+
+        # Run camera_loop in a worker thread, stepping the GUI after each frame
+        delivered = threading.Event()
+        orig_update = app.teleop_filter.update
+
+        def track_update(pose):
+            res = orig_update(pose)
+            delivered.set()
+            return res
+
+        monkeypatch.setattr(app.teleop_filter, "update", track_update)
+
+        t = threading.Thread(target=app.camera_loop, args=(0,))
+        t.start()
+        for idx in range(len(frames)):
+            assert delivered.wait(timeout=2.0), f"frame {idx} never reached TeleopFilter"
+            delivered.clear()
+            app.step()
+            # Every step (including after the single open-hand glitch frame) must stay in fist!
+            assert app.pose["index_pip_flex"] == pytest.approx(95.0, abs=0.5), f"frame {idx}: {app.pose['index_pip_flex']}"
+            step_ev.set()
+        t.join(timeout=2.0)
+        assert not t.is_alive()
+    finally:
+        app.close()
+
+
+
 
 
