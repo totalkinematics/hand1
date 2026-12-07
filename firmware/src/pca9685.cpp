@@ -30,11 +30,6 @@ bool Pca9685::set_pulse_us(uint8_t channel, uint16_t us) {
   return write_led((uint8_t)(pca::REG_LED0_ON_L + 4 * channel), c.on, c.off);
 }
 
-bool Pca9685::full_off(uint8_t channel) {
-  if (channel > 15) return false;
-  return write_led((uint8_t)(pca::REG_LED0_ON_L + 4 * channel), 0, pca::FULL_BIT);
-}
-
 bool Pca9685::all_off() { return write_led(pca::REG_ALL_LED_ON_L, 0, pca::FULL_BIT); }
 
 bool Pca9685::write8(uint8_t reg, uint8_t value) {

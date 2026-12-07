@@ -147,7 +147,6 @@ class App:
         link,
         camera: int | None = None,
         store: PoseStore | None = None,
-        teleop_filter: teleop.TeleopFilter | None = None,
     ):
         import tkinter as tk
         from tkinter import simpledialog, ttk
@@ -169,9 +168,8 @@ class App:
         self._camera_stop = threading.Event()
         self._camera_thread: threading.Thread | None = None
         self._hand_base = {n: K.HOME[n] for n in teleop.HAND_JOINTS}
-        self.teleop_filter = teleop_filter if teleop_filter is not None else teleop.TeleopFilter()
-        if teleop_filter is None:
-            self.teleop_filter.reset(self._hand_base)
+        self.teleop_filter = teleop.TeleopFilter()
+        self.teleop_filter.reset(self._hand_base)
         self.last_query = 0
         self.view = tk.StringVar(value="iso")
         self.status = tk.StringVar(value="outputs off: press Enable")

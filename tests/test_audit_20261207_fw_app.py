@@ -5,11 +5,15 @@ from __future__ import annotations
 import shutil
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from app.sim import SimulatedHand
 from cad import parameters as P
+
+if TYPE_CHECKING:
+    import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "firmware"
@@ -533,7 +537,7 @@ int main() {
 
 
 # --- hand1-firmware-app-2: teleop _finger_angles() high-flexion gimbal-lock fix ---
-def _unclamped_landmarks(q: dict[str, float], scale: float = 0.001) -> "np.ndarray":
+def _unclamped_landmarks(q: dict[str, float], scale: float = 0.001) -> np.ndarray:
     import numpy as np
 
     from app import teleop
@@ -2102,7 +2106,7 @@ def test_gui_enable_link_error_camera_exceptions_and_close_link_oserror(tmp_path
     assert destroyed["flag"], "root.destroy() was skipped after link.close() OSError"
 
 
-def test_pca9685_full_off_full_on_never_programs_equal_on_off(tmp_path: Path):
+def test_pca9685_channel_counts_never_programs_equal_on_off(tmp_path: Path):
     """CARBON-R1-4 & OPUS-5: PCA9685 datasheet §7.3.3 forbids LEDn_ON == LEDn_OFF with FULL_BIT == 0.
     channel_counts() is the single register-count source of truth across all 16 channels x 0..65535
     pulse_ticks: ticks == 0 -> full OFF (on=0, off=FULL_BIT), ticks >= 4096 -> full ON (on=FULL_BIT,

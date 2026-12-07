@@ -32,6 +32,7 @@ _POISON_ERR_PREFIXES = (b"ERR bad byte in line", b"ERR line too long")
 def _is_poison_err(raw: bytes) -> bool:
     return raw.startswith(_POISON_ERR_PREFIXES)
 
+
 NAMES = K.JOINT_NAMES
 
 
@@ -397,18 +398,17 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
                 pass
     if failed:
         raise failed[0]
-    if answered:
+    try:
+        st = hc.query()
+        if not isinstance(st, Status):
+            raise HandError(f"bad status from query(): {st!r}")
+    except Exception:
         try:
-            st = hc.query()
-            if not isinstance(st, Status):
-                raise HandError(f"bad status from query(): {st!r}")
-        except Exception:
-            try:
-                hc.stop()
-            except (HandError, LinkError, OSError):
-                pass
-            raise
-        if not st.enabled:
-            msg = f"hand stopped ({st.reason}): outputs are off and the joint is limp"
-            print(f"\n{msg}", flush=True)
-            raise HandError(msg)
+            hc.stop()
+        except (HandError, LinkError, OSError):
+            pass
+        raise
+    if not st.enabled:
+        msg = f"hand stopped ({st.reason}): outputs are off and the joint is limp"
+        print(f"\n{msg}", flush=True)
+        raise HandError(msg)
