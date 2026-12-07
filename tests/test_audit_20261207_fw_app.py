@@ -1249,6 +1249,7 @@ def test_gui_camera_loop_filters_single_frame_glitch_end_to_end(tmp_path: Path, 
                 step_ev.clear()
 
         monkeypatch.setattr(teleop, "camera_landmarks", scripted_camera)
+        app.apply(fist)  # start live at fist so frame 0 confirms fist and frame 1 is a single-frame open glitch
         app.enable()
 
         # Run camera_loop in a worker thread, stepping the GUI after each frame
@@ -1957,6 +1958,7 @@ def test_gui_apply_and_hand_slider_reset_teleop_filter_without_affecting_wrist_s
     try:
         fist = load_presets()["fist"]
         # Seed teleop_filter at fist (95 deg)
+        app.apply(fist)
         assert app.teleop_filter.update(fist)["index_pip_flex"] == pytest.approx(95.0)
         app.teleop_pose = dict(fist)
 
@@ -2649,6 +2651,122 @@ int main() {
         [FW / "src" / "controller.cpp", FW / "src" / "kinematics.cpp"],
     )
     assert "failures=0" in out
+
+
+def test_teleop_filter_seeded_reset_rejects_first_frame_glitch_and_accepts_confirmed_move(
+    tmp_path: Path, monkeypatch
+):
+    """OPUS-4: TeleopFilter.reset(seed=...) seeded with _hand_base at Enable/STOP/apply/slider
+    resets must reject a single-frame glitch on the very first frame after reset (without rejecting
+    the following genuine frame), while accepting two consecutive genuine frames."""
+    import threading
+
+    from app import teleop
+    from app.client import ManualClock, SimLink
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    fist = load_presets()["fist"]
+    open_pose = dict(K.HOME)
+
+    # 1) Direct TeleopFilter.reset(seed=K.HOME): first-frame fist glitch rejected, open frames stay at 0
+    filt = teleop.TeleopFilter(alpha=0.4, outlier_deg=45.0, confirm_frames=2)
+    filt.reset(seed=open_pose)
+    seq_glitch = [fist, open_pose, open_pose, open_pose, open_pose]
+    outs = [filt.update(p)["index_pip_flex"] for p in seq_glitch]
+    assert all(v == pytest.approx(0.0) for v in outs), f"first-frame glitch leaked after seeded reset: {outs}"
+
+    # Two consecutive genuine fist frames after seeded reset: frame 1 held, frame 2 confirmed, frame 3 converges
+    filt.reset(seed=open_pose)
+    o1 = filt.update(fist)["index_pip_flex"]
+    o2 = filt.update(fist)["index_pip_flex"]
+    o3 = filt.update(fist)["index_pip_flex"]
+    assert o1 == pytest.approx(0.0)
+    assert o2 == pytest.approx(95.0 * 0.4)
+    assert o3 > o2
+
+    # Unseeded reset() still accepts first frame directly when no seed is supplied
+    filt.reset()
+    assert filt.update(fist)["index_pip_flex"] == pytest.approx(95.0)
+
+    # 2) End-to-end App.camera_loop() after apply(K.HOME) / enable() / on_slider() / stop()
+    clock = ManualClock()
+    link = SimLink(clock=clock)
+    root, hc, app = _make_gui(tmp_path, link)
+    try:
+        lm_fist = teleop.landmarks_from_pose(fist, scale=0.001)
+        lm_open = teleop.landmarks_from_pose(open_pose, scale=0.001)
+
+        def run_camera_sequence(frames: list) -> list[dict[str, float]]:
+            step_ev = threading.Event()
+            delivered = threading.Event()
+            published: list[dict[str, float]] = []
+
+            def scripted(_cam, stop=None):
+                for lm in frames:
+                    yield lm
+                    step_ev.wait(timeout=2.0)
+                    step_ev.clear()
+
+            orig_update = app.teleop_filter.update
+
+            def track_update(pose):
+                res = orig_update(pose)
+                delivered.set()
+                return res
+
+            monkeypatch.setattr(teleop, "camera_landmarks", scripted)
+            monkeypatch.setattr(app.teleop_filter, "update", track_update)
+            th = threading.Thread(target=app.camera_loop, args=(0,))
+            th.start()
+            try:
+                for idx in range(len(frames)):
+                    assert delivered.wait(timeout=2.0), f"frame {idx} never reached filter"
+                    delivered.clear()
+                    # Wait briefly until camera_loop stores _teleop_pose under _teleop_lock
+                    for _ in range(50):
+                        pose = app.teleop_pose
+                        if pose is not None:
+                            break
+                        threading.Event().wait(0.002)
+                    assert pose is not None
+                    published.append(pose)
+                    app.step()
+                    step_ev.set()
+            finally:
+                th.join(timeout=2.0)
+                monkeypatch.setattr(app.teleop_filter, "update", orig_update)
+            assert not th.is_alive()
+            return published
+
+        # (a) After apply(K.HOME) + enable(): single fist glitch then open frames -> never moves toward fist
+        app.apply(open_pose)
+        app.enable()
+        pubs = run_camera_sequence([lm_fist, lm_open, lm_open])
+        for idx, p in enumerate(pubs):
+            assert p["index_pip_flex"] == pytest.approx(0.0, abs=0.5), (
+                f"frame {idx} published glitch toward fist after apply(HOME): {p['index_pip_flex']}"
+            )
+        assert app.pose["index_pip_flex"] == pytest.approx(0.0, abs=0.5)
+
+        # (b) Two consecutive fist frames after apply(K.HOME) -> accepted on frame 2
+        app.apply(open_pose)
+        pubs2 = run_camera_sequence([lm_fist, lm_fist])
+        assert pubs2[0]["index_pip_flex"] == pytest.approx(0.0, abs=0.5)
+        assert pubs2[1]["index_pip_flex"] == pytest.approx(95.0 * 0.4, abs=1.0)
+        assert app.pose["index_pip_flex"] == pytest.approx(95.0 * 0.4, abs=1.0)
+
+        # (c) After hand-joint slider reset and after stop()+enable(), first-frame glitch is rejected
+        app.apply(open_pose)
+        app.on_slider("index_pip_flex", 0.0)
+        assert app.teleop_filter.update(fist)["index_pip_flex"] == pytest.approx(0.0)
+        app.stop()
+        app.enable()
+        assert app.teleop_filter.update(fist)["index_pip_flex"] == pytest.approx(0.0)
+        assert app.teleop_filter.update(fist)["index_pip_flex"] == pytest.approx(95.0 * 0.4)
+    finally:
+        app.close()
+
 
 
 

@@ -170,6 +170,8 @@ class App:
         self._camera_thread: threading.Thread | None = None
         self._hand_base = {n: K.HOME[n] for n in teleop.HAND_JOINTS}
         self.teleop_filter = teleop_filter if teleop_filter is not None else teleop.TeleopFilter()
+        if teleop_filter is None:
+            self.teleop_filter.reset(self._hand_base)
         self.last_query = 0
         self.view = tk.StringVar(value="iso")
         self.status = tk.StringVar(value="outputs off: press Enable")
@@ -253,7 +255,7 @@ class App:
         with self._teleop_lock:
             self._teleop_pose = None
             self._teleop_gen += 1
-            self.teleop_filter.reset()
+            self.teleop_filter.reset(self._hand_base)
 
     def _compose_status(self, base: str) -> str:
         parts = [p for p in (base, self.note, self.action_error, self.tick_error, self.camera_error) if p]
@@ -285,7 +287,7 @@ class App:
                 self._hand_base[name] = value
                 self._teleop_pose = None
                 self._teleop_gen += 1
-                self.teleop_filter.reset()
+                self.teleop_filter.reset(self._hand_base)
         self.dirty = True
         self.clear_stop_note()
 
@@ -299,7 +301,7 @@ class App:
                 self._hand_base[n] = q[n]
             self._teleop_pose = None
             self._teleop_gen += 1
-            self.teleop_filter.reset()
+            self.teleop_filter.reset(self._hand_base)
         self.dirty = True
         self.clear_stop_note()
 

@@ -249,9 +249,17 @@ class TeleopFilter:
         self._pending: dict[str, float] | None = None
         self._pending_count = 0
 
-    def reset(self) -> None:
-        self._state = None
-        self._last_raw = None
+    def reset(self, seed: Mapping[str, float] | None = None) -> None:
+        """Reset filter state; when `seed` is given (e.g., the live commanded pose), seed
+        `_state` and `_last_raw` so a single-frame glitch on the very first frame after reset
+        is rejected just like frame 2+ (OPUS-4)."""
+        if seed is None:
+            self._state = None
+            self._last_raw = None
+        else:
+            q = K.clamp(seed)
+            self._state = dict(q)
+            self._last_raw = dict(q)
         self._pending = None
         self._pending_count = 0
 
