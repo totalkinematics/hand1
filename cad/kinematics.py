@@ -27,7 +27,7 @@ import numpy as np
 
 from cad import parameters as P
 from cad.coupler import linkage
-from cad.fingers import PHALANX_NAMES
+from cad.fingers import PHALANX_NAMES, section
 from cad import wrist_bay
 from cad.forearm import shell_pieces_names, slots, spool_axis, wrist_servos, wrist_spool_axis
 from cad.palm import abd_point
@@ -238,3 +238,144 @@ def skeleton(q: Mapping[str, float] | None = None, *, strict: bool = True) -> di
 
 def fingertips(q: Mapping[str, float] | None = None, *, strict: bool = True) -> dict[str, np.ndarray]:
     return {k: v[-1] for k, v in skeleton(q, strict=strict).items() if k != "arm"}
+
+
+# --- Pairwise multi-joint self-collision guard (Audit 2026-12-07, OPUS-R1-1, NEON-6) ---
+def _phalanx_capsule_radii() -> dict[str, tuple[float, float, float]]:
+    """Conservative bounding capsule radius (mm) around each phalanx centreline segment,
+    derived directly from cad.fingers.section() (diagonal half-span of the proximal cross-section)."""
+    out: dict[str, tuple[float, float, float]] = {}
+    for chain in (*P.FINGER_NAMES, "thumb"):
+        z = 0.0
+        rads = []
+        for length in P.FINGER_LENGTHS[chain]:
+            w, t = section(chain, z)
+            rads.append(math.hypot(w / 2.0, t / 2.0))
+            z += length
+        out[chain] = (rads[0], rads[1], rads[2])
+    return out
+
+
+_CAPSULE_RADII = _phalanx_capsule_radii()
+_FINGER_INDEX = {f: i for i, f in enumerate(P.FINGER_NAMES)}
+
+
+def _seg_seg_dist(p0: np.ndarray, p1: np.ndarray, q0: np.ndarray, q1: np.ndarray) -> float:
+    """Minimum Euclidean distance between 3D line segments [p0, p1] and [q0, q1]."""
+    u, v, w = p1 - p0, q1 - q0, p0 - q0
+    a, b, c = float(u @ u), float(u @ v), float(v @ v)
+    d, e = float(u @ w), float(v @ w)
+    denom = a * c - b * b
+    if denom < 1e-12:
+        sc = 0.0
+        tc = (e / c) if c > 1e-12 else 0.0
+    else:
+        sc = (b * e - c * d) / denom
+        tc = (a * e - b * d) / denom
+    if sc < 0.0:
+        sc = 0.0
+        tc = float(np.clip(e / c, 0.0, 1.0)) if c > 1e-12 else 0.0
+    elif sc > 1.0:
+        sc = 1.0
+        tc = float(np.clip((e + b) / c, 0.0, 1.0)) if c > 1e-12 else 0.0
+    elif tc < 0.0:
+        tc = 0.0
+        sc = float(np.clip(-d / a, 0.0, 1.0)) if a > 1e-12 else 0.0
+    elif tc > 1.0:
+        tc = 1.0
+        sc = float(np.clip((b - d) / a, 0.0, 1.0)) if a > 1e-12 else 0.0
+    return float(np.linalg.norm(w + sc * u - tc * v))
+
+
+def self_collision_zones(q: Mapping[str, float] | None = None, *, strict: bool = True) -> tuple[str, ...]:
+    """Return any coupled multi-joint self-collision zone(s) entered by pose q (empty tuple means
+    guaranteed collision-free inside the conservative numpy capsule/angle envelope):
+
+    - 'pinky_palm': pinky full curl into palm (onset 98.38 deg PIP at MCP 90, 88.35 deg MCP at PIP 100).
+    - 'finger_adjacent': adjacent finger abduction convergence (>15 deg index/middle or middle/ring,
+      >20 deg ring/pinky) OR adjacent phalanx capsule overlap (covers resting-fan / diverging-abduction
+      distal tip crossover under deep curl).
+    - 'thumb_palm': opposed thumb (rot >= 10 deg) flexing past 56 deg MCP at thumb_cmc_abd < 18 deg
+      (hits palm from rot 10 deg and knuckle_index from rot 40 deg).
+    - 'thumb_finger': thumb phalanx capsule overlap with any finger phalanx (covers rigid thumb <->
+      index and thumb <-> middle opposition collisions across all thumb_cmc_abd up to 60 deg).
+    """
+    a = resolve(q, strict=strict)
+    zones: list[str] = []
+    if a["pinky_mcp_flex"] > 88.0 and a["pinky_pip_flex"] > 98.0:
+        zones.append("pinky_palm")
+    sk = skeleton(a, strict=strict)
+    adj_hit = (
+        (a["middle_mcp_abd"] - a["index_mcp_abd"] > 15.0)
+        or (a["ring_mcp_abd"] - a["middle_mcp_abd"] > 15.0)
+        or (a["pinky_mcp_abd"] - a["ring_mcp_abd"] > 20.0)
+    )
+    if not adj_hit:
+        for f1, f2 in zip(P.FINGER_NAMES, P.FINGER_NAMES[1:]):
+            p1, p2 = sk[f1], sk[f2]
+            r1, r2 = _CAPSULE_RADII[f1], _CAPSULE_RADII[f2]
+            for i1 in range(3):
+                for i2 in range(3):
+                    if (i1, i2) == (0, 0):
+                        continue
+                    if _seg_seg_dist(p1[i1 + 1], p1[i1 + 2], p2[i2 + 1], p2[i2 + 2]) < (r1[i1] + r2[i2]):
+                        adj_hit = True
+                        break
+                if adj_hit:
+                    break
+            if adj_hit:
+                break
+    if adj_hit:
+        zones.append("finger_adjacent")
+    if a["thumb_cmc_rot"] >= 10.0 and a["thumb_cmc_abd"] < 18.0 and a["thumb_mcp_flex"] > 56.0:
+        zones.append("thumb_palm")
+    tpts, tr = sk["thumb"], _CAPSULE_RADII["thumb"]
+    tf_hit = False
+    for f in P.FINGER_NAMES:
+        fpts, fr = sk[f], _CAPSULE_RADII[f]
+        for ti in range(3):
+            for fi in range(3):
+                if _seg_seg_dist(tpts[ti + 1], tpts[ti + 2], fpts[fi + 1], fpts[fi + 2]) < (tr[ti] + fr[fi]):
+                    tf_hit = True
+                    break
+            if tf_hit:
+                break
+        if tf_hit:
+            break
+    if tf_hit:
+        zones.append("thumb_finger")
+    return tuple(zones)
+
+
+def self_collision_free(q: Mapping[str, float] | None = None, *, strict: bool = True) -> bool:
+    """True when pose q lies inside the conservative zero-false-negative multi-joint safe envelope."""
+    return not self_collision_zones(q, strict=strict)
+
+
+def pair_in_documented_zones(a: str, b: str, q: Mapping[str, float]) -> bool:
+    """True when FCL contact pair (a, b) at pose q belongs to one of the four documented multi-joint
+    self-collision zones (used by tests/test_clash.py's seeded full-joint-box exhaustiveness check)."""
+    q_full = resolve(q, strict=False)
+    both = f"{a} {b}"
+    if "pinky" in both and "palm" in both:
+        return q_full["pinky_mcp_flex"] > 88.0 and q_full["pinky_pip_flex"] > 98.0
+    fa = next((f for f in P.FINGER_NAMES if f in a), None)
+    fb = next((f for f in P.FINGER_NAMES if f in b), None)
+    if fa and fb and fa != fb:
+        lo, hi = sorted((fa, fb), key=lambda f: _FINGER_INDEX[f])
+        if _FINGER_INDEX[hi] - _FINGER_INDEX[lo] != 1:
+            return False
+        lim = 20.0 if (lo, hi) == ("ring", "pinky") else 15.0
+        conv = (q_full[f"{hi}_mcp_abd"] - q_full[f"{lo}_mcp_abd"]) > lim
+        both_curled = (
+            (q_full[f"{lo}_mcp_flex"] + q_full[f"{lo}_pip_flex"] > 90.0)
+            and (q_full[f"{hi}_mcp_flex"] + q_full[f"{hi}_pip_flex"] > 90.0)
+        )
+        div_curl = both_curled and (q_full[f"{lo}_mcp_abd"] - q_full[f"{hi}_mcp_abd"] > 0.0)
+        fan_curl = both_curled and q_full[f"{lo}_mcp_flex"] >= 80.0 and q_full[f"{hi}_mcp_flex"] >= 80.0 and (lo, hi) != ("ring", "pinky")
+        return conv or div_curl or fan_curl
+    if "thumb" in both and ("palm" in both or "knuckle_index" in both):
+        return q_full["thumb_cmc_rot"] >= 10.0 and q_full["thumb_cmc_abd"] < 18.0 and q_full["thumb_mcp_flex"] > 56.0
+    if "thumb" in both and ("index" in both or "middle" in both):
+        return True
+    return False

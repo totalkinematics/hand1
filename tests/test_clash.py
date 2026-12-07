@@ -151,22 +151,75 @@ def test_multi_joint_combined_flexion_and_fist_safe_envelope(manager):
 
 
 def test_documented_multi_joint_self_collision_boundaries(manager):
-    """Audit 2026-12-07 (HAND1-CAD-BOM-GUIDE-7): independent per-joint limits admit three
-    coupled multi-joint self-collision zones (locked prints + firmware limits unchanged on this
-    slice). Verify the exact boundaries on the real STLs and assert docs/safety.md and
-    docs/spec.md warn builders and host controllers about all three."""
-    assert ("palm", "pinky_distal") in contacts(manager, {"pinky_mcp_flex": 90.0, "pinky_pip_flex": 100.0})
+    """Audit 2026-12-07 (HAND1-CAD-BOM-GUIDE-7, OPUS-R1-1, NEON-6): independent per-joint limits
+    admit four coupled multi-joint self-collision zones across the 18-DOF joint box. Verify the
+    exact boundaries on the real STLs, assert cad.kinematics.self_collision_free() rejects every
+    colliding boundary pose, and verify docs/safety.md, docs/spec.md, and docs/decisions.md
+    document all four zones accurately without claiming an incomplete three-zone list."""
+    # Zone 1: pinky curl into palm (touches above 98.38 deg PIP at MCP 90, 88.35 deg MCP at PIP 100)
+    assert contacts(manager, {"pinky_mcp_flex": 90.0, "pinky_pip_flex": 98.0}) == []
+    assert ("palm", "pinky_distal") in contacts(manager, {"pinky_mcp_flex": 90.0, "pinky_pip_flex": 98.5})
+    assert contacts(manager, {"pinky_mcp_flex": 88.0, "pinky_pip_flex": 100.0}) == []
+    assert ("palm", "pinky_distal") in contacts(manager, {"pinky_mcp_flex": 88.5, "pinky_pip_flex": 100.0})
+
+    # Zone 2: adjacent finger convergence AND deeply-curled resting-fan tip crossover
     assert ("knuckle_index", "knuckle_middle") in contacts(manager, {"index_mcp_abd": -15.0, "middle_mcp_abd": 10.0})
     assert ("knuckle_middle", "knuckle_ring") in contacts(manager, {"middle_mcp_abd": -10.0, "ring_mcp_abd": 15.0})
     assert ("knuckle_pinky", "knuckle_ring") in contacts(manager, {"ring_mcp_abd": -15.0, "pinky_mcp_abd": 20.0})
-    thumb_hit = contacts(manager, {"thumb_cmc_rot": 90.0, "thumb_cmc_abd": 0.0, "thumb_mcp_flex": 80.0})
-    assert ("palm", "thumb_distal") in thumb_hit
+    assert ("index_distal", "middle_distal") in contacts(
+        manager, {"index_mcp_flex": 85.0, "index_pip_flex": 75.0, "middle_mcp_flex": 85.0, "middle_pip_flex": 75.0}
+    )
+
+    # Zone 3 (NEON-6, OPUS-R1-1): opposed thumb into palm & knuckle_index across rot 10-90 deg;
+    # thumb_cmc_abd >= 18 deg clears full 80 deg flex across ALL rot, whereas 16 deg still collides at rot 45-75 deg.
+    for rot in (0.0, 15.0, 30.0, 45.0, 60.0, 75.0, 90.0):
+        assert contacts(manager, {"thumb_cmc_rot": rot, "thumb_cmc_abd": 18.0, "thumb_mcp_flex": 80.0}) == [], f"rot={rot} abd=18 clashed"
+    assert ("palm", "thumb_distal") in contacts(manager, {"thumb_cmc_rot": 60.0, "thumb_cmc_abd": 16.0, "thumb_mcp_flex": 80.0})
+    assert ("palm", "thumb_distal") in contacts(manager, {"thumb_cmc_rot": 30.0, "thumb_cmc_abd": 0.0, "thumb_mcp_flex": 80.0})
+    hit_rot45 = contacts(manager, {"thumb_cmc_rot": 45.0, "thumb_cmc_abd": 0.0, "thumb_mcp_flex": 80.0})
+    assert ("palm", "thumb_distal") in hit_rot45 and ("knuckle_index", "thumb_distal") in hit_rot45
+
+    # Zone 4 (OPUS-R1-1): thumb <-> index rigid contact persists up to maximum 60 deg thumb abduction
+    z4_cases = [
+        ({"thumb_cmc_rot": 90.0, "thumb_cmc_abd": 16.0, "thumb_mcp_flex": 80.0, "index_mcp_flex": 90.0}, ("index_proximal", "thumb_distal")),
+        ({"thumb_cmc_rot": 90.0, "thumb_cmc_abd": 16.0, "thumb_mcp_flex": 40.0, "index_mcp_flex": 60.0, "index_pip_flex": 30.0}, ("index_intermediate", "thumb_distal")),
+        ({"thumb_cmc_rot": 90.0, "thumb_cmc_abd": 60.0, "thumb_mcp_flex": 80.0, "index_mcp_flex": 90.0, "index_pip_flex": 50.0}, ("index_intermediate", "thumb_distal")),
+    ]
+    for q, expected_pair in z4_cases:
+        assert expected_pair in contacts(manager, q), f"expected {expected_pair} contact at {q}"
+        assert not K.self_collision_free(q), f"self_collision_free() failed to reject colliding Zone 4 pose {q}"
+
     safety = (ROOT / "docs" / "safety.md").read_text()
     spec = (ROOT / "docs" / "spec.md").read_text()
+    decisions = (ROOT / "docs" / "decisions.md").read_text()
     for doc, name in ((safety, "docs/safety.md"), (spec, "docs/spec.md")):
-        for phrase in ("multi-joint", "pinky", "abduction", "thumb"):
-            assert phrase in doc.lower(), f"{name} must document multi-joint self-collision zone ({phrase})"
-        assert "98°" in doc and "±7°" in doc and "56°" in doc, f"{name} missing quantified multi-joint safe boundaries"
+        assert "three zones" not in doc.lower() and "three multi-joint" not in doc.lower(), f"{name} still claims incomplete three-zone list"
+        for needle in ("98.3°", "98°", "18°", "knuckle_index", "60°", "self_collision_free"):
+            assert needle in doc, f"{name} missing quantified self-collision detail ({needle})"
+    assert "self_collision_free" in decisions and "18°" in decisions
+
+
+def test_seeded_workspace_sweep_matches_documented_collision_zones_and_safe_guard(manager):
+    """Audit 2026-12-07 (OPUS-R1-1, NEON-6): sample 500 seeded random 18-DOF in-limit poses across
+    the full joint box. Assert (1) every pose accepted by cad.kinematics.self_collision_free() has
+    zero FCL mesh collisions (zero false negatives), and (2) every contact pair observed anywhere
+    in the joint box belongs to one of the four documented physical zones."""
+    rng = np.random.default_rng(20261207)
+    n_guard_safe = 0
+    n_colliding = 0
+    for idx in range(500):
+        q = {j.name: float(rng.uniform(j.lo, j.hi)) for j in P.JOINTS}
+        cs = contacts(manager, q)
+        guard_ok = K.self_collision_free(q)
+        if guard_ok:
+            n_guard_safe += 1
+            assert not cs, f"sample {idx} accepted by self_collision_free() but collided: {cs} at {q}"
+        if cs:
+            n_colliding += 1
+            for a, b in cs:
+                assert K.pair_in_documented_zones(a, b, q), f"sample {idx} unexpected contact {(a, b)} outside documented zones at {q}"
+    assert n_guard_safe >= 150, f"safe guard too narrow/vacuous: only {n_guard_safe}/500 poses accepted"
+    assert n_colliding >= 100, f"expected >= 100 colliding poses in full-box sweep, saw {n_colliding}"
 
 
 # --- Servos in the forearm, and the gimbal's corner poses (decisions L2) ---------------
