@@ -2234,6 +2234,7 @@ int main() {
         [
             cxx,
             "-std=c++17",
+            "-ffp-contract=off",
             "-Wall",
             "-Wextra",
             "-Werror",
@@ -3886,19 +3887,25 @@ def test_r7_sim_float32_overflow_rail_monkeypatch_and_zero_fma_parity(tmp_path: 
     rail_script = [("R", 0, "4.4999999"), ("C", 0, "E"), ("T", 10, ""), ("C", 10, "Q")]
     assert _simulated(rail_script) == _replayed(exe, rail_script)
 
-    # 3. Exact 0-us parity on FMA-sensitive commands (J01=-1.75; C J13 17.82 + S J13 34.47).
+    # 3. Exact 0-us parity on FMA-sensitive commands (J01=-1.75; C J13 17.82 + S J13 34.47; J18=-44.95500564575195).
     fma_script = [
         ("C", 0, "E"),
         ("C", 10, "S J01 -1.75"),
         ("C", 20, "C J13 17.82"),
         ("C", 30, "S J13 34.47"),
+        ("C", 40, "S J18 -44.95500564575195"),
         ("T", 100, ""),
         ("T", 200, ""),
+        ("C", 200, "H"),
         ("T", 300, ""),
-        ("O", 300, ""),
-        ("C", 310, "Q"),
+        ("T", 400, ""),
+        ("O", 400, ""),
+        ("C", 410, "Q"),
     ]
-    assert _simulated(fma_script) == _replayed(exe, fma_script)
+    sim_out = _simulated(fma_script)
+    assert sim_out == _replayed(exe, fma_script)
+    o_line = next(line for line in sim_out if line.startswith("O "))
+    assert int(o_line.split()[-1]) == 1001, f"expected RP2040 1001 us on J18=-44.95500564575195, got {o_line}"
 
     # 4. Live monkeypatching of cad.parameters constants (no import-time frozen caches).
     with monkeypatch.context() as mp:

@@ -423,8 +423,9 @@ def test_firmware_for_servos_that_turn_the_other_way_only_mirrors_their_pulses(t
     cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
     exe = tmp_path / "host_other"
     build = subprocess.run(
-        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(other), str(other / "src" / "controller.cpp"),
-         str(other / "src" / "kinematics.cpp"), str(ROOT / "tests" / "firmware_host_test.cpp"), "-o", str(exe)],
+        [cxx, "-std=c++17", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-I", str(other),
+         str(other / "src" / "controller.cpp"), str(other / "src" / "kinematics.cpp"),
+         str(ROOT / "tests" / "firmware_host_test.cpp"), "-o", str(exe)],
         capture_output=True, text=True, timeout=300,
     )  # fmt: skip
     assert build.returncode == 0, build.stderr
