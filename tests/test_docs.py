@@ -75,6 +75,22 @@ def test_wiring_documents_every_command_and_the_timeout():
         assert f"{P.COMMAND_TIMEOUT_MS} ms" in (DOCS / name).read_text(), name
 
 
+def test_wiring_documents_reply_tx_queue_and_stall_behavior():
+    """OPUS-R4-5: docs/wiring.md section 5 must match ReplyTx in firmware/src/serial_tx.hpp
+    (bounded reply queue overflow drop, STALL_TIMEOUT_MS stall drop, blank CR/LF framing line)
+    instead of promising unconditionally 'One reply line per command.'."""
+    tx_hdr = (ROOT / "firmware" / "src" / "serial_tx.hpp").read_text()
+    stall_ms = int(re.search(r"STALL_TIMEOUT_MS\s*=\s*(\d+)", tx_hdr).group(1))
+    capacity = int(re.search(r"CAPACITY\s*=\s*(\d+)", tx_hdr).group(1))
+    wiring = (DOCS / "wiring.md").read_text()
+    section = wiring[wiring.index("## 5. Serial protocol") :]
+    assert "One reply line per command." not in section
+    assert f"{stall_ms} ms" in section
+    assert f"{capacity}-byte" in section
+    assert "oldest" in section and "empty line" in section
+    assert "CR/LF" in section and "app/client.py" in section
+
+
 def test_hand1_name_in_package_firmware_and_app():
     assert 'name = "hand1"' in (ROOT / "pyproject.toml").read_text()
     assert '#define HAND1_NAME "hand1"' in (ROOT / "firmware" / "config.h").read_text()
