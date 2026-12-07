@@ -2905,3 +2905,52 @@ def test_app_construction_seeds_teleop_filter_with_live_hand_base(tmp_path: Path
         assert out2["index_pip_flex"] > K.HOME["index_pip_flex"]
     finally:
         app.close()
+
+
+def test_readline_nonempty_restores_timeout_if_setter_raises_after_mutating():
+    """CARBON-R3-2: pyserial's timeout setter stores _timeout BEFORE calling _reconfigure_port();
+    if setting timeout_s=1.0 raises SerialException/OSError inside _reconfigure_port(),
+    _readline_nonempty() must still restore ser.timeout back to 0.05 in finally."""
+    from app.client import LinkError, SerialLink
+
+    class FailingTimeoutPort:
+        def __init__(self):
+            self._timeout = 0.05
+            self.writes: list[bytes] = []
+
+        @property
+        def timeout(self):
+            return self._timeout
+
+        @timeout.setter
+        def timeout(self, value):
+            self._timeout = value
+            if value == 1.0:
+                raise OSError("reconfigure port failed")
+
+        def reset_input_buffer(self):
+            pass
+
+        def reset_output_buffer(self):
+            pass
+
+        def write(self, data: bytes):
+            self.writes.append(data)
+            return len(data)
+
+        def readline(self):
+            return b"OK C S\r\n"
+
+        def close(self):
+            pass
+
+    port = FailingTimeoutPort()
+    link = SerialLink.__new__(SerialLink)
+    link.ser = port
+    link.timeout_s = 0.05
+    link._dirty_tx = False
+    link._owed_poison_errs = 0
+    with pytest.raises(LinkError):
+        link.request("C S", timeout_s=1.0)
+    assert port.timeout == pytest.approx(0.05), f"ser.timeout stuck at {port.timeout} after setter error"
+

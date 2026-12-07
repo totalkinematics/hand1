@@ -126,10 +126,10 @@ class SerialLink:
         deadline = time.monotonic() + budget
         prev = self.ser.timeout
         timeout_changed = False
-        if timeout_s is not None and timeout_s != prev:
-            timeout_changed = True
-            self.ser.timeout = timeout_s
         try:
+            if timeout_s is not None and timeout_s != prev:
+                timeout_changed = True
+                self.ser.timeout = timeout_s
             for _ in range(64):
                 raw = self.ser.readline()
                 if not raw.endswith(b"\n"):
