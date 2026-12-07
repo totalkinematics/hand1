@@ -119,6 +119,8 @@
 - **J16–J17 (Wrist)**: Pitch Flex/Ext (MG996R, 1.775 servo° per joint°, -45°..+45°), Yaw Deviation (MG996R, 3.197 servo° per joint°, -25°..+25°). Each MG996R drives its own spool in the forearm; the ratios are the tendon's moment arm over the spool radius (docs/decisions.md L2, L3; section 4.5).
 - **J18 (Forearm)**: Roll Pronation/Supination (MG996R, direct drive + ribbon clock spring, -90°..+90°).
 
+**Coupled multi-joint workspace (audit 2026-12-07, `HAND1-CAD-BOM-GUIDE-7`):** Every joint is collision-free across its own full range and every built-in app preset clears cleanly, but independent limits do not prevent three multi-joint self-collisions checked in `tests/test_clash.py`: (1) full pinky curl (`pinky_mcp_flex = 90°` + `pinky_pip_flex >= 99°` touches the palm; clear up to `98°` PIP or `88°` MCP), (2) adjacent converging finger abductions (symmetric convergence clears up to `±7°` for index/middle and middle/ring, `±10°` for ring/pinky; opposite extremes collide at the knuckle blocks), and (3) opposed thumb flexion at low abduction (`thumb_cmc_rot = 90°`, `thumb_cmc_abd = 0°` clears up to `56°` MCP flex; `thumb_cmc_abd >= 16°` clears `80°`). Host software or teleoperation must guard these coupled regions (see `docs/safety.md` section 3).
+
 ### 4.3 Power Budget
 - **Rails**: Logic: 5.0 V DC (USB/buck, 0.2 A max); Servo Bus: 6.0 V DC regulated (Mean Well LRS-100-6).
 - **Current**: Quiescent: 0.35 A (2.1 W); Nominal (6–8 active servos): 3.5–5.0 A (21–30 W); Max continuous grasp (5-finger grip): 8.5–10.0 A (51–60 W); Peak dynamic stall: 15.5 A (<500 ms, 93 W).

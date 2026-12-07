@@ -99,6 +99,76 @@ def test_fingers_together_keep_margin(meshes):
         assert gap >= FINGER_MARGIN, f"{a}-{b}: {gap:.2f} mm"
 
 
+def test_all_app_presets_and_wrist_combinations_are_clash_free(manager):
+    """Audit 2026-12-07 (HAND1-CAD-BOM-GUIDE-7): every built-in app preset must clear all
+    inter-link meshes, both at neutral wrist and combined with wrist pitch/yaw/roll corners."""
+    from app import poses
+
+    j16, j17, j18 = (P.JOINT_BY_NAME[n] for n in ("wrist_pitch", "wrist_yaw", "forearm_roll"))
+    presets = poses.load_presets()
+    assert len(presets) >= 9
+    for name, q in presets.items():
+        assert contacts(manager, q) == [], f"preset {name} clashes: {contacts(manager, q)}"
+    # Also combine representative multi-joint hand presets with simultaneous wrist/roll corners
+    for name in ("open", "fist", "pinch", "spread"):
+        base = presets[name]
+        for pitch in (j16.lo, j16.hi):
+            for yaw in (j17.lo, j17.hi):
+                pose = {**base, "wrist_pitch": pitch, "wrist_yaw": yaw, "forearm_roll": j18.hi}
+                assert contacts(manager, pose) == [], f"preset {name} + wrist({pitch},{yaw}) clashes"
+
+
+def test_multi_joint_combined_flexion_and_fist_safe_envelope(manager):
+    """Audit 2026-12-07 (HAND1-CAD-BOM-GUIDE-7): verify multi-joint combined poses inside the
+    documented collision-free workspace (simultaneous MCP+PIP curls, full 4-finger fist + opposed
+    thumb + wrist corners, and symmetric adjacent abduction convergence)."""
+    # Index, middle, ring clear at simultaneous full MCP (90) + PIP (100) flexion
+    for f in ("index", "middle", "ring"):
+        q = {f"{f}_mcp_flex": 90.0, f"{f}_pip_flex": 100.0}
+        assert contacts(manager, q) == [], f"{f} full curl (90, 100) clashes"
+    # Pinky clears up to (90, 98) and (88, 100)
+    assert contacts(manager, {"pinky_mcp_flex": 90.0, "pinky_pip_flex": 98.0}) == []
+    assert contacts(manager, {"pinky_mcp_flex": 88.0, "pinky_pip_flex": 100.0}) == []
+    # Full 4-finger fist (85, 95) with thumb outside, and opposed flexed thumb (90, 16, 80) alone, across wrist corners
+    fist_safe = {
+        **{f"{f}_mcp_flex": 85.0 for f in P.FINGER_NAMES},
+        **{f"{f}_pip_flex": 95.0 for f in P.FINGER_NAMES},
+        "thumb_cmc_rot": 45.0,
+        "thumb_cmc_abd": 40.0,
+        "thumb_mcp_flex": 30.0,
+    }
+    opposed_thumb = {"thumb_cmc_rot": 90.0, "thumb_cmc_abd": 16.0, "thumb_mcp_flex": 80.0}
+    for label, base in (("fist_safe", fist_safe), ("opposed_thumb", opposed_thumb)):
+        for pitch, yaw, roll in ((-45.0, -25.0, -90.0), (0.0, 0.0, 0.0), (45.0, 25.0, 90.0)):
+            q = {**base, "wrist_pitch": pitch, "wrist_yaw": yaw, "forearm_roll": roll}
+            assert contacts(manager, q) == [], f"{label} at wrist({pitch},{yaw},{roll}) clashes"
+    # Symmetric adjacent finger convergence safe envelope
+    assert contacts(manager, {"index_mcp_abd": -7.0, "middle_mcp_abd": 7.0}) == []
+    assert contacts(manager, {"middle_mcp_abd": -7.0, "ring_mcp_abd": 7.0}) == []
+    assert contacts(manager, {"ring_mcp_abd": -10.0, "pinky_mcp_abd": 10.0}) == []
+    # Opposed thumb flexion safe envelope at zero CMC abduction
+    assert contacts(manager, {"thumb_cmc_rot": 90.0, "thumb_cmc_abd": 0.0, "thumb_mcp_flex": 56.0}) == []
+
+
+def test_documented_multi_joint_self_collision_boundaries(manager):
+    """Audit 2026-12-07 (HAND1-CAD-BOM-GUIDE-7): independent per-joint limits admit three
+    coupled multi-joint self-collision zones (locked prints + firmware limits unchanged on this
+    slice). Verify the exact boundaries on the real STLs and assert docs/safety.md and
+    docs/spec.md warn builders and host controllers about all three."""
+    assert ("palm", "pinky_distal") in contacts(manager, {"pinky_mcp_flex": 90.0, "pinky_pip_flex": 100.0})
+    assert ("knuckle_index", "knuckle_middle") in contacts(manager, {"index_mcp_abd": -15.0, "middle_mcp_abd": 10.0})
+    assert ("knuckle_middle", "knuckle_ring") in contacts(manager, {"middle_mcp_abd": -10.0, "ring_mcp_abd": 15.0})
+    assert ("knuckle_pinky", "knuckle_ring") in contacts(manager, {"ring_mcp_abd": -15.0, "pinky_mcp_abd": 20.0})
+    thumb_hit = contacts(manager, {"thumb_cmc_rot": 90.0, "thumb_cmc_abd": 0.0, "thumb_mcp_flex": 80.0})
+    assert ("palm", "thumb_distal") in thumb_hit
+    safety = (ROOT / "docs" / "safety.md").read_text()
+    spec = (ROOT / "docs" / "spec.md").read_text()
+    for doc, name in ((safety, "docs/safety.md"), (spec, "docs/spec.md")):
+        for phrase in ("multi-joint", "pinky", "abduction", "thumb"):
+            assert phrase in doc.lower(), f"{name} must document multi-joint self-collision zone ({phrase})"
+        assert "98°" in doc and "±7°" in doc and "56°" in doc, f"{name} missing quantified multi-joint safe boundaries"
+
+
 # --- Servos in the forearm, and the gimbal's corner poses (decisions L2) ---------------
 # These use the CAD solids, because the servo bodies are nominal envelopes, not printed
 # parts, so they are not in stl/.
