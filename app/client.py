@@ -109,7 +109,10 @@ class SerialLink:
             if isinstance(serial_exc, type) and issubclass(serial_exc, BaseException)
             else _SERIAL_ERRORS
         )
-        self.ser = serial.Serial(port, baud, timeout=timeout_s, write_timeout=timeout_s)
+        try:
+            self.ser = serial.Serial(port, baud, timeout=timeout_s, write_timeout=timeout_s)
+        except serial_errors as exc:
+            raise LinkError(f"{port!r}: {exc}") from exc
         try:
             time.sleep(0.1)
             self.ser.reset_input_buffer()

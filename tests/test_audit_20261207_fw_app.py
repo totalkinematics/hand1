@@ -3829,3 +3829,32 @@ def test_dirty_tx_sync_tag_prevents_early_return_and_desync_under_stacked_timeou
     assert sim_ro.handle("V 1 2", 260) == (False, "ERR unknown command or wrong arguments")
     sim_ro.tick(P.COMMAND_TIMEOUT_MS + 10)
     assert not sim_ro.enabled and sim_ro.reason == "timeout"
+
+
+def test_carbon_r5_2_post_timeout_framing_errors_match_firmware_replay(tmp_path: Path) -> None:
+    """CARBON-R5-2: LineReader rejects TOO_LONG and BAD_BYTE before Controller::handle(), so a
+    post-timeout framing error leaves outputs unchanged until tick()/valid line, matching firmware.ino."""
+    from tests.test_app import _build_replay, _replayed, _simulated
+
+    exe = _build_replay(tmp_path)
+    t_over = P.COMMAND_TIMEOUT_MS + 50
+    for bad in ("S" * (P.LINE_MAX_LEN + 10), "\x00"):
+        script = [("C", 0, "E"), ("C", t_over, bad), ("O", 0, ""), ("T", t_over, ""), ("O", 0, "")]
+        assert _simulated(script) == _replayed(exe, script), f"mismatch for {bad!r}"
+
+
+def test_carbon_r5_3_serial_link_init_wraps_serial_open_errors_as_link_error(monkeypatch) -> None:
+    """CARBON-R5-3: SerialLink.__init__ must convert serial.Serial() open failures (SerialException,
+    termios.error, OSError) into LinkError instead of leaking raw pyserial/termios exceptions."""
+    import serial
+    import termios
+
+    from app.client import LinkError, SerialLink
+
+    for exc in (serial.SerialException("port busy"), termios.error(5, "Input/output error"), OSError("no device")):
+        def _fail(*_args, _exc=exc, **_kwargs):
+            raise _exc
+
+        monkeypatch.setattr(serial, "Serial", _fail)
+        with pytest.raises(LinkError, match="/dev/ttyFAKE"):
+            SerialLink("/dev/ttyFAKE", baud=115200, timeout_s=0.1)

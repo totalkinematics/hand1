@@ -213,12 +213,14 @@ class SimulatedHand:
         for an empty line (0 bytes before the line end), matching firmware.ino LineReader::NONE."""
         if not line:
             return False, None
-        if self.enabled and now_ms - self.last_cmd > P.COMMAND_TIMEOUT_MS:
-            self._stop("timeout")
+        # LineReader rejects overlong/NUL-tainted frames before Controller::handle(), so timeout checks
+        # only run once a framed line reaches Controller::handle() (CARBON-R5-2).
         if len(line.replace("\x00", "").encode()) > P.LINE_MAX_LEN:
             return False, "ERR line too long"
         if "\x00" in line:
             return False, "ERR bad byte in line"
+        if self.enabled and now_ms - self.last_cmd > P.COMMAND_TIMEOUT_MS:
+            self._stop("timeout")
         tok = [t for t in _SEP.split(line) if t]
         if len(tok) > N + 2:
             return False, "ERR too many fields"
