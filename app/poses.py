@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from cad import kinematics as K
+from cad import parameters as P
 
 APP_DIR = Path(__file__).resolve().parent
 PRESETS_FILE = APP_DIR / "presets" / "gestures.json"
@@ -28,8 +29,21 @@ def full_pose(pose: Mapping[str, float]) -> dict[str, float]:
     return K.resolve(pose, strict=True)
 
 
+def _validate_pose_name(name: object, *, strip: bool = False, prefix: str = "", suffix: str = "") -> str:
+    if not isinstance(name, str):
+        raise ValueError(f"{prefix}pose name must be a string, got {type(name).__name__}{suffix}")
+    clean = name.strip() if strip else name
+    if not clean or clean != clean.strip():
+        raise ValueError(f"{prefix}pose name is empty or has leading/trailing whitespace: {K._preview(name)}{suffix}")
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in clean):
+        raise ValueError(f"{prefix}pose name contains control characters: {K._preview(name)}{suffix}")
+    return clean
+
+
 def load_presets(path: Path | None = None) -> dict[str, dict[str, float]]:
     path = PRESETS_FILE if path is None else Path(path)
+    if path.is_dir():
+        raise ValueError(f"{path}: expected a JSON file, got directory")
     try:
         data = json.loads(path.read_text())
     except (ValueError, UnicodeDecodeError, RecursionError) as exc:
@@ -38,14 +52,13 @@ def load_presets(path: Path | None = None) -> dict[str, dict[str, float]]:
         raise ValueError(f"{path}: expected a non-empty object of named poses")
     out = {}
     for name, pose in data.items():
-        if not isinstance(name, str) or not name.strip() or name != name.strip():
-            raise ValueError(f"{path}: preset name is empty or has leading/trailing whitespace: {name!r}")
+        clean = _validate_pose_name(name, strip=False, prefix=f"{path}: preset ")
         if not isinstance(pose, dict):
-            raise ValueError(f"{path}: preset {name!r}: expected an object of joint angles")
+            raise ValueError(f"{path}: preset {clean!r}: expected an object of joint angles")
         try:
-            out[name] = full_pose(pose)
+            out[clean] = full_pose(pose)
         except (ValueError, TypeError) as exc:
-            raise ValueError(f"{path}: preset {name!r}: {exc}") from exc
+            raise ValueError(f"{path}: preset {clean!r}: {exc}") from exc
     return out
 
 
@@ -64,6 +77,8 @@ class PoseStore:
         self.path = Path(path)
         self.poses: dict[str, dict[str, float]] = {}
         if self.path.exists():
+            if self.path.is_dir():
+                raise ValueError(f"{self.path}: expected a JSON file, got directory; fix or delete it")
             try:
                 raw = json.loads(self.path.read_text())
             except (ValueError, UnicodeDecodeError, RecursionError) as exc:
@@ -71,15 +86,13 @@ class PoseStore:
             if not isinstance(raw, dict):
                 raise ValueError(f"{self.path}: expected an object of named poses; fix or delete the file")
             for k, v in raw.items():
-                key = str(k)
-                if not key.strip() or key != key.strip():
-                    raise ValueError(f"{self.path}: pose name is empty or has leading/trailing whitespace: {k!r}; fix or delete the file")
+                key = _validate_pose_name(k, strip=False, prefix=f"{self.path}: ", suffix="; fix or delete the file")
                 if not isinstance(v, dict):  # null, [] or 0 loaded as the open pose (hand1-code-5 F3)
-                    raise ValueError(f"{self.path}: pose {k!r}: expected an object of joint angles; fix or delete it")
+                    raise ValueError(f"{self.path}: pose {key!r}: expected an object of joint angles; fix or delete it")
                 try:
                     self.poses[key] = full_pose(v)
                 except (ValueError, TypeError, AttributeError) as exc:
-                    raise ValueError(f"{self.path}: pose {k!r}: {exc}; fix or delete it") from exc
+                    raise ValueError(f"{self.path}: pose {key!r}: {exc}; fix or delete it") from exc
 
     def names(self) -> list[str]:
         return sorted(self.poses)
@@ -88,12 +101,15 @@ class PoseStore:
         return dict(self.poses[name])
 
     def save(self, name: str, pose: Mapping[str, float]) -> None:
-        name = name.strip()
-        if not name:
-            raise ValueError("pose name is empty")
+        clean = _validate_pose_name(name, strip=True)
         q = full_pose(pose)
+        limits = {j.name: (j.lo, j.hi) for j in P.JOINTS}
+        rounded = {
+            k: min(max(round(v, 2), limits[k][0]), limits[k][1])
+            for k, v in q.items()
+        }
         updated = dict(self.poses)
-        updated[name] = {k: round(v, 2) for k, v in q.items()}
+        updated[clean] = rounded
         self._write(updated)
         self.poses = updated
 

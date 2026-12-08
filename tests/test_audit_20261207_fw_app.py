@@ -6137,6 +6137,96 @@ def test_r16_startup_resync_teleop_overflow_gen_config_isfinite_and_docs(monkeyp
     assert "J18 (`forearm_roll`) uses the full 180°" in cal and "500–2500 µs" in cal
 
 
+def test_r16_carbon_r15_1_to_4_gen_config_teleop_close_cli_and_poses(tmp_path: Path, monkeypatch) -> None:
+    """CARBON-R15-1..4:
+    1. gen_config rejects bool/float board/channel/turn and unknown servo with ValueError (not KeyError).
+    2. teleop.to_hand_frame coerces list inputs and rejects wrong shapes with ValueError (not TypeError/IndexError).
+    3. SerialLink.close() and app.main teardown catch termios.error / LinkError; CLI --seed/--camera bound reprs & reject -1.
+    4. poses.py rejects non-str & control-char pose names, rejects directory paths with ValueError, and clamps round(v, 2).
+    """
+    import subprocess
+    import sys
+    import termios
+    from dataclasses import replace
+
+    import numpy as np
+
+    from app import main as app_main
+    from app import poses, sim, teleop
+    from cad import parameters as P
+    from firmware import gen_config
+
+    # 1. CARBON-R15-1
+    for bad_j in (
+        replace(P.JOINTS[-1], board=True),  # type: ignore[arg-type]
+        replace(P.JOINTS[-1], channel=1.5),  # type: ignore[arg-type]
+        replace(P.JOINTS[0], servo="MG995"),
+        replace(P.JOINTS[0], code="J01;bad"),
+    ):
+        joints = list(P.JOINTS)
+        joints[0] = bad_j if bad_j.code != P.JOINTS[-1].code else joints[0]
+        if bad_j.code == P.JOINTS[-1].code:
+            joints[-1] = bad_j
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "JOINTS", tuple(joints))
+            with pytest.raises(ValueError):
+                gen_config.render()
+
+    # 2. CARBON-R15-2
+    lm = teleop.landmarks_from_pose({})
+    pts, _ = teleop.to_hand_frame(lm.tolist())
+    assert pts.shape == (21, 3)
+    with pytest.raises(ValueError):
+        teleop.to_hand_frame(np.zeros((5, 3)))
+    with pytest.raises(ValueError):
+        teleop.to_hand_frame("not-landmarks")
+
+    # 3. CARBON-R15-3
+    class BadCloseLink:
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            return sim.SimulatedHand().handle("L", 0)[1] if line == "L" else "OK X"
+
+        def close(self) -> None:
+            raise termios.error(6, "Device not configured")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(app_main, "SimLink", lambda: BadCloseLink())
+        mp.setattr(app_main, "run_gui", lambda *_a, **_kw: 0)
+        assert app_main.main(["--sim"]) == 0
+
+    r_huge = subprocess.run(
+        [sys.executable, str(ROOT / "app" / "main.py"), "--test-mode", "--seed", "9" * 5000],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert r_huge.returncode != 0 and len(r_huge.stderr) < 500, r_huge.stderr
+    r_neg_cam = subprocess.run(
+        [sys.executable, str(ROOT / "app" / "main.py"), "--camera", "-1"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert r_neg_cam.returncode != 0
+
+    # 4. CARBON-R15-4
+    ps = poses.PoseStore(tmp_path / "user.json")
+    with pytest.raises(ValueError, match="string"):
+        ps.save(123, {})  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="control"):
+        ps.save("pose\n2", {})
+    with pytest.raises(ValueError, match="directory"):
+        poses.load_presets(tmp_path)
+    # Rounding near non-centi-degree joint bound stays reloadable.
+    j0_tight = replace(P.JOINTS[0], hi=15.126)
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", (j0_tight, *P.JOINTS[1:]))
+        ps.save("edge", {j0_tight.name: 15.126})
+        reloaded = poses.PoseStore(tmp_path / "user.json")
+        assert reloaded.get("edge")[j0_tight.name] <= 15.126
+
+
+
 
 
 

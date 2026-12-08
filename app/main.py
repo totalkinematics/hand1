@@ -27,7 +27,16 @@ if str(ROOT) not in sys.path:
 import numpy as np  # noqa: E402
 
 from app import teleop  # noqa: E402
-from app.client import HandClient, HandError, LinkError, ManualClock, SerialLink, SimLink, monotonic_ms  # noqa: E402
+from app.client import (  # noqa: E402
+    _SERIAL_ERRORS,
+    HandClient,
+    HandError,
+    LinkError,
+    ManualClock,
+    SerialLink,
+    SimLink,
+    monotonic_ms,
+)
 from app.poses import PoseStore, load_presets  # noqa: E402
 from cad import kinematics as K  # noqa: E402
 from cad import parameters as P  # noqa: E402
@@ -552,7 +561,7 @@ class App:
         finally:
             try:
                 self.link.close()
-            except OSError:
+            except (LinkError, *_SERIAL_ERRORS):
                 pass
             finally:
                 if self._camera_thread is not None and self._camera_thread is not threading.current_thread():
@@ -592,9 +601,9 @@ def _non_negative_int(raw: str) -> int:
     try:
         value = int(raw)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"invalid int value: {raw!r}") from exc
+        raise argparse.ArgumentTypeError(f"invalid int value: {K._preview(raw)}") from exc
     if value < 0:
-        raise argparse.ArgumentTypeError(f"must be >= 0, got {value}")
+        raise argparse.ArgumentTypeError(f"must be >= 0, got {K._preview(raw)}")
     return value
 
 
@@ -602,9 +611,9 @@ def _positive_int(raw: str) -> int:
     try:
         value = int(raw)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"invalid int value: {raw!r}") from exc
+        raise argparse.ArgumentTypeError(f"invalid int value: {K._preview(raw)}") from exc
     if value < 1:
-        raise argparse.ArgumentTypeError(f"must be >= 1, got {value}")
+        raise argparse.ArgumentTypeError(f"must be >= 1, got {K._preview(raw)}")
     return value
 
 
@@ -614,7 +623,7 @@ def main(argv: list[str] | None = None) -> int:
     src = ap.add_mutually_exclusive_group()
     src.add_argument("--sim", action="store_true", help="drive the simulated hand (default)")
     src.add_argument("--port", help="serial port of the hand1 Pico, e.g. /dev/cu.usbmodem1101")
-    ap.add_argument("--camera", type=int, help="webcam index for hand tracking (needs opencv-python and mediapipe)")
+    ap.add_argument("--camera", type=_non_negative_int, help="webcam index for hand tracking (needs opencv-python and mediapipe)")
     ap.add_argument("--test-mode", action="store_true", help="headless self-test against the simulated hand")
     ap.add_argument("--frames", type=_positive_int, default=25, help="hand-tracking frames in test mode (>= 1)")
     ap.add_argument("--seed", type=_non_negative_int, default=0, help="random seed for test mode (>= 0)")
@@ -634,7 +643,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         try:
             link.close()  # a refused limit check or a window that did not open still frees the serial port
-        except OSError:
+        except (LinkError, *_SERIAL_ERRORS):
             pass
 
 

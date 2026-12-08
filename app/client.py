@@ -156,6 +156,7 @@ class SerialLink:
             if isinstance(serial_exc, type) and issubclass(serial_exc, BaseException)
             else _SERIAL_ERRORS
         )
+        self._serial_errors = serial_errors
         try:
             self.ser = serial.Serial(port, baud_rate, timeout=timeout_s, write_timeout=timeout_s)
         except serial_errors as exc:
@@ -317,7 +318,11 @@ class SerialLink:
         return reply
 
     def close(self) -> None:
-        self.ser.close()
+        errors = getattr(self, "_serial_errors", _SERIAL_ERRORS)
+        try:
+            self.ser.close()
+        except errors as exc:
+            raise LinkError(f"close failed: {exc}") from exc
 
 
 @dataclass(frozen=True)

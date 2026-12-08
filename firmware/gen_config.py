@@ -26,20 +26,34 @@ CONFIG_H = Path(__file__).with_name("config.h")
 
 
 def _f(v: float) -> str:
+    if isinstance(v, bool):
+        raise ValueError(f"config float must not be bool: {v!r}")
     fv = float(v)
     if not math.isfinite(fv):
         raise ValueError(f"non-finite config float: {v!r}")
     return f"{fv!r}f"
 
 
+def _strict_int(name: str, v: object) -> int:
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise ValueError(f"{name} must be an integer, got {v!r}")
+    return v
+
+
+def _validate_ident(kind: str, val: object) -> str:
+    if not isinstance(val, str) or not val or any(ch.isspace() or ch in ';"' or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in val):
+        raise ValueError(f"invalid joint {kind}: {val!r}")
+    return val
+
+
 def _validate() -> None:
-    if not math.isfinite(P.SERVO_RANGE_DEG):
+    if isinstance(P.SERVO_RANGE_DEG, bool) or not math.isfinite(P.SERVO_RANGE_DEG):
         raise ValueError(f"SERVO_RANGE_DEG must be finite, got {P.SERVO_RANGE_DEG!r}")
     for attr in ("name", "code"):
         seen: set[str] = set()
         dups: set[str] = set()
         for j in P.JOINTS:
-            val = getattr(j, attr)
+            val = _validate_ident(attr, getattr(j, attr))
             if val in seen:
                 dups.add(val)
             seen.add(val)
@@ -48,7 +62,17 @@ def _validate() -> None:
     outputs: dict[tuple[int, int], str] = {}
     by_name = {j.name: j for j in P.JOINTS}
     for j in P.JOINTS:
-        if not all(math.isfinite(x) for x in (j.lo, j.hi, j.home, j.ratio, j.cross)):
+        if j.servo not in P.SERVO_PULSE_TURN or j.servo not in P.SERVO_SPEED_DEG_PER_S:
+            raise ValueError(f"{j.code}: unknown servo model {j.servo!r}")
+        spd = P.SERVO_SPEED_DEG_PER_S[j.servo]
+        if isinstance(spd, bool) or not (math.isfinite(spd) and spd > 0):
+            raise ValueError(f"{j.code}: servo {j.servo!r} speed must be finite and positive, got {spd!r}")
+        board = _strict_int(f"{j.code}: board", j.board)
+        channel = _strict_int(f"{j.code}: channel", j.channel)
+        turn = _strict_int(f"{j.code}: turn", j.turn)
+        if turn not in (1, -1):
+            raise ValueError(f"{j.code}: turn {turn} must be +1 or -1")
+        if any(isinstance(x, bool) or not math.isfinite(x) for x in (j.lo, j.hi, j.home, j.ratio, j.cross)):
             raise ValueError(f"{j.code}: joint limits, ratio, and cross must be finite")
         if j.cross_from:
             if j.cross_from not in by_name:
@@ -56,7 +80,7 @@ def _validate() -> None:
             if not j.cross:
                 raise ValueError(f"{j.code}: cross_from {j.cross_from!r} requires a non-zero cross ratio")
             f = by_name[j.cross_from]
-            if not (math.isfinite(f.lo) and math.isfinite(f.hi)):
+            if any(isinstance(x, bool) or not math.isfinite(x) for x in (f.lo, f.hi)):
                 raise ValueError(f"{j.code}: cross_from joint {f.code} limits must be finite")
         else:
             f = None
@@ -64,14 +88,14 @@ def _validate() -> None:
             raise ValueError(f"{j.code}: cross ratio {j.cross} names no joint")
         if j.cross_from == j.name:
             raise ValueError(f"{j.code}: its cross term names itself")
-        if (j.board, j.channel) in outputs:  # two servos on one output would both follow one joint
-            raise ValueError(f"{j.code}: board {j.board} channel {j.channel} is already {outputs[(j.board, j.channel)]}'s")
-        outputs[(j.board, j.channel)] = j.code
+        if (board, channel) in outputs:  # two servos on one output would both follow one joint
+            raise ValueError(f"{j.code}: board {board} channel {channel} is already {outputs[(board, channel)]}'s")
+        outputs[(board, channel)] = j.code
         span = j.ratio * (j.hi - j.lo) + (abs(j.cross) * (f.hi - f.lo) if f else 0.0)  # the servo's travel over the joint box
         if not (span <= P.SERVO_RANGE_DEG):
             raise ValueError(f"{j.code}: servo span {span} deg exceeds {P.SERVO_RANGE_DEG}")
-        if not 0 <= j.board < len(P.PCA9685_ADDRESSES) or not 0 <= j.channel < 16:
-            raise ValueError(f"{j.code}: board {j.board} channel {j.channel} out of range")
+        if not 0 <= board < len(P.PCA9685_ADDRESSES) or not 0 <= channel < 16:
+            raise ValueError(f"{j.code}: board {board} channel {channel} out of range")
         if not j.lo <= j.home <= j.hi:
             raise ValueError(f"{j.code}: home {j.home} outside [{j.lo}, {j.hi}]")
         if not j.ratio > 0 or j.sign not in (1, -1):
