@@ -8881,7 +8881,160 @@ int main() {
     assert "1–64" in wiring_v[0] or "1-64" in wiring_v[0], wiring_v[0]
 
 
+def test_r22_opus_r21_1_cli_startup_errors_and_sync_timeout_message(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """OPUS-R21-1: CLI startup link/hand errors must exit with code 1 and a clean single-line
+    error message (zero Python traceback) naming the port and an actionable hint, while direct
+    calls to app.main.main() preserve their LinkError/HandError raising contract."""
+    import os
+    import runpy
+    import sys
 
+    import serial
 
+    from app import client
+    from app import main as app_main
 
+    # 1. Subprocess (python -m app.main) on nonexistent port: exit 1, 1-line stderr, no traceback
+    bad_port = "/dev/nonexistent-hand1-port"
+    res_missing = subprocess.run(
+        [sys.executable, "-m", "app.main", "--port", bad_port],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert res_missing.returncode == 1, (res_missing.returncode, res_missing.stderr)
+    assert "Traceback" not in res_missing.stderr, res_missing.stderr
+    missing_lines = [ln for ln in res_missing.stderr.splitlines() if ln.strip()]
+    assert len(missing_lines) == 1, res_missing.stderr
+    assert missing_lines[0].startswith(f"{P.FIRMWARE_NAME}: error:"), missing_lines[0]
+    assert bad_port in missing_lines[0], missing_lines[0]
+
+    # 2. Subprocess (python app/main.py) on silent PTY slave (wrong device / unflashed Pico):
+    #    exit 1, 1-line stderr, no traceback, names slave port + firmware + actionable hint, no jargon
+    if hasattr(os, "openpty"):
+        master_fd, slave_fd = os.openpty()
+        try:
+            slave_path = os.ttyname(slave_fd)
+            res_silent = subprocess.run(
+                [sys.executable, str(ROOT / "app" / "main.py"), "--port", slave_path],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        finally:
+            os.close(master_fd)
+            os.close(slave_fd)
+        assert res_silent.returncode == 1, (res_silent.returncode, res_silent.stderr)
+        assert "Traceback" not in res_silent.stderr, res_silent.stderr
+        silent_lines = [ln for ln in res_silent.stderr.splitlines() if ln.strip()]
+        assert len(silent_lines) == 1, res_silent.stderr
+        assert silent_lines[0].startswith(f"{P.FIRMWARE_NAME}: error:"), silent_lines[0]
+        assert slave_path in silent_lines[0], silent_lines[0]
+        assert P.FIRMWARE_NAME in silent_lines[0], silent_lines[0]
+        assert "no reply" in silent_lines[0].lower(), silent_lines[0]
+        assert "dirty-TX" not in silent_lines[0], silent_lines[0]
+        assert "pico" in silent_lines[0].lower() and "flashed" in silent_lines[0].lower(), silent_lines[0]
+
+    # 3. In-process __main__ via runpy on check_limits() HandError: exit 1, 1-line stderr, port closed
+    closed: list[bool] = []
+
+    class _MismatchLink:
+        def __init__(self, _port: str) -> None:
+            pass
+
+        def close(self) -> None:
+            closed.append(True)
+
+    mismatch_msg = "index_mcp_abd: hand reports (0.0, 15.0, 0.0), parameters say (-15.0, 15.0, 0.0)"
+    with monkeypatch.context() as mp:
+        mp.setattr(client, "SerialLink", _MismatchLink)
+        mp.setattr(
+            client.HandClient,
+            "check_limits",
+            lambda _self: (_ for _ in ()).throw(client.HandError(mismatch_msg)),
+        )
+        mp.setattr(sys, "argv", ["app/main.py", "--port", "/dev/cu.usbmodem_mismatch"])
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as ei:
+            runpy.run_path(str(ROOT / "app" / "main.py"), run_name="__main__")
+    assert ei.value.code == 1
+    assert closed == [True]
+    err_mismatch = capsys.readouterr().err
+    assert "Traceback" not in err_mismatch, err_mismatch
+    mismatch_lines = [ln for ln in err_mismatch.splitlines() if ln.strip()]
+    assert len(mismatch_lines) == 1, err_mismatch
+    assert mismatch_lines[0] == f"{P.FIRMWARE_NAME}: error: {mismatch_msg}"
+
+    # 4. SerialLink._flush_dirty_tx message details: stored port, ser.port fallback, no-port fallback, dynamic FIRMWARE_NAME
+    class _SilentSer:
+        def __init__(self, port: str | None = None, *_a, timeout: float = 0.05, **_kw) -> None:
+            if port is not None:
+                self.port = port
+            self.timeout = timeout
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            return len(data)
+
+        def readline(self) -> bytes:
+            return b""
+
+        def close(self) -> None:
+            pass
+
+    with monkeypatch.context() as mp:
+        mp.setattr(serial, "Serial", _SilentSer)
+        mp.setattr("time.sleep", lambda _s: None)
+        lk = client.SerialLink("/dev/cu.usbmodem_silent", timeout_s=0.05)
+        try:
+            with pytest.raises(client.LinkError) as ei_link:
+                lk.request("L")
+        finally:
+            lk.close()
+    msg_open = str(ei_link.value)
+    assert "/dev/cu.usbmodem_silent" in msg_open
+    assert P.FIRMWARE_NAME in msg_open
+    assert "0.05 s" in msg_open
+    assert "no reply" in msg_open.lower()
+    assert "dirty-TX" not in msg_open
+
+    # SerialLink.__new__ with bare port mock (no _port_name, no ser.port): clean message without "None"
+    lk_bare = client.SerialLink.__new__(client.SerialLink)
+    lk_bare.timeout_s = 0.05
+    lk_bare._dirty_tx = True
+    lk_bare._sync_seq = 0
+    lk_bare.ser = _SilentSer(port=None)
+    with pytest.raises(client.LinkError) as ei_bare:
+        lk_bare.request("H")
+    msg_bare = str(ei_bare.value)
+    assert "None" not in msg_bare
+    assert P.FIRMWARE_NAME in msg_bare
+    assert "no reply" in msg_bare.lower()
+
+    # SerialLink.__new__ with ser.port fallback + dynamic P.FIRMWARE_NAME
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "FIRMWARE_NAME", "hand2")
+        lk_ser_port = client.SerialLink.__new__(client.SerialLink)
+        lk_ser_port.timeout_s = 0.05
+        lk_ser_port._dirty_tx = True
+        lk_ser_port._sync_seq = 0
+        lk_ser_port.ser = _SilentSer(port="/dev/cu.usbmodem_alt")
+        with pytest.raises(client.LinkError) as ei_alt:
+            lk_ser_port.request("H")
+    msg_alt = str(ei_alt.value)
+    assert "/dev/cu.usbmodem_alt" in msg_alt
+    assert "hand2" in msg_alt
+
+    # 5. Direct programmatic call to app.main.main() still raises LinkError unchanged
+    with pytest.raises(client.LinkError, match=bad_port):
+        app_main.main(["--port", bad_port])
 

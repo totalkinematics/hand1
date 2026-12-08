@@ -187,6 +187,7 @@ class SerialLink:
     _dirty_tx: bool = False
     _sync_seq: int = 0
     _closed: bool = False
+    _port_name: str | None = None
     _serial_errors: tuple[type[BaseException], ...] = _SERIAL_ERRORS
 
     def __init__(self, port: str, baud: int | None = None, timeout_s: float = 0.05) -> None:
@@ -200,6 +201,7 @@ class SerialLink:
         # was lost, keep two ticks' waits and a lost command well inside the firmware's 300 ms timeout, and a Pico that
         # stops reading cannot hold the app's window (review 2026-12-02, M18; Neon re-check, hand1-code-5 F1).
         self.timeout_s = timeout_val
+        self._port_name = port
         # Arm V <seq> resync with a fresh non-repeating starting token on every session so any
         # surviving TinyUSB CDC TX FIFO bytes (including a prior session's V reply) are drained
         # deterministically (NEON-R15-1 / OPUS-1 / NEON-R17-1).
@@ -341,7 +343,12 @@ class SerialLink:
             self.ser.reset_output_buffer()
         except self._errors():
             pass
-        raise LinkError("no reply to dirty-TX flush")
+        port = self._port_name or getattr(self.ser, "port", None)
+        port_prefix = f"{port}: " if isinstance(port, str) and port else ""
+        raise LinkError(
+            f"{port_prefix}no reply to 'V {P.FIRMWARE_NAME}' sync within {budget:g} s "
+            f"(check cable/port — is this the {P.FIRMWARE_NAME} Pico, flashed with this firmware?)"
+        )
 
     def request(self, line: str, timeout_s: float | None = None) -> str:
         _validate_command_line(line, allow_empty=True)

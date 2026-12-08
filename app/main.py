@@ -799,4 +799,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (LinkError, HandError) as exc:
+        print(f"{P.FIRMWARE_NAME}: error: {exc}", file=sys.stderr, flush=True)
+        raise SystemExit(1) from None
