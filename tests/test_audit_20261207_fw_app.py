@@ -477,15 +477,18 @@ int main() {
     assert "channel_counts(" in pca_cpp
 
 
-def test_firmware_header_comment_parse_joint_whitespace_and_sim_backward_tick(tmp_path: Path):
-    """hand1-firmware-app-10: controller.h documents TRIM_SLEW_DEG_PER_S, C++ parse_joint rejects
-    leading vertical-tab/form-feed whitespace matching app/sim.py, and SimulatedHand.tick() clamps
-    backward timestamps to dt_ms = 0."""
+def test_firmware_header_comment_parse_joint_whitespace_and_u32_wraparound_tick(tmp_path: Path):
+    """hand1-firmware-app-10 & NEON-R11-1: controller.h documents TRIM_SLEW_DEG_PER_S, C++
+    parse_joint rejects leading vertical-tab/form-feed whitespace matching app/sim.py, and
+    SimulatedHand.tick() matches C++ Controller::tick()'s modular uint32_t wraparound contract
+    (dt_ms = min((now - last) & 0xFFFFFFFF, 100)) identically across timeout wraparound and
+    true 32-bit millis() rollover."""
     hdr = (FW / "src" / "controller.h").read_text()
     c_block = hdr.split("C <joint> <trim>", 1)[1].split("V                   ", 1)[0]
     assert "TRIM_SLEW_DEG_PER_S" in c_block and "SLEW_DEG_PER_S" not in c_block.replace("TRIM_SLEW_DEG_PER_S", "")
 
-    # Backward tick in SimulatedHand must not move target/estimate away from goal
+    # Case A: tick(50) after begin/E/S at 100 and tick(110): unsigned (50 - 100) & 0xFFFFFFFF > 300 ms
+    # trips timeout stop before slewing, leaving target/estimate unchanged.
     sim = SimulatedHand()
     sim.begin(100)
     assert sim.handle("E", 100)[0]
@@ -494,8 +497,27 @@ def test_firmware_header_comment_parse_joint_whitespace_and_sim_backward_tick(tm
     t_after = sim.target[1]
     e_after = sim.estimate[1]
     assert t_after > 0.0 and e_after > 0.0
-    sim.tick(50)  # backward timestamp: dt_ms must clamp to 0, not negative
+    sim.tick(50)
+    assert not sim.enabled and sim.reason == "timeout"
     assert sim.target[1] == t_after and sim.estimate[1] == e_after
+    q_case_a = sim.handle("Q", 50)[1]
+
+    # Case B: true uint32_t millis() rollover (0xFFFFFFF0 -> 0xFFFFFFFA -> 0x00000004 -> 0x000000CC):
+    # 10 ms step across 0xFFFFFFFF->0 slews normally, and a 200 ms step clamps dt_ms to 100 ms while
+    # remaining inside the 300 ms command timeout.
+    sim_w = SimulatedHand()
+    sim_w.begin(0xFFFFFFF0)
+    assert sim_w.handle("E", 0xFFFFFFF0)[0]
+    assert sim_w.handle("S J02 50", 0xFFFFFFF0)[0]
+    sim_w.tick(0xFFFFFFFA)  # dt = 10 ms
+    t_pre = sim_w.target[1]
+    sim_w.tick(0x00000004)  # dt = 10 ms across u32 rollover
+    assert sim_w.enabled and sim_w.reason == "none"
+    assert sim_w.target[1] > t_pre
+    q_wrap_10 = sim_w.handle("Q", 0x00000004)[1]
+    sim_w.tick(0x000000CC)  # dt = 200 ms (clamped to 100 ms), since_cmd = 220 ms <= 300 ms
+    assert sim_w.enabled and sim_w.reason == "none"
+    q_wrap_clamp = sim_w.handle("Q", 0x000000CC)[1]
 
     # parse_joint rejects \v / \f leading whitespace in both C++ and Python
     for bad in ("S J\v1 10", "S \f1 10"):
@@ -503,6 +525,7 @@ def test_firmware_header_comment_parse_joint_whitespace_and_sim_backward_tick(tm
 
     cpp = r"""
 #include <cstdio>
+#include <cstdint>
 
 #include "src/controller.h"
 
@@ -521,24 +544,53 @@ static int failures = 0;
 
 int main() {
   FakeOut out;
-  hand1::Controller c(out);
   char r[REPLY_MAX_LEN];
+
+  hand1::Controller c(out);
   c.begin(nullptr, 0);
   CHECK(!c.handle("S J\v1 10", 0, r, sizeof r));
   CHECK(!c.handle("S \f1 10", 0, r, sizeof r));
   CHECK(c.handle("S J01 5", 0, r, sizeof r));
   CHECK(c.handle("S 1 5", 0, r, sizeof r));
+
+  // Case A parity with SimulatedHand
+  hand1::Controller ca(out);
+  ca.begin(nullptr, 100);
+  CHECK(ca.handle("E", 100, r, sizeof r));
+  CHECK(ca.handle("S J02 50", 100, r, sizeof r));
+  ca.tick(110);
+  ca.tick(50);
+  CHECK(ca.handle("Q", 50, r, sizeof r));
+  std::printf("CASE_A %s\n", r);
+
+  // Case B parity across uint32_t rollover
+  hand1::Controller cb(out);
+  cb.begin(nullptr, 0xFFFFFFF0u);
+  CHECK(cb.handle("E", 0xFFFFFFF0u, r, sizeof r));
+  CHECK(cb.handle("S J02 50", 0xFFFFFFF0u, r, sizeof r));
+  cb.tick(0xFFFFFFFAu);
+  cb.tick(0x00000004u);
+  CHECK(cb.handle("Q", 0x00000004u, r, sizeof r));
+  std::printf("WRAP_10 %s\n", r);
+  cb.tick(0x000000CCu);
+  CHECK(cb.handle("Q", 0x000000CCu, r, sizeof r));
+  std::printf("WRAP_CLAMP %s\n", r);
+
   std::printf("done failures=%d\n", failures);
   return failures ? 1 : 0;
 }
 """
     out = _compile_and_run_cpp(
         tmp_path,
-        "test_parse_joint_ws",
+        "test_parse_joint_ws_and_u32_wrap",
         cpp,
         [FW / "src" / "controller.cpp", FW / "src" / "kinematics.cpp"],
     )
     assert "failures=0" in out
+    cpp_lines = dict(line.split(" ", 1) for line in out.splitlines() if line.startswith(("CASE_A ", "WRAP_10 ", "WRAP_CLAMP ")))
+    assert cpp_lines["CASE_A"] == q_case_a
+    assert cpp_lines["WRAP_10"] == q_wrap_10
+    assert cpp_lines["WRAP_CLAMP"] == q_wrap_clamp
 
 
 # --- hand1-firmware-app-2: teleop _finger_angles() high-flexion gimbal-lock fix ---
