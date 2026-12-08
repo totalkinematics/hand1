@@ -973,7 +973,7 @@ def _forearm() -> list[Step]:
              f"spline (wrist at 12 o'clock): pitch spool ({fmt(D.PRINTED['wrist_pitch_spool'].bbox[0])} mm, {wj[0].code} on +Y) with outer bay at "
              "~12:35 (opening 8:55 radial) and diagonal bay at ~6:05 (opening 7:30); yaw spool "
              f"({fmt(D.PRINTED['wrist_yaw_spool'].bbox[0])} mm, taller, {wj[1].code} on -Y) with outer bay at ~12:20 (opening 8:50 ulnar) and "
-             "diagonal bay at ~3:10 (opening 4:25 radial). Fix with the M3 horn screw.", "assembly 8.5",
+             "diagonal bay at ~3:10 (opening 4:25 radial). Fix each with its longer M3 kit horn centre screw (per Stage 0).", "assembly 8.5",
              printed=["wrist_pitch_spool", "wrist_yaw_spool"],
              extra=[("round_horn", "2"), ("round_horn_screw", "8"), ("m3_horn_screw", "2")], tools=["driver", "hex"], fig=s6,
              checks=[Check(f"Not checked on hardware: the round horn in the spool pocket. The pocket is cut for a {fmt(P.MG996R_HORN_D)} mm horn, "
@@ -1399,7 +1399,7 @@ def _roll_base() -> list[Step]:
         Step(7, "Hub onto the roll servo", f"Before fitting the hub onto the servo spline, set the round horn in the hub's pocket and drive four "
              f"small screws from the servo bag up from the horn's underside into the four {fmt(P.MG996R_HORN_SCREW_PILOT)} mm PETG pilots, and press "
              "an M3 insert into each post from outside. With the servo centred, feed the band's upper lead up through the "
-             "hub's slot and the supply pair through its two power holes, fit the hub on the servo's spline and fit the horn's M3 centre screw "
+             "hub's slot and the supply pair through its two power holes, fit the hub on the servo's spline and fit the longer M3 kit horn centre screw (per Stage 0) "
              "from above.", "assembly 10.5, decisions M17, E10",
              printed=["roll_hub"], hw=[("insert_m3", n_hub)],
              extra=[("round_horn", "1"), ("round_horn_screw", "4"), ("m3_horn_screw", "1")], tools=["iron", "driver", "hex"], fig=s3, key="hub",

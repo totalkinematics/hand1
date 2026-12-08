@@ -855,9 +855,10 @@ def one_to_one(doc: Doc) -> None:
         f'<g>{"".join(out)}</g></svg>'
     ).replace("<text ", f'<text fill="{INK}" stroke="none" ')
     intro = (
-        "<p class=lead>Full size. Every length is computed in <code>cad/fasteners.py</code> from the parts the screw joins: the longest stock "
-        f"length that stops {fmt(P.SCREW_BOTTOM_CLEAR)} mm short of the bottom of its insert's hole, or the shortest that fills its nut. Tighten an M3 "
-        f"screw in an insert to {fmt(D.INSERT_TORQUE_NM, 2)} N·m. {B._firm().capitalize()}. The screw kit's own list of lengths was not read: check it has these.</p>"
+        "<p class=lead>Full size; lengths from <code>cad/fasteners.py</code> (insert screws stop "
+        f"{fmt(P.SCREW_BOTTOM_CLEAR)} mm short of hole bottom; M3 in inserts to {fmt(D.INSERT_TORQUE_NM, 2)} N·m, {B._firm()}). "
+        "Screw kit lengths were not read: verify these six plus 16× longer ISO 4762 M2 × 6/8 (15 + 1 test) and "
+        "3× longer M3 × 10/12/14/16 horn screws (wrist spools need M3 × 14/16; buy separately if omitted).</p>"
     )
     doc.page("0", B.STAGES[0], f"<h1>Screws and pins at 1:1</h1>{intro}{svg}", anchor="scale")
 

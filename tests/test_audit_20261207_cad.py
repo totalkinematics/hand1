@@ -3069,10 +3069,11 @@ def test_r9_neon_r8_1_hand_end_080_reaming_precedes_dowel_pressing_and_not_post_
 
 
 def test_r9_neon_r8_2_bom_and_docs_screw_kit_checklist_includes_horn_centre_screws():
-    """NEON-R8-2: bom/bom.csv screw-kit note and docs/assembly.md Section 3 screw section must
-    include 15x M2 x 6/8 (ISO 4762 socket-head) and 3x M3 x 12/14/16 horn centre screws (calling
-    out M3 x 14/16 for wrist_pitch_spool 7.85 mm and wrist_yaw_spool 9.25 mm plastic) alongside
-    the six cad/fasteners.py lengths, with BOM total still $541.48 <= $600.00."""
+    """NEON-R8-2 / CARBON-R8-2: bom/bom.csv screw-kit note, docs/assembly.md Section 3 screw
+    section, and tools/guide/pages.py 1:1 fastener page must include 16x M2 x 6/8 (15x installed +
+    1x Stage-0 test spool; ISO 4762 socket-head) and 3x M3 x 10/12/14/16 horn centre screws
+    (calling out M3 x 14/16 for wrist_pitch_spool 7.85 mm and wrist_yaw_spool 9.25 mm plastic)
+    alongside the six cad/fasteners.py lengths, with BOM total still $541.48 <= $600.00."""
     from decimal import Decimal
     from pathlib import Path
 
@@ -3084,14 +3085,21 @@ def test_r9_neon_r8_2_bom_and_docs_screw_kit_checklist_includes_horn_centre_scre
     kit = next(ln for ln in lines if "screw kit" in ln.part.lower())
     for needle in (
         "M2 x 5 (4)", "M3 x 6 (8)", "M3 x 8 (12)", "M3 x 10 (8)", "M3 x 12 (10)", "M3 x 20 (2)",
-        "15x M2 x 6/8", "ISO 4762", "3x M3 x 12/14/16", "wrist_pitch_spool", "7.85 mm", "wrist_yaw_spool", "9.25 mm", "M3 x 14/16",
+        "16x M2 x 6/8", "ISO 4762", "3x M3 x 10/12/14/16", "wrist_pitch_spool", "7.85 mm", "wrist_yaw_spool", "9.25 mm", "M3 x 14/16",
     ):
-        assert needle in kit.note, f"NEON-R8-2: bom/bom.csv screw-kit note missing {needle!r}"
+        assert needle in kit.note, f"NEON-R8-2/CARBON-R8-2: bom/bom.csv screw-kit note missing {needle!r}"
 
     asm = (root / "docs" / "assembly.md").read_text()
     sec3 = asm[asm.index("### Screws") : asm.index("## 4. Fingers")]
-    for needle in ("15× M2 × 6/8", "ISO 4762", "3× M3 × 12/14/16", "wrist_pitch_spool", "7.85 mm", "wrist_yaw_spool", "9.25 mm", "M3 × 14/16"):
-        assert needle in sec3, f"NEON-R8-2: docs/assembly.md Section 3 missing {needle!r}"
+    for needle in ("16× M2 × 6/8", "ISO 4762", "3× M3 × 10/12/14/16", "wrist_pitch_spool", "7.85 mm", "wrist_yaw_spool", "9.25 mm", "M3 × 14/16"):
+        assert needle in sec3, f"NEON-R8-2/CARBON-R8-2: docs/assembly.md Section 3 missing {needle!r}"
+    assert "longer M3 kit horn centre screw" in asm[asm.index("## 10. Roll base") :]
+
+    pages_src = (root / "tools" / "guide" / "pages.py").read_text()
+    for needle in ("16× longer ISO 4762 M2 × 6/8", "3× longer M3 × 10/12/14/16", "M3 × 14/16"):
+        assert needle in pages_src, f"CARBON-R8-2: tools/guide/pages.py 1:1 screw intro missing {needle!r}"
+    book_src = (root / "tools" / "guide" / "book.py").read_text()
+    assert book_src.count("longer M3 kit horn centre screw (per Stage 0)") >= 2
 
 
 def test_r9_neon_r8_3_docstrings_wrist_bay_taper_dims_and_knipex_step6_caveat():
