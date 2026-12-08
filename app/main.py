@@ -65,9 +65,9 @@ def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
     frames, then let the command timeout fire. Returns a report; report['ok'] is True only
     if every check passed."""
     if isinstance(frames, bool) or not isinstance(frames, int) or frames < 1:
-        raise ValueError(f"frames must be an integer >= 1, got {frames!r}")
+        raise ValueError(f"frames must be an integer >= 1, got {K._preview(frames)}")
     if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
-        raise ValueError(f"seed must be an integer >= 0, got {seed!r}")
+        raise ValueError(f"seed must be an integer >= 0, got {K._preview(seed)}")
     report: dict = {"checks": {}, "frames": frames, "seed": seed, "ok": False}
     checks = report["checks"]
     clock = ManualClock()
@@ -487,7 +487,7 @@ class App:
 
     def load_pose(self) -> None:
         name = self.selected()
-        if name:
+        if name is not None:
             try:
                 pose = self.store.get(name)
             except KeyError:
@@ -499,7 +499,7 @@ class App:
 
     def delete_pose(self) -> None:
         name = self.selected()
-        if name:
+        if name is not None:
             try:
                 self.store.delete(name)
             except (KeyError, OSError) as exc:

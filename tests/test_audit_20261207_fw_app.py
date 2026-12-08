@@ -4346,7 +4346,7 @@ def test_opus_r9_2_cross_from_dangling_keyerror_and_reordered_replay_parity(tmp_
             sim_mod._cross_from(P.JOINTS, 2)
         with pytest.raises(KeyError):
             sim_mod.servo_deg(2, [0.0] * len(P.JOINTS), 0.0)
-        with pytest.raises(KeyError):
+        with pytest.raises(ValueError, match="unknown joint"):
             gen_config.render()
 
     # (b) Patch J03 (index_pip_flex) cross -> 0.5 and move it ahead of J02 (index_mcp_flex),
@@ -5960,6 +5960,78 @@ def test_opus_r13_3_pose_loaders_catch_recursion_error_with_path(tmp_path):
         poses.load_presets(nested)
     with pytest.raises(ValueError, match=r"nested\.json"):
         poses.PoseStore(nested)
+
+
+def test_carbon_r14_1_2_3_4_guards_unknown_keys_teleop_filter_blank_poses_and_gen_config(tmp_path, monkeypatch):
+    """CARBON-R14-1..4:
+    (1) K.resolve handles mixed-type & >4300-digit unknown keys without TypeError/int_max_str_digits,
+        and set_joint/set_trim/run_test_mode bound repr via K._preview.
+    (2) TeleopFilter.__init__ rejects bool/float/inf confirm_frames and bool/non-finite scalars.
+    (3) load_presets and PoseStore reject blank/whitespace pose names with path-tagged ValueError.
+    (4) gen_config._validate raises descriptive ValueError on unknown cross_from or cross==0 with cross_from."""
+    from dataclasses import replace
+
+    import pytest
+
+    from app import main as app_main
+    from app import poses, teleop
+    from app.client import HandClient, ManualClock, SimLink
+    from cad import kinematics as K
+    from cad import parameters as P
+    from firmware import gen_config
+
+    # (1) CARBON-R14-1
+    huge = 10**5000
+    with pytest.raises(ValueError, match="unknown joints") as ei:
+        K.resolve({1: 0.0, "bogus": 0.0, huge: 0.0})  # type: ignore[dict-item]
+    assert len(str(ei.value)) < 160
+    hc = HandClient(SimLink(clock=ManualClock()))
+    with pytest.raises(ValueError, match="unknown joint") as ej:
+        hc.set_joint(huge, 0.0)  # type: ignore[arg-type]
+    assert len(str(ej.value)) < 120
+    with pytest.raises(ValueError, match="unknown joint") as et:
+        hc.set_trim(huge, 0.0)  # type: ignore[arg-type]
+    assert len(str(et.value)) < 120
+    with pytest.raises(ValueError, match="frames must be an integer >= 1") as ef:
+        app_main.run_test_mode(frames=-huge)
+    assert len(str(ef.value)) < 120
+    with pytest.raises(ValueError, match="seed must be an integer >= 0") as es:
+        app_main.run_test_mode(seed=-huge, frames=1)
+    assert len(str(es.value)) < 120
+
+    # (2) CARBON-R14-2
+    for bad_cf in (True, False, 1.9, float("inf"), 0, -2, "2"):
+        with pytest.raises(ValueError, match="confirm_frames must be an integer >= 1"):
+            teleop.TeleopFilter(confirm_frames=bad_cf)  # type: ignore[arg-type]
+    for bad_alpha in (True, False, 0.0, -0.5, 1.5, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="alpha"):
+            teleop.TeleopFilter(alpha=bad_alpha)  # type: ignore[arg-type]
+    for bad_out in (True, False, 0.0, -10.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="outlier_deg"):
+            teleop.TeleopFilter(outlier_deg=bad_out)  # type: ignore[arg-type]
+
+    # (3) CARBON-R14-3
+    for bad_name in ("", "   ", " fist "):
+        pfile = tmp_path / f"blank_{len(bad_name)}_{bad_name.strip() or 'ws'}.json"
+        pfile.write_text('{"' + bad_name + '": {}}')
+        with pytest.raises(ValueError, match="name is empty"):
+            poses.load_presets(pfile)
+        with pytest.raises(ValueError, match="name is empty"):
+            poses.PoseStore(pfile)
+
+    # (4) CARBON-R14-4
+    bad_unknown = list(P.JOINTS)
+    bad_unknown[0] = replace(bad_unknown[0], cross_from="nonexistent_joint", cross=0.1)
+    monkeypatch.setattr(P, "JOINTS", tuple(bad_unknown))
+    with pytest.raises(ValueError, match="unknown joint"):
+        gen_config._validate()
+
+    bad_zero = list(P.JOINTS)
+    bad_zero[0] = replace(bad_zero[0], cross_from=bad_zero[1].name, cross=0.0)
+    monkeypatch.setattr(P, "JOINTS", tuple(bad_zero))
+    with pytest.raises(ValueError, match="requires a non-zero cross ratio"):
+        gen_config._validate()
+
 
 
 

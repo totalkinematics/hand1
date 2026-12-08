@@ -177,7 +177,7 @@ def resolve(q: Mapping[str, float] | None = None, *, strict: bool = True) -> dic
             raise ValueError(f"pose must be a mapping, got {type(q).__name__}")
         unknown = set(q) - set(out)
         if unknown:
-            raise ValueError(f"unknown joints: {sorted(unknown)}")
+            raise ValueError(f"unknown joints: {sorted(_preview(k) for k in unknown)}")
         for k, v in q.items():
             out[k] = real_degrees(k, v)
     for j in joints:

@@ -438,7 +438,7 @@ class HandClient:
     def set_joint(self, name: str, deg: float) -> str:
         expected_code = _resolve_joint_code(name) if isinstance(name, str) else None
         if expected_code is None:
-            raise ValueError(f"unknown joint: {name!r}")
+            raise ValueError(f"unknown joint: {K._preview(name)}")
         deg = _finite_real(deg, "angle")
         cmd = f"S {name} {deg:.2f}"
         reply = self._ok(cmd, "OK S ")
@@ -496,7 +496,7 @@ class HandClient:
     def set_trim(self, name: str, deg: float) -> None:
         expected_code = _resolve_joint_code(name) if isinstance(name, str) else None
         if expected_code is None:
-            raise ValueError(f"unknown joint: {name!r}")
+            raise ValueError(f"unknown joint: {K._preview(name)}")
         deg = _finite_real(deg, "trim")
         cmd = f"C {name} {deg:.2f}"
         reply = self._ok(cmd, "OK C ")

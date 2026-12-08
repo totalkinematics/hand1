@@ -38,6 +38,8 @@ def load_presets(path: Path | None = None) -> dict[str, dict[str, float]]:
         raise ValueError(f"{path}: expected a non-empty object of named poses")
     out = {}
     for name, pose in data.items():
+        if not isinstance(name, str) or not name.strip() or name != name.strip():
+            raise ValueError(f"{path}: preset name is empty or has leading/trailing whitespace: {name!r}")
         if not isinstance(pose, dict):
             raise ValueError(f"{path}: preset {name!r}: expected an object of joint angles")
         try:
@@ -69,10 +71,13 @@ class PoseStore:
             if not isinstance(raw, dict):
                 raise ValueError(f"{self.path}: expected an object of named poses; fix or delete the file")
             for k, v in raw.items():
+                key = str(k)
+                if not key.strip() or key != key.strip():
+                    raise ValueError(f"{self.path}: pose name is empty or has leading/trailing whitespace: {k!r}; fix or delete the file")
                 if not isinstance(v, dict):  # null, [] or 0 loaded as the open pose (hand1-code-5 F3)
                     raise ValueError(f"{self.path}: pose {k!r}: expected an object of joint angles; fix or delete it")
                 try:
-                    self.poses[str(k)] = full_pose(v)
+                    self.poses[key] = full_pose(v)
                 except (ValueError, TypeError, AttributeError) as exc:
                     raise ValueError(f"{self.path}: pose {k!r}: {exc}; fix or delete it") from exc
 

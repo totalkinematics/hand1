@@ -42,7 +42,14 @@ def _validate() -> None:
     outputs: dict[tuple[int, int], str] = {}
     by_name = {j.name: j for j in P.JOINTS}
     for j in P.JOINTS:
-        f = by_name[j.cross_from] if j.cross_from else None
+        if j.cross_from:
+            if j.cross_from not in by_name:
+                raise ValueError(f"{j.code}: cross_from names unknown joint {j.cross_from!r}")
+            if not j.cross:
+                raise ValueError(f"{j.code}: cross_from {j.cross_from!r} requires a non-zero cross ratio")
+            f = by_name[j.cross_from]
+        else:
+            f = None
         if j.cross and f is None:
             raise ValueError(f"{j.code}: cross ratio {j.cross} names no joint")
         if j.cross_from == j.name:

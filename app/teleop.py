@@ -254,15 +254,17 @@ class TeleopFilter:
     (Audit 2026-12-07, hand1-firmware-app-12). Stateless `retarget()` stays exact for tests."""
 
     def __init__(self, alpha: float = 0.4, outlier_deg: float = 45.0, confirm_frames: int = 2) -> None:
-        if not (0.0 < alpha <= 1.0):
-            raise ValueError(f"alpha must be in (0, 1], got {alpha}")
-        if not (outlier_deg > 0.0 and math.isfinite(outlier_deg)):
-            raise ValueError(f"outlier_deg must be positive and finite, got {outlier_deg}")
-        if confirm_frames < 1:
-            raise ValueError(f"confirm_frames must be >= 1, got {confirm_frames}")
-        self.alpha = float(alpha)
-        self.outlier_deg = float(outlier_deg)
-        self.confirm_frames = int(confirm_frames)
+        alpha_f = K.real_degrees("alpha", alpha)
+        if not (0.0 < alpha_f <= 1.0):
+            raise ValueError(f"alpha must be in (0, 1], got {K._preview(alpha)}")
+        outlier_f = K.real_degrees("outlier_deg", outlier_deg)
+        if not (outlier_f > 0.0):
+            raise ValueError(f"outlier_deg must be positive and finite, got {K._preview(outlier_deg)}")
+        if isinstance(confirm_frames, bool) or not isinstance(confirm_frames, int) or confirm_frames < 1:
+            raise ValueError(f"confirm_frames must be an integer >= 1, got {K._preview(confirm_frames)}")
+        self.alpha = alpha_f
+        self.outlier_deg = outlier_f
+        self.confirm_frames = confirm_frames
         self._state: dict[str, float] | None = None
         self._last_raw: dict[str, float] | None = None
         self._pending: dict[str, float] | None = None
