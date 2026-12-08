@@ -1041,6 +1041,16 @@ def test_calibration_save_trims_switches_servo_power_off_before_usb_unplug():
     )
 
 
+def test_wiring_documents_v_sync_tag_64_char_cap():
+    """CARBON-R19-2: docs/wiring.md §5 must document the 1–64 character ASCII alphanumeric
+    cap on V <seq> matching firmware/src/controller.h and app/sim.py."""
+    wiring = (DOCS / "wiring.md").read_text()
+    v_rows = [ln for ln in wiring.splitlines() if ln.startswith("| `V` |")]
+    assert len(v_rows) == 1
+    assert "1–64" in v_rows[0] and "ASCII alphanumeric" in v_rows[0], v_rows[0]
+
+
+
 
 
 

@@ -16,7 +16,7 @@
 //   L                   list joint limits
 //   C <joint> <trim>    set a calibration trim (while on, once the joint's pose has arrived, the pulse moves to it at
 //                       TRIM_SLEW_DEG_PER_S servo degrees per second); C ? lists, C R resets, C S saves to flash (refused while on)
-//   V                   firmware name and version; optional ASCII alphanumeric sync tag (V <seq>) echoes <seq> (read-only)
+//   V                   firmware name and version; optional 1..64-char ASCII alphanumeric sync tag (V <seq>) echoes <seq> (read-only)
 // Goals are clamped to the joint limits. Targets slew towards goals at SLEW_DEG_PER_S.
 // With no accepted H, S, P or E for COMMAND_TIMEOUT_MS while enabled (other commands do not count), the servo rail below RAIL_MIN_V for
 // RAIL_LOW_PERIODS control periods, or a PCA9685 that does not take a write or no longer reads back as set up
@@ -30,6 +30,8 @@
 #include "calibration.hpp"
 
 namespace hand1 {
+
+static constexpr size_t SYNC_TAG_MAX_LEN = 64;  // max V <seq> sync tag length (CARBON-R19-2)
 
 class Output {
  public:

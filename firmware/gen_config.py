@@ -38,6 +38,7 @@ _FIXED2_LIMIT = 2.0e7  # controller.cpp Writer::fixed2() prints "nan" for |v| >=
 _REPLY_TX_CAPACITY = 4096  # mirrors hand1::ReplyTx::CAPACITY in firmware/src/serial_tx.hpp
 _REPLY_MAX_LEN_MAX = (_REPLY_TX_CAPACITY - 3) // 2 - 2  # 2044: CAPACITY >= 2 * (REPLY_MAX_LEN + 2) + 3
 _LINE_MAX_LEN_MAX = 2048  # safe for Controller::handle() stack buffer on RP2040 8 KB scratch stack (CARBON-R18-2)
+_SYNC_TAG_MAX_LEN = 64  # matches hand1::SYNC_TAG_MAX_LEN in firmware/src/controller.h and app/sim.py (CARBON-R19-2)
 _RP2040_WATCHDOG_MAX_MS = 0x00FFFFFF // 2000  # 8388 ms: 24-bit WATCHDOG_LOAD_BITS / (1000 * WATCHDOG_XFACTOR=2)
 _PCA9685_OSC_HZ = 25_000_000  # mirrors hand1::pca::OSC_HZ in firmware/src/pca9685_regs.h
 _PCA9685_PWM_HZ_MIN = 24  # PCA9685 datasheet §7.3.5 minimum frequency (PRE_SCALE <= 255)
@@ -305,11 +306,12 @@ def _validate() -> None:
         if not (math.isfinite(span) and span <= servo_range_deg):
             raise ValueError(f"{j.code}: servo span {span} deg exceeds {servo_range_deg}")
 
-    # Structural buffer lower bounds matching firmware/src/controller.cpp (CARBON-R17-4).
+    # Structural buffer lower bounds matching firmware/src/controller.cpp (CARBON-R17-4, CARBON-R19-2).
     max_name_len = max(len(j.name) for j in P.JOINTS)
     joint_val_widths = [max(len(_fixed2_str(j.lo)), len(_fixed2_str(j.hi))) for j in P.JOINTS]
     p_limits_len = 1 + sum(1 + w for w in joint_val_widths)
-    min_line_len = max(2 + 12 * len(P.JOINTS), 2 + max_name_len + 12, p_limits_len)
+    v_line_len = 2 + _SYNC_TAG_MAX_LEN  # "V " + max 64-char ASCII alphanumeric sync tag
+    min_line_len = max(2 + 12 * len(P.JOINTS), 2 + max_name_len + 12, p_limits_len, v_line_len)
     if line_max_len < min_line_len:
         raise ValueError(
             f"LINE_MAX_LEN ({line_max_len}) is too small for {len(P.JOINTS)} joints (needs >= {min_line_len})"
@@ -321,7 +323,7 @@ def _validate() -> None:
     q_vals_len = sum(1 + w for w in joint_val_widths)
     q_reply_len = len("Q 0 timeout 4294967295") + q_vals_len + len(" |") + q_vals_len
     c_reply_len = 1 + len(P.JOINTS) * (1 + len(_fixed2_str(-trim_limit)))
-    v_reply_len = len(f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION}") + 1 + 20
+    v_reply_len = len(f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION}") + 1 + _SYNC_TAG_MAX_LEN
     s_reply_len = max(
         len(f"OK S {j.code} ") + w + len(" clamped") for j, w in zip(P.JOINTS, joint_val_widths)
     )

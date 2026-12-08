@@ -7505,14 +7505,14 @@ def test_r19_neon_r18_1_carbon_r18_3_gen_config_fixed2_f32_and_reply_bounds(tmp_
         mp.setattr(P, "REPLY_MAX_LEN", 669)
         cfg_boundary = gen_config.render()
 
-    # 2. 1-joint config with negative rail voltage -15000000.00: E refusal is 53 chars -> needs >= 54
+    # 2. 1-joint config with negative rail voltage -15000000.00 (E refusal is 53 chars, V <64-char> is 78 chars -> needs >= 79; CARBON-R19-2)
     one_joint = (replace(P.JOINTS[0], name="a", lo=0.0, hi=1.0, home=0.0, ratio=1.0, cross=0.0, cross_from=""),)
     with monkeypatch.context() as mp:
         mp.setattr(P, "JOINTS", one_joint)
-        mp.setattr(P, "REPLY_MAX_LEN", 53)
+        mp.setattr(P, "REPLY_MAX_LEN", 78)
         with pytest.raises(ValueError, match="REPLY_MAX_LEN"):
             gen_config.render()
-        mp.setattr(P, "REPLY_MAX_LEN", 54)
+        mp.setattr(P, "REPLY_MAX_LEN", 79)
         cfg_one = gen_config.render()
 
     # 3. Compile both generated config.h files with real C++ Controller and assert zero truncation
@@ -7777,6 +7777,8 @@ def test_r19_deep_h1fw_m7_run_gui_sigint_sends_stop_and_closes_port(tmp_path: Pa
     tk = pytest.importorskip("tkinter")
     try:
         probe_root = tk.Tk()
+        probe_root.withdraw()
+        probe_root.update()
         probe_root.destroy()
     except tk.TclError as exc:
         pytest.skip(f"no display for Tk: {exc}")
@@ -8244,6 +8246,455 @@ def test_r20_neon_r19_4_run_gui_restores_sigint_and_check_limits_epsilon(
         mp.setattr(P, "JOINTS", tuple(bad_joints))
         with pytest.raises(HandError, match=bad_joints[0].name):
             HandClient(_StaticReply()).check_limits()
+
+
+def test_r20_carbon_r19_1_run_gui_sigint_unwinds_modal_dialog_and_closes_link_on_init_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CARBON-R19-1:
+    1. Real SIGINT while save_pose() modal simpledialog.askstring (tkwait window) is open must
+       immediately unwind the modal dialog and mainloop, send X, close the link, and raise
+       KeyboardInterrupt cleanly within 2 s (never wedging inside tkwait window on macOS Tk 9).
+    2. When App(...) raises during __init__ (app is None), run_gui()'s finally must call
+       link.close() in addition to hc.stop() and root.destroy()."""
+    import os
+    import signal
+    import sys
+    import time
+    import types
+
+    from app import main as app_main
+    from app.client import HandError, LinkError
+
+    # 1. Unit test: App.__init__ raises -> hc.stop(), link.close(), and root.destroy() all run
+    class FakeRoot:
+        def __init__(self, log: list[str]) -> None:
+            self._log = log
+
+        def title(self, _t: str) -> None:
+            pass
+
+        def protocol(self, *_a) -> None:
+            pass
+
+        def mainloop(self) -> None:
+            self._log.append("mainloop")
+
+        def destroy(self) -> None:
+            self._log.append("destroy")
+
+    class FakeHc:
+        def __init__(self, log: list[str], err: BaseException | None) -> None:
+            self._log = log
+            self._err = err
+
+        def stop(self) -> None:
+            self._log.append("stop")
+            if self._err is not None:
+                raise self._err
+
+    class FakeLink:
+        def __init__(self, log: list[str], err: BaseException | None) -> None:
+            self._log = log
+            self._err = err
+
+        def close(self) -> None:
+            self._log.append("close")
+            if self._err is not None:
+                raise self._err
+
+    def boom(*_a, **_kw):
+        raise ValueError("corrupt user_poses.json")
+
+    for stop_err, close_err in (
+        (None, None),
+        (HandError("stop failed"), None),
+        (None, LinkError("close failed")),
+    ):
+        events: list[str] = []
+        fake_tk = types.ModuleType("tkinter")
+        fake_tk.Tk = lambda _log=events: FakeRoot(_log)  # type: ignore[attr-defined]
+
+        with monkeypatch.context() as mp:
+            mp.setitem(sys.modules, "tkinter", fake_tk)
+            mp.setattr(app_main, "App", boom)
+            with pytest.raises(ValueError, match="corrupt user_poses.json"):
+                app_main.run_gui(FakeHc(events, stop_err), FakeLink(events, close_err), "init-fail")  # type: ignore[arg-type]
+        assert events == ["stop", "close", "destroy"], (stop_err, close_err, events)
+
+    # 2. Live Tk subprocess SIGINT while save_pose() modal dialog (tkwait window) is open
+    tk = pytest.importorskip("tkinter")
+    try:
+        probe_root = tk.Tk()
+        probe_root.withdraw()
+        probe_root.update()
+        probe_root.destroy()
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    marker = tmp_path / "modal_sigint_markers.txt"
+    ready = tmp_path / "modal_ready.txt"
+    harness = tmp_path / "run_gui_modal_sigint_harness.py"
+    harness.write_text(
+        f"""
+import sys
+import tkinter as tk
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+
+from app.client import HandClient, ManualClock, SimLink
+from app import main as app_main
+from cad import kinematics as K
+
+marker = Path({str(marker)!r})
+ready = Path({str(ready)!r})
+
+class TrackedLink(SimLink):
+    def request(self, line, timeout_s=None):
+        res = super().request(line, timeout_s)
+        if line == "X":
+            with marker.open("a") as f:
+                f.write("STOP_SENT\\n")
+        return res
+
+    def close(self):
+        with marker.open("a") as f:
+            f.write("LINK_CLOSED\\n")
+        super().close()
+
+link = TrackedLink(clock=ManualClock())
+hc = HandClient(link)
+hc.set_pose(K.home_pose())
+hc.enable()
+
+orig_tick = app_main.App.tick
+dialog_started = False
+ticks_with_modal = 0
+
+def wrapped_tick(self):
+    global dialog_started, ticks_with_modal
+    orig_tick(self)
+    if not dialog_started:
+        dialog_started = True
+        self.root.after(10, self.save_pose)
+    elif any(isinstance(w, tk.Toplevel) for w in self.root.winfo_children()):
+        ticks_with_modal += 1
+        if ticks_with_modal == 2 and not ready.exists():
+            ready.write_text("READY")
+
+app_main.App.tick = wrapped_tick
+try:
+    app_main.run_gui(hc, link, "modal-sigint-test")
+except KeyboardInterrupt:
+    with marker.open("a") as f:
+        f.write("KEYBOARD_INTERRUPT\\n")
+finally:
+    with marker.open("a") as f:
+        f.write(f"FINAL_ENABLED={{link.sim.enabled}},REASON={{link.sim.reason}}\\n")
+"""
+    )
+    with subprocess.Popen(
+        [sys.executable, str(harness)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as proc:
+        try:
+            deadline = time.monotonic() + 15.0
+            while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert ready.exists(), f"harness did not open modal dialog: rc={proc.poll()}"
+            t_sigint = time.monotonic()
+            os.kill(proc.pid, signal.SIGINT)
+            try:
+                out, err = proc.communicate(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                out, err = proc.communicate(timeout=5)
+                pytest.fail(
+                    f"run_gui() wedged on SIGINT with save_pose() modal dialog open: "
+                    f"markers={marker.read_text().splitlines() if marker.exists() else []}, "
+                    f"stdout={out!r}, stderr={err!r}"
+                )
+            elapsed = time.monotonic() - t_sigint
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+    lines = marker.read_text().splitlines() if marker.exists() else []
+    assert elapsed < 2.0, f"SIGINT teardown took {elapsed:.2f}s (expected < 2.0s)"
+    assert proc.returncode == 0, (proc.returncode, lines, out, err)
+    assert "STOP_SENT" in lines, (lines, out, err)
+    assert "LINK_CLOSED" in lines, (lines, out, err)
+    assert "KEYBOARD_INTERRUPT" in lines, (lines, out, err)
+    assert "FINAL_ENABLED=False,REASON=host" in lines, (lines, out, err)
+    assert "Traceback" not in err and "TclError" not in err, err
+
+    # 3. In-process KeyboardInterrupt inside App.step() while save_pose() modal dialog is open
+    #    (exercises the report_callback_exception -> _teardown() -> root.destroy()/quit() path)
+    from app.client import HandClient, ManualClock, SimLink
+    from cad import kinematics as K
+
+    cb_events: list[str] = []
+
+    class ModalCbLink(SimLink):
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            res = super().request(line, timeout_s)
+            if line == "X":
+                cb_events.append("stop")
+            return res
+
+        def close(self) -> None:
+            cb_events.append("close")
+            super().close()
+
+    link3 = ModalCbLink(clock=ManualClock())
+    hc3 = HandClient(link3)
+    hc3.set_pose(K.home_pose())
+    hc3.enable()
+
+    orig_step = app_main.App.step
+    modal_scheduled = False
+    modal_ticks = 0
+
+    def kb_modal_step(self) -> None:
+        nonlocal modal_scheduled, modal_ticks
+        orig_step(self)
+        if not modal_scheduled:
+            modal_scheduled = True
+            self.root.after(10, self.save_pose)
+        elif any(isinstance(w, tk.Toplevel) for w in self.root.winfo_children()):
+            modal_ticks += 1
+            if modal_ticks == 2:
+                raise KeyboardInterrupt
+
+    with monkeypatch.context() as mp:
+        mp.setattr(app_main.App, "step", kb_modal_step)
+        with pytest.raises(KeyboardInterrupt):
+            app_main.run_gui(hc3, link3, "modal-cb-sigint-test")
+
+    assert cb_events == ["stop", "close"], cb_events
+    assert not link3.sim.enabled and link3.sim.reason == "host"
+
+
+def test_r20_carbon_r19_2_v_sync_tag_64_char_cap_parity_and_gen_config_bounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CARBON-R19-2: V <seq> sync tag must be capped to 1..64 ASCII alphanumeric characters
+    in both controller.cpp and app/sim.py, documented in docs/wiring.md, and reflected in
+    gen_config.py min_line_len (V + 64 chars = 66) and v_reply_len (+ 64 chars) so validated
+    configs never silently truncate C++ replies or break SerialLink dirty-TX resync."""
+    from dataclasses import replace
+
+    from app import client, sim
+    from cad import parameters as P
+    from firmware import gen_config
+
+    assert sim.SYNC_TAG_MAX_LEN == 64
+    assert gen_config._SYNC_TAG_MAX_LEN == 64
+
+    # 1. SimulatedHand 1..64 char boundary & read-only timeout behavior
+    hand = sim.SimulatedHand()
+    hand.begin(0)
+    assert hand.handle("E", 0) == (True, "OK E")
+    tag64 = "Ab09" * 16
+    tag65 = tag64 + "Z"
+    assert len(tag64) == 64 and len(tag65) == 65
+    assert hand.handle("V a", 10) == (True, f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} a")
+    assert hand.handle(f"V {tag64}", 10) == (True, f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} {tag64}")
+    assert hand.handle(f"V {tag65}", 10) == (False, "ERR unknown command or wrong arguments")
+    assert hand.handle("V " + "B" * 200, 10) == (False, "ERR unknown command or wrong arguments")
+    # V <seq> must remain read-only (does not feed COMMAND_TIMEOUT_MS)
+    hand.handle(f"V {tag64}", 250)
+    hand.tick(P.COMMAND_TIMEOUT_MS + 10)
+    assert not hand.enabled and hand.reason == "timeout"
+
+    # 2. gen_config lower bounds on 1-joint config:
+    #    min_line_len >= 2 + 64 = 66; v_reply_len = len("V hand1 0.1.0") + 1 + 64 = 78 -> min_reply_len >= 79
+    one_joint = (replace(P.JOINTS[0], name="a", lo=0.0, hi=1.0, home=0.0, ratio=1.0, cross=0.0, cross_from=""),)
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", one_joint)
+        mp.setattr(P, "REPLY_MAX_LEN", 79)
+        for bad_line in (15, 22, 65):
+            mp.setattr(P, "LINE_MAX_LEN", bad_line)
+            with pytest.raises(ValueError, match="LINE_MAX_LEN"):
+                gen_config.render()
+        mp.setattr(P, "LINE_MAX_LEN", 66)
+        mp.setattr(P, "REPLY_MAX_LEN", 78)
+        with pytest.raises(ValueError, match="REPLY_MAX_LEN"):
+            gen_config.render()
+        mp.setattr(P, "REPLY_MAX_LEN", 79)
+        cfg_one_min = gen_config.render()
+
+    # Config B from Carbon's probe: 18 joints, LINE_MAX_LEN=2048, REPLY_MAX_LEN=1536
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "LINE_MAX_LEN", 2048)
+        mp.setattr(P, "REPLY_MAX_LEN", 1536)
+        cfg_max_line = gen_config.render()
+
+    # 3. Compile both generated config.h files with host C++ and assert exact parity & zero truncation
+    cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+    assert cxx, "host C++ compiler required"
+    for tag, cfg_text, check_code in (
+        (
+            "one_joint_min",
+            cfg_one_min,
+            r"""
+            static_assert(hand1::SYNC_TAG_MAX_LEN == 64, "64-char sync tag cap");
+            static_assert(LINE_MAX_LEN == 66, "min_line_len for V + 64");
+            static_assert(REPLY_MAX_LEN == 79, "min_reply_len for V + 64 + NUL");
+            std::string tag64(64, 'A');
+            std::string cmd64 = "V " + tag64;
+            std::string want64 = std::string("V " HAND1_NAME " " HAND1_VERSION " ") + tag64;
+            char small_buf[REPLY_MAX_LEN], big_buf[2048];
+            CHECK(c.handle(cmd64.c_str(), 0, small_buf, sizeof small_buf));
+            CHECK(c.handle(cmd64.c_str(), 0, big_buf, sizeof big_buf));
+            CHECK(std::strcmp(small_buf, big_buf) == 0);
+            CHECK(std::strcmp(small_buf, want64.c_str()) == 0);
+            CHECK(std::strlen(small_buf) == 78);
+            // 16-byte SerialLink session-10 resync command fits inside LINE_MAX_LEN=66
+            CHECK(c.handle("V 10995116290105", 0, small_buf, sizeof small_buf));
+            CHECK(std::strcmp(small_buf, "V " HAND1_NAME " " HAND1_VERSION " 10995116290105") == 0);
+            """,
+        ),
+        (
+            "max_line_2048",
+            cfg_max_line,
+            r"""
+            std::string tag64(64, 'B');
+            std::string tag65(65, 'B');
+            std::string tag1600(1600, 'B');
+            std::string want64 = std::string("V " HAND1_NAME " " HAND1_VERSION " ") + tag64;
+            char small_buf[REPLY_MAX_LEN], big_buf[4096];
+            CHECK(c.handle(("V " + tag64).c_str(), 0, small_buf, sizeof small_buf));
+            CHECK(std::strcmp(small_buf, want64.c_str()) == 0);
+            CHECK(!c.handle(("V " + tag65).c_str(), 0, small_buf, sizeof small_buf));
+            CHECK(std::strcmp(small_buf, "ERR unknown command or wrong arguments") == 0);
+            CHECK(!c.handle(("V " + tag1600).c_str(), 0, small_buf, sizeof small_buf));
+            CHECK(!c.handle(("V " + tag1600).c_str(), 0, big_buf, sizeof big_buf));
+            CHECK(std::strcmp(small_buf, big_buf) == 0);
+            CHECK(std::strcmp(small_buf, "ERR unknown command or wrong arguments") == 0);
+            """,
+        ),
+    ):
+        case_dir = tmp_path / tag
+        case_dir.mkdir()
+        shutil.copytree(FW / "src", case_dir / "src")
+        (case_dir / "config.h").write_text(cfg_text)
+        driver = case_dir / "driver.cpp"
+        exe = case_dir / "driver"
+        driver.write_text(
+            r"""
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include "src/controller.h"
+
+struct FakeOut : hand1::Output {
+  bool set_pulse(uint8_t, uint8_t, uint16_t) override { return true; }
+  void all_off() override {}
+  void enable_outputs() override {}
+  bool save_calibration(const hand1::Calibration &) override { return true; }
+  bool board_setup(uint8_t) override { return true; }
+  bool board_check(uint8_t) override { return true; }
+  float rail_volts() override { return 5.5f; }
+};
+
+static int failures = 0;
+#define CHECK(cond) do { if (!(cond)) { ++failures; std::printf("FAIL %d: %s\n", __LINE__, #cond); } } while (0)
+
+int main() {
+  FakeOut out;
+  hand1::Controller c(out);
+  c.begin(nullptr, 0);
+"""
+            + check_code
+            + r"""
+  return failures ? 1 : 0;
+}
+"""
+        )
+        build = subprocess.run(
+            [
+                cxx,
+                "-std=c++17",
+                "-ffp-contract=off",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                str(case_dir),
+                str(case_dir / "src" / "controller.cpp"),
+                str(case_dir / "src" / "kinematics.cpp"),
+                str(driver),
+                "-o",
+                str(exe),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert build.returncode == 0, build.stderr
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        assert run.returncode == 0, run.stdout + run.stderr
+
+    # 4. SimulatedHand matches Config B (LINE_MAX_LEN=2048) on 1600-char tag
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "LINE_MAX_LEN", 2048)
+        sh = sim.SimulatedHand()
+        sh.begin(0)
+        assert sh.handle("V " + "B" * 1600, 0) == (False, "ERR unknown command or wrong arguments")
+
+    # 5. SerialLink dirty-TX resync succeeds on gen_config-validated 1-joint LINE_MAX_LEN=66 at session 10
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", one_joint)
+        mp.setattr(P, "LINE_MAX_LEN", 66)
+        mp.setattr(P, "REPLY_MAX_LEN", 79)
+        gen_config._validate()
+        sim_one = sim.SimulatedHand()
+        sim_one.begin(0)
+
+        class _SimPort:
+            timeout = 0.05
+
+            def __init__(self) -> None:
+                self._rx = bytearray()
+
+            def reset_input_buffer(self) -> None:
+                self._rx.clear()
+
+            def reset_output_buffer(self) -> None:
+                pass
+
+            def write(self, data: bytes) -> int:
+                for raw_line in data.split(b"\n")[:-1]:
+                    _ok, reply = sim_one.handle(raw_line.decode("latin1"), 0)
+                    if reply is not None:
+                        self._rx.extend((reply + "\r\n").encode("ascii"))
+                return len(data)
+
+            def readline(self) -> bytes:
+                nl = self._rx.find(b"\n")
+                if nl < 0:
+                    return b""
+                out = bytes(self._rx[: nl + 1])
+                del self._rx[: nl + 1]
+                return out
+
+        lk = client.SerialLink.__new__(client.SerialLink)
+        lk.timeout_s = 0.05
+        lk._dirty_tx = True
+        lk._closed = False
+        lk._sync_seq = (10 << 40) | 12345
+        lk.ser = _SimPort()
+        assert lk.request("H") == "OK H"
+
+    # 6. docs/wiring.md documents the 1-64 char cap on V <seq>
+    wiring_v = [ln for ln in (ROOT / "docs" / "wiring.md").read_text().splitlines() if ln.startswith("| `V` |")]
+    assert len(wiring_v) == 1
+    assert "1–64" in wiring_v[0] or "1-64" in wiring_v[0], wiring_v[0]
+
 
 
 

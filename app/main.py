@@ -507,8 +507,14 @@ class App:
 
     def save_pose(self) -> None:
         pose = dict(self.pose)  # the pose when Save was pressed: tracking may move the sliders while the dialog is open
-        name = self.simpledialog.askstring(P.FIRMWARE_NAME, "Pose name:", parent=self.root)
-        if not name or not name.strip():
+        tcl_error = getattr(getattr(self, "tk", None), "TclError", ())
+        try:
+            name = self.simpledialog.askstring(P.FIRMWARE_NAME, "Pose name:", parent=self.root)
+        except tcl_error:
+            if self.closing:
+                return
+            raise
+        if self.closing or not name or not name.strip():
             return
         try:
             self.store.save(name, pose)
@@ -604,6 +610,34 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
     prev_sigint = signal.getsignal(signal.SIGINT) if is_main else None
     root = None
     app: App | None = None
+    fallback_closed = False
+
+    def _teardown() -> None:
+        nonlocal fallback_closed
+        if app is not None:
+            app.close()
+            return
+        if fallback_closed:
+            return
+        fallback_closed = True
+        try:
+            try:
+                hc.stop()
+            except Exception:  # noqa: BLE001, S110
+                pass
+        finally:
+            try:
+                if link is not None:
+                    link.close()
+            except (LinkError, *_SERIAL_ERRORS):
+                pass
+            finally:
+                if root is not None:
+                    try:
+                        root.destroy()
+                    except Exception:  # noqa: BLE001, S110
+                        pass
+
     try:
         root = tk.Tk()
         if is_main:
@@ -616,12 +650,62 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
             )
         orig_report = getattr(root, "report_callback_exception", None)
         interrupted = False
+        tk_interp = getattr(root, "tk", None)
+        if tk_interp is not None and hasattr(tk_interp, "eval"):
+            # On Python 3.12 + macOS Tk 9, SIGINT delivered on entry to tkinter.CallWrapper.__call__ raises
+            # KeyboardInterrupt before CallWrapper's try/except, bypassing report_callback_exception: _tkinter
+            # records errorInCmd=1 and returns TCL_ERROR with an empty message to Tcl, which invokes interp
+            # bgerror while a nested modal `tkwait window` (e.g. save_pose() simpledialog.askstring) otherwise
+            # stays blocked forever. Unwinding child Toplevels (never root itself inside a callback, which
+            # frees Tcl_Interp under active AfterProc on Tk 9) exits tkwait immediately so mainloop raises
+            # KeyboardInterrupt and finally sends X, closes link, and destroys root (CARBON-R19-1).
+            tk_interp.eval(
+                """
+set _hand1_orig_bgerror [interp bgerror {}]
+proc _hand1_unwind_toplevels {parent} {
+    foreach w [winfo children $parent] {
+        if {[winfo exists $w]} {
+            _hand1_unwind_toplevels $w
+            if {[winfo exists $w] && [winfo toplevel $w] eq $w} {
+                catch {destroy $w}
+            }
+        }
+    }
+}
+proc _hand1_bgerror {msg opts} {
+    global _hand1_orig_bgerror
+    if {$msg eq ""} {
+        _hand1_unwind_toplevels .
+        return
+    }
+    if {[llength $_hand1_orig_bgerror] > 0} {
+        uplevel #0 [list {*}$_hand1_orig_bgerror $msg $opts]
+    }
+}
+interp bgerror {} _hand1_bgerror
+"""
+            )
+
+        def _unwind_toplevels() -> None:
+            if tk_interp is not None and hasattr(tk_interp, "eval"):
+                try:
+                    tk_interp.eval("_hand1_unwind_toplevels .")
+                except Exception:  # noqa: BLE001, S110
+                    pass
 
         def _report_callback_exception(exc, val, tb) -> None:
             nonlocal interrupted
             if issubclass(exc, KeyboardInterrupt):
                 interrupted = True
-                root.quit()  # leave mainloop so finally below sends X and closes the port (DEEP-H1FW-M7)
+                # Destroy child modal Toplevels (unblocking tkwait window without destroying root mid-callback)
+                # and quit mainloop so finally below sends X, closes link, and destroys root safely (DEEP-H1FW-M7, CARBON-R19-1).
+                _unwind_toplevels()
+                try:
+                    root.quit()
+                except Exception:  # noqa: BLE001, S110
+                    pass
+                return
+            if interrupted:
                 return
             if orig_report is not None:
                 orig_report(exc, val, tb)
@@ -633,20 +717,9 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
         root.mainloop()
         if interrupted:
             raise KeyboardInterrupt
-    finally:  # Ctrl-C or an error during App() or Tk still sends X, destroys root, and restores SIGINT (CARBON-R13-3, DEEP-H1FW-M7, NEON-R19-4)
+    finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, and restores SIGINT (CARBON-R13-3, DEEP-H1FW-M7, NEON-R19-4, CARBON-R19-1)
         try:
-            if app is not None:
-                app.close()
-            else:
-                try:
-                    hc.stop()
-                except Exception:  # noqa: BLE001, S110
-                    pass
-                if root is not None:
-                    try:
-                        root.destroy()
-                    except Exception:  # noqa: BLE001, S110
-                        pass
+            _teardown()
         finally:
             if is_main and prev_sigint is not None:
                 signal.signal(signal.SIGINT, prev_sigint)

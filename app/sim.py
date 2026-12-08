@@ -22,6 +22,7 @@ _FLOAT = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
 _INT = re.compile(r"[+-]?\d+", re.ASCII)
 _SEP = re.compile(r"[ \t\r\n,]+", re.ASCII)
 _ALNUM = re.compile(r"[A-Za-z0-9]+", re.ASCII)
+SYNC_TAG_MAX_LEN = 64  # matches hand1::SYNC_TAG_MAX_LEN in firmware/src/controller.h (CARBON-R19-2)
 
 
 def _ascii_upper(s: str) -> str:
@@ -286,7 +287,7 @@ class SimulatedHand:
         nt = len(tok)
         if cmd == "H" and nt == 1:
             return True, "OK H"
-        if cmd == "V" and (nt == 1 or (nt == 2 and _ALNUM.fullmatch(tok[1]))):
+        if cmd == "V" and (nt == 1 or (nt == 2 and len(tok[1]) <= SYNC_TAG_MAX_LEN and _ALNUM.fullmatch(tok[1]))):
             return True, f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION}" + (f" {tok[1]}" if nt == 2 else "")
         if cmd == "E" and nt == 1:
             ready = self._board_check if self.enabled else self._board_setup

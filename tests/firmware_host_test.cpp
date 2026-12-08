@@ -240,9 +240,18 @@ static void test_protocol_and_safety() {
   c.tick(10);
   CHECK(f.pulses == 0);                                            // disabled: no PWM writes
   CHECK(c.handle("V", 10, r, sizeof r) && std::strcmp(r, "V hand1 " HAND1_VERSION) == 0);
-  // NEON-R5-1: V accepts an optional ASCII alphanumeric sync tag and echoes it verbatim (read-only).
+  // NEON-R5-1 & CARBON-R19-2: V accepts an optional 1..64-char ASCII alphanumeric sync tag and echoes it verbatim (read-only).
+  static_assert(hand1::SYNC_TAG_MAX_LEN == 64, "V <seq> sync tag max length");
   CHECK(c.handle("V 1", 10, r, sizeof r) && std::strcmp(r, "V hand1 " HAND1_VERSION " 1") == 0);
   CHECK(c.handle("v Ab9z0", 10, r, sizeof r) && std::strcmp(r, "V hand1 " HAND1_VERSION " Ab9z0") == 0);
+  const std::string tag64 = "Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09";
+  const std::string want64 = std::string("V hand1 " HAND1_VERSION " ") + tag64;
+  CHECK(tag64.size() == hand1::SYNC_TAG_MAX_LEN);
+  CHECK(c.handle(("V " + tag64).c_str(), 10, r, sizeof r) && std::strcmp(r, want64.c_str()) == 0);
+  CHECK(!c.handle(("V " + tag64 + "Z").c_str(), 10, r, sizeof r) &&
+        std::strcmp(r, "ERR unknown command or wrong arguments") == 0);
+  CHECK(!c.handle(("V " + std::string(200, 'A')).c_str(), 10, r, sizeof r) &&
+        std::strcmp(r, "ERR unknown command or wrong arguments") == 0);
   CHECK(!c.handle("V -1", 10, r, sizeof r) && std::strcmp(r, "ERR unknown command or wrong arguments") == 0);
   CHECK(!c.handle("V 1!", 10, r, sizeof r) && std::strcmp(r, "ERR unknown command or wrong arguments") == 0);
   CHECK(!c.handle("V 1 2", 10, r, sizeof r) && std::strcmp(r, "ERR unknown command or wrong arguments") == 0);

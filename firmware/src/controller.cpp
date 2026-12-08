@@ -105,14 +105,15 @@ int parse_joint(const char *s) {
 
 bool is_word(const char *s, char c) { return toupper((unsigned char)s[0]) == c && s[1] == '\0'; }
 
-bool is_alnum_token(const char *s) {
-  if (!*s) return false;
+bool is_alnum_token(const char *s, size_t max_len) {
+  size_t n = 0;
   for (const char *p = s; *p; ++p) {
+    if (++n > max_len) return false;
     const unsigned char c = (unsigned char)*p;
     const bool ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
     if (!ok) return false;
   }
-  return true;
+  return n > 0;
 }
 
 }  // namespace
@@ -241,7 +242,7 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
   if (cmd == 'H' && nt == 1) {
     w.put("OK H");
     ok = true;
-  } else if (cmd == 'V' && (nt == 1 || (nt == 2 && is_alnum_token(tok[1])))) {
+  } else if (cmd == 'V' && (nt == 1 || (nt == 2 && is_alnum_token(tok[1], SYNC_TAG_MAX_LEN)))) {
     w.put("V " HAND1_NAME " " HAND1_VERSION);
     if (nt == 2) {
       w.ch(' ');

@@ -59,7 +59,8 @@ def _script(seed: int = 3) -> list[tuple[str, int, str]]:
             out.append(("T", t, ""))
 
     fixed = [
-        "V", "V 42", "v Ab9z0", "V -1", "V 1 2", "Q", "S J01 5", "E", "S J01 40", "S j02 45.5", "s index_pip_flex 100", "S J19 1",
+        "V", "V 42", "v Ab9z0", "V " + "A" * 64, "V " + "A" * 65, "v " + "09Az" * 16, "v " + "09Az" * 16 + "x",
+        "V -1", "V 1 2", "Q", "S J01 5", "E", "S J01 40", "S j02 45.5", "s index_pip_flex 100", "S J19 1",
         "S J02 abc", "S J02 0x10", "S J02 nan", "S J02 inf", "S J02 1e3", "S J02 +.5", "S J02 5.",
         "S J01 15.0000001", "S J02 90.000001", "S J01 999999.99", "S J01 -999999.99",
         "S J01 999999.96875", "S J01 999999.96874999999999",
