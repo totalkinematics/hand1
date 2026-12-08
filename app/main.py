@@ -14,7 +14,10 @@ app stops, the hand turns its outputs off by itself.
 from __future__ import annotations
 
 import argparse
+import builtins
 import collections
+import datetime
+import decimal
 import functools
 import gc
 import json
@@ -24,6 +27,7 @@ import sys
 import threading
 import traceback
 import types
+import weakref
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -162,28 +166,26 @@ def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
 # --- GUI ---------------------------------------------------------------------------
 _DETACHED_TB_HEADER = "Original traceback (frames detached to prevent Tk ref pinning):\n"
 _TPFLAGS_HEAPTYPE = 1 << 9
+_TPFLAGS_HAVE_GC = 1 << 14
 _TYPE_FLAGS_GET = type.__dict__["__flags__"].__get__
-_TK_SCAN_SKIP_EXACT = frozenset(
-    {
-        types.ModuleType,
-        types.CodeType,
-        type(None),
-        bool,
-        int,
-        float,
-        complex,
-        str,
-        bytes,
-        bytearray,
-        range,
-    }
+_TYPE_MRO_GET = type.__dict__["__mro__"].__get__
+_MODULE_DICT_GET = types.ModuleType.__dict__["__dict__"].__get__
+_TK_SCAN_SKIP_EXACT_TYPES = (
+    type(None),
+    bool,
+    int,
+    float,
+    complex,
+    str,
+    bytes,
+    bytearray,
+    range,
+    type(Ellipsis),
+    type(NotImplemented),
 )
-_TK_SCAN_EMPTY_CONTAINER_TYPES = frozenset({dict, list, tuple, set, frozenset})
-_TK_SCAN_BOUND_SELF_TYPES = (
-    types.MethodType,
-    types.BuiltinMethodType,
-    types.MethodWrapperType,
-)
+_TK_SCAN_SKIP_EXACT_IDS = frozenset(map(id, _TK_SCAN_SKIP_EXACT_TYPES))
+_TK_SCAN_EMPTY_CONTAINER_TYPES = (dict, list, tuple, set, frozenset)
+_TK_SCAN_EMPTY_CONTAINER_IDS = frozenset(map(id, _TK_SCAN_EMPTY_CONTAINER_TYPES))
 _EXC_TB_GET = BaseException.__traceback__.__get__
 _EXC_TB_SET = BaseException.__traceback__.__set__
 _EXC_CAUSE_GET = BaseException.__cause__.__get__
@@ -192,6 +194,49 @@ _EXC_ARGS_GET = BaseException.args.__get__
 _EXC_DICT_GET = BaseException.__dict__["__dict__"].__get__
 _EXC_GROUP_EXCS_GET = BaseExceptionGroup.exceptions.__get__
 _MV_OBJ_GET = memoryview.obj.__get__
+_NP_NDARRAY_BASE_GET = np.ndarray.base.__get__
+_NP_NDARRAY_DTYPE_GET = np.ndarray.dtype.__get__
+_NP_NDARRAY_FLAT_GET = np.ndarray.flat.__get__
+_NP_GENERIC_BASE_GET = np.generic.base.__get__
+_NP_GENERIC_DTYPE_GET = np.generic.dtype.__get__
+_NP_GENERIC_ITEM = np.generic.__dict__["item"]
+_NP_DTYPE_HASOBJECT_GET = np.dtype.hasobject.__get__
+_NP_DTYPE_METADATA_GET = np.dtype.metadata.__get__
+_NP_DTYPE_FIELDS_GET = np.dtype.fields.__get__
+_NP_DTYPE_BASE_GET = np.dtype.base.__get__
+_NP_DTYPE_META = type(np.dtype)
+_NP_STRING_DTYPE = getattr(getattr(np, "dtypes", None), "StringDType", None)
+_NP_STRING_DTYPE_NA_GET = (
+    _NP_STRING_DTYPE.na_object.__get__
+    if isinstance(_NP_STRING_DTYPE, type) and hasattr(_NP_STRING_DTYPE, "na_object")
+    else None
+)
+_NP_FLATITER_BASE_GET = np.flatiter.base.__get__
+_NP_BROADCAST_ITERS_GET = np.broadcast.iters.__get__
+_NP_NDITER_OPERANDS_GET = np.nditer.operands.__get__
+_NP_FLAGSOBJ_TYPE = type(np.empty(0).flags)
+_DT_DATETIME_TZINFO_GET = datetime.datetime.tzinfo.__get__
+_DT_TIME_TZINFO_GET = datetime.time.tzinfo.__get__
+_DT_TIMEZONE_TZNAME = datetime.timezone.tzname
+_TK_SCAN_KNOWN_NON_GC_TYPES = (
+    object,
+    *_TK_SCAN_SKIP_EXACT_TYPES,
+    types.CodeType,
+    datetime.date,
+    datetime.datetime,
+    datetime.time,
+    datetime.timedelta,
+    datetime.timezone,
+    datetime.tzinfo,
+    decimal.Decimal,
+    np.ndarray,
+    np.generic,
+    np.dtype,
+    np.flatiter,
+    np.broadcast,
+    np.nditer,
+)
+_TK_SCAN_KNOWN_NON_GC_IDS = frozenset(map(id, _TK_SCAN_KNOWN_NON_GC_TYPES))
 
 
 def _record_detached_tb_note(exc: BaseException, tb) -> None:
@@ -221,6 +266,9 @@ def _record_detached_tb_note(exc: BaseException, tb) -> None:
         notes.append(_DETACHED_TB_HEADER + tb_text)
     except Exception:  # noqa: BLE001
         return
+    finally:
+        exc = None
+        tb = None
 
 
 def _clear_exc_frames(exc: BaseException | None, *, preserve_tb: bool = True) -> None:
@@ -229,42 +277,84 @@ def _clear_exc_frames(exc: BaseException | None, *, preserve_tb: bool = True) ->
     descriptors so custom properties never run) so propagating exceptions can never pin
     Tk/widget/Variable/TkappObject/App instances or CPython frame->f_funcobj closures
     (e.g. tkinter.Misc.after.<locals>.callit) across threads (CARBON-R24-1, NEON-R24-1,
-    NEON-R24-2, OPUS-R24-1, NEON-R25-2, CARBON-R25-3, NEON-R27-2, CARBON-R27-3).
+    NEON-R24-2, OPUS-R24-1, NEON-R25-2, CARBON-R25-3, NEON-R27-2, CARBON-R27-3, CARBON-R28-3).
     When *preserve_tb* is True, formatted frame text is preserved via PEP 678 __notes__
-    before detaching __traceback__ (OPUS-R26-2)."""
+    before detaching __traceback__ (OPUS-R26-2). If interrupted (e.g. KeyboardInterrupt during
+    traceback.format_tb disk reads), remaining reachable exceptions are drained in memory with
+    preserve_tb=False so no chained or grouped exception retains live frames."""
     stack: list[BaseException] = []
     if exc is not None and issubclass(type(exc), BaseException):
         stack.append(exc)
     seen: set[int] = set()
-    while stack:
-        cur = stack.pop()
-        obj_id = id(cur)
-        if obj_id in seen:
-            continue
-        seen.add(obj_id)
-        tb = _EXC_TB_GET(cur)
-        if tb is not None:
-            try:
-                if preserve_tb:
-                    _record_detached_tb_note(cur, tb)
-            finally:
-                try:
-                    traceback.clear_frames(tb)
-                finally:
-                    _EXC_TB_SET(cur, None)
-                    tb = None
-        cause = _EXC_CAUSE_GET(cur)
+    cur: BaseException | None = None
+
+    def _push_children(node: BaseException) -> None:
+        cause = _EXC_CAUSE_GET(node)
         if cause is not None and issubclass(type(cause), BaseException):
             stack.append(cause)
-        context = _EXC_CONTEXT_GET(cur)
+        context = _EXC_CONTEXT_GET(node)
         if context is not None and issubclass(type(context), BaseException):
             stack.append(context)
-        if issubclass(type(cur), BaseExceptionGroup):
-            sub = _EXC_GROUP_EXCS_GET(cur)
+        if issubclass(type(node), BaseExceptionGroup):
+            sub = _EXC_GROUP_EXCS_GET(node)
             if type(sub) is tuple:
                 for child in sub:
                     if issubclass(type(child), BaseException):
                         stack.append(child)
+
+    def _detach_tb(node: BaseException) -> None:
+        node_tb = _EXC_TB_GET(node)
+        if node_tb is not None:
+            try:
+                traceback.clear_frames(node_tb)
+            finally:
+                _EXC_TB_SET(node, None)
+                node_tb = None
+
+    try:
+        while stack:
+            cur = stack.pop()
+            obj_id = id(cur)
+            if obj_id in seen:
+                cur = None
+                continue
+            seen.add(obj_id)
+            _push_children(cur)
+            tb = _EXC_TB_GET(cur)
+            if tb is not None:
+                try:
+                    if preserve_tb:
+                        _record_detached_tb_note(cur, tb)
+                except BaseException as note_exc:
+                    # Detach note_exc's own traceback frames (which hold parameter `tb`
+                    # -> frame->f_funcobj -> App/Tk) and queue its children before re-raising.
+                    _detach_tb(note_exc)
+                    _push_children(note_exc)
+                    raise
+                finally:
+                    try:
+                        traceback.clear_frames(tb)
+                    finally:
+                        _EXC_TB_SET(cur, None)
+                        tb = None
+            cur = None
+    finally:
+        if cur is not None:
+            _push_children(cur)
+            _detach_tb(cur)
+            cur = None
+        rem: BaseException | None = None
+        while stack:
+            rem = stack.pop()
+            rem_id = id(rem)
+            if rem_id in seen:
+                rem = None
+                continue
+            seen.add(rem_id)
+            _push_children(rem)
+            _detach_tb(rem)
+            rem = None
+        exc = None
 
 
 def _clear_app_exc(fn):
@@ -307,6 +397,251 @@ def _import_tk():
     return tk, ttk
 
 
+def _scan_tk_ref(
+    roots: tuple[object, ...],
+    tk_types: tuple[type, ...],
+    target_ids: set[int],
+    *,
+    max_depth: int | None = None,
+    max_nodes: int = 250_000,
+) -> tuple[bool, bool]:
+    """Return ``(found, saw_opaque)`` for a pure-C FIFO BFS starting at *roots*.
+
+    - *found* is True if any object transitively pins a Tk/App instance (or one of *target_ids*)
+      via tracebacks, frames (including non-module f_globals/f_builtins), functions (including
+      non-module __globals__/__builtins__), code constants, closures, annotations, type params,
+      bound methods, functools.partial, heap classes, memoryviews, NumPy arrays/scalars/dtypes/
+      iterators/flags, datetime/time tzinfo, containers, object __dict__/__slots__, or chained
+      exceptions, or if a traversal cap or unexpected error occurs (fail-closed).
+    - *saw_opaque* is True if the scan visited any non-GC C type outside the explicitly
+      inspected/safe-leaf set, signaling callers with a live Tk handle to verify refcount/
+      weakref liveness after GC and fail closed if Tk is still alive (OPUS-R28-2).
+    - Type checks use pure pointer/id identity and pure-C descriptors so zero user properties,
+      descriptors, __getattr__, or metaclass __hash__/__eq__/__getattribute__ can ever run
+      (OPUS-R28-1, CARBON-R28-1, CARBON-R28-2)."""
+    saw_opaque = False
+    try:
+        live_module_skip_ids: set[int] = {id(builtins.__dict__)}
+        for mod in tuple(sys.modules.values()):
+            if mod is not None and issubclass(type(mod), types.ModuleType):
+                live_module_skip_ids.add(id(mod))
+                mod_dict = _MODULE_DICT_GET(mod)
+                if mod_dict is not None:
+                    live_module_skip_ids.add(id(mod_dict))
+
+        queue: collections.deque[tuple[object, int]] = collections.deque()
+        seen: set[int] = set()
+        type_opaque_cache: dict[int, bool] = {}
+        flat_steps = 0
+
+        def _enqueue(candidate: object, depth: int) -> bool:
+            cand_id = id(candidate)
+            cand_type = type(candidate)
+            if cand_id in target_ids or issubclass(cand_type, tk_types):
+                return True
+            if cand_id in seen or cand_id in live_module_skip_ids:
+                return False
+            cand_type_id = id(cand_type)
+            if cand_type_id in _TK_SCAN_SKIP_EXACT_IDS:
+                return False
+            if cand_type_id in _TK_SCAN_EMPTY_CONTAINER_IDS and not candidate:
+                return False
+            if issubclass(cand_type, type) and not (_TYPE_FLAGS_GET(candidate, type) & _TPFLAGS_HEAPTYPE):
+                return False
+            if (max_depth is not None and depth > max_depth) or len(seen) + flat_steps >= max_nodes:
+                return True
+            seen.add(cand_id)
+            queue.append((candidate, depth))
+            return False
+
+        for root in roots:
+            if root is not None and _enqueue(root, 0):
+                return True, saw_opaque
+
+        while queue:
+            obj, depth = queue.popleft()
+            obj_type = type(obj)
+            obj_type_id = id(obj_type)
+            next_depth = depth + 1
+
+            is_opaque = type_opaque_cache.get(obj_type_id)
+            if is_opaque is None:
+                is_opaque = False
+                for base in _TYPE_MRO_GET(obj_type, type):
+                    if not (_TYPE_FLAGS_GET(base, type) & _TPFLAGS_HAVE_GC):
+                        if (
+                            id(base) not in _TK_SCAN_KNOWN_NON_GC_IDS
+                            and type(base) is not _NP_DTYPE_META
+                            and not issubclass(base, np.generic)
+                        ):
+                            is_opaque = True
+                            break
+                type_opaque_cache[obj_type_id] = is_opaque
+            if is_opaque:
+                saw_opaque = True
+
+            if obj_type is types.TracebackType:
+                tb_frame = obj.tb_frame
+                if tb_frame is not None and _enqueue(tb_frame, next_depth):
+                    return True, saw_opaque
+                tb_next = obj.tb_next
+                if tb_next is not None and _enqueue(tb_next, depth):
+                    return True, saw_opaque
+                continue
+
+            if obj_type is types.FrameType:
+                f_back = obj.f_back
+                if f_back is not None and _enqueue(f_back, depth):
+                    return True, saw_opaque
+                f_globals = obj.f_globals
+                f_builtins = obj.f_builtins
+                if f_globals is not None and _enqueue(f_globals, next_depth):
+                    return True, saw_opaque
+                if f_builtins is not None and _enqueue(f_builtins, next_depth):
+                    return True, saw_opaque
+                for ref in gc.get_referents(obj):
+                    if _enqueue(ref, next_depth):
+                        return True, saw_opaque
+                continue
+
+            if obj_type is types.FunctionType:
+                fn_globals = obj.__globals__
+                fn_builtins = obj.__builtins__
+                if fn_globals is not None and _enqueue(fn_globals, next_depth):
+                    return True, saw_opaque
+                if fn_builtins is not None and _enqueue(fn_builtins, next_depth):
+                    return True, saw_opaque
+                for ref in gc.get_referents(obj):
+                    if _enqueue(ref, next_depth):
+                        return True, saw_opaque
+                continue
+
+            if obj_type is types.CellType:
+                for ref in gc.get_referents(obj):
+                    if _enqueue(ref, next_depth):
+                        return True, saw_opaque
+                continue
+
+            if obj_type is types.CodeType:
+                for child in (obj.co_consts, obj.co_filename, obj.co_name, obj.co_qualname):
+                    if _enqueue(child, next_depth):
+                        return True, saw_opaque
+                continue
+
+            if obj_type is _NP_FLAGSOBJ_TYPE:
+                return True, True
+
+            if obj_type is np.flatiter:
+                flat_base = _NP_FLATITER_BASE_GET(obj)
+                if flat_base is not None and _enqueue(flat_base, next_depth):
+                    return True, saw_opaque
+                continue
+
+            if obj_type is np.broadcast:
+                iters = _NP_BROADCAST_ITERS_GET(obj)
+                if iters is not None and _enqueue(iters, next_depth):
+                    return True, saw_opaque
+                continue
+
+            if obj_type is np.nditer:
+                try:
+                    operands = _NP_NDITER_OPERANDS_GET(obj)
+                except ValueError:
+                    operands = None
+                if operands is not None and _enqueue(operands, next_depth):
+                    return True, saw_opaque
+                continue
+
+            if obj_type is datetime.timezone:
+                tz_name = _DT_TIMEZONE_TZNAME(obj, None)
+                if tz_name is not None and _enqueue(tz_name, next_depth):
+                    return True, saw_opaque
+                continue
+
+            if issubclass(obj_type, BaseException):
+                for linear in (_EXC_CAUSE_GET(obj), _EXC_CONTEXT_GET(obj)):
+                    if linear is not None and _enqueue(linear, depth):
+                        return True, saw_opaque
+                for child in (_EXC_TB_GET(obj), _EXC_ARGS_GET(obj)):
+                    if child is not None and _enqueue(child, next_depth):
+                        return True, saw_opaque
+                if issubclass(obj_type, BaseExceptionGroup):
+                    if _enqueue(_EXC_GROUP_EXCS_GET(obj), next_depth):
+                        return True, saw_opaque
+            elif issubclass(obj_type, np.ndarray):
+                arr_base = _NP_NDARRAY_BASE_GET(obj)
+                if arr_base is not None and _enqueue(arr_base, next_depth):
+                    return True, saw_opaque
+                arr_dtype = _NP_NDARRAY_DTYPE_GET(obj)
+                if arr_dtype is not None:
+                    if _enqueue(arr_dtype, next_depth):
+                        return True, saw_opaque
+                    if _NP_DTYPE_HASOBJECT_GET(arr_dtype):
+                        for item in _NP_NDARRAY_FLAT_GET(obj):
+                            if item is not None and _enqueue(item, next_depth):
+                                return True, saw_opaque
+                            flat_steps += 1
+                            if len(seen) + flat_steps >= max_nodes:
+                                return True, saw_opaque
+            elif issubclass(obj_type, np.generic):
+                gen_base = _NP_GENERIC_BASE_GET(obj)
+                if gen_base is not None and _enqueue(gen_base, next_depth):
+                    return True, saw_opaque
+                gen_dtype = _NP_GENERIC_DTYPE_GET(obj)
+                if gen_dtype is not None:
+                    if _enqueue(gen_dtype, next_depth):
+                        return True, saw_opaque
+                    if _NP_DTYPE_HASOBJECT_GET(gen_dtype):
+                        if _enqueue(_NP_GENERIC_ITEM(obj), next_depth):
+                            return True, saw_opaque
+            elif type(obj_type) is _NP_DTYPE_META or obj_type is np.dtype:
+                dt_meta = _NP_DTYPE_METADATA_GET(obj)
+                if dt_meta is not None and _enqueue(dt_meta, next_depth):
+                    return True, saw_opaque
+                dt_fields = _NP_DTYPE_FIELDS_GET(obj)
+                if dt_fields is not None and _enqueue(dt_fields, next_depth):
+                    return True, saw_opaque
+                dt_base = _NP_DTYPE_BASE_GET(obj)
+                if dt_base is not None and dt_base is not obj and _enqueue(dt_base, next_depth):
+                    return True, saw_opaque
+                if _NP_STRING_DTYPE_NA_GET is not None and obj_type is _NP_STRING_DTYPE:
+                    na_obj = _NP_STRING_DTYPE_NA_GET(obj)
+                    if na_obj is not None and _enqueue(na_obj, next_depth):
+                        return True, saw_opaque
+            elif issubclass(obj_type, datetime.datetime):
+                dt_tz = _DT_DATETIME_TZINFO_GET(obj)
+                if dt_tz is not None and _enqueue(dt_tz, next_depth):
+                    return True, saw_opaque
+            elif issubclass(obj_type, datetime.time):
+                t_tz = _DT_TIME_TZINFO_GET(obj)
+                if t_tz is not None and _enqueue(t_tz, next_depth):
+                    return True, saw_opaque
+
+            if (
+                obj_type is types.MethodType
+                or obj_type is types.BuiltinMethodType
+                or obj_type is types.MethodWrapperType
+            ):
+                bound_self = obj.__self__
+                if bound_self is not None and _enqueue(bound_self, next_depth):
+                    return True, saw_opaque
+            elif obj_type is memoryview:
+                try:
+                    mv_obj = _MV_OBJ_GET(obj)
+                except ValueError:
+                    mv_obj = None
+                if mv_obj is not None and _enqueue(mv_obj, next_depth):
+                    return True, saw_opaque
+
+            for ref in gc.get_referents(obj):
+                if _enqueue(ref, next_depth):
+                    return True, saw_opaque
+
+        return False, saw_opaque
+    except Exception:  # noqa: BLE001
+        return True, True
+
+
 def _obj_has_tk_ref(
     roots: tuple[object, ...],
     tk_types: tuple[type, ...],
@@ -316,150 +651,79 @@ def _obj_has_tk_ref(
     max_nodes: int = 250_000,
 ) -> bool:
     """Return True if any object in *roots* transitively pins a Tk/App instance (or one of
-    *target_ids*) via tracebacks, frames, closures, annotations, type params, bound methods,
-    functools.partial, heap classes, memoryviews, containers, object __dict__/__slots__, or
-    chained exceptions, using pure-C FIFO BFS with zero user descriptor/property/__getattr__
-    execution and without descending into module globals, builtins, static types, or code
-    objects (NEON-R26-3, NEON-R27-1, NEON-R27-3, CARBON-R27-1, CARBON-R27-2, OPUS-R27-1,
-    OPUS-R27-2).
+    *target_ids*) via pure-C FIFO BFS with zero user descriptor/property/__getattr__/
+    metaclass execution (NEON-R26-3, NEON-R27-1, NEON-R27-3, CARBON-R27-1, CARBON-R27-2,
+    OPUS-R27-1, OPUS-R27-2, CARBON-R28-1, CARBON-R28-2, OPUS-R28-1, OPUS-R28-2).
 
     Linear chain hops (tb_next, f_back, __cause__, __context__) do not count toward
     *max_depth*. Fails closed (returns True) if a traversal cap is exceeded or an unexpected
     error occurs so Tk references can never survive run_gui() teardown."""
-    try:
-        queue: collections.deque[tuple[object, int]] = collections.deque()
-        seen: set[int] = set()
-
-        def _enqueue(candidate: object, depth: int) -> bool:
-            cand_id = id(candidate)
-            cand_type = type(candidate)
-            if cand_id in target_ids or issubclass(cand_type, tk_types):
-                return True
-            if cand_id in seen:
-                return False
-            if cand_type in _TK_SCAN_SKIP_EXACT or issubclass(cand_type, types.ModuleType):
-                return False
-            if cand_type in _TK_SCAN_EMPTY_CONTAINER_TYPES and not candidate:
-                return False
-            if issubclass(cand_type, type) and not (_TYPE_FLAGS_GET(candidate, type) & _TPFLAGS_HEAPTYPE):
-                return False
-            if (max_depth is not None and depth > max_depth) or len(seen) >= max_nodes:
-                return True
-            seen.add(cand_id)
-            queue.append((candidate, depth))
-            return False
-
-        for root in roots:
-            if root is not None and _enqueue(root, 0):
-                return True
-
-        while queue:
-            obj, depth = queue.popleft()
-            obj_type = type(obj)
-            next_depth = depth + 1
-
-            if obj_type is types.TracebackType:
-                tb_frame = obj.tb_frame
-                if tb_frame is not None and _enqueue(tb_frame, next_depth):
-                    return True
-                tb_next = obj.tb_next
-                if tb_next is not None and _enqueue(tb_next, depth):
-                    return True
-                continue
-
-            if obj_type is types.FrameType:
-                f_back = obj.f_back
-                if f_back is not None and _enqueue(f_back, depth):
-                    return True
-                skip_ids = {id(obj.f_globals), id(obj.f_builtins), id(obj.f_code)}
-                for ref in gc.get_referents(obj):
-                    if id(ref) not in skip_ids and _enqueue(ref, next_depth):
-                        return True
-                continue
-
-            if obj_type is types.FunctionType:
-                skip_ids = {id(obj.__globals__), id(obj.__builtins__), id(obj.__code__)}
-                for ref in gc.get_referents(obj):
-                    if id(ref) not in skip_ids and _enqueue(ref, next_depth):
-                        return True
-                continue
-
-            if obj_type is types.CellType:
-                for ref in gc.get_referents(obj):
-                    if _enqueue(ref, next_depth):
-                        return True
-                continue
-
-            if issubclass(obj_type, BaseException):
-                for linear in (_EXC_CAUSE_GET(obj), _EXC_CONTEXT_GET(obj)):
-                    if linear is not None and _enqueue(linear, depth):
-                        return True
-                for child in (_EXC_TB_GET(obj), _EXC_ARGS_GET(obj)):
-                    if child is not None and _enqueue(child, next_depth):
-                        return True
-                if issubclass(obj_type, BaseExceptionGroup):
-                    if _enqueue(_EXC_GROUP_EXCS_GET(obj), next_depth):
-                        return True
-
-            if obj_type in _TK_SCAN_BOUND_SELF_TYPES:
-                bound_self = obj.__self__
-                if bound_self is not None and _enqueue(bound_self, next_depth):
-                    return True
-            elif obj_type is memoryview:
-                try:
-                    mv_obj = _MV_OBJ_GET(obj)
-                except ValueError:
-                    mv_obj = None
-                if mv_obj is not None and _enqueue(mv_obj, next_depth):
-                    return True
-
-            for ref in gc.get_referents(obj):
-                if _enqueue(ref, next_depth):
-                    return True
-
-        return False
-    except Exception:  # noqa: BLE001
-        return True
+    return _scan_tk_ref(
+        roots,
+        tk_types,
+        target_ids,
+        max_depth=max_depth,
+        max_nodes=max_nodes,
+    )[0]
 
 
-def _scrub_sys_last_tk(tk_mod, *targets) -> None:
+def _clear_sys_last_attrs() -> None:
+    """Clear traceback frames on sys.last_* and delete all four sys.last_* attributes."""
+    for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
+        val = getattr(sys, attr, None)
+        try:
+            if val is not None and issubclass(type(val), BaseException):
+                _clear_exc_frames(val, preserve_tb=False)
+            elif attr == "last_traceback" and type(val) is types.TracebackType:
+                traceback.clear_frames(val)
+        finally:
+            val = None
+            if hasattr(sys, attr):
+                delattr(sys, attr)
+
+
+def _scrub_sys_last_tk(tk_mod, *targets) -> bool:
     """Ensure no Tk/TkappObject/App references linger in sys.last_* after run_gui() teardown
     while leaving unrelated pre-existing sys.last_* entries intact (NEON-R25-1, CARBON-R25-1,
-    OPUS-R25-1, NEON-R26-3, CARBON-R27-2)."""
+    OPUS-R25-1, NEON-R26-3, CARBON-R27-2, CARBON-R28-1, OPUS-R28-1, OPUS-R28-2).
+
+    Returns True iff sys.last_* was not scrubbed on direct reachability and the scan visited
+    an opaque non-GC object, signaling callers holding a live Tk root/interp to verify
+    post-GC liveness and fail closed if Tk is still alive."""
     tk_type_list: list[type] = [App]
     for name in ("Misc", "Variable", "Image"):
         cls = getattr(tk_mod, name, None)
-        if isinstance(cls, type):
+        if type(cls) is type:
             tk_type_list.append(cls)
     _tk = sys.modules.get("_tkinter")
-    tkapp_type = getattr(_tk, "TkappType", None)
-    if isinstance(tkapp_type, type):
-        tk_type_list.append(tkapp_type)
+    for name in ("TkappType", "TkttType", "Tcl_Obj"):
+        cls = getattr(_tk, name, None)
+        if type(cls) is type:
+            tk_type_list.append(cls)
     tk_types = tuple(tk_type_list)
     target_ids = {t if type(t) is int else id(t) for t in targets if t is not None}
     targets = ()
 
     roots = tuple(
         val
-        for attr in ("last_traceback", "last_exc", "last_value", "last_type")
-        if (val := getattr(sys, attr, None)) is not None
+        for val in (
+            getattr(sys, "last_traceback", None),
+            getattr(sys, "last_exc", None),
+            getattr(sys, "last_value", None),
+            getattr(sys, "last_type", None),
+        )
+        if val is not None
     )
-    scrub_all = bool(roots) and _obj_has_tk_ref(roots, tk_types, target_ids)
+    if not roots:
+        return False
+    scrub_all, saw_opaque = _scan_tk_ref(roots, tk_types, target_ids)
     roots = ()
 
     if scrub_all:
-        for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
-            val = getattr(sys, attr, None)
-            try:
-                if val is not None and issubclass(type(val), BaseException):
-                    _clear_exc_frames(val, preserve_tb=False)
-                elif attr == "last_traceback" and type(val) is types.TracebackType:
-                    traceback.clear_frames(val)
-            finally:
-                val = None
-                if hasattr(sys, attr):
-                    delattr(sys, attr)
+        _clear_sys_last_attrs()
         gc.collect()
+        return False
+    return saw_opaque
 
 
 class App:
@@ -1164,7 +1428,9 @@ def _run_gui_body(hc: HandClient, link, title: str, camera: int | None = None) -
     is_main = threading.current_thread() is threading.main_thread()
     prev_sigint = signal.getsignal(signal.SIGINT) if is_main else None
     root = None
+    root_wr = None
     app: App | None = None
+    app_wr = None
     tk_interp = None
     _unwind_toplevels = None
     _report_callback_exception = None
@@ -1198,6 +1464,10 @@ def _run_gui_body(hc: HandClient, link, title: str, camera: int | None = None) -
 
     try:
         root = tk.Tk()
+        try:
+            root_wr = weakref.ref(root)
+        except TypeError:
+            root_wr = None
         if is_main:
             # Tk 9 on macOS installs a C-level SIGINT handler (Tcl_Exit(1)) in TkpInit that bypasses Python's
             # KeyboardInterrupt / finally teardown; restore default_int_handler (or keep SIG_IGN if ignored)
@@ -1297,24 +1567,55 @@ interp bgerror {} _hand1_bgerror
             interrupted = True
         if interrupted:
             raise KeyboardInterrupt
-    finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, breaks Tk closure cycles, scrubs sys.last_*, and restores SIGINT (CARBON-R13-3, DEEP-H1FW-M7, NEON-R19-4, CARBON-R19-1, CARBON-R23-1, CARBON-R24-1, NEON-R25-1, CARBON-R25-1, OPUS-R25-1)
+    finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, breaks Tk closure cycles, scrubs sys.last_* (with post-GC liveness check for opaque C containers), drops tk_interp on the Tk thread, and restores SIGINT (CARBON-R13-3, DEEP-H1FW-M7, NEON-R19-4, CARBON-R19-1, CARBON-R23-1, CARBON-R24-1, NEON-R25-1, CARBON-R25-1, OPUS-R25-1, OPUS-R28-2)
         try:
             _teardown()
         finally:
             try:
                 if isinstance(getattr(root, "__dict__", None), dict):
                     root.__dict__.pop("report_callback_exception", None)
-                target_ids = tuple(id(obj) for obj in (root, tk_interp, app) if obj is not None)
-                tk_interp = None
+                app_wr = weakref.ref(app) if app is not None else None
+                fallback_root_id = id(root) if (root is not None and root_wr is None) else None
                 _unwind_toplevels = None
                 _report_callback_exception = None
                 _teardown = None
                 app = None
                 root = None
-                _scrub_sys_last_tk(tk, *target_ids)
+                live_targets: list[int] = []
+                if tk_interp is not None:
+                    live_targets.append(id(tk_interp))
+                if root_wr is not None:
+                    live_root = root_wr()
+                    if live_root is not None:
+                        live_targets.append(id(live_root))
+                        live_root = None
+                elif fallback_root_id is not None:
+                    live_targets.append(fallback_root_id)
+                if app_wr is not None:
+                    live_app = app_wr()
+                    if live_app is not None:
+                        live_targets.append(id(live_app))
+                        live_app = None
+                saw_opaque = _scrub_sys_last_tk(tk, *live_targets)
+                if saw_opaque:
+                    gc.collect()
+                    tkapp_type = getattr(sys.modules.get("_tkinter"), "TkappType", None)
+                    tk_alive = (root_wr is not None and root_wr() is not None) or (
+                        tkapp_type is not None
+                        and type(tk_interp) is tkapp_type
+                        and sys.getrefcount(tk_interp) > 2
+                    )
+                    if tk_alive:
+                        _clear_sys_last_attrs()
+                        gc.collect()
             finally:
-                if is_main and prev_sigint is not None:
-                    signal.signal(signal.SIGINT, prev_sigint)
+                try:
+                    tk_interp = None
+                    root_wr = None
+                    app_wr = None
+                finally:
+                    if is_main and prev_sigint is not None:
+                        signal.signal(signal.SIGINT, prev_sigint)
     return 0
 
 

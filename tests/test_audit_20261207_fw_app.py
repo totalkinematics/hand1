@@ -11589,7 +11589,7 @@ def test_r28_obj_has_tk_ref_zero_descriptors_and_sigint_restored() -> None:
         pytest.skip(f"no display for Tk: {exc}")
 
     script = f"""
-import gc, signal, sys, tkinter as tk, _tkinter
+import gc, signal, sys, threading, types, tkinter as tk, _tkinter
 sys.path.insert(0, {str(ROOT)!r})
 from app import main as app_main
 from app.client import HandClient, ManualClock, SimLink
@@ -11649,6 +11649,70 @@ class TrapLocalsMap(dict):
         calls.append("TrapLocalsMap.values")
         raise RuntimeError("f_locals.values() ran")
 
+class RecMeta(type):
+    def __hash__(cls):
+        calls.append(("RecMeta.__hash__", cls.__name__))
+        return super().__hash__()
+
+    def __eq__(cls, other):
+        calls.append(("RecMeta.__eq__", cls.__name__, getattr(other, "__name__", repr(other))))
+        return super().__eq__(other)
+
+class RecObj(metaclass=RecMeta):
+    pass
+
+class EvilMeta(type):
+    def __hash__(cls):
+        return hash(int)
+
+    def __eq__(cls, other):
+        return other is int
+
+class EvilObj(metaclass=EvilMeta):
+    def __init__(self, ref):
+        self.ref = ref
+
+class SelfMeta(type):
+    def __eq__(cls, other):
+        return other is types.MethodType
+
+class PropSelfObj(metaclass=SelfMeta):
+    @property
+    def __self__(self):
+        calls.append("PropSelfObj.__self__")
+        raise RuntimeError("PropSelfObj.__self__ ran")
+
+class DictSpoofMeta(type):
+    def __hash__(cls):
+        return hash(dict)
+
+    def __eq__(cls, other):
+        return other is dict
+
+class DictSpoofObj(metaclass=DictSpoofMeta):
+    def __bool__(self):
+        calls.append("DictSpoofObj.__bool__")
+        return False
+
+    def __len__(self):
+        calls.append("DictSpoofObj.__len__")
+        return 0
+
+class UnhashMeta(type):
+    def __eq__(cls, other):
+        return False
+
+class UnhashObj(metaclass=UnhashMeta):
+    pass
+
+def make_unhash_with_tb():
+    def inner():
+        raise RuntimeError(UnhashObj())
+    try:
+        inner()
+    except RuntimeError as exc:
+        return exc
+
 def make_custom_locals_exc():
     tm = TrapLocalsMap(a=1)
     try:
@@ -11665,7 +11729,7 @@ class QuickTk(orig_tk):
 custom_sigint = lambda s, f: None  # noqa: E731
 signal.signal(signal.SIGINT, custom_sigint)
 
-# 1. Direct unit check of _obj_has_tk_ref on all trap shapes (zero getter calls).
+# 1. Direct unit check of _obj_has_tk_ref on all trap shapes (zero getter / metaclass calls).
 r = orig_tk()
 r.withdraw()
 try:
@@ -11678,31 +11742,68 @@ try:
         ValueError(BoomSelfBaseExc()),
         TrapMetaExc("prior"),
         make_custom_locals_exc(),
+        RuntimeError(RecObj()),
+        RuntimeError(PropSelfObj()),
+        RuntimeError(DictSpoofObj()),
+        make_unhash_with_tb(),
     ]
     calls.clear()
     for case in trap_cases:
         assert app_main._obj_has_tk_ref((case, type(case)), tk_types, {{id(r), id(r.tk)}}) is False, case
-    assert calls == [], f"direct _obj_has_tk_ref invoked user descriptors: {{calls}}"
+    assert calls == [], f"direct _obj_has_tk_ref invoked user descriptors/metaclasses: {{calls}}"
+    # OPUS-R28-1: EvilMeta spoofing int equality must NOT bypass traversal when holding root.
+    assert app_main._obj_has_tk_ref((RuntimeError(EvilObj(r)),), tk_types, {{id(r), id(r.tk)}}) is True
 finally:
     r.destroy()
     del r
     gc.collect()
 
 # 2. End-to-end run_gui() with each trap pre-set in sys.last_* must return 0, preserve
-#    sys.last_*, invoke zero user descriptors, and restore SIGINT.
+#    sys.last_* (including traceback), invoke zero user descriptors/metaclasses, and restore SIGINT.
 tk.Tk = QuickTk
 try:
     for case in trap_cases:
         calls.clear()
+        orig_tb = BaseException.__traceback__.__get__(case)
         sys.last_exc = sys.last_value = case
         sys.last_type = type(case)
-        sys.last_traceback = BaseException.__traceback__.__get__(case)
+        sys.last_traceback = orig_tb
         link = SimLink(clock=ManualClock())
         rc = app_main.run_gui(HandClient(link), link, "r28-trap")
         assert rc == 0, rc
-        assert calls == [], f"run_gui invoked user descriptors on {{type(case).__name__}}: {{calls}}"
+        assert calls == [], f"run_gui invoked user descriptors/metaclasses on {{type(case).__name__}}: {{calls}}"
         assert sys.last_exc is case, f"unrelated {{type(case).__name__}} was falsely scrubbed"
+        assert sys.last_traceback is orig_tb, f"unrelated {{type(case).__name__}} traceback was lost"
         assert signal.getsignal(signal.SIGINT) is custom_sigint, "SIGINT handler not restored"
+
+    # 2b. OPUS-R28-1 e2e: EvilMeta holding root injected during mainloop must be scrubbed
+    #     so worker-thread release + gc.collect() exits 0 with zero Tcl_AsyncDelete.
+    class EvilInjectTk(orig_tk):
+        def mainloop(self, n=0):
+            self.withdraw()
+            def _inj():
+                exc = RuntimeError(EvilObj(self))
+                sys.last_exc = sys.last_value = exc
+                sys.last_type = type(exc)
+                sys.last_traceback = None
+            self.after(10, _inj)
+            self.after(25, self.quit)
+            return super().mainloop(n)
+
+    tk.Tk = EvilInjectTk
+    link = SimLink(clock=ManualClock())
+    assert app_main.run_gui(HandClient(link), link, "r29-evil-meta") == 0
+    for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
+        assert not hasattr(sys, attr), f"EvilMeta sys.{{attr}} was not scrubbed"
+    def _evil_worker():
+        for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
+            if hasattr(sys, attr):
+                delattr(sys, attr)
+        gc.collect()
+    th = threading.Thread(target=_evil_worker)
+    th.start()
+    th.join()
+    tk.Tk = QuickTk
 
     # 3. Even if _scrub_sys_last_tk is interrupted by KeyboardInterrupt, SIGINT must be restored.
     orig_scrub = app_main._scrub_sys_last_tk
@@ -12201,20 +12302,87 @@ assert BaseException.__traceback__.__get__(got_eg.exceptions[0]) is None
 assert_no_live_tk("eg_tuple_notes")
 kept.append(got_eg)
 
-# 5. Interrupted _record_detached_tb_note (raises KeyboardInterrupt): frames & args STILL cleared!
+# 5. Interrupted _record_detached_tb_note (raises KeyboardInterrupt): frames & args STILL
+#    cleared across unchained (including closure/default-arg f_funcobj), chained
+#    (__cause__ / __context__), and nested BaseExceptionGroup exceptions (CARBON-R28-3)!
 orig_record = app_main._record_detached_tb_note
 def boom_record(_exc, _tb):
     raise KeyboardInterrupt("interrupted note")
+
+def trigger_app_step_with_app_poll(make_poll):
+    r = tk.Tk()
+    r.withdraw()
+    link = SimLink(clock=ManualClock())
+    app = app_main.App(r, HandClient(link), link)
+    bad_poll = make_poll(app)
+    app.link.poll = bad_poll
+    try:
+        try:
+            app.step()
+            raise AssertionError("app.step() did not raise")
+        except BaseException as got:
+            return got
+    finally:
+        app._cancel_tick()
+        r.destroy()
+        del app, r, link, bad_poll
+        gc.collect()
+
+def raise_with_local(x):
+    local_ref = x
+    _ = local_ref
+    raise ValueError("inner holding local_ref")
+
+def make_single_poll(a):
+    def bad_poll(pinned=a):
+        _ = pinned
+        raise RuntimeError("orig")
+    return bad_poll
+
+def make_chained_poll(a):
+    def bad_poll(pinned=a):
+        try:
+            raise_with_local(pinned)
+        except ValueError as inner:
+            raise RuntimeError("outer") from inner
+    return bad_poll
+
+def make_group_poll(a):
+    def bad_poll(pinned=a):
+        try:
+            raise_with_local(pinned)
+        except ValueError as child:
+            raise ExceptionGroup("grp", [ExceptionGroup("sub", [child])])
+    return bad_poll
+
 app_main._record_detached_tb_note = boom_record
 try:
-    got_int = trigger_app_step(lambda: RuntimeError("orig"))
+    got_int = trigger_app_step_with_app_poll(make_single_poll)
+    assert type(got_int) is KeyboardInterrupt
+    assert BaseException.__traceback__.__get__(got_int.__context__) is None
+    assert_no_inner_frames(got_int, "interrupted_record_note_single")
+    assert_no_live_tk("interrupted_record_note_single")
+    kept.append(got_int)
+
+    got_chain = trigger_app_step_with_app_poll(make_chained_poll)
+    assert type(got_chain) is KeyboardInterrupt
+    assert BaseException.__traceback__.__get__(got_chain.__context__) is None
+    assert BaseException.__traceback__.__get__(got_chain.__context__.__cause__) is None
+    assert_no_inner_frames(got_chain, "interrupted_record_note_chained")
+    assert_no_live_tk("interrupted_record_note_chained")
+    kept.append(got_chain)
+
+    got_grp = trigger_app_step_with_app_poll(make_group_poll)
+    assert type(got_grp) is KeyboardInterrupt
+    assert BaseException.__traceback__.__get__(got_grp.__context__) is None
+    sub_grp = got_grp.__context__.exceptions[0]
+    assert BaseException.__traceback__.__get__(sub_grp) is None
+    assert BaseException.__traceback__.__get__(sub_grp.exceptions[0]) is None
+    assert_no_inner_frames(got_grp, "interrupted_record_note_group")
+    assert_no_live_tk("interrupted_record_note_group")
+    kept.append(got_grp)
 finally:
     app_main._record_detached_tb_note = orig_record
-assert type(got_int) is KeyboardInterrupt
-assert BaseException.__traceback__.__get__(got_int.__context__) is None
-assert_no_inner_frames(got_int, "interrupted_record_note")
-assert_no_live_tk("interrupted_record_note")
-kept.append(got_int)
 
 # Drop all retained exceptions on a non-Tk worker thread + gc.collect() -> must exit 0!
 def worker():
@@ -12231,6 +12399,322 @@ t.join()
         capture_output=True,
         text=True,
         timeout=45,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
+
+
+def test_r29_non_gc_containers_ephemeral_globals_and_opaque_liveness() -> None:
+    """CARBON-R28-1, CARBON-R28-2, OPUS-R28-2: _scan_tk_ref / _scrub_sys_last_tk / _run_gui_body
+    must traverse non-GC NumPy arrays/scalars/views/iterators/dtypes/flags, datetime/time tzinfo,
+    _tkinter C types (TkappType/TkttType/Tcl_Obj), CodeType constants, non-module FrameType.f_globals
+    / FunctionType.__globals__ / ephemeral ModuleType, and fail closed via post-GC root_wr +
+    sys.getrefcount(tk_interp) when an unknown untracked opaque C container pins Tk — while
+    preserving unrelated numeric arrays, datetime tzinfo, closed nditer, hostile ndarray subclasses,
+    unrelated opaque C objects when Tk is dead, and GLOBAL_TK_REF module globals."""
+    import sys
+
+    pytest.importorskip("numpy")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    script = f"""
+import datetime, gc, sys, threading, types, numpy as np, tkinter as tk, _tkinter
+sys.path.insert(0, {str(ROOT)!r})
+from app import main as app_main
+from app.client import HandClient, ManualClock, SimLink
+
+gc.disable()
+orig_tk = tk.Tk
+
+class Tz(datetime.tzinfo):
+    def __init__(self, ref):
+        self.ref = ref
+    def utcoffset(self, dt):
+        return datetime.timedelta(0)
+    def dst(self, dt):
+        return datetime.timedelta(0)
+    def tzname(self, dt):
+        return "UTC"
+
+def make_isolated_exec_exc(target):
+    box = [{{"w": target}}]
+    out = []
+    def run():
+        try:
+            exec("raise RuntimeError('ephemeral globals')", box.pop(), {{}})
+        except RuntimeError as exc:
+            out.append(exc)
+    th = threading.Thread(target=run)
+    th.start()
+    th.join()
+    return out[0]
+
+def make_dt_with_frames():
+    def inner():
+        raise RuntimeError(datetime.datetime(2026, 1, 1, tzinfo=Tz(None)))
+    try:
+        inner()
+    except RuntimeError as exc:
+        return exc
+
+def run_e2e_crash_case(kind):
+    class InjectTk(orig_tk):
+        def mainloop(self, n=0):
+            self.withdraw()
+            def _inject():
+                if kind == "ndarray_obj_root":
+                    arr = np.empty(1, dtype=object)
+                    arr[0] = self
+                    exc = ValueError(arr)
+                elif kind == "ndarray_obj_tkapp":
+                    arr = np.empty(1, dtype=object)
+                    arr[0] = self.tk
+                    exc = ValueError(arr)
+                elif kind == "void_scalar":
+                    exc = ValueError(np.array([(self, 1)], dtype=[("w", object), ("x", int)])[0])
+                elif kind == "int_view_base":
+                    s = np.array([(self, 42)], dtype=[("w", object), ("x", np.int64)])
+                    exc = ValueError(s["x"])
+                    del s
+                elif kind == "flatiter":
+                    arr = np.empty(1, dtype=object)
+                    arr[0] = self
+                    exc = ValueError(arr.flat)
+                    del arr
+                elif kind == "broadcast":
+                    arr = np.empty(1, dtype=object)
+                    arr[0] = self
+                    exc = ValueError(np.broadcast(arr, np.zeros(1)))
+                    del arr
+                elif kind == "nditer":
+                    arr = np.empty(1, dtype=object)
+                    arr[0] = self
+                    exc = ValueError(np.nditer(arr, flags=["refs_ok"]))
+                    del arr
+                elif kind == "arr_flags":
+                    arr = np.empty(1, dtype=object)
+                    arr[0] = self
+                    exc = ValueError(arr.flags)
+                    del arr
+                elif kind == "dtype_metadata":
+                    dt = np.dtype(np.int64, metadata={{"w": self}})
+                    exc = ValueError(np.zeros(2, dtype=dt))
+                    del dt
+                elif kind == "string_dtype_na":
+                    sdt = np.dtypes.StringDType(na_object=self)
+                    exc = ValueError(sdt)
+                    del sdt
+                elif kind == "tkinter_tktt":
+                    tt = self.tk.createtimerhandler(60000, lambda: None)
+                    exc = ValueError(tt)
+                elif kind == "datetime_tzinfo_root":
+                    exc = RuntimeError(datetime.datetime(2026, 1, 1, tzinfo=Tz(self)))
+                elif kind == "datetime_tzinfo_tkapp":
+                    exc = RuntimeError(datetime.datetime(2026, 1, 1, tzinfo=Tz(self.tk)))
+                elif kind == "time_tzinfo_root":
+                    exc = RuntimeError(datetime.time(12, 30, tzinfo=Tz(self)))
+                elif kind == "code_co_consts":
+                    exc = RuntimeError((lambda: None).__code__.replace(co_consts=(self,)))
+                elif kind == "custom_fn_globals":
+                    exc = RuntimeError(types.FunctionType((lambda: None).__code__, {{"w": self}}))
+                elif kind == "custom_fn_builtins":
+                    exc = RuntimeError(types.FunctionType((lambda: None).__code__, {{"__builtins__": {{"w": self}}}}))
+                elif kind == "custom_frame_f_globals":
+                    exc = make_isolated_exec_exc(self)
+                elif kind == "ephemeral_module":
+                    m = types.ModuleType("ephemeral_tk_mod")
+                    m.w = self
+                    exc = RuntimeError(m)
+                elif kind == "opaque_c_root":
+                    exc = ValueError(np._core._multiarray_umath._array_converter([self]))
+                elif kind == "opaque_c_tkapp":
+                    exc = ValueError(np._core._multiarray_umath._array_converter([self.tk]))
+                else:
+                    raise AssertionError(kind)
+
+                sys.last_exc = sys.last_value = exc
+                sys.last_type = type(exc)
+                sys.last_traceback = exc.__traceback__
+            self.after(10, _inject)
+            self.after(25, self.quit)
+            return super().mainloop(n)
+
+    tk.Tk = InjectTk
+    try:
+        link = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(link), link, f"r29-{{kind}}") == 0
+    finally:
+        tk.Tk = orig_tk
+
+    for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
+        assert not hasattr(sys, attr), f"{{kind}}: sys.{{attr}} was not scrubbed"
+    live = [
+        type(o).__name__
+        for o in gc.get_objects()
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+    ]
+    assert live == [], f"{{kind}}: leaked Tk/App objects: {{live}}"
+
+# Direct unit verification: opaque _array_converter returns (found=False, saw_opaque=True),
+# while explicit NumPy/datetime/arr.flags return found=True directly.
+r = orig_tk()
+r.withdraw()
+try:
+    tk_types = (
+        app_main.App,
+        tk.Misc,
+        tk.Variable,
+        tk.Image,
+        _tkinter.TkappType,
+        _tkinter.TkttType,
+        _tkinter.Tcl_Obj,
+    )
+    tids = {{id(r), id(r.tk)}}
+    assert app_main._scan_tk_ref((ValueError(np._core._multiarray_umath._array_converter([r])),), tk_types, tids) == (False, True)
+    assert app_main._scan_tk_ref((RuntimeError(datetime.datetime(2026, 1, 1, tzinfo=Tz(r))),), tk_types, tids) == (True, False)
+    assert app_main._scan_tk_ref((RuntimeError(datetime.datetime(2026, 1, 1, tzinfo=Tz(None))),), tk_types, tids) == (False, False)
+    assert app_main._scan_tk_ref((RuntimeError(np.zeros(60_000)),), tk_types, tids) == (False, False)
+    arr_f = np.empty(1, dtype=object)
+    arr_f[0] = r
+    assert app_main._obj_has_tk_ref((ValueError(arr_f.flags),), tk_types, tids) is True
+    del arr_f
+    # Hostile ndarray subclass must never invoke Python descriptors/iterators during scan.
+    hostile_calls = []
+    class HostileArr(np.ndarray):
+        def __getitem__(self, k):
+            hostile_calls.append("__getitem__")
+            return super().__getitem__(k)
+        def __iter__(self):
+            hostile_calls.append("__iter__")
+            return super().__iter__()
+        @property
+        def base(self):
+            hostile_calls.append("base")
+            raise RuntimeError("base")
+        @property
+        def dtype(self):
+            hostile_calls.append("dtype")
+            raise RuntimeError("dtype")
+        @property
+        def flat(self):
+            hostile_calls.append("flat")
+            raise RuntimeError("flat")
+    ha = np.empty(1, dtype=object).view(HostileArr)
+    ha[0] = "safe"
+    hostile_calls.clear()
+    assert app_main._scan_tk_ref((RuntimeError(ha),), tk_types, tids) == (False, False)
+    assert hostile_calls == [], hostile_calls
+finally:
+    r.destroy()
+    del r
+    gc.collect()
+
+cases = [
+    "ndarray_obj_root",
+    "ndarray_obj_tkapp",
+    "void_scalar",
+    "int_view_base",
+    "flatiter",
+    "broadcast",
+    "nditer",
+    "arr_flags",
+    "dtype_metadata",
+    "tkinter_tktt",
+    "datetime_tzinfo_root",
+    "datetime_tzinfo_tkapp",
+    "time_tzinfo_root",
+    "code_co_consts",
+    "custom_fn_globals",
+    "custom_fn_builtins",
+    "custom_frame_f_globals",
+    "ephemeral_module",
+    "opaque_c_root",
+    "opaque_c_tkapp",
+]
+if hasattr(getattr(np, "dtypes", None), "StringDType"):
+    cases.append("string_dtype_na")
+
+for kind in cases:
+    run_e2e_crash_case(kind)
+
+# Preservation checks WITH GLOBAL_TK_REF holding live root during teardown:
+GLOBAL_TK_REF = None
+
+class PreserveTk(orig_tk):
+    def mainloop(self, n=0):
+        global GLOBAL_TK_REF
+        GLOBAL_TK_REF = self
+        self.withdraw()
+        self.after(15, self.quit)
+        return super().mainloop(n)
+
+closed_it = np.nditer(np.zeros(2))
+closed_it.close()
+preserve_with_global = [
+    make_dt_with_frames(),
+    RuntimeError(np.zeros(60_000)),
+    RuntimeError(closed_it),
+]
+for sentinel in preserve_with_global:
+    orig_tb = sentinel.__traceback__
+    sys.last_exc = sys.last_value = sentinel
+    sys.last_type = type(sentinel)
+    sys.last_traceback = orig_tb
+    tk.Tk = PreserveTk
+    try:
+        link = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(link), link, "r29-preserve-global") == 0
+    finally:
+        tk.Tk = orig_tk
+        GLOBAL_TK_REF = None
+    assert sys.last_exc is sentinel, f"unrelated {{sentinel!r}} was falsely scrubbed"
+    assert sys.last_traceback is orig_tb, "unrelated traceback was falsely cleared"
+    gc.collect()
+
+# Unrelated opaque C container when Tk is NOT kept alive must also be preserved!
+class CleanQuickTk(orig_tk):
+    def mainloop(self, n=0):
+        self.withdraw()
+        self.after(15, self.quit)
+        return super().mainloop(n)
+
+unrelated_opaque = ValueError(np._core._multiarray_umath._array_converter([123]))
+sys.last_exc = sys.last_value = unrelated_opaque
+sys.last_type = type(unrelated_opaque)
+sys.last_traceback = None
+tk.Tk = CleanQuickTk
+try:
+    link = SimLink(clock=ManualClock())
+    assert app_main.run_gui(HandClient(link), link, "r29-preserve-opaque") == 0
+finally:
+    tk.Tk = orig_tk
+assert sys.last_exc is unrelated_opaque, "unrelated opaque C container was falsely scrubbed"
+
+# Release everything on a non-Tk worker thread + gc.collect() -> must exit 0 with zero Tcl_AsyncDelete!
+def worker():
+    for attr in ("last_type", "last_value", "last_traceback", "last_exc"):
+        if hasattr(sys, attr):
+            delattr(sys, attr)
+    gc.collect()
+
+t = threading.Thread(target=worker)
+t.start()
+t.join()
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=90,
     )
     assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
     assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
