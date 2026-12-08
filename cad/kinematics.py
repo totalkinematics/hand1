@@ -20,15 +20,16 @@ Angles are in degrees. Positive flexion curls towards -Y (palmar).
 from __future__ import annotations
 
 import math
+import numbers
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from cad import parameters as P
+from cad import wrist_bay
 from cad.coupler import linkage
 from cad.fingers import PHALANX_NAMES
-from cad import wrist_bay
 from cad.forearm import shell_pieces_names, slots, spool_axis, wrist_servos, wrist_spool_axis
 from cad.palm import abd_point
 from cad.thumb import HUB_TOP, PINION_PHASE_DEG, pinion_origin, rotor_origin, yoke_dims
@@ -44,8 +45,15 @@ def home_pose() -> dict[str, float]:
     return {j.name: j.home for j in P.JOINTS}
 
 
-JOINT_NAMES = joint_names()
-HOME = home_pose()
+def __getattr__(name: str) -> object:
+    """Live PEP 562 views of HOME and JOINT_NAMES over cad.parameters.JOINTS (no frozen snapshots)."""
+    if name == "JOINT_NAMES":
+        return joint_names()
+    if name == "HOME":
+        return home_pose()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 MG90S_JOINTS = tuple(j for j in P.JOINTS if j.servo == "MG90S")
 THUMB_NAMES = ("metacarpal", "proximal", "distal")
 
@@ -142,11 +150,16 @@ def resolve(q: Mapping[str, float] | None = None, *, strict: bool = True) -> dic
     joint's limits raises ValueError instead of being clamped silently."""
     joints = P.JOINTS
     out = {j.name: j.home for j in joints}
-    if q:
+    if q is not None:
+        if not isinstance(q, Mapping):
+            raise ValueError(f"pose must be a mapping, got {type(q).__name__}")
         unknown = set(q) - set(out)
         if unknown:
             raise ValueError(f"unknown joints: {sorted(unknown)}")
-        out.update({k: float(v) for k, v in q.items()})
+        for k, v in q.items():
+            if isinstance(v, (bool, np.bool_)) or not isinstance(v, numbers.Real):
+                raise ValueError(f"{k} must be a real number, got {v!r}")
+            out[k] = float(v)
     for j in joints:
         v = out[j.name]
         if not math.isfinite(v):
@@ -166,29 +179,29 @@ def clamp(q: Mapping[str, float]) -> dict[str, float]:
 def link_transforms(q: Mapping[str, float] | None = None, *, strict: bool = True) -> dict[str, np.ndarray]:
     a = resolve(q, strict=strict)
     T: dict[str, np.ndarray] = {"base": np.eye(4)}
-    T["forearm"] = rot("z", a.get("forearm_roll", 0.0))
-    T["ring"] = T["forearm"] @ rot("x", a.get("wrist_pitch", 0.0))
-    T["hand"] = T["ring"] @ rot("y", a.get("wrist_yaw", 0.0))
+    T["forearm"] = rot("z", a["forearm_roll"])
+    T["ring"] = T["forearm"] @ rot("x", a["wrist_pitch"])
+    T["hand"] = T["ring"] @ rot("y", a["wrist_yaw"])
     for f in P.FINGER_NAMES:
         L = P.FINGER_LENGTHS[f]
         k = (
             T["hand"]
             @ trans(*abd_point(f))
-            @ rot("y", P.FINGER_FAN_DEG[f] + a.get(f"{f}_mcp_abd", 0.0))
+            @ rot("y", P.FINGER_FAN_DEG[f] + a[f"{f}_mcp_abd"])
             @ trans(0.0, 0.0, P.KNUCKLE_ABD_TO_FLEX)
         )
-        pip = a.get(f"{f}_pip_flex", 0.0)
+        pip = a[f"{f}_pip_flex"]
         T[f"{f}_knuckle"] = k
-        T[f"{f}_proximal"] = k @ rot("x", a.get(f"{f}_mcp_flex", 0.0))
+        T[f"{f}_proximal"] = k @ rot("x", a[f"{f}_mcp_flex"])
         T[f"{f}_intermediate"] = T[f"{f}_proximal"] @ trans(0.0, 0.0, L[0]) @ rot("x", pip)
         _couple(T, f, f"{f}_proximal", f"{f}_intermediate", pip)
-    j13 = a.get("thumb_cmc_rot", 0.0)
+    j13 = a["thumb_cmc_rot"]
     T["thumb_rotor"] = T["hand"] @ trans(*rotor_origin()) @ rot("z", -j13)
     T["thumb_pinion"] = T["hand"] @ trans(*pinion_origin()) @ rot("z", PINION_PHASE_DEG + P.THUMB_GEAR_RATIO * j13)
-    cmc = P.THUMB_YOKE_DEG - P.THUMB_SPLAY_MIN_DEG - a.get("thumb_cmc_abd", 0.0)
+    cmc = P.THUMB_YOKE_DEG - P.THUMB_SPLAY_MIN_DEG - a["thumb_cmc_abd"]
     T["thumb_metacarpal"] = T["thumb_rotor"] @ PLACE_YOKE @ trans(0.0, 0.0, yoke_dims()[3]) @ rot("x", cmc)
     L = P.THUMB_LENGTHS
-    j15 = a.get("thumb_mcp_flex", 0.0)
+    j15 = a["thumb_mcp_flex"]
     T["thumb_proximal"] = T["thumb_metacarpal"] @ trans(0.0, 0.0, L[0]) @ rot("x", j15)
     _couple(T, "thumb", "thumb_metacarpal", "thumb_proximal", j15)
     return T

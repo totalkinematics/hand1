@@ -3963,6 +3963,7 @@ def test_opus_r8_2_ruff_config_checks_firmware_app_files_from_any_cwd(tmp_path: 
 
     expected_basenames = {
         "client.py",
+        "kinematics.py",
         "main.py",
         "poses.py",
         "sim.py",
@@ -4826,11 +4827,20 @@ def test_carbon_r10_3_opus_r10_2_live_joints_no_frozen_home_clamp_or_shims(tmp_p
         finally:
             app.close()
 
-    # 2. Subsetted P.JOINTS[:2] (exact Carbon probe): App, PoseStore, teleop, client, enable() stay 100% in sync.
+    # 2. Subsetted P.JOINTS[:2] (exact Carbon probe): App, PoseStore, teleop, client, enable() stay 100% in sync
+    #    using matching 2-joint presets (production preset loading and FK remain strict, OPUS-R11-2).
+    import json
+
+    from app import visualizer as vis_mod
+
+    two_presets = tmp_path / "two_presets.json"
+    two_presets.write_text(json.dumps({"open": {}, "flex": {orig[1].name: 35.0}}))
     root2 = tk.Tk()
     root2.withdraw()
     with monkeypatch.context() as mp:
         mp.setattr(P, "JOINTS", orig[:2])
+        mp.setattr(poses_mod, "PRESETS_FILE", two_presets)
+        mp.setattr(vis_mod, "draw", lambda *_a, **_k: None)
         want_names = (orig[0].name, orig[1].name)
         assert K.joint_names() == want_names
         assert teleop.hand_joints() == want_names
@@ -4859,3 +4869,112 @@ def test_carbon_r10_3_opus_r10_2_live_joints_no_frozen_home_clamp_or_shims(tmp_p
             assert app2.pose[orig[1].name] == orig[1].home
         finally:
             app2.close()
+
+
+def test_opus_r11_2_3_4_strict_presets_fk_type_validation_and_live_kinematics_attrs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """OPUS-R11-2, OPUS-R11-3 & OPUS-R11-4:
+    1) App must load presets strictly (never silently dropping a preset with a typo'd joint);
+    2) load_presets() must reject non-object presets (null/0/[]/""/list) with ValueError naming the preset;
+    3) K.resolve() must reject non-mapping poses and bool/str angles while accepting real numbers (int/float/numpy);
+    4) K.link_transforms() must raise KeyError on missing joints instead of silently defaulting to 0.0;
+    5) cad.kinematics must keep zero frozen HOME/JOINT_NAMES module globals, serving them live via PEP 562."""
+    import json
+    from dataclasses import replace
+
+    import numpy as np
+
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+    root.withdraw()
+
+    from app import main as main_mod
+    from app import poses as poses_mod
+    from app.client import HandClient, ManualClock, SimLink
+    from app.main import App
+    from app.poses import PoseStore, full_pose, load_presets
+    from cad import kinematics as K
+
+    try:
+        # 1. App rejects a preset file with a typo'd joint key (no silent fallback dropping 'fist').
+        assert not hasattr(main_mod, "_presets_for_joints")
+        bad_presets = json.loads(poses_mod.PRESETS_FILE.read_text())
+        bad_presets["fist"] = {**bad_presets["fist"], "index_mcp_flx": 85.0}
+        bad_file = tmp_path / "typo_gestures.json"
+        bad_file.write_text(json.dumps(bad_presets))
+        with monkeypatch.context() as mp:
+            mp.setattr(poses_mod, "PRESETS_FILE", bad_file)
+            link = SimLink(clock=ManualClock())
+            with pytest.raises(ValueError, match="fist"):
+                App(root, HandClient(link), link, store=PoseStore(tmp_path / "user.json"))
+
+        # 2. load_presets() rejects non-object preset values (null, 0, [], "", ["index_mcp_flex"]).
+        for bad_entry in (None, 0, [], "", ["index_mcp_flex"], True):
+            p = tmp_path / "bad_entry.json"
+            p.write_text(json.dumps({"open": {}, "broken": bad_entry}))
+            with pytest.raises(ValueError, match="broken"):
+                load_presets(p)
+
+        # 3. K.resolve() / full_pose() / load_presets() reject non-mapping inputs and bool/str angles,
+        #    while accepting Python and NumPy real numeric types.
+        for non_map in (0, [], "", ["index_mcp_flex"]):
+            with pytest.raises(ValueError):
+                K.resolve(non_map)  # type: ignore[arg-type]
+            with pytest.raises(ValueError):
+                full_pose(non_map)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            full_pose(None)  # type: ignore[arg-type]
+
+        for bad_angle in ("45", True, False, np.bool_(True), None, [10.0], 1 + 0j):
+            with pytest.raises(ValueError):
+                K.resolve({"index_mcp_flex": bad_angle})  # type: ignore[dict-item]
+            with pytest.raises(ValueError):
+                K.clamp({"index_mcp_flex": bad_angle})  # type: ignore[dict-item]
+        for bad_t in ("0.5", True, False, np.bool_(True), None):
+            with pytest.raises(ValueError):
+                poses_mod.interpolate({}, {}, bad_t)  # type: ignore[arg-type]
+
+        p_bad_type = tmp_path / "bad_type.json"
+        p_bad_type.write_text(json.dumps({"str_angle": {"index_mcp_flex": "45"}}))
+        with pytest.raises(ValueError, match="str_angle"):
+            load_presets(p_bad_type)
+        p_bool = tmp_path / "bool_angle.json"
+        p_bool.write_text(json.dumps({"bool_angle": {"index_mcp_flex": True}}))
+        with pytest.raises(ValueError, match="bool_angle"):
+            load_presets(p_bool)
+
+        for good_angle in (15, 15.5, np.int32(15), np.int64(15), np.float32(15.5), np.float64(15.5)):
+            assert K.resolve({"index_mcp_flex": good_angle})["index_mcp_flex"] == pytest.approx(float(good_angle))
+
+        # 4. K.link_transforms() raises KeyError when required joints are missing from P.JOINTS.
+        orig = P.JOINTS
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "JOINTS", orig[:2])
+            with pytest.raises(KeyError):
+                K.link_transforms()
+
+        # 5. PEP 562 live K.HOME / K.JOINT_NAMES: zero frozen globals, always match live P.JOINTS, fresh dict copy.
+        assert "HOME" not in vars(K) and "JOINT_NAMES" not in vars(K)
+        h1 = K.HOME
+        h1["index_mcp_flex"] = 999.0
+        assert K.HOME["index_mcp_flex"] == orig[1].home
+        with pytest.raises(AttributeError):
+            _ = K.NO_SUCH_KINEMATICS_ATTR
+
+        patched = list(orig)
+        patched[1] = replace(patched[1], home=12.5)
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "JOINTS", tuple(patched))
+            assert K.HOME["index_mcp_flex"] == 12.5
+            assert K.HOME == K.home_pose()
+            assert K.JOINT_NAMES == K.joint_names()
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "JOINTS", orig[:2])
+            assert K.JOINT_NAMES == (orig[0].name, orig[1].name)
+            assert K.HOME == {orig[0].name: orig[0].home, orig[1].name: orig[1].home}
+    finally:
+        root.destroy()

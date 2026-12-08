@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import numbers
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -21,26 +22,37 @@ USER_POSES_FILE = APP_DIR / "poses" / "user_poses.json"
 
 
 def full_pose(pose: Mapping[str, float]) -> dict[str, float]:
-    """All 18 joints: home values overridden by `pose`. Raises ValueError on an unknown
-    joint, a non-finite angle or an angle outside the limits."""
+    """All joints in live cad.parameters.JOINTS: home values overridden by `pose`.
+    Raises ValueError on a non-mapping, an unknown joint, a non-numeric/non-finite angle,
+    or an angle outside the limits."""
+    if not isinstance(pose, Mapping):
+        raise ValueError(f"expected a mapping of joint angles, got {type(pose).__name__}")
     return K.resolve(pose, strict=True)
 
 
-def load_presets(path: Path = PRESETS_FILE) -> dict[str, dict[str, float]]:
-    data = json.loads(path.read_text())
+def load_presets(path: Path | None = None) -> dict[str, dict[str, float]]:
+    path = PRESETS_FILE if path is None else Path(path)
+    try:
+        data = json.loads(path.read_text())
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{path}: not valid JSON ({exc})") from exc
     if not isinstance(data, dict) or not data:
         raise ValueError(f"{path}: expected a non-empty object of named poses")
     out = {}
     for name, pose in data.items():
+        if not isinstance(pose, dict):
+            raise ValueError(f"{path}: preset {name!r}: expected an object of joint angles")
         try:
             out[name] = full_pose(pose)
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:
             raise ValueError(f"{path}: preset {name!r}: {exc}") from exc
     return out
 
 
 def interpolate(a: Mapping[str, float], b: Mapping[str, float], t: float) -> dict[str, float]:
     """Joint-space blend from a (t = 0) to b (t = 1)."""
+    if isinstance(t, bool) or not isinstance(t, numbers.Real):
+        raise ValueError(f"interpolation factor must be a real number, got {t!r}")
     t = float(t)
     if not math.isfinite(t):
         raise ValueError(f"interpolation factor must be finite, got {t!r}")

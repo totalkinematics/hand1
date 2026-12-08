@@ -28,7 +28,7 @@ import numpy as np  # noqa: E402
 
 from app import teleop  # noqa: E402
 from app.client import HandClient, HandError, LinkError, ManualClock, SerialLink, SimLink, monotonic_ms  # noqa: E402
-from app.poses import PRESETS_FILE, PoseStore, full_pose, load_presets  # noqa: E402
+from app.poses import PoseStore, load_presets  # noqa: E402
 from cad import kinematics as K  # noqa: E402
 from cad import parameters as P  # noqa: E402
 
@@ -137,23 +137,6 @@ def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
     return report
 
 
-def _presets_for_joints(home: dict[str, float]) -> dict[str, dict[str, float]]:
-    """Load gesture presets strictly; if P.JOINTS is subsetted, keep presets whose joints exist."""
-    try:
-        return load_presets()
-    except ValueError:
-        raw = json.loads(PRESETS_FILE.read_text())
-        if isinstance(raw, dict):
-            applicable = {
-                name: full_pose(p)
-                for name, p in raw.items()
-                if isinstance(p, dict) and set(p) <= set(home)
-            }
-            if applicable:
-                return applicable
-        raise
-
-
 # --- GUI ---------------------------------------------------------------------------
 class App:
     def __init__(
@@ -173,7 +156,7 @@ class App:
         self.hc, self.link = hc, link
         self.store = store or PoseStore()
         home = K.home_pose()
-        self.presets = _presets_for_joints(home)
+        self.presets = load_presets()
         self.pose = dict(home)
         self.shown = dict(home)
         self.dirty = True

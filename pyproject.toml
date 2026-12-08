@@ -42,7 +42,6 @@ extend-exclude = [
     "fasteners.py",
     "fingers.py",
     "forearm.py",
-    "kinematics.py",
     "palm.py",
     "parameters.py",
     "routes.py",
