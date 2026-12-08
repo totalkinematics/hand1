@@ -9,7 +9,6 @@ the tests.
 from __future__ import annotations
 
 import math
-import numbers
 import re
 import threading
 import time
@@ -60,15 +59,7 @@ def _validate_command_line(line: object, *, allow_empty: bool) -> str:
 
 
 def _finite_real(val: object, label: str) -> float:
-    if isinstance(val, bool) or not isinstance(val, numbers.Real):
-        raise ValueError(f"{label} must be a finite number, got {val!r}")
-    try:
-        num = float(val)
-    except OverflowError as exc:
-        raise ValueError(f"{label} must be a finite number, got {val!r}") from exc
-    if not math.isfinite(num):
-        raise ValueError(f"{label} must be a finite number, got {val!r}")
-    return num
+    return K.real_degrees(label, val)
 
 
 class LinkError(RuntimeError):

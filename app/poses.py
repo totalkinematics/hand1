@@ -9,8 +9,6 @@ is loaded or saved, so a bad file cannot send the hand outside its range.
 from __future__ import annotations
 
 import json
-import math
-import numbers
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -34,7 +32,7 @@ def load_presets(path: Path | None = None) -> dict[str, dict[str, float]]:
     path = PRESETS_FILE if path is None else Path(path)
     try:
         data = json.loads(path.read_text())
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+    except (ValueError, UnicodeDecodeError) as exc:
         raise ValueError(f"{path}: not valid JSON ({exc})") from exc
     if not isinstance(data, dict) or not data:
         raise ValueError(f"{path}: expected a non-empty object of named poses")
@@ -51,11 +49,7 @@ def load_presets(path: Path | None = None) -> dict[str, dict[str, float]]:
 
 def interpolate(a: Mapping[str, float], b: Mapping[str, float], t: float) -> dict[str, float]:
     """Joint-space blend from a (t = 0) to b (t = 1)."""
-    if isinstance(t, bool) or not isinstance(t, numbers.Real):
-        raise ValueError(f"interpolation factor must be a real number, got {t!r}")
-    t = float(t)
-    if not math.isfinite(t):
-        raise ValueError(f"interpolation factor must be finite, got {t!r}")
+    t = K.real_degrees("interpolation factor", t)
     t = min(max(t, 0.0), 1.0)
     qa, qb = full_pose(a), full_pose(b)
     return {n: qa[n] + (qb[n] - qa[n]) * t for n in K.joint_names()}
@@ -70,7 +64,7 @@ class PoseStore:
         if self.path.exists():
             try:
                 raw = json.loads(self.path.read_text())
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            except (ValueError, UnicodeDecodeError) as exc:
                 raise ValueError(f"{self.path}: not valid JSON ({exc}); fix or delete the file") from exc
             if not isinstance(raw, dict):
                 raise ValueError(f"{self.path}: expected an object of named poses; fix or delete the file")

@@ -5779,6 +5779,80 @@ def test_neon_r12_3_set_joint_and_set_trim_accept_numpy_real_scalars_and_reject_
     assert len(link.sent) == before, "invalid scalars must be rejected before transmitting"
 
 
+def test_opus_r12_1_2_shared_real_degrees_handles_overflow_and_decimal(tmp_path, monkeypatch):
+    """OPUS-R12-1 & OPUS-R12-2: K.real_degrees converts int/float/numpy/Fraction/Decimal cleanly
+    across K.resolve, poses.load_presets/PoseStore/interpolate, run_test_mode, and HandClient
+    set_joint/set_trim, raising ValueError (never OverflowError) on 309+-digit ints/Fractions
+    and keeping file paths on 401-digit and 5000-digit JSON integer failures."""
+    from decimal import Decimal
+    from fractions import Fraction
+
+    import numpy as np
+    import pytest
+
+    from app import main as app_main
+    from app import poses
+    from app.client import HandClient, ManualClock, SimLink
+    from cad import kinematics as K
+
+    # Shared helper accepts Decimal alongside numpy and Fraction.
+    assert K.resolve({"index_mcp_flex": Decimal("12.5")})["index_mcp_flex"] == 12.5
+    assert K.resolve({"index_mcp_flex": Fraction(25, 2)})["index_mcp_flex"] == 12.5
+    assert K.resolve({"index_mcp_flex": np.float32(12.5)})["index_mcp_flex"] == 12.5
+    assert poses.interpolate({}, {"index_mcp_flex": 20.0}, Decimal("0.5"))["index_mcp_flex"] == 10.0
+
+    # Huge integers/Fractions/Decimals raise ValueError, never OverflowError.
+    for bad in (10**400, Fraction(10**400, 1), Decimal("1e400"), Decimal("NaN"), Decimal("sNaN"), Decimal("Infinity")):
+        with pytest.raises(ValueError, match="must be a finite number"):
+            K.resolve({"index_mcp_flex": bad})  # type: ignore[dict-item]
+        with pytest.raises(ValueError, match="must be a finite number"):
+            poses.interpolate({}, {}, bad)  # type: ignore[arg-type]
+
+    # HandClient set_joint/set_trim accept Decimal and reject huge/NaN Fraction & Decimal pre-send.
+    class SpySimLink(SimLink):
+        def __init__(self) -> None:
+            super().__init__(clock=ManualClock())
+            self.sent: list[str] = []
+
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            self.sent.append(line)
+            return super().request(line, timeout_s)
+
+    link = SpySimLink()
+    hc = HandClient(link)
+    assert hc.set_joint("J02", Decimal("10.25")) == "OK S J02 10.25"  # type: ignore[arg-type]
+    hc.set_trim("J02", Decimal("3.5"))  # type: ignore[arg-type]
+    assert link.sim.trims[1] == pytest.approx(3.5, abs=1e-4)
+    before = len(link.sent)
+    for bad in (10**400, Fraction(10**400, 1), Decimal("1e400"), Decimal("NaN"), Decimal("sNaN")):
+        with pytest.raises(ValueError, match="angle must be a finite number"):
+            hc.set_joint("J02", bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="trim must be a finite number"):
+            hc.set_trim("J02", bad)  # type: ignore[arg-type]
+    assert len(link.sent) == before
+
+    # 401-digit and 5000-digit JSON ints produce path-tagged ValueError in load_presets & PoseStore.
+    p401 = tmp_path / "p401.json"
+    p401.write_text('{"fist": {"index_mcp_flex": ' + ("1" + "0" * 400) + "}}")
+    with pytest.raises(ValueError, match=r"p401\.json.*fist.*must be a finite number"):
+        poses.load_presets(p401)
+    with pytest.raises(ValueError, match=r"p401\.json.*fist.*must be a finite number"):
+        poses.PoseStore(p401)
+
+    p5000 = tmp_path / "p5000.json"
+    p5000.write_text('{"fist": {"index_mcp_flex": ' + ("1" + "0" * 4999) + "}}")
+    with pytest.raises(ValueError, match=r"p5000\.json"):
+        poses.load_presets(p5000)
+    with pytest.raises(ValueError, match=r"p5000\.json"):
+        poses.PoseStore(p5000)
+
+    # run_test_mode reports ok=False cleanly on an overflowing preset (no OverflowError traceback).
+    monkeypatch.setattr(poses, "PRESETS_FILE", p401)
+    report = app_main.run_test_mode(frames=2)
+    assert report["ok"] is False and "p401.json" in report["error"], report
+
+
+
 
 
 

@@ -23,6 +23,7 @@ import math
 import numbers
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 import numpy as np
 
@@ -145,6 +146,22 @@ INSTANCES = _instances()
 
 
 # --- Joint values ------------------------------------------------------------------
+def real_degrees(name: str, v: object) -> float:
+    """Convert a single angle/scalar to a finite float, rejecting bools, non-reals, and overflows."""
+    if isinstance(v, (bool, np.bool_)) or not isinstance(v, (numbers.Real, Decimal)):
+        raise ValueError(f"{name} must be a finite number, got {v!r}")
+    try:
+        num = float(v)
+    except (OverflowError, ValueError) as exc:
+        preview = repr(v)
+        if len(preview) > 48:
+            preview = preview[:45] + "..."
+        raise ValueError(f"{name} must be a finite number, got {preview}") from exc
+    if not math.isfinite(num):
+        raise ValueError(f"{name} must be a finite number, got {v!r}")
+    return num
+
+
 def resolve(q: Mapping[str, float] | None = None, *, strict: bool = True) -> dict[str, float]:
     """Full joint dict: home values overridden by q. With strict, a value outside the
     joint's limits raises ValueError instead of being clamped silently."""
@@ -157,9 +174,7 @@ def resolve(q: Mapping[str, float] | None = None, *, strict: bool = True) -> dic
         if unknown:
             raise ValueError(f"unknown joints: {sorted(unknown)}")
         for k, v in q.items():
-            if isinstance(v, (bool, np.bool_)) or not isinstance(v, numbers.Real):
-                raise ValueError(f"{k} must be a real number, got {v!r}")
-            out[k] = float(v)
+            out[k] = real_degrees(k, v)
     for j in joints:
         v = out[j.name]
         if not math.isfinite(v):
