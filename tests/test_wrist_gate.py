@@ -293,7 +293,7 @@ def test_wrist_bay_clears_every_part_and_rope_by_its_rule(bay):
     assert [(g.a, g.b) for g in three] == [("sheave_Y-_-(out)", "shell wall"), ("sheave_Y+_+(in)", "spine_fork_palmar"), ("yaw_body", "spine_fork_palmar")]
     assert [round(g.margin, 2) for g in three] == [0.02, 0.04, 0.05] and [round(g.gap, 2) for g in three] == [0.32, 0.34, 0.35]
     assert "0.02 mm (the ulnar yaw sheave at full outward axial play, 0.32 mm from the shell), 0.04 mm (the radial yaw sheave at full inward axial play, 0.34 mm from the palmar fork) and 0.05 mm (the yaw servo body 0.35 mm from the palmar fork, and each yaw sheave's 0.35 mm axial gap to its outer cheek's spacer boss)" in ROW
-    for a, b, gap, words in (("lean_Y+", "mg90s_t0pr", 1.09, "1.09 mm from the nearest servo"), ("lean_P+", "spool_J01", 1.63, "1.63 mm over the first spool it passes"), ("pitch_body", "lean_P-", 1.18, "leans under the pitch servo (1.18 mm)")):
+    for a, b, gap, words in (("lean_Y+", "mg90s_t0pr", 1.09, "1.09 mm from the nearest servo"), ("lean_P+", "spool_J01", 1.11, "1.11 mm over the first spool it passes"), ("pitch_body", "lean_P-", 1.18, "leans under the pitch servo (1.18 mm)")):
         assert _gap(bay, a, b).gap == pytest.approx(gap, abs=0.006) and words in ROW, words
     # each yaw rope passes the spine's recut corner in a slot cut for its liner's tail, and the crossing rope its own slot
     assert _gap(bay, "lean_Y+", "spine above the bay").gap == pytest.approx(P.WRIST_PTFE_BORE / 2 + P.CLEARANCE - B.ROPE_R, abs=0.07) and "wrist corners recut" in ROW  # a faceted slot

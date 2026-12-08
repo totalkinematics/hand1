@@ -755,13 +755,13 @@ def servo_spool_anchors(parity: str = "cw") -> tuple[dict, dict]:
     true forward winding direction (<= 61.5 deg bend across all 30 tendons, zero 122-131 deg
     backward hairpins) and exits strictly normally (90.0 deg incidence, zero grazing open slot,
     zero < 0.80 mm feather-edge overhang roof, zero blind exit step) through an upward-facing
-    self-supporting bore-normal bearing wall (2.065 mm^2 solid PETG bearing area with >= 1.98 mm
-    unbroken PETG behind the entire bore perimeter, >= 1.05 mm roof above Groove 1 bore and
-    >= 1.50 mm above Groove 0 bore) into a 1.96 mm wide x 2.00 mm coaxial open-top locating crimp
-    pocket (floor z = 5.50 mm) inside a compact 0.75 mm stepped central anchor cap (r = 5.65 mm,
-    z = 7.00..7.75 mm) above the intact 1.733 mm 360 deg top flange. Both the stepped cap and
-    seated #1 crimps + 0.3 mm tails clear all 30 overhead PTFE liners (>= +0.37 mm cap, >= +0.60 mm
-    seated crimp) and P+ wrist rope (>= +0.96 mm), and 2.50 x 4.50 mm crimper jaws descend straight
+    self-supporting bore-normal bearing wall (2.065 mm^2 solid PETG bearing area with >= 1.48 mm
+    unbroken PETG behind the entire bore perimeter, >= 0.94 mm roof above Groove 1 bore and
+    >= 1.35 mm above Groove 0 bore) into a 1.96 mm wide x 2.00 mm coaxial open-top locating crimp
+    pocket (floor z = 5.50 mm) inside a compact 0.60 mm stepped central anchor cap (r = 5.50 mm,
+    z = 7.00..7.60 mm) above the intact 1.733 mm 360 deg top flange. Both the stepped cap and
+    seated #1 crimps + 0.3 mm tails clear all 30 overhead PTFE liners (>= +0.58 mm cap, >= +0.60 mm
+    seated crimp) and P+ wrist rope (>= +1.11 mm), and 2.50 x 4.50 mm crimper jaws descend straight
     down through all 15 forearm shell windows."""
     if parity not in SERVO_SPOOL_PARITIES:
         raise ValueError(f"unknown servo spool parity {parity!r}")
@@ -824,7 +824,7 @@ def _servo_spool_pocket(k: int, parity: str = "cw") -> cq.Workplane:
 
 
 def _servo_spool_cap(parity: str = "cw") -> cq.Workplane:
-    """Compact stepped central anchor cap (r = 5.65 mm, z = 7.00..7.75 mm) above the intact
+    """Compact stepped central anchor cap (r = 5.50 mm, z = 7.00..7.60 mm) above the intact
     1.733 mm top flange, relieved cleanly forward and outward of both bore-normal bearing planes
     above z = SPOOL_HEIGHT so zero thin outer rim slivers exist and the M2 boss keeps >= 1.26 mm
     wall all around (CARBON-R4-1)."""
@@ -867,7 +867,7 @@ def _servo_spool_bore(k: int, parity: str = "cw") -> cq.Workplane:
 def servo_spool(parity: str = "cw") -> cq.Workplane:
     """Two-groove antagonistic MG90S spool keyed to the trimmed single-arm horn, with 360 deg
     intact groove flanges (1.733 mm top flange), mirrored forward-tangent 1.00 mm chordal bores
-    ('cw' or 'ccw'), stepped central anchor cap (r = 5.65 mm, z = 7.75 mm), and bore-normal
+    ('cw' or 'ccw'), stepped central anchor cap (r = 5.50 mm, z = 7.60 mm), and bore-normal
     open-top locating crimp pockets accessible straight through all 15 forearm shell windows."""
     r, h, z_cap = P.SPOOL_FLANGE_D / 2, P.SPOOL_HEIGHT, P.SERVO_SPOOL_CAP_Z
     part = _zcyl(r, 0.0, h).union(_servo_spool_cap(parity))

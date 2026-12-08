@@ -503,7 +503,7 @@ def test_servo_spool_positive_retention_top_deck_and_window_crimper_access():
     - 360 deg intact bottom, middle, and top flanges (1.733 mm top flange above Groove 1);
     - forward-tangent 1.00 mm chordal bores exiting strictly normally (90.0 deg incidence) through
       upward-facing bore-normal bearing walls into open-top locating crimp pockets (z = 5.50 mm floor)
-      inside a compact 0.75 mm stepped central anchor cap (r = 5.65 mm, z = 7.75 mm);
+      inside a compact 0.60 mm stepped central anchor cap (r = 5.50 mm, z = 7.60 mm);
     - non-tautological 3D B-Rep bearing check (un-subtracted denominator: >= 2.00 mm^2 solid PETG
       bearing area at >= 70% solid fill across 0.80 mm and 1.20 mm depth, >= 1.20 mm unbroken PETG
       behind all 48 perimeter samples around the bore in the -d pull direction, >= 0.90 mm vertical
@@ -568,7 +568,7 @@ def test_servo_spool_positive_retention_top_deck_and_window_crimper_access():
             assert W._overlap(spool, fl) / fl.val().Volume() > 0.999, f"servo_spool_{parity} {fname} flange notched"
 
         clf = BRepClass3d_SolidClassifier(spool.val().wrapped)
-        # Verify zero thin slivers on the stepped cap around the M2 screw head at z = 7.35 mm across 360 deg
+        # Verify zero thin slivers on the stepped cap around the M2 screw head at z = 7.30 mm across 360 deg
         for deg in range(0, 360, 5):
             rad = math.radians(deg)
             wall_t = 0.0
@@ -674,7 +674,7 @@ def test_servo_spool_positive_retention_top_deck_and_window_crimper_access():
                         f"CARBON-R3-2: {j.code} ({tag}) seat {k} +Z crimper jaw hits {nm}"
                     )
 
-    # 4. Both the stepped central cap (r_cap = 5.65, z = 7.00..7.75) and seated #1 crimps + tails clear all 30 liners & P+ wrist rope
+    # 4. Both the stepped central cap (r_cap = 5.50, z = 7.00..7.60) and seated #1 crimps + tails clear all 30 liners & P+ wrist rope
     all_routes = R.routes()
     wropes = WB.ropes()
     r_seat_max = max(math.hypot(anc["seat"][0], anc["seat"][1]) for par in F.SERVO_SPOOL_PARITIES for anc in F.servo_spool_anchors(par))

@@ -245,7 +245,7 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
 #   No. 0 316 SS washers), wrist_ring (flat tangent-normal lug faces with 1.8 mm lug height),
 #   wrist_hand_mount (deepened 6.0 mm ears with Ø4.2 x 3.7 mm counterbores and 0.7 mm underside chamfer),
 #   mirrored servo_spool_cw / servo_spool_ccw (replacing legacy servo_spool.stl; 1.0 mm forward-tangent
-#   chordal bores + bore-normal stepped-cap open-top locating crimp pockets, z = 5.50 mm floor / z = 7.75 mm cap), thumb_pinion (open-bottom chordal crimp pockets),
+#   chordal bores + bore-normal stepped-cap open-top locating crimp pockets, z = 5.50 mm floor / z = 7.60 mm cap), thumb_pinion (open-bottom chordal crimp pockets),
 #   and the wrist bay brackets/forks/spine/wrist_base driven by the widened wrist spool groove planes; manifest.csv
 REDRAWN: tuple[str, ...] = (
     "forearm/forearm_spine.stl",
