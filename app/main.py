@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import signal
 import sys
 import threading
 from pathlib import Path
@@ -346,6 +347,13 @@ class App:
         def go() -> None:
             self._clear_teleop()  # discard any pre-enable or in-flight camera frame before going live (hand1-firmware-app-4)
             try:
+                if self.was_enabled:
+                    # Query real hardware state before sending P: an unpolled (<200 ms) rail/board/timeout stop must
+                    # release sliders back to open pose instead of clearing need_pose_ with the stopped grasp
+                    # (CARBON-R18-1).
+                    st = self.hc.query()
+                    if not st.enabled:
+                        self.release()
                 self.hc.set_pose(self.pose)  # E goes to the last pose sent: the sliders, never the pose at the last stop
                 try:
                     self.hc.enable()
@@ -355,10 +363,16 @@ class App:
                     self.was_enabled = True
                     raise
                 except HandError as exc:
-                    if not exc.refused:
+                    if exc.refused:
+                        if self.was_enabled:
+                            # An explicit firmware E refusal while outputs were thought on (e.g. rail/board fault
+                            # detected inside E) guarantees outputs are now off: release sliders to open pose
+                            # immediately (CARBON-R18-1). Pre-enable refusals (was_enabled=False) keep sliders intact.
+                            self.release()
+                    else:
                         # A truncated/NUL-poisoned/garbled reply to E happens after the Pico may already have energized
                         # outputs: count outputs on so webcam-disconnect auto-stop and fault slider release stay armed
-                        # (CARBON-R10-1). Explicit firmware 'ERR ...' refusals keep was_enabled as-is.
+                        # (CARBON-R10-1).
                         self.was_enabled = True
                     raise
                 self.note = ENABLE_NOTE
@@ -578,11 +592,31 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
     root = tk.Tk()
     app: App | None = None
     try:
+        if threading.current_thread() is threading.main_thread():
+            # Tk 9 on macOS installs a C-level SIGINT handler (Tcl_Exit(1)) in TkpInit that bypasses Python's
+            # KeyboardInterrupt / finally teardown; restore default_int_handler so Ctrl-C sends X and closes the port
+            # cleanly (DEEP-H1FW-M7).
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+        orig_report = getattr(root, "report_callback_exception", None)
+        interrupted = False
+
+        def _report_callback_exception(exc, val, tb) -> None:
+            nonlocal interrupted
+            if issubclass(exc, KeyboardInterrupt):
+                interrupted = True
+                root.quit()  # leave mainloop so finally below sends X and closes the port (DEEP-H1FW-M7)
+                return
+            if orig_report is not None:
+                orig_report(exc, val, tb)
+
+        root.report_callback_exception = _report_callback_exception
         root.title(title)
         app = App(root, hc, link, camera)
         root.protocol("WM_DELETE_WINDOW", app.close)
         root.mainloop()
-    finally:  # Ctrl-C or an error during App() or Tk still sends X and destroys root (CARBON-R13-3)
+        if interrupted:
+            raise KeyboardInterrupt
+    finally:  # Ctrl-C or an error during App() or Tk still sends X and destroys root (CARBON-R13-3, DEEP-H1FW-M7)
         if app is not None:
             app.close()
         else:

@@ -115,7 +115,10 @@ A positive trim raises the joint's angle and a negative one lowers it, on every 
 ```python
 hc.stop()           # the firmware refuses to write flash while the outputs are on
 hc.save_trims()
-print(hc.trims())   # after unplugging and reconnecting USB
+hc.link.close()
+# unplug USB, plug it back in, then reopen the port:
+hc = HandClient(SerialLink("/dev/cu.usbmodem1101"))
+print(hc.trims())
 ```
 
 `hc.reset_trims()` clears them, and the firmware ignores a saved record that is out of range or fails its checksum. The checksum covers each joint's sign, ratio and cross ratio too, so after a reflash that changed any of them (the bench test's turn, section 5's corrections) the old trims are dropped: redo section 4.

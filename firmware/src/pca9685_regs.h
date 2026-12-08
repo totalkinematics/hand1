@@ -9,7 +9,6 @@ namespace pca {
 const uint8_t REG_MODE1 = 0x00;
 const uint8_t REG_MODE2 = 0x01;
 const uint8_t REG_LED0_ON_L = 0x06;
-const uint8_t REG_ALL_LED_ON_L = 0xFA;
 const uint8_t REG_ALL_LED_ON_H = 0xFB;
 const uint8_t REG_ALL_LED_OFF_H = 0xFD;
 const uint8_t REG_PRESCALE = 0xFE;

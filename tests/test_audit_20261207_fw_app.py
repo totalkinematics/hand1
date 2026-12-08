@@ -6894,6 +6894,7 @@ class TwoWire {
  public:
   uint8_t regs[256] = {};
   uint8_t pending_reg = 0;
+  int fail_on_tx = -1;
   std::vector<std::vector<uint8_t>> tx_log;
   std::vector<uint8_t> cur_tx;
 
@@ -6909,7 +6910,9 @@ class TwoWire {
     return 1;
   }
   uint8_t endTransmission(bool = true) {
+    const int idx = (int)tx_log.size();
     tx_log.push_back(cur_tx);
+    if (fail_on_tx >= 0 && idx == fail_on_tx) return 2;
     if (cur_tx.size() == 1) {
       pending_reg = cur_tx[0];
     } else if (cur_tx.size() >= 2) {
@@ -6953,7 +6956,8 @@ int main() {
   wire.regs[hand1::pca::REG_MODE2] = hand1::pca::MODE2_OUTDRV;
   CHECK(pca.verify());
 
-  // all_off() must work even when MODE1.AI == 0 (e.g. after brown-out / reset), using two single-byte write8s.
+  // all_off() must work even when MODE1.AI == 0 (e.g. after brown-out / reset), using two single-byte write8s,
+  // writing ALL_LED_OFF_H (0xFD = 0x10) BEFORE ALL_LED_ON_H (0xFB = 0x00) per PCA9685 §7.3.3 Full-OFF precedence.
   wire.regs[hand1::pca::REG_MODE1] = 0x11;  // AI == 0
   wire.regs[0xFB] = 0x10;                   // stale ALL_LED_ON_H full-on
   wire.regs[0xFD] = 0x00;                   // stale ALL_LED_OFF_H clear
@@ -6962,8 +6966,18 @@ int main() {
   CHECK(wire.regs[0xFB] == 0x00);
   CHECK(wire.regs[0xFD] == 0x10);
   CHECK(wire.tx_log.size() == 2);
-  CHECK(wire.tx_log[0] == std::vector<uint8_t>({0xFB, 0x00}));
-  CHECK(wire.tx_log[1] == std::vector<uint8_t>({0xFD, 0x10}));
+  CHECK(wire.tx_log[0] == std::vector<uint8_t>({0xFD, 0x10}));
+  CHECK(wire.tx_log[1] == std::vector<uint8_t>({0xFB, 0x00}));
+
+  // Partial failure: if the 2nd write (0xFB) NACKs, ALL_LED_OFF_H (0xFD = 0x10) is already latched (Full-OFF wins).
+  wire.regs[0xFB] = 0x10;
+  wire.regs[0xFD] = 0x00;
+  wire.tx_log.clear();
+  wire.fail_on_tx = 1;
+  CHECK(!pca.all_off());
+  CHECK(wire.regs[0xFD] == 0x10);
+  CHECK(wire.regs[0xFB] == 0x10);
+  wire.fail_on_tx = -1;
 
   std::printf("done failures=%d\n", failures);
   return failures ? 1 : 0;
@@ -7038,9 +7052,10 @@ int main() {
             with pytest.raises(client.LinkError, match="closed"):
                 lk.request("H")
 
-    # 4. pyproject.toml has no literal '/tmp' path in comments
+    # 4. pyproject.toml has no literal '/tmp' path in comments, and pca9685_regs.h has no dead REG_ALL_LED_ON_L
     pyproject_text = (ROOT / "pyproject.toml").read_text()
     assert "/tmp" not in pyproject_text
+    assert "REG_ALL_LED_ON_L" not in (FW / "src" / "pca9685_regs.h").read_text()
 
 
 def test_r18_carbon_r17_1_teleop_rejects_collinear_and_duplicate_palm() -> None:
@@ -7331,5 +7346,563 @@ def test_r18_carbon_r17_4_gen_config_sign_i2c0_bounds_and_parse_float(monkeypatc
         mp.setattr(P, "RAIL_MIN_V", 2.0e7)
         with pytest.raises(ValueError, match="RAIL_MIN_V"):
             gen_config.render()
+
+
+def test_r19_carbon_r18_1_app_enable_releases_after_unpolled_or_enable_time_stop(tmp_path: Path) -> None:
+    """CARBON-R18-1: App.enable() must check hardware enabled state when was_enabled=True before sending P,
+    and must call self.release() when E receives a stop-inducing refusal while was_enabled=True, so an
+    unpolled (<200 ms) rail/board/timeout fault or Enable-time rail/board stop can never clear need_pose_
+    with P <grasp> and snap all 18 servos unslewed back into the stopped grasp."""
+    from app.client import ManualClock, SimLink
+    from app.main import STOP_NOTE
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    class SpySimLink(SimLink):
+        def __init__(self, clock: ManualClock) -> None:
+            super().__init__(clock=clock)
+            self.sent: list[str] = []
+
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            self.sent.append(line.split()[0] if line.split() else "")
+            return super().request(line, timeout_s)
+
+    clock = ManualClock()
+    link = SpySimLink(clock=clock)
+    _root, _hc, app = _make_gui(tmp_path, link)
+    fist = K.clamp(load_presets()["fist"])
+    home = K.home_pose()
+    home_vec = [home[n] for n in K.joint_names()]
+    try:
+        # Scenario 1a: unpolled 30 ms rail dip stops firmware and recovers before 200 ms QUERY_MS; Enable opens to home
+        app.apply(fist)
+        app.enable()
+        assert link.sim.enabled and app.was_enabled and link.sim.target[1] == 85.0
+        link.sim.rail_v = 0.0
+        clock.advance(30)
+        link.poll()
+        assert not link.sim.enabled and link.sim.reason == "rail"
+        link.sim.rail_v = 5.5
+        app.enable()
+        assert link.sim.enabled and app.was_enabled
+        assert app.pose == home
+        assert link.sim.target == home_vec
+
+        # Scenario 1b: unpolled 10 ms board fault stops firmware and recovers before QUERY_MS; Enable opens to home
+        app.stop()
+        app.apply(fist)
+        app.enable()
+        assert link.sim.enabled and link.sim.target[1] == 85.0
+        link.sim.boards_reset[1] = True
+        clock.advance(10)
+        link.poll()
+        assert not link.sim.enabled and link.sim.reason == "board"
+        link.sim.boards_reset[1] = False
+        app.enable()
+        assert link.sim.enabled and app.was_enabled
+        assert app.pose == home
+        assert link.sim.target == home_vec
+
+        # Scenario 1c: unpolled command timeout stops firmware before QUERY_MS; Enable opens to home
+        app.stop()
+        app.apply(fist)
+        app.enable()
+        assert link.sim.enabled and link.sim.target[1] == 85.0
+        clock.advance(P.COMMAND_TIMEOUT_MS + 2 * P.CONTROL_PERIOD_MS)
+        link.poll()
+        assert not link.sim.enabled and link.sim.reason == "timeout"
+        app.enable()
+        assert link.sim.enabled and app.was_enabled
+        assert app.pose == home
+        assert link.sim.target == home_vec
+
+        # Scenario 2a: while enabled in fist, rail drops and Enable is clicked before tick() trips rail stop ->
+        # firmware stops with reason="rail" and refuses E; app immediately releases sliders to home & was_enabled=False
+        app.stop()
+        app.apply(fist)
+        app.enable()
+        assert link.sim.enabled and app.was_enabled and link.sim.target[1] == 85.0
+        link.sim.rail_v = 0.0
+        app.enable()
+        assert not link.sim.enabled and link.sim.reason == "rail"
+        assert not app.was_enabled
+        assert app.pose == home
+        assert app.note == STOP_NOTE
+        link.sim.rail_v = 5.5
+        app.enable()
+        assert link.sim.enabled and link.sim.target == home_vec
+
+        # Scenario 2b: while enabled in fist, board B stops answering and Enable is clicked -> refuses E & releases
+        app.stop()
+        app.apply(fist)
+        app.enable()
+        link.sim.boards_answer[1] = False
+        app.enable()
+        assert not link.sim.enabled and link.sim.reason == "board"
+        assert not app.was_enabled
+        assert app.pose == home
+        link.sim.boards_answer[1] = True
+        app.enable()
+        assert link.sim.enabled and link.sim.target == home_vec
+
+        # Scenario 3: redundant Enable while genuinely still enabled leaves sliders untouched;
+        # Enable from was_enabled=False sends NO extra Q and preserves sliders on refusal (Meter Check #10)
+        app.stop()
+        app.apply(fist)
+        link.sent.clear()
+        link.sim.rail_v = 0.0
+        app.enable()
+        assert "Q" not in link.sent
+        assert not app.was_enabled and app.pose["index_mcp_flex"] == 85.0
+        link.sim.rail_v = 5.5
+        link.sent.clear()
+        app.enable()
+        assert "Q" not in link.sent
+        assert link.sim.enabled and link.sim.target[1] == 85.0
+        app.enable()  # redundant Enable while genuinely on: sliders stay at fist
+        assert link.sim.enabled and app.pose["index_mcp_flex"] == 85.0
+    finally:
+        app.close()
+
+
+def test_r19_neon_r18_1_carbon_r18_3_gen_config_fixed2_f32_and_reply_bounds(tmp_path: Path, monkeypatch) -> None:
+    """NEON-R18-1 & CARBON-R18-3: gen_config._fixed2_str() must match firmware Writer::fixed2() binary32
+    rounding bit-for-bit, and min_reply_len must account for -19999998.00 rail voltages, OK S clamped,
+    and ERR trim outside +/- so REPLY_MAX_LEN never silently truncates L/Q/E replies."""
+    from dataclasses import replace
+
+    from app import client, sim
+    from cad import parameters as P
+    from firmware import gen_config
+
+    carry_vals = (
+        -0.0,
+        0.0,
+        -0.005,
+        0.005,
+        9.995,
+        -9.995,
+        9.994999885559082,
+        99.9949951171875,
+        -99.9949951171875,
+        999.995,
+        -999.995,
+        99999.995,
+        -99999.995,
+        -15000000.0,
+        -19999998.0,
+    )
+    for v in carry_vals:
+        assert gen_config._fixed2_str(v) == sim.fixed2(v), (v, gen_config._fixed2_str(v), sim.fixed2(v))
+
+    # 1. Half-cent carry boundary: 18 joints with lo=-0.005, hi=9.995, home=-0.005 -> actual L len = 668 -> needs >= 669
+    boundary_joints = tuple(replace(j, lo=-0.005, hi=9.995, home=-0.005, ratio=1.0, cross=0.0, cross_from="") for j in P.JOINTS)
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", boundary_joints)
+        mp.setattr(P, "REPLY_MAX_LEN", 668)
+        with pytest.raises(ValueError, match="REPLY_MAX_LEN"):
+            gen_config.render()
+        mp.setattr(P, "REPLY_MAX_LEN", 669)
+        cfg_boundary = gen_config.render()
+
+    # 2. 1-joint config with negative rail voltage -15000000.00: E refusal is 53 chars -> needs >= 54
+    one_joint = (replace(P.JOINTS[0], name="a", lo=0.0, hi=1.0, home=0.0, ratio=1.0, cross=0.0, cross_from=""),)
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", one_joint)
+        mp.setattr(P, "REPLY_MAX_LEN", 53)
+        with pytest.raises(ValueError, match="REPLY_MAX_LEN"):
+            gen_config.render()
+        mp.setattr(P, "REPLY_MAX_LEN", 54)
+        cfg_one = gen_config.render()
+
+    # 3. Compile both generated config.h files with real C++ Controller and assert zero truncation
+    cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+    assert cxx, "host C++ compiler required"
+    for tag, cfg_text, check_code in (
+        (
+            "boundary",
+            cfg_boundary,
+            r"""
+            char small_buf[REPLY_MAX_LEN], big_buf[2048];
+            CHECK(c.handle("L", 0, small_buf, sizeof small_buf));
+            CHECK(c.handle("L", 0, big_buf, sizeof big_buf));
+            CHECK(std::strcmp(small_buf, big_buf) == 0);
+            CHECK(std::strlen(small_buf) == 668);
+            """,
+        ),
+        (
+            "neg_rail",
+            cfg_one,
+            r"""
+            out.rail = -15000000.0f;
+            char small_buf[REPLY_MAX_LEN], big_buf[256];
+            CHECK(!c.handle("E", 0, small_buf, sizeof small_buf));
+            CHECK(!c.handle("E", 0, big_buf, sizeof big_buf));
+            CHECK(std::strcmp(small_buf, big_buf) == 0);
+            CHECK(std::strcmp(small_buf, "ERR no servo power: rail -15000000.00 V, needs 4.50 V") == 0);
+            """,
+        ),
+    ):
+        case_dir = tmp_path / tag
+        case_dir.mkdir()
+        shutil.copytree(FW / "src", case_dir / "src")
+        (case_dir / "config.h").write_text(cfg_text)
+        driver = case_dir / "driver.cpp"
+        exe = case_dir / "driver"
+        driver.write_text(
+            r"""
+#include <cstdio>
+#include <cstring>
+#include "src/controller.h"
+
+struct FakeOut : hand1::Output {
+  float rail = 5.5f;
+  bool set_pulse(uint8_t, uint8_t, uint16_t) override { return true; }
+  void all_off() override {}
+  void enable_outputs() override {}
+  bool save_calibration(const hand1::Calibration &) override { return true; }
+  bool board_setup(uint8_t) override { return true; }
+  bool board_check(uint8_t) override { return true; }
+  float rail_volts() override { return rail; }
+};
+
+static int failures = 0;
+#define CHECK(cond) do { if (!(cond)) { ++failures; std::printf("FAIL %d: %s\n", __LINE__, #cond); } } while (0)
+
+int main() {
+  FakeOut out;
+  hand1::Controller c(out);
+  c.begin(nullptr, 0);
+"""
+            + check_code
+            + r"""
+  return failures ? 1 : 0;
+}
+"""
+        )
+        build = subprocess.run(
+            [
+                cxx,
+                "-std=c++17",
+                "-ffp-contract=off",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                str(case_dir),
+                str(case_dir / "src" / "controller.cpp"),
+                str(case_dir / "src" / "kinematics.cpp"),
+                str(driver),
+                "-o",
+                str(exe),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert build.returncode == 0, build.stderr
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        assert run.returncode == 0, run.stdout + run.stderr
+
+    assert client._ENABLE_REFUSAL_RE.fullmatch("ERR no servo power: rail -15000000.00 V, needs 4.50 V")
+
+
+def test_r19_neon_r18_3_carbon_r18_2_gen_config_rp2040_and_pca9685_bounds(monkeypatch) -> None:
+    """NEON-R18-3 & CARBON-R18-2: gen_config must enforce RP2040 hardware watchdog ceiling (1..8388 ms),
+    RP2040 stack-safe LINE_MAX_LEN (<= 2048), PCA9685 hardware prescale range (24..1526 Hz), and
+    quantized PCA9685 period (4096 * (prescale + 1) / 25 us) & unclamped ticks_for (< 4095) bounds."""
+    from cad import parameters as P
+    from firmware import gen_config
+
+    # 1. WATCHDOG_MS: 1..8388 (RP2040 0x00FFFFFF // 2000)
+    for ok_wdt in (1, 1000, 8388):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "WATCHDOG_MS", ok_wdt)
+            gen_config._validate()
+    for bad_wdt in (0, 8389, 10000, 2147484, 0xFFFFFFFF):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "WATCHDOG_MS", bad_wdt)
+            with pytest.raises(ValueError, match="WATCHDOG_MS"):
+                gen_config.render()
+
+    # 2. LINE_MAX_LEN: <= 2048 (safe for RP2040 8 KB scratch stack)
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "LINE_MAX_LEN", 2048)
+        gen_config._validate()
+    for bad_line in (2049, 8192, 16384, 65535):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "LINE_MAX_LEN", bad_line)
+            with pytest.raises(ValueError, match="LINE_MAX_LEN"):
+                gen_config.render()
+
+    # 3. PWM_FREQUENCY_HZ: 24..1526 Hz (PCA9685 PRE_SCALE 255..3)
+    for bad_hz in (1, 23, 1527, 2000, 65535):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "PWM_FREQUENCY_HZ", bad_hz)
+            mp.setattr(P, "SERVO_PULSE_MIN_US", 10)
+            mp.setattr(P, "SERVO_PULSE_MAX_US", 100)
+            with pytest.raises(ValueError, match="PWM_FREQUENCY_HZ"):
+                gen_config.render()
+
+    for ok_hz, pmin, pmax in ((24, 500, 2500), (50, 500, 2500), (1526, 100, 655)):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "PWM_FREQUENCY_HZ", ok_hz)
+            mp.setattr(P, "SERVO_PULSE_MIN_US", pmin)
+            mp.setattr(P, "SERVO_PULSE_MAX_US", pmax)
+            gen_config._validate()
+
+    # 4. Quantized PCA9685 period and ticks_for < 4095 at 50 Hz (prescale=121, period=19988.48 us) and 1526 Hz (period=655.36 us)
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "PWM_FREQUENCY_HZ", 50)
+        mp.setattr(P, "SERVO_PULSE_MAX_US", 19981)
+        gen_config._validate()
+    for bad_pmax in (19985, 19986, 19988, 19989, 19995, 19999):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "PWM_FREQUENCY_HZ", 50)
+            mp.setattr(P, "SERVO_PULSE_MAX_US", bad_pmax)
+            with pytest.raises(ValueError, match="SERVO_PULSE_MAX_US"):
+                gen_config.render()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "PWM_FREQUENCY_HZ", 1526)
+        mp.setattr(P, "SERVO_PULSE_MIN_US", 100)
+        mp.setattr(P, "SERVO_PULSE_MAX_US", 656)
+        with pytest.raises(ValueError, match="SERVO_PULSE_MAX_US"):
+            gen_config.render()
+
+
+def test_r19_neon_r18_2_and_5_serial_link_baud_cap_and_timeout_sync(monkeypatch) -> None:
+    """NEON-R18-2 & NEON-R18-5:
+    1. _validate_baud() caps baud at 0x7FFFFFFF (C signed 32-bit int max) so macOS pyserial never
+       opens the port and raises uncaught OverflowError for 0x80000000..0xFFFFFFFF.
+    2. _readline_nonempty() and _flush_dirty_tx() apply self.timeout_s whenever budget != prev even
+       when timeout_s=None, while still doing zero timeout writes when prev == self.timeout_s."""
+    import os
+
+    import serial
+
+    from app import client
+
+    # 1. NEON-R18-2: spy + real POSIX PTY
+    open_calls: list[tuple] = []
+    with monkeypatch.context() as mp:
+        mp.setattr(serial, "Serial", lambda *a, **kw: open_calls.append((a, kw)))
+        assert client._validate_baud(0x7FFFFFFF) == 0x7FFFFFFF
+        for bad_baud in (0x80000000, 0xFFFFFFFF, 1 << 40):
+            with pytest.raises(ValueError, match="baud"):
+                client.SerialLink("/dev/cu.usbmodem_fake", baud=bad_baud)
+    assert open_calls == []
+
+    master_fd, slave_fd = os.openpty()
+    try:
+        tty_name = os.ttyname(slave_fd)
+        for bad_baud in (0x80000000, 0xFFFFFFFF):
+            with pytest.raises(ValueError, match="baud"):
+                client.SerialLink(tty_name, baud=bad_baud)
+    finally:
+        os.close(master_fd)
+        os.close(slave_fd)
+
+    # 2. NEON-R18-5: ser.timeout synced when prev != self.timeout_s even when timeout_s=None
+    class DriftTimeoutPort:
+        def __init__(self, init_timeout: float | None, replies: list[bytes]) -> None:
+            self._timeout = init_timeout
+            self.timeout_writes: list[float | None] = []
+            self.seen_on_read: list[float | None] = []
+            self.replies = list(replies)
+
+        @property
+        def timeout(self) -> float | None:
+            return self._timeout
+
+        @timeout.setter
+        def timeout(self, value: float | None) -> None:
+            self.timeout_writes.append(value)
+            self._timeout = value
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            return len(data)
+
+        def readline(self) -> bytes:
+            self.seen_on_read.append(self._timeout)
+            return self.replies.pop(0) if self.replies else b""
+
+    # 2a. _readline_nonempty syncs drifted ser.timeout=None to self.timeout_s=0.05 and restores None in finally
+    p_read = DriftTimeoutPort(None, [b"OK H\r\n"])
+    lk_read = client.SerialLink.__new__(client.SerialLink)
+    lk_read.timeout_s = 0.05
+    lk_read._dirty_tx = False
+    lk_read.ser = p_read
+    assert lk_read.request("H") == "OK H"
+    assert p_read.seen_on_read == [0.05]
+    assert p_read.timeout_writes == [0.05, None]
+    assert p_read.timeout is None
+
+    # 2b. _flush_dirty_tx syncs drifted ser.timeout=None to self.timeout_s=0.05 and restores None in finally
+    p_flush = DriftTimeoutPort(None, [b"V hand1 0.1.0 100\r\n", b"OK H\r\n"])
+    lk_flush = client.SerialLink.__new__(client.SerialLink)
+    lk_flush.timeout_s = 0.05
+    lk_flush._dirty_tx = True
+    lk_flush._sync_seq = 99
+    lk_flush.ser = p_flush
+    assert lk_flush.request("H") == "OK H"
+    assert p_flush.seen_on_read == [0.05, 0.05]
+    assert p_flush.timeout_writes == [0.05, None, 0.05, None]
+
+    # 2c. Hot path (prev == self.timeout_s) still performs zero timeout writes
+    p_hot = DriftTimeoutPort(0.05, [b"OK H\r\n"])
+    lk_hot = client.SerialLink.__new__(client.SerialLink)
+    lk_hot.timeout_s = 0.05
+    lk_hot._dirty_tx = False
+    lk_hot.ser = p_hot
+    assert lk_hot.request("H") == "OK H"
+    assert p_hot.timeout_writes == []
+
+
+def test_r19_deep_h1fw_m7_run_gui_sigint_sends_stop_and_closes_port(tmp_path: Path) -> None:
+    """DEEP-H1FW-M7: run_gui() must restore signal.default_int_handler right after tk.Tk() and
+    override root.report_callback_exception so a real SIGINT (or KeyboardInterrupt inside a Tk
+    callback) leaves mainloop cleanly, sends X, and closes the serial link on macOS Tk 9."""
+    import os
+    import signal
+    import sys
+    import time
+
+    tk = pytest.importorskip("tkinter")
+    try:
+        probe_root = tk.Tk()
+        probe_root.destroy()
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    # 1. Real subprocess SIGINT test during live run_gui() mainloop
+    marker = tmp_path / "sigint_markers.txt"
+    ready = tmp_path / "ready.txt"
+    harness = tmp_path / "run_gui_sigint_harness.py"
+    harness.write_text(
+        f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+
+from app.client import HandClient, ManualClock, SimLink
+from app import main as app_main
+from cad import kinematics as K
+
+marker = Path({str(marker)!r})
+ready = Path({str(ready)!r})
+
+class TrackedLink(SimLink):
+    def request(self, line, timeout_s=None):
+        res = super().request(line, timeout_s)
+        if line == "X":
+            with marker.open("a") as f:
+                f.write("STOP_SENT\\n")
+        return res
+
+    def close(self):
+        with marker.open("a") as f:
+            f.write("LINK_CLOSED\\n")
+        super().close()
+
+link = TrackedLink(clock=ManualClock())
+hc = HandClient(link)
+hc.set_pose(K.home_pose())
+hc.enable()
+
+orig_tick = app_main.App.tick
+signaled = False
+def wrapped_tick(self):
+    global signaled
+    orig_tick(self)
+    if not signaled:
+        signaled = True
+        ready.write_text("READY")
+
+app_main.App.tick = wrapped_tick
+try:
+    app_main.run_gui(hc, link, "sigint-test")
+except KeyboardInterrupt:
+    with marker.open("a") as f:
+        f.write("KEYBOARD_INTERRUPT\\n")
+finally:
+    with marker.open("a") as f:
+        f.write(f"FINAL_ENABLED={{link.sim.enabled}},REASON={{link.sim.reason}}\\n")
+"""
+    )
+    with subprocess.Popen(
+        [sys.executable, str(harness)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as proc:
+        try:
+            deadline = time.monotonic() + 15.0
+            while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert ready.exists(), f"harness did not reach first tick: rc={proc.poll()}"
+            os.kill(proc.pid, signal.SIGINT)
+            out, err = proc.communicate(timeout=15)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+    lines = marker.read_text().splitlines() if marker.exists() else []
+    assert "STOP_SENT" in lines, (proc.returncode, lines, out, err)
+    assert "LINK_CLOSED" in lines, (proc.returncode, lines, out, err)
+    assert "KEYBOARD_INTERRUPT" in lines, (proc.returncode, lines, out, err)
+    assert "FINAL_ENABLED=False,REASON=host" in lines, (proc.returncode, lines, out, err)
+
+    # 2. KeyboardInterrupt inside a Tk callback (tick()) quits mainloop via report_callback_exception,
+    #    runs App.close() (sending X and closing link), and raises KeyboardInterrupt out of run_gui().
+    import app.main as app_main
+    from app.client import HandClient, ManualClock, SimLink
+    from cad import kinematics as K
+
+    events: list[str] = []
+
+    class CallbackTrackedLink(SimLink):
+        def request(self, line, timeout_s=None):
+            res = super().request(line, timeout_s)
+            if line == "X":
+                events.append("stop")
+            return res
+
+        def close(self):
+            events.append("close")
+            super().close()
+
+    link2 = CallbackTrackedLink(clock=ManualClock())
+    hc2 = HandClient(link2)
+    hc2.set_pose(K.home_pose())
+    hc2.enable()
+
+    orig_step = app_main.App.step
+    fired = False
+
+    def kb_step(self):
+        nonlocal fired
+        if not fired:
+            fired = True
+            raise KeyboardInterrupt
+        orig_step(self)
+
+    app_main.App.step = kb_step
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            app_main.run_gui(hc2, link2, "cb-sigint-test")
+    finally:
+        app_main.App.step = orig_step
+
+    assert "stop" in events and "close" in events
+    assert not link2.sim.enabled and link2.sim.reason == "host"
+
 
 

@@ -32,8 +32,9 @@ bool Pca9685::set_pulse_us(uint8_t channel, uint16_t us) {
 }
 
 bool Pca9685::all_off() {
-  // Single-byte writes directly to ALL_LED_ON_H / ALL_LED_OFF_H so shutting channels off never depends on MODE1.AI == 1.
-  return write8(pca::REG_ALL_LED_ON_H, 0x00) && write8(pca::REG_ALL_LED_OFF_H, 0x10);
+  // Single-byte writes to ALL_LED_OFF_H then ALL_LED_ON_H so shutting channels off never depends on MODE1.AI == 1
+  // and PCA9685 §7.3.3 Full-OFF precedence takes effect immediately on the first I2C transaction.
+  return write8(pca::REG_ALL_LED_OFF_H, 0x10) && write8(pca::REG_ALL_LED_ON_H, 0x00);
 }
 
 bool Pca9685::write8(uint8_t reg, uint8_t value) {

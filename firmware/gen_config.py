@@ -37,6 +37,11 @@ _PARSE_FLOAT_LIMIT = 1.0e6  # controller.cpp parse_float() rejects |v| >= 1.0e6f
 _FIXED2_LIMIT = 2.0e7  # controller.cpp Writer::fixed2() prints "nan" for |v| >= 2.0e7f
 _REPLY_TX_CAPACITY = 4096  # mirrors hand1::ReplyTx::CAPACITY in firmware/src/serial_tx.hpp
 _REPLY_MAX_LEN_MAX = (_REPLY_TX_CAPACITY - 3) // 2 - 2  # 2044: CAPACITY >= 2 * (REPLY_MAX_LEN + 2) + 3
+_LINE_MAX_LEN_MAX = 2048  # safe for Controller::handle() stack buffer on RP2040 8 KB scratch stack (CARBON-R18-2)
+_RP2040_WATCHDOG_MAX_MS = 0x00FFFFFF // 2000  # 8388 ms: 24-bit WATCHDOG_LOAD_BITS / (1000 * WATCHDOG_XFACTOR=2)
+_PCA9685_OSC_HZ = 25_000_000  # mirrors hand1::pca::OSC_HZ in firmware/src/pca9685_regs.h
+_PCA9685_PWM_HZ_MIN = 24  # PCA9685 datasheet §7.3.5 minimum frequency (PRE_SCALE <= 255)
+_PCA9685_PWM_HZ_MAX = 1526  # PCA9685 datasheet §7.3.5 maximum frequency (PRE_SCALE >= 3)
 _UINT32_MAX = 0xFFFFFFFF
 _RP2040_I2C0_SDA_PINS = frozenset(range(0, 29, 4))  # RP2040 Wire (I2C0) SDA: {0, 4, 8, 12, 16, 20, 24, 28}
 _RP2040_I2C0_SCL_PINS = frozenset(range(1, 30, 4))  # RP2040 Wire (I2C0) SCL: {1, 5, 9, 13, 17, 21, 25, 29}
@@ -57,7 +62,9 @@ def _f32(fv: float) -> float:
 def _fixed2_str(fv: float) -> str:
     """Exact formatting length matching firmware Writer::fixed2(float)."""
     v32 = _f32(fv)
-    c = int(v32 * 100.0 + (0.5 if v32 >= 0.0 else -0.5))
+    if not (-_FIXED2_LIMIT < v32 < _FIXED2_LIMIT):
+        return "nan"
+    c = int(_f32(_f32(v32 * 100.0) + (0.5 if v32 >= 0.0 else -0.5)))
     sign = "-" if c < 0 else ""
     a = abs(c)
     return f"{sign}{a // 100}.{a % 100:02d}"
@@ -174,28 +181,31 @@ def _validate() -> None:
     _int_in_range("I2C_HZ", P.I2C_HZ, 1, _UINT32_MAX)
     _int_in_range("SERIAL_BAUD", P.SERIAL_BAUD, 1, _UINT32_MAX)
 
-    pwm_hz = _positive_int("PWM_FREQUENCY_HZ", P.PWM_FREQUENCY_HZ)
-    if pwm_hz > 65535:
-        raise ValueError(f"PWM_FREQUENCY_HZ must fit in uint16_t, got {pwm_hz}")
+    pwm_hz = _int_in_range("PWM_FREQUENCY_HZ", P.PWM_FREQUENCY_HZ, _PCA9685_PWM_HZ_MIN, _PCA9685_PWM_HZ_MAX)
+    prescale_p = (_PCA9685_OSC_HZ + 2048 * pwm_hz) // (4096 * pwm_hz)
+    prescale = max(4, min(256, prescale_p)) - 1
+    prescale_div = prescale + 1
+    quantized_period_us = (4096 * prescale_div) / (_PCA9685_OSC_HZ / 1_000_000.0)
     pulse_min_us = _positive_int("SERVO_PULSE_MIN_US", P.SERVO_PULSE_MIN_US)
     pulse_max_us = _positive_int("SERVO_PULSE_MAX_US", P.SERVO_PULSE_MAX_US)
-    period_us = 1_000_000.0 / pwm_hz
-    if not (pulse_min_us < pulse_max_us <= 65535 and pulse_max_us < period_us):
+    max_pulse_ticks = (pulse_max_us * (_PCA9685_OSC_HZ // 1_000_000) + prescale_div // 2) // prescale_div
+    if not (pulse_min_us < pulse_max_us <= 65535 and pulse_max_us < quantized_period_us and max_pulse_ticks < 4095):
         raise ValueError(
             f"SERVO_PULSE_MIN_US ({pulse_min_us}) and SERVO_PULSE_MAX_US ({pulse_max_us}) "
-            f"must satisfy 0 < min < max < period ({period_us:.1f} us)"
+            f"must satisfy 0 < min < max < quantized PCA9685 period ({quantized_period_us:.2f} us) "
+            f"with ticks_for(max, prescale={prescale}) < 4095 (got {max_pulse_ticks})"
         )
     servo_range_deg = _positive_real("SERVO_RANGE_DEG", P.SERVO_RANGE_DEG)
 
     _int_in_range("COMMAND_TIMEOUT_MS", P.COMMAND_TIMEOUT_MS, 1, _UINT32_MAX)
-    _int_in_range("WATCHDOG_MS", P.WATCHDOG_MS, 1, _UINT32_MAX)
+    _int_in_range("WATCHDOG_MS", P.WATCHDOG_MS, 1, _RP2040_WATCHDOG_MAX_MS)
     _positive_real("SLEW_DEG_PER_S", P.SLEW_DEG_PER_S)
     _positive_real("TRIM_SLEW_DEG_PER_S", P.TRIM_SLEW_DEG_PER_S)
     _int_in_range("CONTROL_PERIOD_MS", P.CONTROL_PERIOD_MS, 1, _UINT32_MAX)
     trim_limit = _finite_real("CAL_TRIM_LIMIT_DEG", P.CAL_TRIM_LIMIT_DEG)
     if trim_limit < 0.0 or not (abs(_f32(trim_limit)) < _PARSE_FLOAT_LIMIT):
         raise ValueError(f"CAL_TRIM_LIMIT_DEG must be in [0, {_PARSE_FLOAT_LIMIT:g}), got {P.CAL_TRIM_LIMIT_DEG!r}")
-    line_max_len = _int_in_range("LINE_MAX_LEN", P.LINE_MAX_LEN, 1, 65535)
+    line_max_len = _int_in_range("LINE_MAX_LEN", P.LINE_MAX_LEN, 1, _LINE_MAX_LEN_MAX)
     reply_max_len = _int_in_range("REPLY_MAX_LEN", P.REPLY_MAX_LEN, 1, _REPLY_MAX_LEN_MAX)
     _positive_real("RAIL_DIVIDER", P.RAIL_DIVIDER)
     rail_min_v = _positive_real("RAIL_MIN_V", P.RAIL_MIN_V)
@@ -305,11 +315,19 @@ def _validate() -> None:
     q_reply_len = len("Q 0 timeout 4294967295") + q_vals_len + len(" |") + q_vals_len
     c_reply_len = 1 + len(P.JOINTS) * (1 + len(_fixed2_str(-trim_limit)))
     v_reply_len = len(f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION}") + 1 + 20
+    s_reply_len = max(
+        len(f"OK S {j.code} ") + w + len(" clamped") for j, w in zip(P.JOINTS, joint_val_widths)
+    )
+    ok_c_reply_len = max(len(f"OK C {j.code} {_fixed2_str(-trim_limit)}") for j in P.JOINTS)
     err_reply_len = max(
         len("ERR send P first: after a stop E needs a new pose"),
-        len(f"ERR no servo power: rail -1000000.00 V, needs {_fixed2_str(rail_min_v)} V"),
+        len(f"ERR no servo power: rail -19999998.00 V, needs {_fixed2_str(rail_min_v)} V"),
+        len(f"ERR trim outside +/-{_fixed2_str(trim_limit)}"),
+        len("ERR unknown command or wrong arguments"),
     )
-    min_reply_len = max(l_reply_len, q_reply_len, c_reply_len, v_reply_len, err_reply_len) + 1
+    min_reply_len = max(
+        l_reply_len, q_reply_len, c_reply_len, v_reply_len, s_reply_len, ok_c_reply_len, err_reply_len
+    ) + 1
     if reply_max_len < min_reply_len:
         raise ValueError(
             f"REPLY_MAX_LEN ({reply_max_len}) is too small for firmware replies (needs >= {min_reply_len})"

@@ -74,10 +74,13 @@ def _validate_port(port: object) -> str:
     return port
 
 
+_MAX_BAUD = 0x7FFFFFFF  # C signed 32-bit int max for macOS pyserial IOSSIOSPEED (NEON-R18-2)
+
+
 def _validate_baud(baud: object) -> int:
     baud_val = P.SERIAL_BAUD if baud is None else baud
-    if isinstance(baud_val, bool) or not isinstance(baud_val, int) or not (1 <= baud_val <= 0xFFFFFFFF):
-        raise ValueError(f"baud must be an integer in 1..{0xFFFFFFFF}, got {K._preview(baud_val)}")
+    if isinstance(baud_val, bool) or not isinstance(baud_val, int) or not (1 <= baud_val <= _MAX_BAUD):
+        raise ValueError(f"baud must be an integer in 1..{_MAX_BAUD}, got {K._preview(baud_val)}")
     return baud_val
 
 
@@ -265,7 +268,7 @@ class SerialLink:
         prev = self.ser.timeout
         timeout_changed = False
         try:
-            if timeout_s is not None and budget != prev:
+            if budget != prev:
                 timeout_changed = True
                 self.ser.timeout = budget
             for _ in range(64):
@@ -303,7 +306,7 @@ class SerialLink:
         prev = self.ser.timeout
         timeout_changed = False
         try:
-            if timeout_s is not None and budget != prev:
+            if budget != prev:
                 timeout_changed = True
                 self.ser.timeout = budget
             for _ in range(1024):

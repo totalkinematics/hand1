@@ -431,6 +431,8 @@ def test_bench_sweep_always_goes_shortest_centre_longest_and_measures_each_servo
         assert said in step, said
     assert set(P.SERVO_PULSE_TURN.values()) == {1}, "the docs' words are for the reference: counter-clockwise on both models"
     row = next(ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| E9 |"))
+    assert f"while the pulse goes {lo}, {mid}, {hi} µs" in row
+    assert "500, 1500, 2500 µs" not in row
     for said in ("a bench check, not a page", "read on 2026-11-22", "towerpro.com.tw/product/mg90s-3/", "waveshare.com/mg90s-servo.htm", "HTTP 503",
                  "HTTP 403", "it is an assumption", "`Joint.sign` = `Joint.turn` × `SERVO_PULSE_TURN[servo]`", "servo = 90° + sign × (ratio × (joint − mid) + trim)",
                  "a positive trim raises the joint's angle on every joint", "Assembly section 11's item is closed"):
@@ -835,12 +837,21 @@ def test_print_plan_says_once_how_the_long_prints_lie():
     assert long == ["forearm_spine"] and pages.is_diagonal(data.PRINTED["forearm_spine"])
 
 
+class _RecordingLink:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
 class _RecordingHand:
     """Stands in for app.client.HandClient: keeps every joint a doc's code names in a command."""
 
-    def __init__(self, *_):
-        self.poses: list[dict[str, float]] = []
-        self.named: list[str] = []
+    def __init__(self, link=None, *, poses=None, named=None):
+        self.link = link if link is not None else _RecordingLink()
+        self.poses: list[dict[str, float]] = poses if poses is not None else []
+        self.named: list[str] = named if named is not None else []
 
     def set_pose(self, pose):
         self.poses.append(dict(pose))
@@ -886,11 +897,17 @@ def _run_doc_python(monkeypatch) -> _RecordingHand:
     from app import client
 
     clock = [0.0]
+    shared_poses: list[dict[str, float]] = []
+    shared_named: list[str] = []
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     monkeypatch.setattr(builtins, "input", lambda *_: "")
-    monkeypatch.setattr(client, "HandClient", _RecordingHand)
-    monkeypatch.setattr(client, "SerialLink", lambda *_: None)
+    monkeypatch.setattr(
+        client,
+        "HandClient",
+        lambda link=None: _RecordingHand(link, poses=shared_poses, named=shared_named),
+    )
+    monkeypatch.setattr(client, "SerialLink", lambda *_: _RecordingLink())
     blocks = re.findall(r"```python\n(.*?)```", (DOCS / "calibration.md").read_text(), re.S)
     blocks += re.findall(r"```python\n(.*?)```", (DOCS / "assembly.md").read_text(), re.S)
     assert len(blocks) >= 6
@@ -954,6 +971,45 @@ def test_wiring_protocol_documents_dtr_session_reset():
     sec5 = (DOCS / "wiring.md").read_text().split("## 5. Serial protocol", 1)[1]
     assert "DTR" in sec5 and "partial command line" in sec5 and r"\0\r\n" in sec5
     assert "TinyUSB" in sec5 and "100 ms" in sec5 and "discard" in sec5 and "V <seq>" in sec5
+
+
+def test_readme_known_gaps_consistent_with_bom_loads_and_shell_length():
+    """CARBON-R18-4: README.md Known Gaps must not contradict README.md, bom/bom.csv, tools/loads.py, or
+    docs/decisions.md with stale pre-H1E-08/pre-E10 figures (19.2 A, $134.24, unqualified 57 mm)."""
+    from decimal import Decimal
+
+    from bom import total as BOM
+    from tools import loads as L
+
+    readme = (ROOT / "README.md").read_text()
+    gaps = readme[readme.index("## Known gaps and unverified items") :]
+    assert "19.2 A" not in readme
+    assert "$134.24" not in readme
+    assert f"behind the {L.all_stalled_a():.1f} A" in gaps
+    est_sum = sum((ln.total for ln in BOM.load() if ln.note.startswith("Estimate")), Decimal("0.00"))
+    assert f"(${est_sum:.2f} together)" in gaps
+    assert "57 mm longer than L2's 190 mm" in gaps and "72 mm" in gaps
+
+
+def test_calibration_save_trims_snippet_closes_and_reopens_port_across_usb_replug():
+    """DEEP-H1FW-M5: docs/calibration.md section 4 must close hc.link and reopen SerialLink after USB
+    replug before calling hc.trims() instead of reading through a dead file descriptor."""
+    cal = (DOCS / "calibration.md").read_text()
+    sec4 = cal[cal.index("## 4. Trim each joint") : cal.index("## 5. Check the range and the scale")]
+    blocks = re.findall(r"```python\n(.*?)```", sec4, re.S)
+    assert len(blocks) >= 2
+    save_block = blocks[1]
+    assert "hc.save_trims()" in save_block
+    assert "hc.link.close()" in save_block
+    assert "HandClient(SerialLink(" in save_block
+    assert "print(hc.trims())" in save_block
+    assert (
+        save_block.index("hc.save_trims()")
+        < save_block.index("hc.link.close()")
+        < save_block.index("HandClient(SerialLink(")
+        < save_block.index("print(hc.trims())")
+    )
+
 
 
 
