@@ -61,7 +61,7 @@ def yaw_tendon(yaw: float) -> tuple[float, float]:
     J17 = yaw degrees: a straight line from its eyelet to its anchor under the ear.
     Positive yaw pulls this tendon. The ulnar tendon is its mirror, yaw_tendon(-yaw)."""
     t = math.radians(yaw)
-    a, h, g = P.WRIST_YAW_ANCHOR_X, MOUNT_Z0, P.WRIST_YAW_EYELET_X
+    a, h, g = P.WRIST_YAW_ANCHOR_X, EAR_Z0, P.WRIST_YAW_EYELET_X
     dx, dz = a * math.cos(t) + h * math.sin(t) - g, -a * math.sin(t) + h * math.cos(t)
     length = math.hypot(dx, dz)
     return length, g * dz / length
@@ -223,7 +223,7 @@ def yaw_rope_contact_deg(yaw: float = 0.0, reach: float = 6.0, tol: float = 1e-3
     base = wrist_base()
     (x, y), (a, _ay) = yaw_eyelet_xy()[0], yaw_anchor_xy()[0]
     t = math.radians(yaw)
-    v = (a * math.cos(t) + MOUNT_Z0 * math.sin(t) - x, -y, -a * math.sin(t) + MOUNT_Z0 * math.cos(t))
+    v = (a * math.cos(t) + EAR_Z0 * math.sin(t) - x, -y, -a * math.sin(t) + EAR_Z0 * math.cos(t))
     n = math.sqrt(sum(c * c for c in v))
     v = tuple(c / n for c in v)
 
@@ -257,9 +257,10 @@ def wrist_hand_mount() -> cq.Workplane:
     part = _box(-hx, hx, -CHEEK_OUT, CHEEK_OUT, MOUNT_Z0, P.WRIST_TO_PALM)
     ear = P.WRIST_YAW_ANCHOR_X + P.WRIST_YAW_EAR_REACH
     # Deepen each ear downward by WRIST_YAW_EAR_DROP (2.0 mm -> 6.0 mm ear thickness) outside |x| = hx
-    # so the Ø4.2 x 3.7 mm counterbore leaves 2.70 mm clear headroom above the 1.0 mm stacked washer pair
-    # (flush below locked palm and thumb_base) and 2.30 mm solid floor (>= MIN_WALL), while keeping the
-    # central bolt plate at WRIST_MOUNT_T = 4.0 mm and preserving the 0.52 mm base clearance.
+    # so the Ø4.2 x 3.9 mm counterbore leaves 2.90 mm clear headroom above a nominal 1.00 mm stacked
+    # washer pair (2.75 mm above a worst-case 1.15 mm pair -> +0.05..0.20 mm below locked palm and
+    # thumb_base; OPUS-R5-3) and 2.10 mm solid floor (>= MIN_WALL), while keeping the central bolt
+    # plate at WRIST_MOUNT_T = 4.0 mm and preserving the 0.52 mm base clearance.
     part = part.union(_box(-ear, ear, -ey, ey, MOUNT_Z0, P.WRIST_TO_PALM))
     part = part.union(_box(-ear, -hx + 1.0, -ey, ey, EAR_Z0, MOUNT_Z0 + 0.5))
     part = part.union(_box(hx - 1.0, ear, -ey, ey, EAR_Z0, MOUNT_Z0 + 0.5))
@@ -282,8 +283,9 @@ def wrist_hand_mount() -> cq.Workplane:
             .loft()
         )
         part = part.cut(flare)
-        # Circular Ø4.2 x 3.7 mm counterbore seating the 1.0 mm stacked #0 316 SS backing washer pair
-        # with 2.70 mm vertical headroom above the washers for the 2.2 mm #2 crimp + 0.5 mm wire stub.
+        # Circular Ø4.2 x 3.9 mm counterbore seating the 1.00 mm nominal (up to 1.15 mm accepted) stacked
+        # #0 316 SS backing washer pair with 2.90 mm nominal (2.75 mm worst-case) vertical headroom for
+        # the 2.20 mm #2 crimp + 0.50 mm wire stub (OPUS-R5-3).
         part = part.cut(_zcyl(cb_r, z0, P.WRIST_TO_PALM + 1, x, y))
     return part
 

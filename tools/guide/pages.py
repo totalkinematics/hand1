@@ -795,7 +795,7 @@ def one_to_one(doc: Doc) -> None:
         out.append(text(col[c] + 34, yy[c] + 6.8, s.derived, 2.25))
         yy[c] += 12
     y = max(yy) + 4
-    out.append(text(0, y, "Inserts, nut and bearing", 3.2, 700))
+    out.append(text(0, y, "Inserts, nuts, washer and bearing", 3.2, 700))
     y += 5
     x = 0.0
     for size in ("m3", "m2"):
@@ -810,7 +810,14 @@ def one_to_one(doc: Doc) -> None:
     out.append(outline(x + 2, y + 4, P.PIVOT_BEARING_W - fw, P.PIVOT_BEARING_OD) + outline(x + 2 + P.PIVOT_BEARING_W - fw, y + 4, fw, P.BEARING_FLANGE_OD))
     out.append(text(x + 9, y + 3.2, "MF63ZZ", 2.7, 700))
     out.append(text(x + 9, y + 6.8, f"{fmt(P.PIVOT_BEARING_ID)} × {fmt(P.PIVOT_BEARING_OD)} × {fmt(P.PIVOT_BEARING_W)} mm, flange {fmt(P.BEARING_FLANGE_OD)} mm", 2.25))
-    y += 16
+    y += 11
+    m4_af = 7.0  # ISO 4032 M4 hex nut across flats
+    out.append(outline(2, y + 4, P.M4_NUT_T, m4_af))
+    out.append(text(10, y + 3.2, "M4 nut", 2.7, 700) + text(10, y + 6.8, f"{fmt(m4_af)} mm across flats × {fmt(P.M4_NUT_T)} mm", 2.25))
+    out.append(outline(64, y + 4, P.WRIST_WASHER_EACH_T, P.WRIST_WASHER_OD))
+    out.append(text(69, y + 3.2, "No. 0 316 SS washer", 2.7, 700))
+    out.append(text(69, y + 6.8, f"{fmt(P.WRIST_WASHER_ID)} × {fmt(P.WRIST_WASHER_OD)} × {fmt(P.WRIST_WASHER_EACH_T)} mm ({P.WRIST_WASHER_STACK}× stacked per wrist seat)", 2.25))
+    y += 13
     out.append(text(0, y, "Dowels: cut to these lengths, then check each on its outline", 3.2, 700))
     y += 5
     d3, d2 = P.BEARING_AXLE_D, P.PIVOT_PIN_DIAMETER
@@ -928,7 +935,7 @@ def power_svg() -> str:
     out.append(_t(33, 6, f"+V, within {near} mm", 2.0, anchor="middle") + _t(53, 30.4, "-V, 16 AWG black", 2.0, anchor="middle"))
     out.append(_t(133, 30.4, "ground, 16 AWG black", 2.0, anchor="middle"))
     out.append(_t(73, 10.6, "16 AWG red", 1.9, anchor="middle") + _t(153, 10.6, "16 AWG red", 1.9, anchor="middle"))
-    out.append(f'<path d="M173 22V38" stroke-width=".7"/>' + _t(171, 33, "to board B (J18) and the forearm pair (J01–J17)", 2.0, anchor="end"))
+    out.append('<path d="M173 22V38" stroke-width=".7"/>' + _t(171, 33, "to board B (J18) and the forearm pair (J01–J17)", 2.0, anchor="end"))
     out.append(_t(171, 38.2, "+V via 10 kΩ / 10 kΩ divider to Pico GP26 (pin 31) & AGND (pin 33); ground to Pico GND (pin 28)", 1.9, anchor="end"))
     return _svg(186.0, 41.0, "".join(out))
 

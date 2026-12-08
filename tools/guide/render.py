@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import math
 import struct
+import weakref
 import zlib
 from dataclasses import dataclass
 from functools import lru_cache
@@ -138,16 +139,17 @@ def _png(index: np.ndarray, colours: list[str]) -> bytes:
 
 
 # --- Edges -------------------------------------------------------------------------
-_ADJ: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+_ADJ: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
 def _edges_of(mesh: trimesh.Trimesh) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(vertex pairs, face pairs, is-crease) for every edge shared by two faces."""
-    key = id(mesh)
-    if key not in _ADJ:
+    cached = _ADJ.get(mesh)
+    if cached is None:
         crease = mesh.face_adjacency_angles > math.radians(CREASE_DEG)
-        _ADJ[key] = (mesh.face_adjacency_edges, mesh.face_adjacency, crease)
-    return _ADJ[key]
+        cached = (mesh.face_adjacency_edges, mesh.face_adjacency, crease)
+        _ADJ[mesh] = cached
+    return cached
 
 
 def _chain(segs: np.ndarray) -> list[np.ndarray]:

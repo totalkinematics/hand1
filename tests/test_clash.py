@@ -425,7 +425,7 @@ def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
     for (x, y), name in zip(W.pitch_anchor_xy(), ("P+", "P-")):
         assert runs[name][0][:2] == pytest.approx((x, y)), "the pitch rope starts where it leaves its sector"
 
-    # Hand mount: rope through each deep ear, and stacked 4.0 x 1.0 mm backing washer pair + real >= 2.20 mm #2 crimp + 0.50 mm stub in its Ø4.2 x 3.7 mm counterbore (0.0000 mm^3 clash against mount, palm, and thumb_base).
+    # Hand mount: rope through each deep ear, and stacked 4.0 x 1.0..1.15 mm backing washer pair + real >= 2.20 mm #2 crimp + 0.50 mm stub in its Ø4.2 x 3.9 mm counterbore (0.0000 mm^3 clash against mount, palm, and thumb_base, even at 1.15 mm max accepted pair thickness; OPUS-R5-3).
     from cad import palm as PL
     from cad import thumb as TH
 
@@ -434,20 +434,23 @@ def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
     top, depth = P.WRIST_TO_PALM, P.WRIST_FERRULE_SEAT_DEPTH
     w_od, w_t = P.WRIST_WASHER_OD, P.WRIST_WASHER_T
     assert P.WRIST_MOUNT_T + P.WRIST_YAW_EAR_DROP - depth >= P.MIN_WALL
-    assert depth - w_t >= 2.70 - 1e-6, "ear counterbore lacks >= 2.70 mm headroom for 2.20 mm #2 crimp + 0.50 mm stub above 1.0 mm washer stack"
-    z_w_top = top - depth + w_t
-    for x, y in W.yaw_anchor_xy():
-        assert hit(mount, rod(bore, x, y, W.EAR_Z0, top)) == pytest.approx(0.0, abs=1e-6)
-        assert hit(mount, rod(P.WRIST_TENDON_BORE + 0.2, x, y, W.EAR_Z0, top - depth)) > 0.0
-        washer = W._zcyl(w_od / 2 - 0.01, top - depth + 0.01, z_w_top, x, y)
-        assert hit(mount, washer) == pytest.approx(0.0, abs=1e-6), "backing washer pair in ear counterbore"
-        crimp = W._box(x - thick / 2 + 0.01, x + thick / 2 - 0.01, y - wide / 2 + 0.01, y + wide / 2 - 0.01, z_w_top + 0.01, z_w_top + 2.20)
-        stub = W._zcyl(P.WRIST_TENDON_WIRE_DIAMETER / 2, z_w_top + 2.20, z_w_top + 2.70, x, y)
-        crimp_hw = crimp.union(stub)
-        assert hit(mount, crimp_hw) == pytest.approx(0.0, abs=1e-6), "2.20 mm #2 crimp + 0.50 mm stub above washer pair clashes with mount"
-        assert hit(palm_part, crimp_hw) == pytest.approx(0.0, abs=1e-6), "2.20 mm #2 crimp + 0.50 mm stub clashes with palm"
-        assert hit(thumb_base, crimp_hw) == pytest.approx(0.0, abs=1e-6), "2.20 mm #2 crimp + 0.50 mm stub clashes with thumb_base"
-        assert hit(mount, washer.translate((0, 0, -0.5))) > 0.0  # the counterbore is blind
+    assert depth - w_t >= 2.90 - 1e-6, "OPUS-R5-3: ear counterbore lacks >= 2.90 mm headroom for nominal 1.00 mm (or 1.15 mm max accepted) washer stack + 2.20 mm crimp + 0.50 mm stub"
+    for w_stack_t in (w_t, 1.15):
+        z_w_top = top - depth + w_stack_t
+        for x, y in W.yaw_anchor_xy():
+            if w_stack_t == w_t:
+                assert hit(mount, rod(bore, x, y, W.EAR_Z0, top)) == pytest.approx(0.0, abs=1e-6)
+                assert hit(mount, rod(P.WRIST_TENDON_BORE + 0.2, x, y, W.EAR_Z0, top - depth)) > 0.0
+            washer = W._zcyl(w_od / 2 - 0.01, top - depth + 0.01, z_w_top, x, y)
+            assert hit(mount, washer) == pytest.approx(0.0, abs=1e-6), f"backing washer pair ({w_stack_t} mm) in ear counterbore"
+            crimp = W._box(x - thick / 2 + 0.01, x + thick / 2 - 0.01, y - wide / 2 + 0.01, y + wide / 2 - 0.01, z_w_top + 0.01, z_w_top + 2.20)
+            stub = W._zcyl(P.WRIST_TENDON_WIRE_DIAMETER / 2, z_w_top + 2.20, z_w_top + 2.70, x, y)
+            crimp_hw = crimp.union(stub)
+            assert hit(mount, crimp_hw) == pytest.approx(0.0, abs=1e-6), f"2.20+0.50 mm crimp+stub on {w_stack_t} mm washer pair clashes with mount"
+            assert hit(palm_part, crimp_hw) == pytest.approx(0.0, abs=1e-6), f"OPUS-R5-3: 2.20+0.50 mm crimp+stub on {w_stack_t} mm washer pair clashes with palm"
+            assert hit(thumb_base, crimp_hw) == pytest.approx(0.0, abs=1e-6), f"OPUS-R5-3: 2.20+0.50 mm crimp+stub on {w_stack_t} mm washer pair clashes with thumb_base"
+            if w_stack_t == w_t:
+                assert hit(mount, washer.translate((0, 0, -0.5))) > 0.0  # the counterbore is blind
 
     # Ring: the rope lies in each sector's groove over the whole wrap, and passes the anchor lug.
     a0, a_anchor, a1 = P.WRIST_SECTOR_DEG
@@ -481,7 +484,6 @@ def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
 
             assert hit(spool, turn(rope)) == pytest.approx(0.0, abs=1e-6), f"{name}: rope in the spool groove"
             assert hit(spool, turn(rope + 0.4)) > 0.0
-        pocket = P.MG996R_HORN_T + P.HORN_CLEAR
         for k, zc in enumerate(forearm.wrist_spool_groove_z(name)):
             anc = forearm.wrist_spool_anchors(name)[k]
             a, b = cq.Vector(*anc["entry"]), cq.Vector(*anc["seat"])
@@ -516,14 +518,14 @@ def test_the_docs_say_where_a_yaw_rope_meets_its_eyelet_lug():
     deg = W.yaw_rope_contact_deg()
     j16 = P.JOINT_BY_NAME["wrist_pitch"]
     assert 0 < deg < j16.hi  # the defect stands; when a redesign clears it, rewrite this test and both sentences
-    # Neon re-check 2026-12-02, hand1-hardware-2 R2-1: at full yaw the rope leans out and meets the lug far sooner,
-    # so the safe envelope the guide gives is checked over yaw too
+    # Neon re-check 2026-12-02, hand1-hardware-2 R2-1 + NEON-R5-2: deepened EAR_Z0 = 20.0 mm shifts full-yaw
+    # lug contact down to ~7.4 deg, so the safe full-yaw pitch limit tightens from ±8° to ±7°.
     worst, _yaw = W.yaw_rope_contact_worst_deg()
-    assert worst > 8.0 and all(W.yaw_rope_contact_deg(y) > 25.0 for y in (-5.0, 5.0))
+    assert 7.0 < worst < 8.0 and all(W.yaw_rope_contact_deg(y) > 25.0 for y in (-5.0, 5.0))
     docs = ROOT / "docs"
     guide = (docs / "assembly.md").read_text()
     assert f"from about {deg:.0f}° of pitch either way" in guide and f"from about {worst:.0f}° of pitch" in guide
-    assert "yaw inside ±5° and pitch inside ±25°, or with pitch inside ±8°" in guide
+    assert "yaw inside ±5° and pitch inside ±25°, or with pitch inside ±7°" in guide
     m13 = next(ln for ln in (docs / "decisions.md").read_text().splitlines() if ln.startswith("| M13 |"))
     assert f"From about {deg:.0f}° of pitch either way" in m13 and f"from about {worst:.0f}° at full yaw" in m13
 

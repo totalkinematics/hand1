@@ -215,8 +215,9 @@ def horn_turns() -> tuple[list[str], list[str]]:
 
 
 def bench_pulses() -> tuple[int, int, int]:
-    """The bench sweep's pulses on J18's output, microseconds: the shortest, the centre and the longest. The sweep's
-    code (docs/assembly.md section 1) takes J18's sign from cad/parameters.py, so they do not depend on it."""
+    """The bench sweep's quarter-range pulses on J18's output, microseconds (1000, 1500, 2000 µs: a quarter range
+    short of each end). The sweep's code (docs/assembly.md section 1) takes J18's sign from cad/parameters.py,
+    so they do not depend on it."""
     from app import sim
 
     k = next(i for i, j in enumerate(P.JOINTS) if j.name == "forearm_roll")

@@ -209,19 +209,23 @@ WRIST_MOUNT_T, WRIST_MOUNT_HALF_X = 4.0, 24.0  # hand-mount plate under the palm
 WRIST_BASE_T, WRIST_BASE_BORE = 4.0, 40.0  # forearm-base flange at FOREARM_START_Z, central bore
 WRIST_BASE_BOLT_R, WRIST_BASE_BOLT_N = 33.0, 4  # M3 bolts into the forearm at 45 deg + k * 90 deg
 WRIST_TENDON_R, WRIST_PITCH_ANCHOR_X = 22.0, 7.0  # pitch tendons meet the ring at (7, +/-20.9)
-# Wrist tendons (decisions L4; audit 2026-12-07 OPUS-R3-1, NEON-R4-1..6, OPUS-R4-1/5): 0.8 mm rope,
+# Wrist tendons (decisions L4; audit 2026-12-07 OPUS-R3-1, NEON-R4-1..6, OPUS-R4-1/5, OPUS-R5-3): 0.8 mm rope,
 # because a wrist MG996R pulls 86 N (pitch) and 98 N (yaw) at stall, which 0.5 mm rope does not carry
 # with a safety factor of 3. Every wrist #2 crimp (1.3 mm hole, 2.0 mm OD, ~1.9-2.0 mm long, squeezed
 # flat to ~2.3 x 1.5 mm; WRIST_FERRULE_SEAT = (3.0, 2.2) is the conservative flattened insertion
 # envelope) bears on PETG through a stacked pair (WRIST_WASHER_STACK = 2) of standard off-the-shelf
 # ASME No. 0 Type 316 stainless flat washers (McMaster-Carr 90107A001: 0.062 in = 1.57 mm ID,
 # 0.156 in = 3.96 mm OD, 0.018 in = 0.46 mm min / ~0.50 mm nom thick -> 1.00 mm nominal stack,
-# >= 0.92 mm min). The pair stays elastic in both punching shear (51.1 MPa < 120 MPa) and plate bending
-# (200 MPa < 205 MPa yield) at 295.2 N (3x yaw stall) and spreads the load over >= 10.38 mm^2 of PETG
-# (<= 28.4 MPa vs PETG_COMPRESSIVE_MPA = 45 MPa). Hand-mount ears deepen downward by WRIST_YAW_EAR_DROP
-# (2.0 mm -> 6.0 mm ear thickness) for Ø4.2 x 3.7 mm counterbores (2.70 mm clear headroom above the
-# 1.0 mm washer pair so a 2.2 mm #2 crimp + 0.5 mm wire stub sits flush below locked palm/thumb_base,
-# 2.30 mm ear floor >= MIN_WALL, 1.70 mm outer X wall >= MIN_WALL, 28.7 MPa ear bending at 295 N);
+# 0.92-1.15 mm accepted range). Unbonded 2-washer punching shear at conservative bore diameter
+# d = 1.50 mm is 68.5 MPa (< 120 MPa shear yield) at 295.2 N (3x yaw stall); unbonded plate bending
+# is <= 69-134 MPa (< 205 MPa 316 SS yield) at 98.4 N stall and ~182-231 MPa (< 515 MPa UTS,
+# verified flat in the 60 s 295 N bench pull test) under a >= 2.3 mm flattened #2 crimp at 295.2 N,
+# spreading load over >= 10.38 mm^2 of PETG (<= 28.4 MPa vs PETG_COMPRESSIVE_MPA = 45 MPa).
+# Hand-mount ears deepen downward by WRIST_YAW_EAR_DROP (2.0 mm -> 6.0 mm ear thickness) for
+# Ø4.2 x 3.9 mm counterbores (2.90 mm clear headroom above a nominal 1.00 mm washer pair and 2.75 mm
+# above a worst-case 1.15 mm pair so a 2.20 mm #2 crimp + 0.50 mm wire stub stays +0.05..0.20 mm below
+# locked palm/thumb_base, 2.10 mm ear floor >= MIN_WALL, 0.50 mm 45 deg underside exit chamfer leaving
+# 1.60 mm throat wall == MIN_WALL, 1.70 mm outer X wall >= MIN_WALL, 28.7 MPa ear bending at 295 N);
 # wrist_ring pitch lugs (WRIST_SECTOR_LUG = 1.8 mm) present a flat tangent-normal bearing face with
 # >= 0.50 mm margin all around the 4.0 mm OD washer; both wrist spools carry perpendicular-to-bore
 # 4.2 mm washer pockets (0.000 mm^3 wire-to-washer clash, 0 N lateral PETG edge shear).
@@ -232,7 +236,7 @@ WRIST_SPOOL_GROOVE_W = 1.85  # holds two side-by-side 0.80 mm turns (1.60 mm + 0
 WRIST_SPOOL_EXTRA_TURNS = 1  # one full extra turn past bore entry -> 1.18..1.89 turns across stroke + trim (<= 2 side-by-side passes)
 WRIST_PTFE_TUBE_OD, WRIST_PTFE_TUBE_ID = 3.0, 2.0
 WRIST_PTFE_BORE = WRIST_PTFE_TUBE_OD + 0.2  # printed hole for the wrist liner
-WRIST_FERRULE_SEAT, WRIST_FERRULE_SEAT_DEPTH = (3.0, 2.2), 3.7
+WRIST_FERRULE_SEAT, WRIST_FERRULE_SEAT_DEPTH = (3.0, 2.2), 3.9
 PETG_COMPRESSIVE_MPA = 45.0  # conservative FDM PETG ASTM D695 compressive strength floor (bulk PETG 50-60 MPa, printed 44-55 MPa; OPUS-R3-1)
 WRIST_WASHER_STACK = 2  # two standard ASME #0 316 SS flat washers (McMaster 90107A001) stacked per wrist anchor seat (NEON-R4-4, OPUS-R4-5)
 WRIST_WASHER_EACH_T, WRIST_WASHER_MIN_EACH_T = 0.5, 0.46  # nominal (~0.020 in) and catalog minimum (0.018 in) per McMaster 90107A001
@@ -249,8 +253,8 @@ WRIST_YAW_EYELET_X, WRIST_YAW_ANCHOR_X = 34.0, 31.0
 WRIST_YAW_LUG_R, WRIST_YAW_LUG_REACH = 4.0, 3.5  # lug radius about the pitch axis; reach past the tendon
 WRIST_YAW_EYELET_FLARE = 2.75  # the eyelet opens to this radius at the lug top, so the tendon pivots on the axis
 WRIST_YAW_EAR_HALF_Y, WRIST_YAW_EAR_REACH = 6.0, 3.8  # ear on the hand mount; reach past anchor (1.70 mm outer X wall >= MIN_WALL; NEON-R4-2)
-WRIST_YAW_EAR_DROP = 2.0  # ear deepens downward below MOUNT_Z0 (6.0 mm ear thickness -> 3.7 mm counterbore + 2.3 mm floor; NEON-R4-2, OPUS-R4-1)
-WRIST_YAW_EAR_CHAMFER = 0.7  # 45 deg underside exit chamfer on the ear bore (clears leaning rope at +/-25 deg yaw, keeps >= 1.60 mm throat wall)
+WRIST_YAW_EAR_DROP = 2.0  # ear deepens downward below MOUNT_Z0 (6.0 mm ear thickness -> 3.9 mm counterbore + 2.1 mm floor; NEON-R4-2, OPUS-R4-1, OPUS-R5-3)
+WRIST_YAW_EAR_CHAMFER = 0.5  # 45 deg underside exit chamfer on the ear bore (clears leaning rope across +/-25 deg yaw, keeps 1.60 mm throat wall == MIN_WALL; OPUS-R5-3)
 WRIST_YAW_NOTCH_W, WRIST_YAW_NOTCH_DEPTH = 4.0, 12.0  # spine notch that lets the yaw liner reach its base hole
 WRIST_LINER_TAIL = 15.0  # each wrist liner is a guide glued in its base hole; it ends this far below the base's flange, past the notch
 # Joints whose tendons are not on the hand. Their servos stay unplugged, and no step of the docs or the build
@@ -367,29 +371,40 @@ MG90S_HORN_ARM_W, MG90S_HORN_ARM_T, MG90S_HORN_ARM_LEN = 5.5, 2.0, 4.5  # arm tr
 HORN_SCREW_CLEAR, HORN_SCREW_HEAD_D, HORN_SCREW_HEAD_H = 2.4, 4.4, 1.0
 SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat depth in wrist ring sector lug
 # MG90S mirrored forward-tangent servo_spool_cw / servo_spool_ccw positive-retention bore-normal
-# stepped-cap #1 crimp anchors (audit 2026-12-07, NEON-R3-2, CARBON-R3-2, NEON-R4-3, OPUS-R4-2,
-# CARBON-R4-1):
+# open-side crimper-bay #1 crimp anchors (audit 2026-12-07, NEON-R3-2, CARBON-R3-2, NEON-R4-3,
+# OPUS-R4-2, CARBON-R4-1, NEON-R5-1, OPUS-R5-1, OPUS-R5-2):
 # - Mirrored pair (servo_spool_cw for the 7 side*col > 0 slots where G0=CW/G1=CCW; servo_spool_ccw for the 8
 #   side*col < 0 slots where G0=CCW/G1=CW) so ALL 30 MG90S tendons enter their 1.00 mm chordal bores in the
 #   forward winding direction (<= 61.5 deg bend, zero 122-131 deg backward hairpins);
-# - Full 1.733 mm intact 360 deg top flange above Groove 1 (z = 5.267..7.00 mm) plus a compact 0.60 mm
+# - Full 1.203 mm (>= 1.20 mm, 3 perimeters) intact 360 deg top flange above Groove 1 (z = 5.267..6.47 mm)
+#   and full 1.800 mm intact 360 deg M2 screw head floor (z = 4.20..6.00 mm), plus a chunky C-shaped 0.60 mm
 #   stepped central anchor cap (r = 5.50 mm, z = 7.00..7.60 mm, inside the liner-free r <= 5.50 mm core)
-#   relieved cleanly forward of both bore-normal bearing walls (zero outer rim slivers, M2 boss wall >= 1.26 mm);
-# - Both 1.00 mm chordal bores exit strictly normally (90.0 deg incidence, zero grazing open slot, zero
-#   < 0.80 mm feather-edge roof, zero blind step at exit) through upward-facing self-supporting bore-normal
-#   bearing walls (2.065 mm^2 solid PETG bearing area with >= 1.48 mm unbroken PETG behind the entire bore
-#   perimeter, >= 0.94 mm vertical PETG roof above Groove 1 bore and >= 1.35 mm above Groove 0 bore) into
-#   open-top locating #1 crimp pockets (floor z = 5.50 mm, width 1.96 mm, coaxial length 2.00 mm), clearing
-#   all 30 overhead PTFE liners (>= +0.58 mm cap, >= +0.60 mm seated crimp + tail) and P+ wrist rope (>= +1.11 mm).
-SERVO_SPOOL_CAP_R = 5.50  # stepped central anchor cap radius above z = SPOOL_HEIGHT = 7.00 mm (CARBON-R4-1)
-SERVO_SPOOL_CAP_Z = 7.60  # stepped central anchor cap top z (0.60 mm above SPOOL_HEIGHT; CARBON-R4-1)
-SERVO_SPOOL_POCKET_Z = 5.50  # open-top bore-normal #1 crimp pocket floor z (1.30 mm above z = 4.20 mm horn hub)
-SERVO_SPOOL_POCKET = (1.96, 2.00, 1.50)  # (width across bore, coaxial length along +d, depth below z = 7.00 mm top flange)
+#   standing strictly behind both bore-normal bearing walls (zero < 1.20 mm slivers anywhere around the M2 head);
+# - Both 1.00 mm chordal bores exit strictly normally (90.0 deg incidence, zero grazing open slot, zero blind
+#   exit step) through upward-facing self-supporting bore-normal bearing walls (1.11 mm^2 actual solid bearing
+#   area for flat 1.90x1.00 and vertical 1.00x1.90 #1 crimps -> 24.6 MPa at 27.4 N stall <= 45 MPa PETG limit,
+#   0.54 mm^2 for uncrimped Ø1.30 mm ring; 100% unbroken >= 1.20 mm PETG behind the entire bore perimeter;
+#   >= 1.11 mm BRepClass3d-verified vertical PETG roof above Groove 1 and >= 2.79 mm above Groove 0) into wide
+#   outward-relieved open-side crimper bays (deck z = 6.47 mm, blade bay z = 6.00 mm = M2 head floor across
+#   r = 2.40..6.42 mm, local crimp relief floor z = 5.25 mm inside r = 3.85..5.55 mm) that clear opposing
+#   >= 1.20 mm crimper blades down to crimp_mid.z - 0.50 mm with 0.0000 mm^3 overlap against spool, installed
+#   Ø4.4 mm M2 screw head, and all 15 bolted forearm shell windows, seat uncrimped Ø1.30 / horizontal 1.90x1.00 /
+#   vertical 1.00x1.90 #1 crimps + 0.30 mm tails with 0.0000 mm^3 interference, and clear all 30 overhead PTFE
+#   liners (>= +0.58 mm cap, >= +0.77 mm exact 3D crimp+tail) and P+ wrist rope (>= +1.11 mm cap, >= +1.01 mm crimp+tail).
+SERVO_SPOOL_CAP_R = 5.50  # stepped central anchor cap radius above z = SPOOL_HEIGHT = 7.00 mm
+SERVO_SPOOL_CAP_Z = 7.60  # stepped central anchor cap top z (0.60 mm above SPOOL_HEIGHT)
+SERVO_SPOOL_BAY_DECK_Z = 6.47  # outer open-side bay deck z (leaves 1.203 mm intact 360 deg top flange above G1; NEON-R5-1)
+SERVO_SPOOL_BAY_Z = 6.00  # open-side crimper-blade bay floor z (flush with M2 screw-head floor z = 6.00 mm; NEON-R5-1)
+SERVO_SPOOL_BAY_R = (2.40, 6.42)  # radial span of open-side crimper-blade bay (>= 1.20 mm from M2 shaft, >= 0.80 mm from G1)
+SERVO_SPOOL_POCKET_Z = 5.25  # local vertical-#1-crimp relief floor z (1.05 mm above z = 4.20 mm horn hub; OPUS-R5-1)
+SERVO_SPOOL_POCKET_FLAT_Z = 5.50  # local horizontal-#1-crimp relief floor z (1.30 mm above horn hub)
+SERVO_SPOOL_POCKET_R = (3.85, 5.55)  # radial span of local crimp relief (>= 1.20 mm wall to G1 at r = 6.75 mm)
+SERVO_SPOOL_POCKET = (1.30, 2.10, 1.50)  # (vertical-crimp relief width, horizontal-crimp relief width, #1 crimp length)
 SERVO_SPOOL_ANCHOR_BORE = 1.00  # passes 0.50 mm bare wire (ream with 1.0 mm hand drill); blocks 1.30 mm uncrimped & 1.90x1.00 flat #1 tubes (NEON-R4-3)
-SERVO_SPOOL_ANCHOR_R = 4.53  # bore exit radius on the bore-normal bearing wall (r <= 5.50 mm liner-free core)
-SERVO_SPOOL_ANCHOR_ANG = ((270.0, 232.0), (90.0, 128.0))  # (groove entry deg, bore-normal seat deg) for parity="cw" (G0=CW, G1=CCW); parity="ccw" mirrors across XZ
-SERVO_SPOOL_ANCHOR_Z_IN = (1.85, 4.85)  # groove root entry z for grooves 0 and 1
-SERVO_SPOOL_ANCHOR_Z_OUT = (5.88, 6.18)  # bore exit center z on the bore-normal bearing walls for grooves 0 and 1 (CARBON-R4-1)
+SERVO_SPOOL_ANCHOR_R = 4.52  # bore exit radius on the bore-normal bearing wall (r <= 5.50 mm liner-free core)
+SERVO_SPOOL_ANCHOR_ANG = ((270.0, 230.0), (90.0, 130.0))  # (groove entry deg, bore-normal seat deg) for parity="cw" (G0=CW, G1=CCW); parity="ccw" mirrors across XZ
+SERVO_SPOOL_ANCHOR_Z_IN = (1.85, 4.78)  # groove root entry z for grooves 0 and 1
+SERVO_SPOOL_ANCHOR_Z_OUT = (5.99, 6.27)  # bore exit center z on the bore-normal bearing walls for grooves 0 and 1 (NEON-R5-1, OPUS-R5-1)
 SHELL_EAR_Z = (-32.0, -115.0, -180.0, -262.0)  # clamshell ears: M3 bolt through shell, spine, shell. Two rows on each printed length of a shell, none on a joint
 SHELL_EAR_REACH, SHELL_EAR_T, SHELL_EAR_LEN, SHELL_EAR_BOLT_X = 8.0, 4.0, 10.0, 42.0
 M3_NUT_AF, M3_NUT_T = 5.5, 2.4
@@ -602,7 +617,7 @@ JOINTS: list[Joint] = [
     Joint("J14", "thumb_cmc_abd", "MG90S", 0.0, 60.0, 0.0, 0, 13, 0.8340, 1),
     Joint("J15", "thumb_mcp_flex", "MG90S", 0.0, 80.0, 0.0, 0, 14, 0.7569, -1, CROSS_RATIOS["thumb"], "thumb_cmc_abd"),
     Joint("J16", "wrist_pitch", "MG996R", -45.0, 45.0, 0.0, 0, 15, 1.7750, -1),  # decisions L2
-    Joint("J17", "wrist_yaw", "MG996R", -25.0, 25.0, 0.0, 1, 0, 3.1970, -1),
+    Joint("J17", "wrist_yaw", "MG996R", -25.0, 25.0, 0.0, 1, 0, 3.1969, -1),
     Joint("J18", "forearm_roll", "MG996R", -90.0, 90.0, 0.0, 1, 1, 1.0, 1),  # direct drive
 ]
 JOINT_BY_NAME = {j.name: j for j in JOINTS}
@@ -615,7 +630,7 @@ SERVO_PULSE_MIN_US, SERVO_PULSE_MAX_US, SERVO_RANGE_DEG = 500, 2500, 180.0
 # page read on 2026-11-22 states it: TowerPro's MG90S and MG996R pages and Waveshare's two give no direction,
 # Amazon refused the read of the three listings the BOM buys from (HTTP 503) and TinyTronics of its two sheets
 # (HTTP 403). So the bench test measures it, once per model, before any spool is fitted (docs/assembly.md
-# section 1, guide step 3), and every joint's sign is defined against that measurement. Counter-clockwise is the
+# section 1, guide step 4), and every joint's sign is defined against that measurement. Counter-clockwise is the
 # reference the signs are generated with until then. If a model measures clockwise, set its entry to -1 and
 # regenerate firmware/config.h: every joint on that model follows, and nothing else changes.
 SERVO_PULSE_TURN = {"MG90S": 1, "MG996R": 1}

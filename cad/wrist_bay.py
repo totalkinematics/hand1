@@ -253,7 +253,7 @@ def pulls(joint: str) -> str:
     axis = np.array([1.0, 0.0, 0.0]) if joint == "wrist_pitch" else np.array([0.0, 1.0, 0.0])  # as cad.wrist.pose_hand turns it
     ends = {n: r.start for n, r in ropes().items() if r.joint == joint}
     if joint == "wrist_yaw":
-        ends = {n: np.array([math.copysign(P.WRIST_YAW_ANCHOR_X, e[0]), 0.0, W.MOUNT_Z0]) for n, e in ends.items()}
+        ends = {n: np.array([math.copysign(P.WRIST_YAW_ANCHOR_X, e[0]), 0.0, W.EAR_Z0]) for n, e in ends.items()}
     (name,) = [n for n, e in ends.items() if np.cross(axis, e)[2] < 0]
     return name
 

@@ -422,14 +422,14 @@ def _stage0() -> list[Step]:
              f"<tr><td>Both ropes, {fmt(P.TENDON_WIRE_DIAMETER)} mm and {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm</td><td>7 strands, each twisted from "
              "7 wires (7x7)</td><td>1x7 rope: return it, use a fallback from the BOM note</td></tr>"
              f"<tr><td>#2 crimp tube &amp; backing washers</td><td>Tube threads {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm rope, is no more than {fmt(slot_t)} mm across, and ≤ 2.2 mm long; "
-             f"McMaster 90107A001 No. 0 316 SS washer ID ≤ 1.65 mm, OD ≤ {fmt(P.WRIST_WASHER_OD)} mm, stacked pair ({P.WRIST_WASHER_STACK}×) ≥ {fmt(P.WRIST_WASHER_STACK * P.WRIST_WASHER_MIN_EACH_T, 2)} mm (or 3× DIN 125A M1.6 / shim fallback)</td>"
-             f"<td>Crimp may protrude above the Ø{fmt(P.WRIST_WASHER_OD + P.WRIST_WASHER_CLEAR)} × {fmt(P.WRIST_FERRULE_SEAT_DEPTH)} mm ear counterbore or washers may cone under load</td></tr>"
+             f"McMaster 90107A001 No. 0 316 SS washer ID ≤ 1.65 mm, OD ≤ {fmt(P.WRIST_WASHER_OD)} mm, stacked pair ({P.WRIST_WASHER_STACK}×) {fmt(P.WRIST_WASHER_STACK * P.WRIST_WASHER_MIN_EACH_T, 2)}–1.15 mm (or 3× DIN 125A M1.6 / shim fallback)</td>"
+             f"<td>Crimp may protrude above the Ø{fmt(P.WRIST_WASHER_OD + P.WRIST_WASHER_CLEAR)} × {fmt(P.WRIST_FERRULE_SEAT_DEPTH)} mm ear counterbore (trim stub flush / flatten tube harder, or replace oversize washers) or washers may cone under load</td></tr>"
              f"<tr><td>MG90S lead</td><td>At least {D.doc_num('assembly.md', r'shorter than about (\d+) mm')} mm from the plug to the case</td>"
              "<td>It will not reach the junction board from the top tier: it needs an extension lead, which the BOM does not buy</td></tr>"
              f"<tr><td>Heat-set inserts</td><td>About {fmt(m3_od)} mm outside for M3, {fmt(m2_od)} mm for M2</td>"
              f"<td>They will not hold in the {fmt(P.M3_INSERT_D)} mm and {fmt(P.M2_INSERT_D)} mm holes</td></tr>"
              f"<tr><td>Horn centre screws, once per model</td><td>The shaft's thread depth and the bag's screw: a kit screw longer by the part's "
-             f"plastic over the horn ({fmt(min(D.horn_plastic().values()))}–{fmt(max(D.horn_plastic().values()))} mm) and 1 mm short of the "
+             f"plastic over the horn ({fmt(min(D.horn_plastic().values()))}–{fmt(max(D.horn_plastic().values()), 2)} mm) and 1 mm short of the "
              "thread's bottom</td><td>Write the numbers down before any spool is printed: the counterbores may need deepening</td></tr>"
              "<tr><td>Small screws in each MG996R bag</td><td>Four that fit the round horn's holes, for the roll hub and each wrist spool; "
              f"dry-fit on an MG996R spline from the horn's underside and verify all four screw heads clear the gear-tower boss across a full "
@@ -724,7 +724,10 @@ def _wrist() -> list[Step]:
              "assembly 7.4", hw=[("dowel3", 2, f"cut to {fmt(S.WRIST_DOWEL_LEN)} mm")], tools=["rotary", "punch", "press", "eyes"], fig=s6,
              checks=[Check(f"Move the wrist by hand through pitch ±{fmt(j16.hi)}° and yaw ±{fmt(j17.hi)}° together. Two places come close and must "
                            f"not rub: the ring's anchor lug passes the hand mount at {ts['ring_mount']:.2f} mm at full yaw, and the hand mount "
-                           f"passes the wrist base at {ts['base_mount']:.2f} mm with both joints at their limits.")]),
+                           f"passes the wrist base at {ts['base_mount']:.2f} mm with both joints at their limits."),
+                     Check("Yaw eyelet-lug rub limit (decisions M13): each yaw rope meets its eyelet lug edge from about 27° of pitch at 0° yaw "
+                           "and from about 7° at full yaw. Keep long holds and stall tests inside ±5° yaw and ±25° pitch, or inside ±7° pitch, "
+                           "and inspect both eyelet lugs for grooves and both yaw ropes for broken wires after every session.")]),
     ]  # fmt: skip
 
 
@@ -919,6 +922,11 @@ def _forearm() -> list[Step]:
     near = [(m, T) for (m, T), (_, (_, _, _, z)) in zip(S.mg90s(), S.MG90S_SLOTS) if z >= z_cut]
     attic = Fig("s-forearm-attic", [S.sliced("forearm_spine", (0.0, 0.0, z_cut), (0.0, 0.0, 1.0))] + S.hw(near, "ghost"), V(0, 0), HALF, attic_marks,
                 max_scale=1.5, caption="From the +X side, wrist end up, +Y face on the right. Solid: inner liners. Dashed: outer.")  # fmt: skip
+    cw_codes = [j.code for j, (_, s, c, _) in S.MG90S_SLOTS if F.servo_spool_parity(s, c) == "cw"]
+    ccw_codes = [j.code for j, (_, s, c, _) in S.MG90S_SLOTS if F.servo_spool_parity(s, c) == "ccw"]
+    cw_csv, ccw_csv = ", ".join(cw_codes), ", ".join(ccw_codes)
+    cw_short = "J" + "/".join(code[1:] for code in cw_codes)
+    ccw_short = "J" + "/".join(code[1:] for code in ccw_codes)
     return [
         Step(5, "Label the servos", f"Label each MG90S and its lead {first}–{S.MG90S_SLOTS[-1][0].code}, and the two wrist MG996R {wj[0].code} "
              f"and {wj[1].code}. The map shows which spine slot each one takes: {first} is nearest the wrist, and one slot stays empty.",
@@ -932,14 +940,14 @@ def _forearm() -> list[Step]:
              "with two M2 self-tapping screws from the servo bag.", "assembly 8.3", hw=[("mg90s", D.N_SERVO["MG90S"])],
              extra=[("tab_screw", str(2 * D.N_SERVO["MG90S"]))], tools=["driver"], fig=s3, full=True),
         Step(5, "Spools onto the MG90S", f"Ream the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bores by hand with a {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm micro-drill if strings print tight. "
-             f"Match each joint to its mirrored spool so every tendon enters forward tangentially: <code>servo_spool_cw</code> on J01, J04, J05, J08, J09, J12, J13 and "
-             f"<code>servo_spool_ccw</code> on J02, J03, J06, J07, J10, J11, J14, J15. Trim each single-arm horn to {fmt(P.MG90S_HORN_ARM_LEN)} mm from its centre, fit it in the spool's "
+             f"Match each joint to its mirrored spool so every tendon enters forward tangentially: <code>servo_spool_cw</code> on {cw_csv} and "
+             f"<code>servo_spool_ccw</code> on {ccw_csv}. Trim each single-arm horn to {fmt(P.MG90S_HORN_ARM_LEN)} mm from its centre, fit it in the spool's "
              "pocket (mark the horn-arm side on the rim), and clock each spool on its centred servo with the horn arm pointing straight toward "
-             "the spine's +X (radial/thumb) edge — 9 o'clock looking onto the +Y dorsal face (wrist at 12 o'clock; pocket exits at 1:16 and 4:44, G0 inner at 1:16 on CW and 4:44 on CCW) "
-             "and 3 o'clock on the -Y palmar face (pocket exits at 7:16 and 10:44, G0 inner at 7:16 on CW and 10:44 on CCW). Fix with the horn screw.", "assembly 8.4",
+             "the spine's +X (radial/thumb) edge — 9 o'clock looking onto the +Y dorsal face (wrist at 12 o'clock; open-side bay exits at 1:20 and 4:40, G0 inner at 1:20 on CW and 4:40 on CCW) "
+             "and 3 o'clock on the -Y palmar face (bay exits at 7:20 and 10:40, G0 inner at 7:20 on CW and 10:40 on CCW). Fix with the horn screw.", "assembly 8.4",
              printed=["servo_spool_cw", "servo_spool_ccw"],
-             show=[("servo_spool_cw", "servo_spool_cw (J01/04/05/08/09/12/13)", D.PRINTED["servo_spool_cw"].qty),
-                   ("servo_spool_ccw", "servo_spool_ccw (J02/03/06/07/10/11/14/15)", D.PRINTED["servo_spool_ccw"].qty)],
+             show=[("servo_spool_cw", f"servo_spool_cw ({cw_short})", D.PRINTED["servo_spool_cw"].qty),
+                   ("servo_spool_ccw", f"servo_spool_ccw ({ccw_short})", D.PRINTED["servo_spool_ccw"].qty)],
              extra=[("horn", str(D.N_SERVO["MG90S"])), ("horn_screw", str(D.N_SERVO["MG90S"]))], tools=["drills", "cutters", "driver"], fig=s4, full=True,
              checks=[Check("The horn's fit in the spool pocket has not been checked on hardware: the pocket is cut for a nominal "
                            f"{fmt(P.MG90S_HORN_HUB_D)} mm hub and a {fmt(P.MG90S_HORN_ARM_W)} mm wide arm. Try one before trimming the rest. "
@@ -1317,7 +1325,7 @@ def _tendons() -> list[Step]:
              "inner seat goes in the groove nearer the servo, round the side of the spool that faces the middle of the forearm; the rope "
              f"from an outer seat goes in the other groove, round the spool's outer side. Through the shell's windows, wind each {turns} turns "
              f"(one full extra turn past the anchor — at most two side-by-side passes in the {fmt(P.SERVO_SPOOL_GROOVE_W)} mm groove), push its end up "
-             f"through the angled {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm forward-tangent chordal bore out its bore-normal bearing wall into the open-top locating crimp pocket (stepped cap), and thread its second "
+             f"through the angled {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm forward-tangent chordal bore out its bore-normal bearing wall into the open-side crimper bay (stepped C-cap), and thread its second "
              "#1 crimp tube onto the wire. Leave that crimp loose until calibration. The four wrist ropes are already at their spools ([[wristropes]]): "
              f"wind each pitch rope round its groove through the dorsal shell's last window (one full extra turn in the {fmt(P.WRIST_SPOOL_GROOVE_W, 2)} mm groove, up to two side-by-side passes across the stroke, never a third pass), push its straight end "
              f"through the angled {fmt(P.WRIST_TENDON_BORE)} mm chordal bore into the open-top crimp bay, drop a stacked pair of {P.WRIST_WASHER_STACK} No. 0 316 SS backing washers ({fmt(P.WRIST_WASHER_T)} mm pair) into the bay's perpendicular washer pocket over the wire, and thread a #2 crimp tube onto it; "
@@ -1422,7 +1430,7 @@ def _wiring() -> list[Step]:
              "a wire from that resistor's other end to GP26 (pin 31); and the Pico's own ground, GND (pin 28) to the ground lever connector. "
              "Solder the second 10 kΩ straight across GP26 and AGND (pin 33).",
              "wiring 2", hw=[("pico", 1)], extra=[("hookup", f"{2 * n_logic + 3} short lengths"), ("resistor", "1"), ("resistor10k", "2"),
-             ("solder", "")], tools=["cutters", "iron", "strippers"]),
+             ("shrink", ""), ("solder", "")], tools=["cutters", "iron", "strippers"]),
         Step(7, "Mains and the supply", f"With the cord unplugged, wire the supply's L, N and earth terminals and fit the terminal cover. "
              f"Set the 115/230 V input switch to your mains. Lay the supply flat on the bench, {fmt(P.PSU_BENCH_GAP)} mm from the roll base on the "
              "cable-hole side.", "safety 1, wiring 1", hw=[("psu", 1)], extra=[("mains", "1")], tools=["driver"], key="supply",
@@ -1447,7 +1455,8 @@ def _wiring() -> list[Step]:
              "header's plug leaves its leads no room to bend under the dorsal shell). Do not build it until the owner has chosen a change; wiring "
              "3.4 gives the options. The layout below is the intent. "
              f"Cut a piece of stripboard {strips} strips wide and {holes} holes long, strips along the forearm, and lay it "
-             "out as the junction table on the wiring page gives it. Cut the track between every pair of holes on the two signal strips. Solder "
+             "out as the stripboard table in <code>docs/wiring.md</code> section 3.4 gives it (strip 1: J01–J09 signals; strips 2 &amp; 6: +V; "
+             "strips 3–5: ground; strip 7: J10–J17 signals). Cut the track between every pair of holes on the two signal strips. Solder "
              f"{first} 3-pin headers across the first three strips and {n_fore - first} across the last three, a bare core of 16 AWG along each "
              "power strip, a piece of the same core across the ground strips and a 16 AWG insulated link between the +V strips in the last row. "
              "Check every gap between a +V and a ground core for a stray strand or solder, then read above 1 kΩ from +V to ground. Skip this "
@@ -1517,23 +1526,24 @@ def _calibration() -> list[Step]:
              extra=[("labels", ""), ("paint_pen", "")], tools=["computer"], code=code_blocks("calibration.md", "## 2. Centre the servos")[0]),
         Step(8, "Set each tendon pair", f"One joint at a time{', all but ' + unrouted if unrouted else ''}, with the hand powered and every servo holding "
              "its centre: check the joint's witness mark lines up, set it to mid-range with the gauge, pull both tendons taut without moving "
-             "the joint or the mark, squeeze each second crimp flat straight down through the shell window coaxially against the bore-normal bearing wall inside the MG90S spool's open-top "
-             "locating crimp pocket (or against the wrist spool's stacked pair of No. 0 316 SS backing washers in its perpendicular pocket), trim the tail flush (~0.3 mm on MG90S spools, 1–2 mm on wrist spools), and press Enter. Each "
-             f"joint must then hold its angle with less than {play}° of play.", "calibration 1, 3", tools=["gauge", "crimper", "computer"],
-             code=code_blocks("calibration.md", "## 3. Set the tendons")[0]),
+             "the joint or the mark, squeeze each second crimp flat straight down through the shell window coaxially against the bore-normal bearing wall inside the MG90S spool's open-side "
+             "crimper bay (or against the wrist spool's stacked pair of No. 0 316 SS backing washers in its perpendicular pocket using slim-tip crimper jaws), trim the tail flush (~0.3 mm on MG90S spools, 1–2 mm on wrist spools), and press Enter. Each "
+             f"joint must then hold its angle with less than {play}° of play.", "calibration 1, 3", tools=["gauge", "crimper", "cutters", "eyes", "computer"],
+             code=code_blocks("calibration.md", "## 3. Set the tendons")[0],
+             checks=[Check("Before closing each finger's MCP extensor spool crimp, confirm the backlash spring fitted in Stage 6 sits clear mid-span inside the palm cavity with ~1–2 mm of preload once taut, and never stretch it past 10.67 mm (decisions M19).")]),
         Step(8, "Trim each joint", f"Hold mid-range, measure the joint, and set its trim to minus the error times the joint's ratio (a "
              f"positive trim raises the angle on every joint), within "
              f"±{fmt(P.CAL_TRIM_LIMIT_DEG)} servo degrees, and within ±{fmt(P.WRIST_SERVO_END_MARGIN_DEG)} for a wrist joint (J18 forearm roll uses "
              "all 180° and has 0° spare travel, so any non-zero trim clips one end). Repeat until every "
              f"fitted joint is within {within}°, then save the trims with the outputs off: <code>hc.stop()</code>, "
              "<code>hc.save_trims()</code>, <code>hc.link.close()</code> (before replugging USB), switch servo power off, "
-             "replug USB, reopen <code>HandClient(SerialLink(PORT))</code>, and confirm <code>print(hc.trims())</code>."
+             "replug USB, reopen <code>hc = HandClient(SerialLink(PORT))</code>, and confirm <code>print(hc.trims())</code>."
              + (f" {unrouted} get no trim until their ropes are routed." if unrouted else ""),
              "calibration 4", tools=["gauge", "computer"], code=trim[0], key="trim"),
         Step(8, "Check the range and the scale", f"Switch servo power back on. Command each fitted joint {rise}° above mid-range, then to its low and high limit, and "
              f"measure it. Each limit is reached from a pose halfway to it: if a joint there is more than a quarter of the way off, press "
-             f"Ctrl-C and correct its ratio before it goes to the limit. If a joint is more than {short}° short of or past a limit at both ends, correct its ratio in "
-             "<code>cad/parameters.py</code>, regenerate <code>firmware/config.h</code> and reflash.", "calibration 5",
+             f"Ctrl-C and correct its ratio before it goes to the limit. If a joint is more than {short}° short of or past a limit at both ends, "
+             "multiply its ratio in <code>cad/parameters.py</code> by commanded travel / measured travel, regenerate <code>firmware/config.h</code> and reflash.", "calibration 5",
              tools=["gauge", "computer"], code=rng, table=_rising_table(), key="range",
              checks=[Check(f"Direction first. On each joint's first move, {rise}° up from mid-range, it must move the way the table says. If "
                            "every joint on one servo model goes the other way, that model turns the other way from what the firmware was "
@@ -1543,7 +1553,8 @@ def _calibration() -> list[Step]:
                            f"a stalled MG996R {fmt(P.MG996R_STALL_A)} A, and both heat up within seconds.")]),
         Step(8, "Check the cross term", "Hold each PIP, and J15, at mid-range while the joint before it (the MCP, or J14) goes to its low "
              f"and its high limit. It must read its mid-range angle at both, within {cross_tol}°. If it reads e degrees more with the joint "
-             "before at its high limit, set its finger's entry in <code>CROSS_RATIOS</code> to cross − e × ratio / the joint before's range, "
+             "before at its high limit than at its low one (e is negative if the joint opened), set its finger's entry in <code>CROSS_RATIOS</code> "
+             "to cross − e × ratio / the joint before's range (if the range check changed the MCP's ratio, scale its cross ratio by the same factor first), "
              "regenerate <code>firmware/config.h</code> and reflash. A trim cannot correct this: the term is zero at mid-range.",
              "calibration 5", tools=["gauge", "computer"], code=code_blocks("calibration.md", "## 5. Check the range and the scale")[1], key="cross",
              checks=[Check("Abduction and the PIP. Take each finger's abduction to both its limits and measure that finger's PIP each time "

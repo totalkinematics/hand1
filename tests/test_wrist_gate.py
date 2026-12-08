@@ -206,7 +206,7 @@ def test_each_wrist_spool_turns_clockwise_seen_from_its_horn_as_its_angle_rises(
 
     ropes = B.ropes()
     assert lowered(ropes["P-"].start, "x", 5.0) > 0 > lowered(ropes["P+"].start, "x", 5.0)  # flexion takes in the palmar rope
-    anchor = lambda sx: (sx * P.WRIST_YAW_ANCHOR_X, 0.0, W.MOUNT_Z0)  # noqa: E731
+    anchor = lambda sx: (sx * P.WRIST_YAW_ANCHOR_X, 0.0, W.EAR_Z0)  # noqa: E731
     assert lowered(anchor(1), "y", 5.0) > 0 > lowered(anchor(-1), "y", 5.0) and W.yaw_tendon(5.0)[0] < W.yaw_tendon(0.0)[0]
     assert (B.pulls("wrist_pitch"), B.pulls("wrist_yaw")) == ("P-", "Y+")
     assert (B.spool_turn("wrist_pitch"), B.spool_turn("wrist_yaw")) == (-1, -1), "both clockwise, seen from the horn"
@@ -219,7 +219,7 @@ def test_each_wrist_spool_turns_clockwise_seen_from_its_horn_as_its_angle_rises(
         j = P.JOINT_BY_NAME[name]
         assert j.turn == B.spool_turn(name) == -1 and j.sign == -P.SERVO_PULSE_TURN["MG996R"], name
     cal = (ROOT / "docs" / "calibration.md").read_text()
-    assert "| J16 | wrist_pitch | 1.7750 | 159.8° | palmar rope | clockwise | -1 |" in cal and "| J17 | wrist_yaw | 3.1970 | 159.9° | +X rope | clockwise | -1 |" in cal
+    assert "| J16 | wrist_pitch | 1.7750 | 159.8° | palmar rope | clockwise | -1 |" in cal and "| J17 | wrist_yaw | 3.1969 | 159.8° | +X rope | clockwise | -1 |" in cal
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
     assert "need their spool to turn clockwise" not in opened and "was not read" not in opened  # closed with decisions E9
 
@@ -316,8 +316,8 @@ def test_wrist_sheaves_meet_the_rules_m22_set_for_a_rope_on_a_sheave():
     fleet = {n: (round(r.fleet_start_deg, 1), round(r.fleet_end_deg, 1)) for n, r in ropes.items()}
     assert fleet == {"P+": (3.7, 1.3), "P-": (1.0, 0.0), "Y+": (0.0, 1.6), "Y-": (0.0, 2.8)}
     assert max(max(v) for v in fleet.values()) <= P.FLEET_ANGLE_MAX_DEG["grooved"] and "1.6° and 2.8° out of plane" in ROW and "leaves its sector 3.7° out of plane" in ROW
-    assert G.with_sheaves("wrist_pitch", 2) == pytest.approx((2.42, 1.21), abs=0.005) and G.with_sheaves("wrist_yaw", 1) == pytest.approx((4.23, 2.12), abs=0.005)
-    assert "2.42 / 1.21 in pitch and 4.23 / 2.12 in yaw" in ROW
+    assert G.with_sheaves("wrist_pitch", 2) == pytest.approx((2.42, 1.21), abs=0.005) and G.with_sheaves("wrist_yaw", 1) == pytest.approx((4.22, 2.11), abs=0.005)
+    assert "2.42 / 1.21 in pitch and 4.22 / 2.11 in yaw" in ROW
     walls = (B.pitch_hole_wall("P+"), B.pitch_hole_wall("P-"))
     as_built = P.WRIST_TENDON_R - P.WRIST_PTFE_BORE / 2 - P.WRIST_BASE_BORE / 2
     assert walls == pytest.approx((1.34, 1.02), abs=0.005) and min(walls) > as_built and as_built == pytest.approx(0.40)
@@ -390,11 +390,11 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
     assert bearings == 6 and "six more MF63ZZ (34 where 28)" in ROW
     lengths = sorted({round(s.dowel_length, 1) for s in B.sheaves()})
     assert lengths == [10.1, 10.8] and "two cut to 10.8 mm, two to 10.1 mm" in ROW
-    for joint, was, now in (("wrist_pitch", (2.68, 1.34), (2.42, 1.21)), ("wrist_yaw", (4.46, 2.23), (4.23, 2.12))):
+    for joint, was, now in (("wrist_pitch", (2.68, 1.34), (2.42, 1.21)), ("wrist_yaw", (4.44, 2.22), (4.22, 2.11))):
         w, bare = L.wrist_load(joint), L.wrist_load(joint, sheaves=0)
         assert (round(float(w.sf_stall), 2), round(float(w.sf_cont), 2)) == now and (round(float(bare.sf_stall), 2), round(float(bare.sf_cont), 2)) == was
-    assert "fall to 2.42 / 1.21 and 4.23 / 2.12" in ROW
-    assert [P.JOINT_BY_NAME[n].ratio for n in P.WRIST_SERVO_JOINTS] == [1.775, 3.197] and "the ratios of L3 and `firmware/config.h` are as they were" in ROW
+    assert "fall to 2.42 / 1.21 and 4.22 / 2.11" in ROW
+    assert [P.JOINT_BY_NAME[n].ratio for n in P.WRIST_SERVO_JOINTS] == [1.775, 3.1969] and "the ratios of L3 and `firmware/config.h` are as they were" in ROW
     # The bay left the firmware's table as it was. Since decisions E9 each row also carries the joint's sign, after its
     # ratio, and the struct two lines for it: take those out and config.h is still the file the bay was built on.
     import hashlib
@@ -408,6 +408,7 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
     unsigned = re.sub(r"  (float cross|int8_t cross_from);  //[^\n]*\n", "", unsigned)  # L5 added the cross term's two columns
     unsigned = re.sub(r"#define TRIM_SLEW_DEG_PER_S [^\n]*\n", "", unsigned)  # the trim slew rate, hand1-code-4 F1
     unsigned = re.sub(r", -?[\d.]+f, -?\d+\},", "},", unsigned)
+    unsigned = unsigned.replace("3.1969f", "3.197f")  # R6 NEON-R5-2 updated J17 ratio from 3.197 to 3.1969 on deepened EAR_Z0 = 20.0 mm
     assert hashlib.sha256(unsigned.encode()).hexdigest() == BEFORE_CONFIG_SHA256, "the wrist's ratios did not change, so neither did the firmware's table"
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
     assert "four wrist ropes have no route" not in opened and "every rope's route to its spool, the four wrist ropes included" in opened

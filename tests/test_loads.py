@@ -98,7 +98,7 @@ def test_wrist_torque_comes_from_its_mg996r_on_its_own_spool(joint: str):
     assert 0.0 < w.arm_min_mm <= w.arm_mm
     bare = L.wrist_load(joint, sheaves=0)
     assert bare.sf_stall == pytest.approx(w.sf_stall / keep) and bare.sf_cont > w.sf_cont >= 1.0
-    assert (round(float(w.sf_stall), 2), round(float(w.sf_cont), 2)) == {"wrist_pitch": (2.42, 1.21), "wrist_yaw": (4.23, 2.12)}[joint]
+    assert (round(float(w.sf_stall), 2), round(float(w.sf_cont), 2)) == {"wrist_pitch": (2.42, 1.21), "wrist_yaw": (4.22, 2.11)}[joint]
 
 
 def test_pitch_tendon_arm_is_the_sector_radius():
@@ -111,8 +111,8 @@ def test_pitch_tendon_arm_is_the_sector_radius():
 def test_yaw_tendon_arm_and_travel_follow_the_eyelet_and_anchor():
     j = P.JOINT_BY_NAME["wrist_yaw"]
     length0, arm0 = W.yaw_tendon(0.0)
-    assert length0 == pytest.approx(math.hypot(P.WRIST_YAW_ANCHOR_X - P.WRIST_YAW_EYELET_X, W.MOUNT_Z0))
-    assert arm0 == pytest.approx(P.WRIST_YAW_EYELET_X * W.MOUNT_Z0 / length0)
+    assert length0 == pytest.approx(math.hypot(P.WRIST_YAW_ANCHOR_X - P.WRIST_YAW_EYELET_X, W.EAR_Z0))
+    assert arm0 == pytest.approx(P.WRIST_YAW_EYELET_X * W.EAR_Z0 / length0)
     arm, arm_min = L.wrist_tendon_mm("wrist_yaw")
     assert arm == pytest.approx((W.yaw_tendon(j.lo)[0] - W.yaw_tendon(j.hi)[0]) / math.radians(j.hi - j.lo))
     assert arm_min == pytest.approx(min(W.yaw_tendon(a)[1] for a in np.linspace(j.lo, j.hi, 201)))

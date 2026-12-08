@@ -76,8 +76,8 @@ def nut() -> trimesh.Trimesh:
 
 @lru_cache(maxsize=None)
 def washer() -> trimesh.Trimesh:
-    """No. 0 Type 316 stainless flat backing washer (McMaster 90107A001; stacked 2-deep) for wrist #2 crimps, on Z from 0 to WRIST_WASHER_T."""
-    return _tube(P.WRIST_WASHER_ID, P.WRIST_WASHER_OD, P.WRIST_WASHER_T)
+    """One No. 0 Type 316 stainless flat backing washer (McMaster 90107A001; stacked 2-deep per wrist seat), on Z from 0 to WRIST_WASHER_EACH_T."""
+    return _tube(P.WRIST_WASHER_ID, P.WRIST_WASHER_OD, P.WRIST_WASHER_EACH_T)
 
 
 @lru_cache(maxsize=None)

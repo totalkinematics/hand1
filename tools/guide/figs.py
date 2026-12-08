@@ -7,6 +7,7 @@ import hashlib
 import html
 import math
 import re
+import weakref
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -27,14 +28,18 @@ def _code_hash() -> str:
     return hashlib.sha256((here / "render.py").read_bytes() + (here / "figs.py").read_bytes()).hexdigest()
 
 
-_MESH_HASH: dict[int, str] = {}
+_MESH_HASH: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
 def _mesh_hash(mesh) -> str:
-    if id(mesh) not in _MESH_HASH:
-        h = hashlib.sha256(np.ascontiguousarray(mesh.vertices).tobytes() + np.ascontiguousarray(mesh.faces).tobytes())
-        _MESH_HASH[id(mesh)] = h.hexdigest()
-    return _MESH_HASH[id(mesh)]
+    cached = _MESH_HASH.get(mesh)
+    if cached is None:
+        v = np.ascontiguousarray(mesh.vertices)
+        f = np.ascontiguousarray(mesh.faces)
+        h = hashlib.sha256(f"{v.shape}:{v.dtype}:{f.shape}:{f.dtype}:".encode() + v.tobytes() + f.tobytes())
+        cached = h.hexdigest()
+        _MESH_HASH[mesh] = cached
+    return cached
 
 
 def _r(x) -> str:

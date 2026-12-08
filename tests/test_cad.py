@@ -240,12 +240,12 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
 # checks ALL 55 STLs + manifest.csv against fresh cad/build_all.py with zero exclusions, and the
 # staleness guard below fails if any REDRAWN entry matches main after merge).
 # Clear to () after merge to main:
-# - Audit 2026-12-07 R2–R5: wrist_pitch_spool, wrist_yaw_spool (1.85 mm grooves, tapered anchor cap,
+# - Audit 2026-12-07 R2–R6: wrist_pitch_spool, wrist_yaw_spool (1.85 mm grooves, tapered anchor cap,
 #   blind horn pilots, perpendicular 4.2 mm backing-washer pockets for 2x stacked McMaster 90107A001
-#   No. 0 316 SS washers), wrist_ring (flat tangent-normal lug faces with 1.8 mm lug height),
-#   wrist_hand_mount (deepened 6.0 mm ears with Ø4.2 x 3.7 mm counterbores and 0.7 mm underside chamfer),
+#   No. 0 316 SS washers, widened open-top jaw bays), wrist_ring (flat tangent-normal lug faces with 1.8 mm lug height),
+#   wrist_hand_mount (deepened 6.0 mm ears with Ø4.2 x 3.9 mm counterbores and 0.5 mm underside chamfer),
 #   mirrored servo_spool_cw / servo_spool_ccw (replacing legacy servo_spool.stl; 1.0 mm forward-tangent
-#   chordal bores + bore-normal stepped-cap open-top locating crimp pockets, z = 5.50 mm floor / z = 7.60 mm cap), thumb_pinion (open-bottom chordal crimp pockets),
+#   chordal bores + outward-relieved bore-normal open-side crimper bays, z = 6.00 mm blade floor / z = 5.25 mm crimp floor / z = 7.60 mm C-cap), thumb_pinion (open-bottom chordal crimp pockets),
 #   and the wrist bay brackets/forks/spine/wrist_base driven by the widened wrist spool groove planes; manifest.csv
 REDRAWN: tuple[str, ...] = (
     "forearm/forearm_spine.stl",

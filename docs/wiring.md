@@ -145,7 +145,7 @@ The junction board is a piece of stripboard 7 strips wide and 10 holes long, str
 4. Solder the ribbon's upper lead to the signal pins on the copper side, each conductor to the pin of its joint, and the supply pair to the cores in row 10: red to strip 2's core, black to the ground tie on strip 4.
 5. Plug each forearm servo onto its header, signal wire on the signal strip, and press the board onto the spine with foam tape.
 
-The servo leads' path down the forearm is not drawn in the CAD (decisions E10). The top tier of MG90S sits 179 mm above the junction board along the forearm, so measure a lead on arrival (`docs/assembly.md` section 1).
+The servo leads' path down the forearm is not drawn in the CAD (decisions E10). The top tier of MG90S sits 178 mm above the junction board along the forearm, so measure a lead on arrival (`docs/assembly.md` section 1).
 
 ## 4. Meter checks before the first power-up
 
