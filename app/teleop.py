@@ -83,7 +83,11 @@ def landmarks_from_pose(
     """Synthetic MediaPipe-format landmarks of the model hand at pose q (wrist and roll
     ignored), optionally scaled, rotated and moved into a camera frame."""
     a = K.resolve(q)
-    a.update({n: 0.0 for n in ARM_JOINTS})
+    by_name = {j.name: j for j in P.JOINTS}
+    for n in ARM_JOINTS:
+        if n in by_name:
+            j = by_name[n]
+            a[n] = min(max(0.0, j.lo), j.hi)
     sk = K.skeleton(a)
     pts = np.zeros((21, 3))
     pts[list(THUMB_IDS)] = sk["thumb"][1:5]

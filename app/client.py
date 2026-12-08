@@ -31,6 +31,12 @@ _FIXED2 = re.compile(r"-?\d+\.\d{2}", re.ASCII)
 _IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
 _SEMVER = re.compile(r"\d+\.\d+\.\d+", re.ASCII)
 _STOP_REASONS = frozenset({"boot", "host", "timeout", "rail", "board"})
+_ENABLE_REFUSAL_RE = re.compile(
+    r"^(?:ERR send P first: after a stop E needs a new pose"
+    r"|ERR board [A-Z] not answering"
+    r"|ERR no servo power: rail (?:-?\d+\.\d{2}|nan) V, needs -?\d+\.\d{2} V)$",
+    re.ASCII,
+)
 
 
 def _resolve_joint_code(name: str) -> str | None:
@@ -187,21 +193,25 @@ class SerialLink:
                 except _SERIAL_ERRORS:
                     pass
 
-    def _flush_dirty_tx(self) -> None:
+    def _flush_dirty_tx(self, timeout_s: float | None = None) -> None:
         """Poison and discard any truncated line left in the Pico's LineReader after a write error
         using b'\\x00\\n' (never bare b'\\n', which would execute valid prefixes such as E, C S,
         S J02 9, or truncated P), then send a monotonic read-only sync tag 'V <seq>\\n' and drain
         replies within timeout_s until the exact 'V hand1 ... <seq>' reply arrives (NEON-1,
-        CARBON-R1-2, NEON-R2-1, CARBON-R2-1, OPUS-3, OPUS-R4-1, NEON-R5-1)."""
+        CARBON-R1-2, NEON-R2-1, CARBON-R2-1, OPUS-3, OPUS-R4-1, NEON-R5-1, CARBON-R11-1)."""
         self.ser.reset_input_buffer()
         self._sync_seq += 1
         seq_bytes = str(self._sync_seq).encode("ascii")
         v_name = P.FIRMWARE_NAME.encode("ascii")
         self._write_all(b"\x00\nV " + seq_bytes + b"\n")
-        deadline = time.monotonic() + self.timeout_s
+        budget = self.timeout_s if timeout_s is None else timeout_s
+        deadline = time.monotonic() + budget
         prev = self.ser.timeout
         timeout_changed = False
         try:
+            if timeout_s is not None and timeout_s != prev:
+                timeout_changed = True
+                self.ser.timeout = timeout_s
             for _ in range(1024):
                 raw = self.ser.readline()
                 if not raw.endswith(b"\n"):
@@ -239,7 +249,7 @@ class SerialLink:
     def request(self, line: str, timeout_s: float | None = None) -> str:
         try:
             if self._dirty_tx:
-                self._flush_dirty_tx()
+                self._flush_dirty_tx(timeout_s)
             self.ser.reset_input_buffer()  # drop already-buffered bytes; late in-flight replies arm _dirty_tx resync
             self._write_all((line + "\n").encode("ascii"))
             raw = self._readline_nonempty(timeout_s)
@@ -317,7 +327,7 @@ class HandClient:
         reply = self.request(line, timeout_s)
         want = prefix or f"OK {line.split()[0]}"
         if reply != want if exact else not reply.startswith(want):
-            refused = reply == "ERR" or reply.startswith("ERR ")
+            refused = reply.startswith("ERR ")
             raise HandError(f"{line!r} -> {reply!r}", refused=refused)
         return reply
 
@@ -364,7 +374,9 @@ class HandClient:
                 raise HandError(f"{j.name}: hand reports {got}, parameters say {(j.lo, j.hi, j.home)}")
 
     def enable(self) -> None:
-        self._ok("E", "OK E", exact=True)
+        reply = self.request("E")
+        if reply != "OK E":
+            raise HandError(f"'E' -> {reply!r}", refused=bool(_ENABLE_REFUSAL_RE.fullmatch(reply)))
 
     def stop(self) -> None:
         self._ok("X", "OK X", exact=True)
@@ -373,14 +385,17 @@ class HandClient:
         self._ok("H", "OK H", exact=True)
 
     def set_joint(self, name: str, deg: float) -> str:
+        expected_code = _resolve_joint_code(name) if isinstance(name, str) else None
+        if expected_code is None:
+            raise ValueError(f"unknown joint: {name!r}")
+        if isinstance(deg, bool) or not isinstance(deg, (int, float)) or not math.isfinite(deg):
+            raise ValueError(f"angle must be a finite number, got {deg!r}")
         cmd = f"S {name} {deg:.2f}"
         reply = self._ok(cmd, "OK S ")
-        expected_code = _resolve_joint_code(name)
         parts = reply.split()
         if (
             len(parts) not in (4, 5)
             or parts[:2] != ["OK", "S"]
-            or expected_code is None
             or parts[2] != expected_code
             or (len(parts) == 5 and parts[4] != "clamped")
         ):
@@ -429,14 +444,17 @@ class HandClient:
         return dict(zip(names, _floats(parts[1:], "trims", len(names))))
 
     def set_trim(self, name: str, deg: float) -> None:
+        expected_code = _resolve_joint_code(name) if isinstance(name, str) else None
+        if expected_code is None:
+            raise ValueError(f"unknown joint: {name!r}")
+        if isinstance(deg, bool) or not isinstance(deg, (int, float)) or not math.isfinite(deg):
+            raise ValueError(f"trim must be a finite number, got {deg!r}")
         cmd = f"C {name} {deg:.2f}"
         reply = self._ok(cmd, "OK C ")
-        expected_code = _resolve_joint_code(name)
         parts = reply.split()
         if (
             len(parts) != 4
             or parts[:2] != ["OK", "C"]
-            or expected_code is None
             or parts[2] != expected_code
         ):
             raise HandError(f"{cmd!r} -> {reply!r}")

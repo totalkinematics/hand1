@@ -5058,3 +5058,75 @@ def test_neon_r11_3_fit_thumb_starts_respect_narrowed_live_j13_bounds(monkeypatc
             q = teleop.retarget(lm)
             assert lo <= q["thumb_cmc_rot"] <= hi
             assert q["thumb_cmc_rot"] == pytest.approx(target, abs=0.05)
+
+
+def test_carbon_r11_1_3_4_enable_refusal_set_joint_trim_validation_and_landmarks_arm_bounds(monkeypatch) -> None:
+    """CARBON-R11-1, CARBON-R11-3, CARBON-R11-4:
+    1) HandClient.enable() marks only complete E refusal replies as refused=True; bare 'ERR',
+       truncated rail errors, or unrelated 'ERR bad angle' have refused=False so hold_until_enter()
+       sends X immediately.
+    2) HandClient.set_joint() and set_trim() reject unknown/whitespace/comma-tainted names and
+       non-finite/bool degrees BEFORE transmitting anything over the link.
+    3) teleop.landmarks_from_pose() clamps ARM_JOINTS inside live P.JOINTS bounds instead of
+       crashing when 0.0 falls outside an arm joint's [lo, hi]."""
+    from dataclasses import replace
+
+    import numpy as np
+
+    from app import teleop
+    from app.client import HandClient, HandError, hold_until_enter
+
+    class _SpyLink:
+        def __init__(self, reply: str) -> None:
+            self.reply = reply
+            self.sent: list[str] = []
+
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            self.sent.append(line)
+            return "OK X" if line == "X" else self.reply
+
+    # 1a. Complete firmware E refusals -> refused=True (hold_until_enter does not need X).
+    for refusal in (
+        "ERR send P first: after a stop E needs a new pose",
+        "ERR board A not answering",
+        "ERR no servo power: rail 4.10 V, needs 5.50 V",
+        "ERR no servo power: rail nan V, needs 5.50 V",
+    ):
+        link = _SpyLink(refusal)
+        with pytest.raises(HandError) as exc_info:
+            HandClient(link).enable()
+        assert exc_info.value.refused is True, refusal
+
+    # 1b. Bare 'ERR', truncated rail ERR, or stale 'ERR bad angle' -> refused=False -> hold_until_enter sends X.
+    for ambiguous in ("ERR", "ERR no servo power: rail 4.", "ERR bad angle"):
+        link = _SpyLink(ambiguous)
+        with pytest.raises(HandError) as exc_info:
+            hold_until_enter(HandClient(link), "test")
+        assert exc_info.value.refused is False, ambiguous
+        assert link.sent == ["E", "X"], (ambiguous, link.sent)
+
+    # 2. Pre-send validation on set_joint() and set_trim(): ValueError and 0 wire bytes sent.
+    spy = _SpyLink("OK S J02 45.00")
+    hc = HandClient(spy)
+    for bad_name in ("J02,", " J02 ", "J99", "", 123):
+        with pytest.raises(ValueError):
+            hc.set_joint(bad_name, 10.0)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            hc.set_trim(bad_name, 1.0)  # type: ignore[arg-type]
+    for bad_deg in (float("nan"), float("inf"), float("-inf"), True, False):
+        with pytest.raises(ValueError):
+            hc.set_joint("J02", bad_deg)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            hc.set_trim("J02", bad_deg)  # type: ignore[arg-type]
+    assert spy.sent == []
+
+    # 3. landmarks_from_pose() handles arm joint limits excluding 0.0 cleanly.
+    orig = P.JOINTS
+    wp_idx = next(i for i, j in enumerate(orig) if j.name == "wrist_pitch")
+    patched = list(orig)
+    patched[wp_idx] = replace(patched[wp_idx], lo=5.0, hi=45.0, home=10.0)
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", tuple(patched))
+        lm = teleop.landmarks_from_pose()
+        assert lm.shape == (21, 3) and np.all(np.isfinite(lm))
+
