@@ -145,7 +145,9 @@ class SerialLink:
         # was lost, keep two ticks' waits and a lost command well inside the firmware's 300 ms timeout, and a Pico that
         # stops reading cannot hold the app's window (review 2026-12-02, M18; Neon re-check, hand1-code-5 F1).
         self.timeout_s = timeout_s
-        self._dirty_tx = False
+        # Arm V <seq> resync on the very first request so any surviving TinyUSB CDC TX FIFO
+        # bytes or late reply from a prior session are drained deterministically (NEON-R15-1 / OPUS-1).
+        self._dirty_tx = True
         self._sync_seq = 0
         baud_rate = P.SERIAL_BAUD if baud is None else baud
         serial_exc = getattr(serial, "SerialException", None)

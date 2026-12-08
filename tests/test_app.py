@@ -1101,7 +1101,11 @@ def test_serial_waits_fit_inside_the_firmware_timeout(monkeypatch):
     hc.heartbeat()
     hc.save_trims()
     hc.heartbeat()
-    assert link.ser.waits == [made["timeout"], SAVE_TIMEOUT_S, made["timeout"]]
+    # First request runs startup \x00 + V 1 resync (2 bounded reads <= timeout) before H, C S, H (NEON-R15-1 / OPUS-1).
+    assert len(link.ser.waits) == 5
+    assert link.ser.waits[0] == made["timeout"]
+    assert 0.0 < link.ser.waits[1] <= made["timeout"]
+    assert link.ser.waits[2:] == [made["timeout"], SAVE_TIMEOUT_S, made["timeout"]]
 
 
 def test_a_command_with_a_line_end_in_it_is_refused():

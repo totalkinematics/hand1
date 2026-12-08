@@ -62,10 +62,15 @@ _THUMB_LINK = linkage("thumb")
 
 
 def _unit(v: np.ndarray) -> np.ndarray:
+    if not np.all(np.isfinite(v)):
+        raise ValueError("non-finite landmark vector")
     n = float(np.linalg.norm(v))
-    if not n > 1e-12:
-        raise ValueError("two landmarks coincide")
-    return v / n
+    if not (math.isfinite(n) and n > 1e-12):
+        raise ValueError("two landmarks coincide or overflow")
+    out = v / n
+    if not np.all(np.isfinite(out)):
+        raise ValueError("non-finite unit landmark vector")
+    return out
 
 
 def _signed_angle(a: np.ndarray, b: np.ndarray, axis: np.ndarray) -> float:
@@ -100,20 +105,35 @@ def landmarks_from_pose(
 
 def similarity(src: np.ndarray, dst: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
     """Scale s, rotation R and offset t with dst ~= s R src + t (Umeyama, 1991)."""
+    if not (np.all(np.isfinite(src)) and np.all(np.isfinite(dst))):
+        raise ValueError("non-finite palm landmarks")
     mu_s, mu_d = src.mean(0), dst.mean(0)
+    if not (np.all(np.isfinite(mu_s)) and np.all(np.isfinite(mu_d))):
+        raise ValueError("overflowing palm landmarks")
     xs, xd = src - mu_s, dst - mu_d
+    if not (np.all(np.isfinite(xs)) and np.all(np.isfinite(xd))):
+        raise ValueError("overflowing palm landmarks")
     var = float((xs**2).sum()) / len(src)
-    if not var > 1e-18:
+    if not (math.isfinite(var) and var > 1e-18):
         raise ValueError("palm landmarks are degenerate")
-    U, S, Vt = np.linalg.svd(xd.T @ xs / len(src))
+    cov = xd.T @ xs / len(src)
+    if not np.all(np.isfinite(cov)):
+        raise ValueError("overflowing palm covariance")
+    try:
+        U, S, Vt = np.linalg.svd(cov)
+    except np.linalg.LinAlgError as exc:
+        raise ValueError("palm SVD failed to converge") from exc
     D = np.eye(3)
     if np.linalg.det(U) * np.linalg.det(Vt) < 0:
         D[2, 2] = -1.0
     R = U @ D @ Vt
     s = float(np.trace(np.diag(S) @ D)) / var
-    if not s > 1e-12:
+    if not (math.isfinite(s) and s > 1e-12):
         raise ValueError("palm landmarks give no scale")
-    return s, R, mu_d - s * R @ mu_s
+    t = mu_d - s * R @ mu_s
+    if not (np.all(np.isfinite(R)) and np.all(np.isfinite(t))):
+        raise ValueError("non-finite palm similarity transform")
+    return s, R, t
 
 
 def _palm_model(abd: Mapping[str, float]) -> np.ndarray:
@@ -160,6 +180,8 @@ def to_hand_frame(landmarks: np.ndarray, start: Mapping[str, float] | None = Non
     for _ in range(PALM_ITERS):
         s, R, t = similarity(landmarks[list(PALM_IDS)], _palm_model(abd))
         pts = s * landmarks @ R.T + t
+        if not np.all(np.isfinite(pts)):
+            raise ValueError("overflowing transformed landmarks")
         new = dict(abd)
         for f in P.FINGER_NAMES:
             a = _finger_angles(f, pts, abd[f"{f}_mcp_abd"])[1]

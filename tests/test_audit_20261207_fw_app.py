@@ -6033,6 +6033,111 @@ def test_carbon_r14_1_2_3_4_guards_unknown_keys_teleop_filter_blank_poses_and_ge
         gen_config._validate()
 
 
+def test_r16_startup_resync_teleop_overflow_gen_config_isfinite_and_docs(monkeypatch) -> None:
+    """NEON-R15-1..3 & OPUS-1..3:
+    1. SerialLink.__init__ arms _dirty_tx=True so the first request writes \\x00\\nV 1\\n and drains
+       any stale TinyUSB CDC TX FIFO reply (e.g. stale OK E) before issuing the actual command.
+    2. teleop._unit(), similarity(), to_hand_frame(), and retarget() raise ValueError (never
+       LinAlgError or silent [0,0,0]) on overflowing finite landmarks.
+    3. firmware/gen_config._validate() and _f() reject NaN/inf cross ratios and joint bounds.
+    4. docs/assembly.md:69 has the correct 52 Hz -> 3.85% short sign and docs/calibration.md:113
+       documents J18 full-180 deg trim saturation.
+    """
+    from dataclasses import replace
+
+    import numpy as np
+    import serial
+
+    from app import client, teleop
+    from cad import parameters as P
+    from firmware import gen_config
+
+    # 1. NEON-R15-1 / OPUS-1: Startup V <seq> resync drains stale post-open TinyUSB FIFO reply.
+    class StaleFifoPort:
+        def __init__(self, *args, **kwargs) -> None:
+            self.writes: list[bytes] = []
+            self.resets = 0
+            self.timeout = kwargs.get("timeout", 0.05)
+            self._queue: list[bytes] = []
+            self._stale_injected = False
+
+        def reset_input_buffer(self) -> None:
+            self.resets += 1
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            if not self._stale_injected:
+                # Stale OK E from previous session arrives AFTER init reset_input_buffer().
+                self._stale_injected = True
+                self._queue.append(b"OK E\r\n")
+            for raw_line in data.split(b"\n")[:-1]:
+                if raw_line == b"\x00":
+                    self._queue.append(b"ERR bad byte in line\r\n")
+                elif raw_line.startswith(b"V "):
+                    seq = raw_line.decode().strip().split()[1]
+                    self._queue.append(f"V hand1 0.1.0 {seq}\r\n".encode())
+                elif raw_line == b"E":
+                    self._queue.append(b"ERR send P first: after a stop E needs a new pose\r\n")
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self._queue.pop(0) if self._queue else b""
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(serial, "Serial", StaleFifoPort)
+    monkeypatch.setattr(client.time, "sleep", lambda _s: None)
+    lk = client.SerialLink("/dev/cu.usbmodem_fake")
+    assert lk._dirty_tx is True
+    assert lk.ser.resets == 1
+    hc = client.HandClient(lk)
+    with pytest.raises(client.HandError, match="ERR send P first"):
+        hc.enable()
+    assert lk.ser.writes[:2] == [b"\x00\nV 1\n", b"E\n"], lk.ser.writes
+
+    # 2. NEON-R15-2: Overflowing finite landmarks raise ValueError (never LinAlgError or bogus angle).
+    lm = teleop.landmarks_from_pose({"index_mcp_flex": 45.0, "index_pip_flex": 80.0}, scale=0.004)
+    for bad_lm in (lm * 1e307, lm + 1e308):
+        with pytest.raises(ValueError):
+            teleop.retarget(bad_lm)
+    with pytest.raises(ValueError):
+        teleop._unit(np.array([1e200, 1e200, 1e200]))
+    lm_tip = lm.copy()
+    lm_tip[8] = np.array([1e200, 1e200, 1e200])
+    with pytest.raises(ValueError):
+        teleop.retarget(lm_tip)
+
+    # 3. NEON-R15-3: gen_config rejects NaN/inf cross ratios and bounds before emitting config.h.
+    with pytest.raises(ValueError, match="non-finite"):
+        gen_config._f(float("nan"))
+    with pytest.raises(ValueError, match="non-finite"):
+        gen_config._f(float("inf"))
+    for mut in (
+        lambda js: (js[2], replace(js[2], cross=float("nan"))),
+        lambda js: (js[2], replace(js[2], cross=float("inf"))),
+        lambda js: (js[0], replace(js[0], lo=float("inf"), hi=float("inf"), home=float("inf"))),
+    ):
+        bad_joints = list(P.JOINTS)
+        orig_j, repl_j = mut(bad_joints)
+        bad_joints[bad_joints.index(orig_j)] = repl_j
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "JOINTS", tuple(bad_joints))
+            with pytest.raises(ValueError, match="finite"):
+                gen_config.render()
+
+    # 4. OPUS-2 & OPUS-3: Assembly PCA9685 52 Hz direction and calibration J18 trim note.
+    asm = (ROOT / "docs" / "assembly.md").read_text()
+    assert "52 Hz means the clock runs 4% fast" in asm and "short" in asm.split("52 Hz", 1)[1][:120]
+    assert "52 Hz means every pulse is 4% long" not in asm
+    cal = (ROOT / "docs" / "calibration.md").read_text()
+    assert "J18 (`forearm_roll`) uses the full 180°" in cal and "500–2500 µs" in cal
+
+
+
 
 
 

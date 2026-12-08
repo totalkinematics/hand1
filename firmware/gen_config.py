@@ -12,6 +12,7 @@ writes nothing and exits 1 if config.h is out of date; tests/test_firmware.py ru
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -25,10 +26,15 @@ CONFIG_H = Path(__file__).with_name("config.h")
 
 
 def _f(v: float) -> str:
-    return f"{float(v)!r}f"
+    fv = float(v)
+    if not math.isfinite(fv):
+        raise ValueError(f"non-finite config float: {v!r}")
+    return f"{fv!r}f"
 
 
 def _validate() -> None:
+    if not math.isfinite(P.SERVO_RANGE_DEG):
+        raise ValueError(f"SERVO_RANGE_DEG must be finite, got {P.SERVO_RANGE_DEG!r}")
     for attr in ("name", "code"):
         seen: set[str] = set()
         dups: set[str] = set()
@@ -42,12 +48,16 @@ def _validate() -> None:
     outputs: dict[tuple[int, int], str] = {}
     by_name = {j.name: j for j in P.JOINTS}
     for j in P.JOINTS:
+        if not all(math.isfinite(x) for x in (j.lo, j.hi, j.home, j.ratio, j.cross)):
+            raise ValueError(f"{j.code}: joint limits, ratio, and cross must be finite")
         if j.cross_from:
             if j.cross_from not in by_name:
                 raise ValueError(f"{j.code}: cross_from names unknown joint {j.cross_from!r}")
             if not j.cross:
                 raise ValueError(f"{j.code}: cross_from {j.cross_from!r} requires a non-zero cross ratio")
             f = by_name[j.cross_from]
+            if not (math.isfinite(f.lo) and math.isfinite(f.hi)):
+                raise ValueError(f"{j.code}: cross_from joint {f.code} limits must be finite")
         else:
             f = None
         if j.cross and f is None:
@@ -58,7 +68,7 @@ def _validate() -> None:
             raise ValueError(f"{j.code}: board {j.board} channel {j.channel} is already {outputs[(j.board, j.channel)]}'s")
         outputs[(j.board, j.channel)] = j.code
         span = j.ratio * (j.hi - j.lo) + (abs(j.cross) * (f.hi - f.lo) if f else 0.0)  # the servo's travel over the joint box
-        if span > P.SERVO_RANGE_DEG:
+        if not (span <= P.SERVO_RANGE_DEG):
             raise ValueError(f"{j.code}: servo span {span} deg exceeds {P.SERVO_RANGE_DEG}")
         if not 0 <= j.board < len(P.PCA9685_ADDRESSES) or not 0 <= j.channel < 16:
             raise ValueError(f"{j.code}: board {j.board} channel {j.channel} out of range")
