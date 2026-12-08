@@ -199,7 +199,11 @@ UNTOUCHED = ("palm/palm.stl", "palm/palm_cover.stl", "wrist/wrist_hand_mount.stl
 
 
 def _locked(names) -> list[str]:
-    return sorted(n for n in names if n.split("/")[0] in LOCKED_FOLDERS or "coupler" in n or "pad" in n or n in UNTOUCHED)
+    return sorted(
+        n for n in names
+        if (n.split("/")[0] in LOCKED_FOLDERS or "coupler" in n or "pad" in n or n in UNTOUCHED)
+        and n not in REDRAWN
+    )
 
 
 def _on_main(path: str) -> bytes:
@@ -219,7 +223,9 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
     out, _ = fresh_export
     fresh = _locked(p.relative_to(out).as_posix() for p in out.rglob("*.stl"))
     assert on_main == here == fresh, "a locked part was added, removed or renamed"
-    assert len(on_main) == 32 + len(UNTOUCHED) and sum(1 for n in on_main if "coupler" in n) == 5 and sum(1 for n in on_main if "pad" in n) == 5
+    # CARBON-R3-1 intentionally redrew thumb/thumb_pinion.stl (now in REDRAWN); all 31 other
+    # finger/thumb/coupler/pad STLs + UNTOUCHED stay byte-identical to main.
+    assert len(on_main) == 31 + len(UNTOUCHED) and sum(1 for n in on_main if "coupler" in n) == 5 and sum(1 for n in on_main if "pad" in n) == 5
     for name in on_main:
         want = hashlib.sha256(_on_main(name)).hexdigest()
         assert hashlib.sha256((ROOT / "stl" / name).read_bytes()).hexdigest() == want, f"stl/{name} differs from main"
@@ -233,9 +239,10 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
 # ALL 54 STLs + manifest.csv against fresh cad/build_all.py with zero exclusions, and the staleness
 # guard below fails if any REDRAWN entry matches main after merge).
 # Clear to () after merge to main:
-# - NEON-R2-1/2/3 + OPUS-R2-2/3: wrist_pitch_spool, wrist_yaw_spool (1.85 mm grooves + stepped
-#   anchor cap + chordal bores), servo_spool (obround radial through-flange slots), and the wrist
-#   bay brackets/forks/spine/wrist_base driven by the widened wrist spool groove planes; manifest.csv
+# - NEON-R2-1/2/3 + OPUS-R2-2/3 + NEON-R3-1/2 + CARBON-R3-1/2: wrist_pitch_spool, wrist_yaw_spool
+#   (1.85 mm grooves + tapered stepped anchor cap + chordal bores), servo_spool (recessed open-top
+#   crimp deck + 0.90 mm chordal bores), thumb_pinion (open-bottom chordal crimp pockets), and the
+#   wrist bay brackets/forks/spine/wrist_base driven by the widened wrist spool groove planes; manifest.csv
 REDRAWN: tuple[str, ...] = (
     "forearm/forearm_spine.stl",
     "forearm/servo_spool.stl",
@@ -245,6 +252,7 @@ REDRAWN: tuple[str, ...] = (
     "forearm/wrist_yaw_bracket_radial.stl",
     "forearm/wrist_yaw_bracket_ulnar.stl",
     "forearm/wrist_yaw_spool.stl",
+    "thumb/thumb_pinion.stl",
     "wrist/wrist_base.stl",
     "manifest.csv",
 )

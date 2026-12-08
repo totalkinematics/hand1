@@ -143,8 +143,67 @@ def _gear(teeth: int, z0: float) -> cq.Workplane:
     return cq.Workplane("XY", origin=(0, 0, z0)).polyline(gear_profile(teeth)).close().extrude(P.THUMB_GEAR_FACE_W)
 
 
+def thumb_pinion_anchors() -> tuple[dict, dict]:
+    """Chordal 1.2 mm (TENDON_BORE) through-bore and open-bottom z = 0 #1 crimp-pocket geometry
+    on thumb_pinion (J13 hand-end drum; audit 2026-12-07, CARBON-R3-1).
+
+    Both grooves enter smooth 49 deg chordal through-bores at the groove root (keeping all three
+    drum flanges intact 360 deg for the 2nd wire wrap) and exit into open-bottom z = 0 rectangular
+    crimp pockets (2.20 x 2.00 mm) with solid vertical bearing walls (>= 1.20 mm) behind each bore
+    exit and all 3D B-Rep walls >= 1.21 mm."""
+    r_gr = DRUM_ROOT_R
+    pkt_len, pkt_w = P.THUMB_PINION_POCKET
+    x0 = P.THUMB_PINION_POCKET_X0
+    out = []
+    for k in range(2):
+        y = P.THUMB_PINION_POCKET_Y[k]
+        x_in = -math.sqrt(r_gr**2 - y**2)
+        z_in, z_b = P.THUMB_PINION_ANCHOR_Z[k]
+        entry = (x_in, y, z_in)
+        seat = (x0, y, z_b)
+        ux, uy = seat[0] - entry[0], seat[1] - entry[1]
+        un = math.hypot(ux, uy)
+        out.append(
+            {
+                "groove": k,
+                "entry": entry,
+                "seat": seat,
+                "u_xy": (ux / un, uy / un),
+                "pocket_len": pkt_len,
+                "pocket_w": pkt_w,
+                "pocket_z_top": P.THUMB_PINION_POCKET_Z[k],
+            }
+        )
+    return (out[0], out[1])
+
+
+def _pinion_anchor_bore(k: int) -> cq.Workplane:
+    """Chordal TENDON_BORE (1.2 mm) through-bore for groove k of thumb_pinion, clipped cleanly
+    outside DRUM_ROOT_R to the groove axial span (zero flange cut)."""
+    r_drum, r_gr, gw = P.SPOOL_FLANGE_D / 2, DRUM_ROOT_R, P.SERVO_SPOOL_GROOVE_W
+    zc = DRUM_GROOVE_Z[k]
+    anc = thumb_pinion_anchors()[k]
+    a, b = cq.Vector(*anc["entry"]), cq.Vector(*anc["seat"])
+    d = (b - a).normalized()
+    p0, p1 = a - d * 0.4, b + d * 0.5
+    raw = cq.Workplane("XY").add(cq.Solid.makeCylinder(P.TENDON_BORE / 2, (p1 - p0).Length, p0, d))
+    clip = _zcyl(r_gr + 0.15, 0.0, P.THUMB_DRUM_H + 1.0).union(
+        _zcyl(r_drum + 2.0, zc - gw / 2 + 0.02, zc + gw / 2 - 0.02)
+    )
+    return raw.intersect(clip)
+
+
+def _pinion_anchor_pocket(k: int) -> cq.Workplane:
+    """Open-bottom z = 0 rectangular #1 crimp pocket for groove k of thumb_pinion."""
+    anc = thumb_pinion_anchors()[k]
+    b = anc["seat"]
+    ux, uy = anc["u_xy"]
+    plane = cq.Plane(origin=(b[0], b[1], 0.0), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
+    return cq.Workplane(plane).center(anc["pocket_len"] / 2, 0.0).rect(anc["pocket_len"], anc["pocket_w"]).extrude(anc["pocket_z_top"])
+
+
 def thumb_pinion() -> cq.Workplane:
-    """16-tooth pinion over a two-groove antagonistic tendon drum."""
+    """16-tooth pinion over a two-groove antagonistic tendon drum with open-bottom chordal #1 crimp anchors."""
     part = _gear(P.THUMB_PINION_TEETH, DRUM_LAYER)
     part = part.union(_zcyl(root_radius(P.THUMB_PINION_TEETH) - 0.2, P.THUMB_DRUM_H - 0.5, DRUM_LAYER + 0.5))
     r_drum = P.SPOOL_FLANGE_D / 2
@@ -153,14 +212,7 @@ def thumb_pinion() -> cq.Workplane:
     gw = P.SERVO_SPOOL_GROOVE_W
     for k, zc in enumerate(DRUM_GROOVE_Z):
         ring = _zcyl(r_drum + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw))
-        part = part.cut(ring)
-        seat = (
-            cq.Workplane("YZ", origin=(r_groove - P.FERRULE_POCKET_DEPTH, 0, zc))
-            .circle(P.FERRULE_POCKET_D / 2)
-            .extrude(P.FERRULE_POCKET_DEPTH + 0.5)
-            .rotate((0, 0, 0), (0, 0, 1), 180.0 * k)
-        )
-        part = part.cut(seat)
+        part = part.cut(ring).cut(_pinion_anchor_bore(k)).cut(_pinion_anchor_pocket(k))
     return part.cut(_zcyl(P.BEARING_AXLE_D / 2, -1.0, AXLE_TOP))
 
 

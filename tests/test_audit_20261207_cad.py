@@ -115,23 +115,59 @@ def test_yaw_bracket_blind_dowel_bore_keeps_dowel_engaged_in_outer_cheek():
         )
 
 
-# --- HAND1-CAD-BOM-GUIDE-6 / NEON-R2-1,2,3 / OPUS-R2-2,3: wrist spools & servo spool 3D B-Rep walls, insertion & wrap ---
-def test_wrist_spools_3d_brep_walls_crimp_insertion_and_jaw_access():
-    """NEON-R2-1/2/3 + OPUS-R2-3: Both wrist_pitch_spool and wrist_yaw_spool must have
-    WRIST_SPOOL_GROOVE_W >= 2 * WRIST_TENDON_WIRE_DIAMETER + 0.20 mm (two side-by-side 0.80 mm
-    turns), intact 360 deg bottom/middle/top flanges, zero bore overshoot trench into the top face,
-    >= 1.20 mm true 3D B-Rep (BRepExtrema_DistShapeShape) wall from every bore and open-top crimp
-    bay to the top face (roof), horn pocket, all four horn-screw pilots, M3 shaft/counterbore,
-    adjacent groove, and opposite bore/bay, solid >= 1.50 mm bearing wall behind each exit,
-    0.000 mm^3 insertion clash for uncrimped 2.0 mm OD and flat-crimped (3.0x2.2 and 2.2x3.0 mm)
-    #2 tubes, full-depth crimper-jaw clearance down to z_floor = z_fl_top (0.00 mm dead zone),
-    and >= 0.30 mm shell-envelope clearance."""
+# --- HAND1-CAD-BOM-GUIDE-6 / NEON-R2-1,2,3 / OPUS-R2-2,3 / NEON-R3-1..4 / CARBON-R3-1..3 ---
+def _stl_contains_points(mesh, pts):
+    """Pure-numpy Möller-Trumbore ray-parity containment test (avoids optional rtree dependency)."""
     import numpy as np
+
+    tri = mesh.triangles
+    e1 = tri[:, 1] - tri[:, 0]
+    e2 = tri[:, 2] - tri[:, 0]
+    d = np.array([0.0137, 0.0191, 0.99972], dtype=float)
+    d /= np.linalg.norm(d)
+    h = np.cross(d, e2)
+    det = (e1 * h).sum(axis=1)
+    ok = np.abs(det) > 1e-12
+    tri0, e1, e2, h, inv_det = tri[ok, 0], e1[ok], e2[ok], h[ok], 1.0 / det[ok]
+    out = np.zeros(len(pts), dtype=bool)
+    for i in range(0, len(pts), 256):
+        pc = pts[i : i + 256]
+        s = pc[:, None, :] - tri0[None, :, :]
+        u = inv_det[None, :] * (s * h[None, :, :]).sum(axis=2)
+        q = np.cross(s, e1[None, :, :])
+        v = inv_det[None, :] * (q @ d)
+        t = inv_det[None, :] * (q * e2[None, :, :]).sum(axis=2)
+        hit = (u >= 0.0) & (v >= 0.0) & (u + v <= 1.0) & (t > 1e-6)
+        out[i : i + 256] = (hit.sum(axis=1) % 2) == 1
+    return out
+
+
+def test_wrist_spools_3d_brep_walls_crimp_insertion_and_jaw_access():
+    """NEON-R2-1/2/3 + OPUS-R2-3 + NEON-R3-1: Both wrist_pitch_spool and wrist_yaw_spool must have
+    WRIST_SPOOL_GROOVE_W >= 2 * WRIST_TENDON_WIRE_DIAMETER + 0.20 mm (two side-by-side 0.80 mm
+    turns), intact 360 deg bottom/middle/top flanges (including the full r_groove..r_flange top
+    flange step!), zero bore overshoot trench into the top face, >= 1.20 mm true 3D B-Rep
+    (BRepExtrema_DistShapeShape) wall from every bore and open-top crimp bay to the top face
+    (roof), outer stepped cap exterior (cap_ext_void), horn pocket, all four horn-screw pilots,
+    M3 shaft/counterbore, adjacent groove, and opposite bore/bay, zero exterior breaches or
+    < 1.15 mm slivers on the committed exported STLs, solid >= 1.50 mm bearing wall behind each
+    exit, 0.000 mm^3 insertion clash for uncrimped 2.0 mm OD and flat-crimped (3.0x2.2 and
+    2.2x3.0 mm) #2 tubes, full-depth crimper-jaw clearance down to z_floor = z_fl_top (0.00 mm
+    dead zone), and >= 0.30 mm shell-envelope clearance."""
+    from pathlib import Path
+
+    import numpy as np
+    import trimesh
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON
 
     from cad import forearm as F
     from cad import wrist as W
     from cad.thumb import _zcyl
+
+    root = Path(__file__).resolve().parents[1]
 
     def bdist(wp1: cq.Workplane, wp2: cq.Workplane) -> float:
         ex = BRepExtrema_DistShapeShape(wp1.val().wrapped, wp2.val().wrapped)
@@ -142,11 +178,11 @@ def test_wrist_spools_3d_brep_walls_crimp_insertion_and_jaw_access():
         f"WRIST_SPOOL_GROOVE_W={P.WRIST_SPOOL_GROOVE_W} cannot hold two side-by-side 0.8 mm turns with clearance"
     )
     assert hasattr(F, "wrist_spool_anchors"), "cad.forearm must expose wrist_spool_anchors(joint) for both wrist spools"
+    assert hasattr(F, "_wrist_spool_cap"), "NEON-R3-1: cad.forearm must expose _wrist_spool_cap(joint)"
 
     pocket = P.MG996R_HORN_T + P.HORN_CLEAR
     web, gw, hc = P.WRIST_SPOOL_WEB, P.WRIST_SPOOL_GROOVE_W, P.HORN_CLEAR
     wide, thick = P.WRIST_FERRULE_SEAT
-    bore_r = P.WRIST_TENDON_BORE / 2
 
     for joint in P.WRIST_SERVO_JOINTS:
         spool = F.wrist_spool(joint)
@@ -159,8 +195,9 @@ def test_wrist_spools_3d_brep_walls_crimp_insertion_and_jaw_access():
         r_groove = r_pcd - P.WRIST_TENDON_WIRE_DIAMETER / 2
         r_flange = r_pcd + P.WRIST_SPOOL_FLANGE
         r_base = max(r_flange, P.MG996R_HORN_D / 2 + hc + web)
-        r_cap = P.WRIST_SPOOL_CAP_R
         fl_bev = P.WRIST_SPOOL_FLANGE_BEVEL
+        cap = F._wrist_spool_cap(joint)
+        cap_ext_void = _zcyl(r_base + 5.0, z_fl_top, h + 2.0).cut(cap)
 
         # 1. Horn pocket vertical roof (> 0.9999 solid across r <= 11.15 up to pocket + WRIST_SPOOL_WEB)
         def _roof_disc(r_max: float, z1: float) -> cq.Workplane:
@@ -181,14 +218,23 @@ def test_wrist_spools_3d_brep_walls_crimp_insertion_and_jaw_access():
         outer_roof = _roof_disc(11.15, pocket + web - 0.02)
         assert W._overlap(spool, outer_roof) / outer_roof.val().Volume() > 0.9999, f"{joint}: horn pocket roof void"
 
-        # 2. Bottom, middle, and top flanges remain intact 360 deg (zero notch!)
+        # 2. Bottom, middle, and top flanges remain intact 360 deg (zero notch!), including r_groove..r_flange step!
         bot_flange = _zcyl(r_flange - 0.05, pocket + 0.05, z_drum - 0.05).cut(_zcyl(r_groove + 0.05, 0.0, h + 1.0))
         mid_flange = _zcyl(r_flange - 0.05, g0 + gw / 2 + 0.05, g1 - gw / 2 - 0.05).cut(_zcyl(r_groove + 0.05, 0.0, h + 1.0))
         top_flange = _zcyl(r_flange - fl_bev - 0.05, g1 + gw / 2 + 0.05, z_fl_top - 0.05).cut(_zcyl(r_groove + 0.05, 0.0, h + 1.0))
         for fname, fl in (("bottom", bot_flange), ("middle", mid_flange), ("top", top_flange)):
             assert W._overlap(spool, fl) / fl.val().Volume() > 0.999, f"{joint}: {fname} flange is notched"
+        # NEON-R3-1: explicitly sample the ENTIRE top-flange upper plane across r in [r_groove, r_flange - fl_bev - 0.02]
+        clf = BRepClass3d_SolidClassifier(spool.val().wrapped)
+        top_step_voids = 0
+        for rr in np.linspace(r_groove, r_flange - fl_bev - 0.02, 16):
+            for ang in np.linspace(0.0, 2.0 * math.pi, 144, endpoint=False):
+                clf.Perform(gp_Pnt(float(rr * math.cos(ang)), float(rr * math.sin(ang)), z_fl_top - 0.02), 1e-6)
+                if clf.State() not in (TopAbs_IN, TopAbs_ON):
+                    top_step_voids += 1
+        assert top_step_voids == 0, f"NEON-R3-1: {joint} top-flange step has {top_step_voids} breached void points"
 
-        # 3. True 3D B-Rep distances for every bore & open-top bay
+        # 3. True 3D B-Rep distances for every bore & open-top bay (including cap_ext_void!)
         horn_pkt = _zcyl(P.MG996R_HORN_D / 2 + hc, -1.0, pocket)
         m3_shaft = _zcyl(P.M3_CLEAR / 2, -1.0, h + 1.0)
         m3_head = _zcyl(P.M3_HEAD_D / 2, h - P.M3_HEAD_H, h + 1.0)
@@ -216,9 +262,19 @@ def test_wrist_spools_3d_brep_walls_crimp_insertion_and_jaw_access():
 
         for k, anc in enumerate(anchors):
             bk = bores[k]
-            bay_cap = bays[k].intersect(_zcyl(r_cap, z_fl_top, h))
-            # True 3D B-Rep minimum wall >= WRIST_SPOOL_WEB (1.20 mm) to every feature
+            bay_cap = bays[k].intersect(cap)
+            A, B = np.array(anc["entry"], float), np.array(anc["seat"], float)
+            ux, uy = float(B[0] - A[0]), float(B[1] - A[1])
+            un = math.hypot(ux, uy)
+            ux, uy = ux / un, uy / un
+            vx, vy = -uy, ux
+            out_s = 1.0 if (vx * B[0] + vy * B[1]) >= 0 else -1.0
+            plane = cq.Plane(origin=(float(B[0]), float(B[1]), z_fl_top), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
+            behind_half = cq.Workplane(plane).moveTo(-30.0, -15.0).lineTo(0.0, -15.0).lineTo(0.0, 15.0).lineTo(-30.0, 15.0).close().extrude(30.0, both=True)
+            bk_behind = bk.intersect(behind_half)
+            # True 3D B-Rep minimum wall >= WRIST_SPOOL_WEB (1.20 mm) to every feature INCLUDING cap_ext_void!
             checks = {
+                "cap_ext_void": bdist(bk_behind, cap_ext_void),
                 "roof": bdist(bk, top_plane),
                 "horn_pocket": bdist(bk, horn_pkt),
                 "pilots": min(bdist(bk, p) for p in pilots),
@@ -231,11 +287,10 @@ def test_wrist_spools_3d_brep_walls_crimp_insertion_and_jaw_access():
                 "bay_groove1": bdist(bay_cap, groove_voids[1]),
             }
             for cname, dist in checks.items():
-                assert dist >= web, f"{joint} G{k} {cname} 3D wall = {dist:.3f} mm < {web:.2f} mm"
+                assert dist >= web - 1e-6, f"{joint} G{k} {cname} 3D wall = {dist:.3f} mm < {web:.2f} mm"
             assert checks["roof"] >= P.WRIST_PITCH_ROOF_MIN, f"{joint} G{k} bore roof = {checks['roof']:.3f} mm < {P.WRIST_PITCH_ROOF_MIN}"
 
             # Zero bore overshoot beyond the seat into the cap top face
-            A, B = np.array(anc["entry"], float), np.array(anc["seat"], float)
             d = (B - A) / np.linalg.norm(B - A)
             L = float(np.linalg.norm(B - A))
             assert bk.val().BoundingBox().zmax < h - P.WRIST_PITCH_ROOF_MIN + 0.05, f"{joint} G{k}: bore breaks through top face"
@@ -243,14 +298,6 @@ def test_wrist_spools_3d_brep_walls_crimp_insertion_and_jaw_access():
             # Straight 0.8 mm steel rope passes cleanly through the bore from groove entry to exit
             wire = cq.Workplane("XY").add(cq.Solid.makeCylinder(P.WRIST_TENDON_WIRE_DIAMETER / 2, L, cq.Vector(*A), cq.Vector(*d)))
             assert W._overlap(spool, wire) == pytest.approx(0.0, abs=1e-5), f"{joint} G{k}: 0.8 mm wire hits bore"
-
-            # Local open-top bay plane at bearing wall B, floor at z_fl_top (exact crimp bottom!)
-            ux, uy = float(B[0] - A[0]), float(B[1] - A[1])
-            un = math.hypot(ux, uy)
-            ux, uy = ux / un, uy / un
-            vx, vy = -uy, ux
-            out_s = 1.0 if (vx * B[0] + vy * B[1]) >= 0 else -1.0
-            plane = cq.Plane(origin=(float(B[0]), float(B[1]), z_fl_top), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
 
             # Bearing shoulder directly behind B (>= 1.50 mm thick along -u_xy)
             wall_box = cq.Workplane(plane).moveTo(-1.5, -1.1).lineTo(0.0, -1.1).lineTo(0.0, 1.1).lineTo(-1.5, 1.1).close().extrude(2.2)
@@ -283,58 +330,301 @@ def test_wrist_spools_3d_brep_walls_crimp_insertion_and_jaw_access():
             worst_reach = math.hypot(cx + r_crimp, cy + z_fl_top + thick)
             assert F.R_IN - worst_reach >= P.CLEARANCE, f"{joint} G{k}: crimp shell clearance only {F.R_IN - worst_reach:.2f} mm"
 
+        # 4. NEON-R3-1: Verify committed exported STL has ZERO exterior cap breaches or < 1.15 mm slivers!
+        r_bot, r_top, cyl_h = P.WRIST_SPOOL_CAP_PROFILE[joint]
+        stl_mesh = trimesh.load(root / "stl" / "forearm" / f"{joint}_spool.stl", force="mesh")
+        pts_004, pts_115 = [], []
+        for zz in np.linspace(z_fl_top + 0.04, h - 0.15, 22):
+            if zz <= z_fl_top + cyl_h:
+                r_surf, nr, nz = r_bot, -1.0, 0.0
+            else:
+                r_surf = r_bot + (r_top - r_bot) * (zz - (z_fl_top + cyl_h)) / (h - (z_fl_top + cyl_h))
+                slope = (r_top - r_bot) / (h - (z_fl_top + cyl_h))
+                inv_l = 1.0 / math.hypot(1.0, slope)
+                nr, nz = -inv_l, slope * inv_l
+            for ang in np.linspace(0.0, 2.0 * math.pi, 120, endpoint=False):
+                x0, y0 = r_surf * math.cos(ang), r_surf * math.sin(ang)
+                in_bay_004 = in_bay_115 = False
+                for anc in anchors:
+                    bx, by = anc["seat"][:2]
+                    ux, uy = anc["u_xy"]
+                    vx, vy = -uy, ux
+                    osgn = anc["out_sign"]
+                    px, py = x0 - bx, y0 - by
+                    xl = px * ux + py * uy
+                    yl = (px * vx + py * vy) * osgn
+                    if xl > -0.08 and yl > -anc["y_in_w"] - 0.08:
+                        in_bay_004 = True
+                    if xl > -1.25 and yl > -anc["y_in_w"] - 1.25:
+                        in_bay_115 = True
+                if not in_bay_004:
+                    r_in, z_in = r_surf + 0.04 * nr, zz + 0.04 * nz
+                    pts_004.append((r_in * math.cos(ang), r_in * math.sin(ang), z_in))
+                if not in_bay_115 and zz < h - 1.35:
+                    r_in, z_in = r_surf + 1.15 * nr, zz + 1.15 * nz
+                    near_pil = any(
+                        math.hypot(
+                            r_in * math.cos(ang) - P.MG996R_HORN_SCREW_PCD / 2 * math.cos(math.radians(45.0 + 90.0 * i)),
+                            r_in * math.sin(ang) - P.MG996R_HORN_SCREW_PCD / 2 * math.sin(math.radians(45.0 + 90.0 * i)),
+                        )
+                        < 1.0
+                        for i in range(4)
+                    )
+                    if not near_pil:
+                        pts_115.append((r_in * math.cos(ang), r_in * math.sin(ang), z_in))
+        void_004 = int((~_stl_contains_points(stl_mesh, np.array(pts_004))).sum())
+        void_115 = int((~_stl_contains_points(stl_mesh, np.array(pts_115))).sum())
+        assert void_004 == 0, f"NEON-R3-1: committed {joint}_spool.stl has {void_004} exterior cap breach points"
+        assert void_115 == 0, f"NEON-R3-1: committed {joint}_spool.stl has {void_115} cap points with wall < 1.15 mm"
 
-def test_servo_spool_radial_slot_brep_walls_and_insertion():
-    """NEON-R2-2: servo_spool's radial crimp slots must extend cleanly through the outer flanges
-    so both uncrimped 1.3 mm OD and flat-crimped 1.9 x 1.5 mm #1 crimp tubes insert radially with
-    0.000 mm^3 clash while maintaining >= 1.20 mm true 3D B-Rep wall to the horn pocket, adjacent
-    groove, top/bottom face, and M2 screw head counterbore."""
+
+def test_thumb_pinion_open_bottom_chordal_anchors_walls_and_j13_docs():
+    """CARBON-R3-1: thumb_pinion (J13 hand-end drum) must replace the trapped blind 2.0 mm radial
+    pockets (0.733 mm inter-groove wall) with chordal 1.20 mm through-bores into open-bottom
+    z = 0 crimp pockets having >= 1.20 mm true 3D B-Rep walls everywhere, intact 360 deg drum
+    flanges, 0.000 mm^3 insertion clash for uncrimped (1.30 mm OD) and flattened (1.90 x 1.50
+    and 1.50 x 1.90 mm) #1 tubes, positive bearing-wall retention, 1..2 side-by-side passes across
+    J13 = 0..90 deg, and explicit J13 drum-crimping & wrap-turn instructions in docs/assembly.md
+    and tools/guide/book.py."""
+    from pathlib import Path
+
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 
-    from cad import forearm as F
+    from cad import palm as PL
+    from cad import thumb as T
     from cad import wrist as W
-    from cad.palm import _box
     from cad.thumb import _zcyl
+    from tools.guide import book
 
     def bdist(wp1: cq.Workplane, wp2: cq.Workplane) -> float:
         ex = BRepExtrema_DistShapeShape(wp1.val().wrapped, wp2.val().wrapped)
         ex.Perform()
         return float(ex.Value())
 
+    assert hasattr(T, "thumb_pinion_anchors"), "CARBON-R3-1: cad.thumb must expose thumb_pinion_anchors()"
+    pin = T.thumb_pinion()
+    assert pin.val().isValid() and len(pin.solids().vals()) == 1
+    r_drum, r_gr, gw = P.SPOOL_FLANGE_D / 2, T.DRUM_ROOT_R, P.SERVO_SPOOL_GROOVE_W
+    g_voids = [_zcyl(r_drum + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_gr, zc - gw, zc + gw)) for zc in T.DRUM_GROOVE_Z]
+    axle = _zcyl(P.BEARING_AXLE_D / 2, -1.0, T.AXLE_TOP)
+    neck_ext = _zcyl(r_drum + 2.0, P.THUMB_DRUM_H, T.GEAR_TOP + 1.0).cut(
+        _zcyl(T.root_radius(P.THUMB_PINION_TEETH) - 0.2, P.THUMB_DRUM_H - 0.1, T.GEAR_TOP + 1.1)
+    )
+    bot_plane = _zcyl(r_drum + 2.0, -1.0, 0.0)
+
+    # All three drum flanges stay intact 360 deg, and >= 95% of MF63ZZ bearing flange land stays intact
+    bf = _zcyl(r_drum - 0.05, 0.05, T.DRUM_GROOVE_Z[0] - gw / 2 - 0.05).cut(_zcyl(r_gr + 0.05, -1.0, 10.0))
+    mf = _zcyl(r_drum - 0.05, T.DRUM_GROOVE_Z[0] + gw / 2 + 0.05, T.DRUM_GROOVE_Z[1] - gw / 2 - 0.05).cut(_zcyl(r_gr + 0.05, -1.0, 10.0))
+    tf = _zcyl(r_drum - 0.05, T.DRUM_GROOVE_Z[1] + gw / 2 + 0.05, P.THUMB_DRUM_H - 0.05).cut(_zcyl(r_gr + 0.05, -1.0, 10.0))
+    for fname, fl in (("bottom", bf), ("middle", mf), ("top", tf)):
+        assert W._overlap(pin, fl) / fl.val().Volume() > 0.999, f"thumb_pinion {fname} flange notched"
+    bf_land = _zcyl(P.BEARING_FLANGE_OD / 2, 0.0, 0.2).cut(_zcyl(P.BEARING_AXLE_D / 2, -0.1, 0.3))
+    assert W._overlap(pin, bf_land) / bf_land.val().Volume() >= 0.95, "thumb_pinion bearing thrust land eroded"
+
+    anchors = T.thumb_pinion_anchors()
+    bores = [T._pinion_anchor_bore(k) for k in range(2)]
+    pockets = [T._pinion_anchor_pocket(k) for k in range(2)]
+    assert bdist(bores[0], bores[1]) >= 1.20 and bdist(pockets[0], pockets[1]) >= 1.20
+
+    seats = PL.rot_seats()
+    for k, anc in enumerate(anchors):
+        bk, pkt = bores[k], pockets[k]
+        checks = {
+            "bore_axle": bdist(bk, axle),
+            "bore_other_groove": bdist(bk, g_voids[1 - k]),
+            "bore_neck": bdist(bk, neck_ext),
+            "bore_bottom": bdist(bk, bot_plane),
+            "pkt_axle": bdist(pkt, axle),
+            "pkt_groove0": bdist(pkt, g_voids[0]),
+            "pkt_groove1": bdist(pkt, g_voids[1]),
+            "pkt_other_bore": bdist(pkt, bores[1 - k]),
+            "pkt_neck": bdist(pkt, neck_ext),
+        }
+        for cname, dist in checks.items():
+            assert dist >= 1.20, f"thumb_pinion G{k} {cname} 3D wall = {dist:.3f} mm < 1.20 mm"
+
+        a, b = cq.Vector(*anc["entry"]), cq.Vector(*anc["seat"])
+        wire = cq.Workplane("XY").add(cq.Solid.makeCylinder(P.TENDON_WIRE_DIAMETER / 2, (b - a).Length, a, (b - a).normalized()))
+        assert W._overlap(pin, wire) == pytest.approx(0.0, abs=1e-5), f"thumb_pinion G{k}: 0.5 mm wire blocked"
+
+        ux, uy = anc["u_xy"]
+        z_b = anc["seat"][2]
+        plane = cq.Plane(origin=(b.x, b.y, 0.0), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
+        # Unobstructed open-bottom insertion from z = -5.0 up to seated height centered on bore exit
+        for label, sy_w, sz_top in (("uncrimped_1.3", 1.30, z_b + 0.65), ("flat_1.9x1.5", 1.90, z_b + 0.75), ("vert_1.5x1.9", 1.50, z_b + 0.95)):
+            probe = cq.Workplane(plane).workplane(offset=-5.0).center(1.05, 0.0).rect(1.96, sy_w - 0.04).extrude(5.0 + sz_top)
+            assert W._overlap(pin, probe) == pytest.approx(0.0, abs=1e-5), f"thumb_pinion G{k}: {label} blocked"
+        # Solid bearing wall directly behind bore exit (positive retention against pull-out)
+        wb = cq.Workplane(plane).workplane(offset=z_b - 0.75).center(-0.6, 0.0).rect(1.2, 1.9).extrude(1.5)
+        assert W._overlap(pin, wb) / wb.cut(bk).val().Volume() >= 0.95, f"thumb_pinion G{k}: bearing wall compromised"
+
+        # Wrap angles across J13 = 0..90 deg: 1 extra turn fits in <= 2 passes and never unwinds
+        anc_deg = math.degrees(math.atan2(a.y, a.x)) % 360.0
+        cx, cy, _ = T.drum_grooves()[k]
+        tx, ty = seats[k].tangent[0] - cx, seats[k].tangent[1] - cy
+        tan_hand = math.degrees(math.atan2(ty, tx)) % 360.0
+        wdir = -seats[k].sense
+        w0 = (wdir * ((anc_deg + T.PINION_PHASE_DEG) - tan_hand)) % 360.0
+        w90 = w0 + wdir * P.THUMB_GEAR_RATIO * 90.0
+        assert min(w0, w90) >= 30.0, f"thumb_pinion G{k}: 0-extra-turn unwinds to {min(w0, w90):.1f} deg"
+        assert max(w0, w90) + 360.0 <= 720.0, f"thumb_pinion G{k}: +1 turn exceeds 2 passes ({max(w0, w90) + 360.0:.1f} deg)"
+
+    # Docs and guide Step 50 explicitly document J13 drum crimping and 1 extra turn
+    root = Path(__file__).resolve().parents[1]
+    assembly = (root / "docs" / "assembly.md").read_text()
+    j13_step = assembly[assembly.index("4. Anchor and wind the J13 pair") : assembly.index("5. Push the wire down")]
+    assert "#1 crimp" in j13_step and "45°" in j13_step and "extra turn" in j13_step
+    steps = {s.title: s for s in book.steps()}
+    s_thumb = steps["Thumb tendons"]
+    s_rot = steps["Thumb rotation tendons (J13)"]
+    assert dict(s_thumb.hw).get("crimp1") == 4, f"Step 49 should allocate 4 crimp1 (J14+J15), got {s_thumb.hw}"
+    assert dict(s_rot.hw).get("crimp1") == 2, f"Step 50 should allocate 2 crimp1 (J13 drum), got {s_rot.hw}"
+    assert "crimper" in s_rot.tools, f"Step 50 missing crimper tool: {s_rot.tools}"
+    assert "45°" in s_rot.text and "extra turn" in s_rot.text and "#1" in s_rot.text
+
+
+def test_servo_spool_positive_retention_top_deck_and_window_crimper_access():
+    """NEON-R3-2 + CARBON-R3-2: servo_spool (J01-J15) must replace its open through-flange radial
+    chute with positive-retention chordal through-bores exiting onto a recessed +Z open-top crimp
+    deck accessible straight down through all 15 forearm shell windows at 1500 us (MID):
+    - 360 deg intact bottom, middle, and top flanges (zero flange notch, unobstructed 2nd wrap);
+    - positive radial & axial retention (1.90 x 1.50 mm #1 crimp bears on >= 1.20 mm solid PETG
+      deck around a 0.90 mm bore and cannot pull through under 27.4 N stall or slack springback);
+    - true 3D B-Rep walls >= 1.20 mm on all bearing/top-flange/M2/bottom/bore-to-bore/G1 walls and
+      >= 2 * NOZZLE (0.80 mm) through the fixed 3.05 mm horn-hub-to-Groove-1 annulus on G0;
+    - 0.0000 mm^3 clash for a 4.50 x 2.50 x 25 mm crimper-jaw envelope descending straight through
+      the dorsal/palmar forearm shell windows onto BOTH seats across ALL 15 J01-J15 spools at MID;
+    - seated #1 crimps clear all 30 overhead liners (>= CLEARANCE) and P+ wrist rope across full
+      360 deg rotation; and tools/guide/scene.py:spool_grooves() returns the exact top-deck seats."""
+    import numpy as np
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from cad import forearm as F
+    from cad import kinematics as K
+    from cad import routes as R
+    from cad import wrist as W
+    from cad import wrist_bay as WB
+    from cad.palm import _box
+    from cad.thumb import _zcyl
+    from tools.guide import scene as S
+
+    def bdist(wp1: cq.Workplane, wp2: cq.Workplane) -> float:
+        ex = BRepExtrema_DistShapeShape(wp1.val().wrapped, wp2.val().wrapped)
+        ex.Perform()
+        return float(ex.Value())
+
+    assert hasattr(F, "servo_spool_anchors"), "NEON-R3-2/CARBON-R3-2: cad.forearm must expose servo_spool_anchors()"
     spool = F.servo_spool()
     assert spool.val().isValid() and len(spool.solids().vals()) == 1
-    r, h = P.SPOOL_FLANGE_D / 2, P.SPOOL_HEIGHT
-    r_groove = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2
+    r_fl, h = P.SPOOL_FLANGE_D / 2, P.SPOOL_HEIGHT
+    r_gr = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2
     gw = P.SERVO_SPOOL_GROOVE_W
+    z_deck = P.SERVO_SPOOL_DECK_Z
     hc = P.HORN_CLEAR
     aw = P.MG90S_HORN_ARM_W / 2 + hc
     pocket = _zcyl(P.MG90S_HORN_HUB_D / 2 + hc, -1.0, P.MG90S_HORN_HUB_H + hc).union(
         _box(0.0, P.MG90S_HORN_ARM_LEN + hc, -aw, aw, -1.0, P.MG90S_HORN_ARM_T + hc)
     )
+    screw_shaft = _zcyl(P.HORN_SCREW_CLEAR / 2, -1.0, h + 1.0)
     screw_head = _zcyl(P.HORN_SCREW_HEAD_D / 2, h - P.HORN_SCREW_HEAD_H, h + 1.0)
-    grooves = [_zcyl(r + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw)) for zc in F.SPOOL_GROOVE_Z]
-    slots = [F._servo_spool_slot(k) for k in range(2)]
-    for k in range(2):
-        ang = 90.0 + 180.0 * k
-        zc = P.SERVO_SPOOL_SLOT_Z[k]
-        r_start = P.SERVO_SPOOL_SLOT_R0
-        assert bdist(slots[k], pocket) >= 1.20, f"servo_spool slot {k} to horn pocket < 1.20 mm"
-        assert bdist(slots[k], grooves[1 - k]) >= 1.20, f"servo_spool slot {k} to other groove < 1.20 mm"
-        assert bdist(slots[k], screw_head) >= 1.20, f"servo_spool slot {k} to screw head < 1.20 mm"
-        assert zc - P.SERVO_SPOOL_SLOT_H / 2 >= 1.20 and h - (zc + P.SERVO_SPOOL_SLOT_H / 2) >= 1.20
-        # Full radial swept insertion from seat floor out past r_flange (+1.5 mm)
-        tube_u = cq.Workplane("YZ", origin=(r_start + 0.05, 0.0, zc)).circle(1.30 / 2).extrude(r + 1.5 - r_start).rotate((0, 0, 0), (0, 0, 1), ang)
-        tube_f = cq.Workplane("YZ", origin=(r_start + 0.05, 0.0, zc)).slot2D(1.90, 1.50, 0.0).extrude(r + 1.5 - r_start).rotate((0, 0, 0), (0, 0, 1), ang)
-        assert W._overlap(spool, tube_u) == pytest.approx(0.0, abs=1e-5), f"servo_spool slot {k}: 1.3 mm uncrimped #1 tube blocked"
-        assert W._overlap(spool, tube_f) == pytest.approx(0.0, abs=1e-5), f"servo_spool slot {k}: 1.9x1.5 mm flat #1 tube blocked"
+    grooves = [_zcyl(r_fl + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_gr, zc - gw, zc + gw)) for zc in F.SPOOL_GROOVE_Z]
+    bot_plane = _zcyl(r_fl + 2.0, -1.0, 0.0)
+
+    # 1. All three groove flanges stay 100% intact 360 deg (zero notch!)
+    bf = _zcyl(r_fl - 0.05, 0.05, F.SPOOL_GROOVE_Z[0] - gw / 2 - 0.05).cut(_zcyl(r_gr + 0.05, -1.0, h + 1.0))
+    mf = _zcyl(r_fl - 0.05, F.SPOOL_GROOVE_Z[0] + gw / 2 + 0.05, F.SPOOL_GROOVE_Z[1] - gw / 2 - 0.05).cut(_zcyl(r_gr + 0.05, -1.0, h + 1.0))
+    tf = _zcyl(r_fl - 0.05, F.SPOOL_GROOVE_Z[1] + gw / 2 + 0.05, z_deck - 0.05).cut(_zcyl(r_gr + 0.05, -1.0, h + 1.0))
+    for fname, fl in (("bottom", bf), ("middle", mf), ("top", tf)):
+        assert W._overlap(spool, fl) / fl.val().Volume() > 0.999, f"servo_spool {fname} flange notched"
+    assert z_deck - (F.SPOOL_GROOVE_Z[1] + gw / 2) >= 1.20, "top flange deck thickness < 1.20 mm"
+
+    # 2. Positive retention, bore passage, and 3D B-Rep walls
+    anchors = F.servo_spool_anchors()
+    bores = [F._servo_spool_bore(k) for k in range(2)]
+    assert P.SERVO_SPOOL_ANCHOR_BORE < 1.30 < 1.50, "uncrimped and flat #1 crimps must not pull through anchor bore"
+    assert bdist(bores[0], bores[1]) >= 1.20
+    for k, anc in enumerate(anchors):
+        bk = bores[k]
+        a, b = cq.Vector(*anc["entry"]), cq.Vector(*anc["seat"])
+        # Load-bearing & Groove 1 walls >= 1.20 mm; Groove 0 annulus pass-through >= 2 * NOZZLE (0.80 mm)
+        min_annulus = 1.20 if k == 1 else 2 * P.NOZZLE
+        assert bdist(bk, pocket) >= min_annulus, f"servo_spool G{k} bore to horn pocket < {min_annulus:.2f} mm"
+        assert bdist(bk, grooves[1 - k]) >= min_annulus, f"servo_spool G{k} bore to other groove < {min_annulus:.2f} mm"
+        assert bdist(bk, screw_head) >= 1.20 and bdist(bk, screw_shaft) >= 1.20 and bdist(bk, bot_plane) >= 1.20
+        wire = cq.Workplane("XY").add(cq.Solid.makeCylinder(P.TENDON_WIRE_DIAMETER / 2, (b - a).Length, a, (b - a).normalized()))
+        assert W._overlap(spool, wire) == pytest.approx(0.0, abs=1e-5), f"servo_spool G{k}: 0.5 mm wire blocked"
+        # Solid >= 1.20 mm bearing deck directly under the seated 1.90 x 1.50 mm #1 crimp
+        rx, ry = b.x / math.hypot(b.x, b.y), b.y / math.hypot(b.x, b.y)
+        deck_pl = cq.Plane(origin=(b.x, b.y, z_deck - 1.20), xDir=(rx, ry, 0.0), normal=(0.0, 0.0, 1.0))
+        deck_box = cq.Workplane(deck_pl).rect(1.90, 1.90).extrude(1.20)
+        assert W._overlap(spool, deck_box) / deck_box.cut(bk).val().Volume() >= 0.99, f"servo_spool G{k}: bearing deck compromised"
+        # Unobstructed +Z insertion of flat/uncrimped #1 tube and 4.50 x 2.50 x 25 mm crimper jaws onto z_deck
+        jaw_pl = cq.Plane(origin=(b.x, b.y, z_deck + 0.02), xDir=(rx, ry, 0.0), normal=(0.0, 0.0, 1.0))
+        crimp_probe = cq.Workplane(jaw_pl).rect(1.50, 1.90).extrude(10.0)
+        jaw_probe = cq.Workplane(jaw_pl).rect(2.50, 4.50).extrude(25.0)
+        assert W._overlap(spool, crimp_probe) == pytest.approx(0.0, abs=1e-5), f"servo_spool G{k}: #1 crimp blocked"
+        assert W._overlap(spool, jaw_probe) == pytest.approx(0.0, abs=1e-5), f"servo_spool G{k}: crimper jaw blocked on spool"
+
+    # 3. Full forearm assembly: ALL 15 J01-J15 spools clear 4.50 x 2.50 x 25 mm crimper jaws through shell windows at MID
+    parts = F.all_parts()
+    items = F.forearm_items(parts)
+    for j, (tier, side, col, z) in zip(K.MG90S_JOINTS, F.slots()):
+        tag = f"t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"
+        for k, anc in enumerate(anchors):
+            bx, by, bz = anc["seat"]
+            rx, ry = bx / math.hypot(bx, by), by / math.hypot(bx, by)
+            jaw_local = cq.Workplane(cq.Plane(origin=(bx, by, bz + 0.02), xDir=(rx, ry, 0.0), normal=(0.0, 0.0, 1.0))).rect(2.50, 4.50).extrude(25.0)
+            jaw_world = F.place_spool(jaw_local, side, col, z)
+            for nm, wp in items.items():
+                if nm == f"mg90s_{tag}":
+                    continue
+                if F._bbox_hit(jaw_world, wp):
+                    assert W._overlap(jaw_world, wp) == pytest.approx(0.0, abs=1e-5), (
+                        f"CARBON-R3-2: {j.code} ({tag}) seat {k} +Z crimper jaw hits {nm}"
+                    )
+
+    # 4. Seated #1 crimps + trimmed tails clear all 30 overhead liners (>= CLEARANCE) and P+ wrist rope across full rotation
+    all_routes = R.routes()
+    wropes = WB.ropes()
+    crimp_r_max = max(math.hypot(anc["seat"][0], anc["seat"][1]) for anc in anchors) + 0.80
+    crimp_z_top = z_deck + 1.50 + 0.30
+    for tier, side, col, z in F.slots():
+        ax, ay, az = F.spool_axis(side, col, z)
+        y0, y1 = sorted((ay + side * z_deck, ay + side * crimp_z_top))
+        for rt in all_routes:
+            pts = rt.liner[rt.forearm_from :]
+            if np.sign(pts[-1][1]) != side:
+                continue
+            if pts[:, 2].min() > az + crimp_r_max + 2.0 or pts[:, 2].max() < az - crimp_r_max - 2.0:
+                continue
+            seg = np.vstack([p + (q - p) * np.linspace(0, 1, max(int(np.linalg.norm(q - p) / 0.5), 2))[:, None] for p, q in zip(pts[:-1], pts[1:])])
+            dr = np.maximum(np.hypot(seg[:, 0] - ax, seg[:, 2] - az) - crimp_r_max, 0.0)
+            dy = np.maximum(np.maximum(y0 - seg[:, 1], seg[:, 1] - y1), 0.0)
+            gap = float(np.hypot(dr, dy).min()) - R.LINER_R
+            assert gap >= P.CLEARANCE - 0.01, f"seated #1 crimp on t{tier} hits liner {rt.name}: gap={gap:.3f} mm"
+        for rn, wr in wropes.items():
+            pts = wr.points()
+            seg = np.vstack([p + (q - p) * np.linspace(0, 1, max(int(np.linalg.norm(q - p) / 0.5), 2))[:, None] for p, q in zip(pts[:-1], pts[1:])])
+            dr = np.maximum(np.hypot(seg[:, 0] - ax, seg[:, 2] - az) - crimp_r_max, 0.0)
+            dy = np.maximum(np.maximum(y0 - seg[:, 1], seg[:, 1] - y1), 0.0)
+            gap = float(np.hypot(dr, dy).min()) - P.WRIST_TENDON_WIRE_DIAMETER / 2
+            assert gap >= P.CLEARANCE, f"seated #1 crimp on t{tier} too close to {rn}: gap={gap:.3f} mm"
+
+    # 5. tools/guide/scene.py:spool_grooves() returns the exact servo_spool top-deck seat coordinates
+    M, _, seats = S.spool_grooves("index_mcp_flex")
+    inv = np.linalg.inv(M)
+    for k, anc in enumerate(anchors):
+        got = (inv @ np.array([*seats[k], 1.0]))[:3]
+        assert np.allclose(got, anc["seat"], atol=1e-4), f"spool_grooves seat {k} mismatch: {got} vs {anc['seat']}"
 
 
 def test_every_spool_wrap_angle_never_unwinds_and_fits_single_layer():
-    """NEON-R2-1 + OPUS-R2-2: For every tendon spool (J01-J17, all 34 tendons), across full joint
-    travel plus +/-10 deg trim with 1 extra full turn wound on the groove: (a) min_wrap_deg >= 30 deg
-    (never unwinds past anchor), and (b) ceil(max_wrap_deg / 360) * wire_d <= groove_w (every pass
-    sits side by side in a single radial layer without stacking). For both wrist spools, even 0 extra
-    turns keeps min_wrap_deg >= 30 deg (so wrist_yaw Y- never unwinds past its anchor)."""
+    """NEON-R2-1 + OPUS-R2-2 + NEON-R3-4: For every tendon spool (J01-J17, all 34 tendons), across
+    full joint travel plus L5 j.cross coupling and full +/-CAL_TRIM_LIMIT_DEG (20 deg on MG90S,
+    10 deg on wrist MG996R, clamped at the +/-90 deg physical servo end-stop) with 1 extra full
+    turn wound on the groove: (a) min_wrap_deg >= 30 deg (never unwinds past anchor), and
+    (b) ceil(max_wrap_deg / 360) * wire_d <= groove_w (every pass sits side by side in a single
+    radial layer without stacking). For both wrist spools, even 0 extra turns keeps min_wrap_deg >= 30 deg."""
     import numpy as np
 
     from cad import forearm as F
@@ -342,14 +632,18 @@ def test_every_spool_wrap_angle_never_unwinds_and_fits_single_layer():
     from cad import wrist_bay as WB
 
     tf = K.instance_transforms()
-    trim = 10.0
 
-    # J01-J15 finger & thumb MG90S spools
+    # J01-J15 finger & thumb MG90S spools: full CAL_TRIM_LIMIT_DEG (20 deg) + j.cross coupling!
+    mg90s_anchors = F.servo_spool_anchors()
     for seat in F.row_seats():
         if seat.joint == "spare":
             continue
         j = P.JOINT_BY_NAME[seat.joint]
         half = j.ratio * (j.hi - j.lo) / 2
+        if j.cross_from:
+            j_prev = P.JOINT_BY_NAME[j.cross_from]
+            half += abs(j.cross) * (j_prev.hi - j_prev.lo) / 2
+        max_dev = min(half + P.CAL_TRIM_LIMIT_DEG, P.SERVO_RANGE_DEG / 2)
         M = tf[f"spool_{j.code}"]
         R, t = M[:3, :3], M[:3, 3]
         p_tan = R.T @ (np.array(seat.at(seat.tangent)) - t)
@@ -357,17 +651,19 @@ def test_every_spool_wrap_angle_never_unwinds_and_fits_single_layer():
         tan_az = math.degrees(math.atan2(p_tan[1], p_tan[0])) % 360.0
         wdir = 1 if (p_tan[0] * v[1] - p_tan[1] * v[0]) > 0 else -1
         k = 0 if seat.kind == "inner" else 1
-        anc_az = 90.0 + 180.0 * k
+        ex, ey = mg90s_anchors[k]["entry"][:2]
+        anc_az = math.degrees(math.atan2(ey, ex)) % 360.0
         wrap0 = (wdir * (anc_az - tan_az)) % 360.0
-        min_w = 360.0 + wrap0 - half - trim
-        max_w = 360.0 + wrap0 + half + trim
+        min_w = 360.0 + wrap0 - max_dev
+        max_w = 360.0 + wrap0 + max_dev
         passes = math.ceil(max_w / 360.0)
         assert min_w >= 30.0, f"{j.code} {seat.kind}: unwinds to {min_w:.1f} deg"
         assert passes * P.TENDON_WIRE_DIAMETER <= P.SERVO_SPOOL_GROOVE_W + 1e-9, (
             f"{j.code} {seat.kind}: {passes} passes x {P.TENDON_WIRE_DIAMETER} > {P.SERVO_SPOOL_GROOVE_W} (max={max_w:.1f} deg)"
         )
 
-    # J16-J17 wrist MG996R spools
+    # J16-J17 wrist MG996R spools (+/-WRIST_SERVO_END_MARGIN_DEG = 10 deg)
+    trim_w = P.WRIST_SERVO_END_MARGIN_DEG
     ropes = WB.ropes()
     for joint, spool_key, rnames in (("wrist_pitch", "spool_J16", ("P-", "P+")), ("wrist_yaw", "spool_J17", ("Y+", "Y-"))):
         j = P.JOINT_BY_NAME[joint]
@@ -386,16 +682,43 @@ def test_every_spool_wrap_angle_never_unwinds_and_fits_single_layer():
             anc_az = math.degrees(math.atan2(ey, ex)) % 360.0
             wrap0 = (wdir * (anc_az - tan_az)) % 360.0
             # Even with 0 extra turns, never unwinds past anchor across full travel + trim!
-            min_w0 = wrap0 - half - trim
+            min_w0 = wrap0 - half - trim_w
             assert min_w0 >= 30.0, f"{joint} {rn}: 0-extra-turn wrap unwinds to {min_w0:.1f} deg"
             # With 1 extra full turn, max wrap <= 2 side-by-side passes <= WRIST_SPOOL_GROOVE_W
             min_w1 = 360.0 + min_w0
-            max_w1 = 360.0 + wrap0 + half + trim
+            max_w1 = 360.0 + wrap0 + half + trim_w
             passes = math.ceil(max_w1 / 360.0)
             assert min_w1 >= 360.0, f"{joint} {rn}: 1-extra-turn min wrap {min_w1:.1f} deg"
             assert passes * P.WRIST_TENDON_WIRE_DIAMETER <= P.WRIST_SPOOL_GROOVE_W + 1e-9, (
                 f"{joint} {rn}: {passes} passes x {P.WRIST_TENDON_WIRE_DIAMETER} > {P.WRIST_SPOOL_GROOVE_W} (max={max_w1:.1f} deg)"
             )
+
+
+def test_r4_guide_callout_and_assembly_fit_table_match_spool_and_pinion_anchors():
+    """NEON-R3-3 + CARBON-R3-3: s-wrist-pulltest must label the wrist_yaw_spool seat as
+    'open-top crimp bay' (not stale 'crimp slot'), and docs/assembly.md section 3 fit table must
+    accurately distinguish all #1 and #2 crimp seats across fingers/knuckles, thumb_pinion,
+    servo_spool, wrist ring lugs/hand-mount ears, and wrist spools."""
+    from pathlib import Path
+
+    from tools.guide import book
+
+    root = Path(__file__).resolve().parents[1]
+    book_src = (root / "tools" / "guide" / "book.py").read_text()
+    assert '"crimp slot"' not in book_src, "NEON-R3-3: tools/guide/book.py still labels s-wrist-pulltest as 'crimp slot'"
+    pull = next(s for s in book.steps() if s.key == "pull")
+    labels = [m[2] for m in pull.fig.marks if m[0] == "label"]
+    assert any("open-top crimp bay" in lb for lb in labels), f"s-wrist-pulltest missing 'open-top crimp bay': {labels}"
+
+    assembly = (root / "docs" / "assembly.md").read_text()
+    fit_sec = assembly[assembly.index("## 3. Fits and hardware") : assembly.index("### Screws")]
+    assert "wrist spools | 3.0 × 2.2 mm" not in fit_sec, "NEON-R3-3: fit table still puts wrist spools in 3.0 x 2.2 mm slot row"
+    assert "thumb_pinion" in fit_sec or "thumb pinion" in fit_sec.lower(), "CARBON-R3-3: fit table missing thumb_pinion #1 crimp pockets"
+    assert "servo_spool" in fit_sec or "servo spools" in fit_sec.lower(), "CARBON-R3-3: fit table missing servo_spool #1 crimp seats"
+    assert "wrist spools" in fit_sec.lower() and f"{P.WRIST_TENDON_BORE} mm" in fit_sec, "NEON-R3-3: fit table missing wrist spool chordal bore / open-top bay row"
+    assert f"{P.SERVO_SPOOL_ANCHOR_BORE} mm" in fit_sec, "CARBON-R3-3: fit table missing servo_spool bore dimension"
+    assert "spool's radial slot" not in assembly, "docs/assembly.md still refers to obsolete radial slot on servo_spool"
+    assert "spool's radial slot" not in book_src, "tools/guide/book.py still refers to obsolete radial slot on servo_spool"
 
 
 def test_wrist_ring_pitch_lug_outer_wall_keeps_1mm_without_shrinking_mount_gap():

@@ -673,7 +673,7 @@ def _wrist() -> list[Step]:
     pre = np.linalg.inv(M)
     sp = "spool_" + P.JOINT_BY_NAME["wrist_yaw"].code
     s3 = Fig("s-wrist-pulltest", S.parts([sp], "new", pre=pre), V(110, 26), (90.0, 50.0),
-             [label(trimesh.transform_points([seats[0]], pre)[0], "crimp slot", 22, 14)], max_scale=2.0)  # fmt: skip
+             [label(trimesh.transform_points([seats[0]], pre)[0], "open-top crimp bay", 22, 14)], max_scale=2.0)  # fmt: skip
     slot_w, slot_t = P.WRIST_FERRULE_SEAT
     anchors = [np.array([a[0], a[1], a[1] + (0, 0, -18)]) for a in S.yaw_tendons()]
     s4 = Fig("s-wrist-yaw-anchor", new(["wrist_hand_mount"]), V(64, 34), HALF,
@@ -1268,15 +1268,17 @@ def _tendons() -> list[Step]:
              "from the end, seat it in its ferrule seat and run the rope back through its channel. The four flex tendons pass the knuckle "
              "block's window.", "assembly 9.2, 9.3", hw=[("crimp1", 6)], tools=["crimper"], fig=s1, repeat=4, full=True),
         Step(6, "Thumb tendons", f"Anchor {tj['cmc_abd'].code} in the metacarpal and {tj['mcp_flex'].code} in the proximal phalanx, as for a "
-             f"finger, and run them back through the rotor's yoke. The {tj['cmc_rot'].code} pair winds on the pinion's drum, one tendon per groove.",
-             "assembly 9, decisions M12", hw=[("crimp1", 6)], tools=["crimper"], fig=s2, checks=_yoke_check()),
-        Step(6, f"Thumb rotation tendons ({tj['cmc_rot'].code})", f"The two {tj['cmc_rot'].code} liners came up the wrist tunnel with the others "
-             f"([[wrist-on]]). Give each one quarter turn, no tighter than {fmt(P.LINER_BEND_RADIUS)} mm in radius, towards its seat in the boss "
-             f"on the palm's floor, beside the comb. Trim it to reach the seat with the wrist straight, plus {liner_spare} mm, push it in to the "
-             f"shoulder, {fmt(P.LINER_SEAT_DEPTH)} mm, and fix it with a drop of CA glue. Thread each rope through its liner and seat: it comes out of the palmar face "
-             "beside the drum. The rope from the upright seat goes in the drum's groove nearer the wrist, round the drum's ulnar side. The "
-             "rope from the leaning seat goes in the other groove, over the drum's dorsal side. Each must run straight from the palm to the drum.",
-             "assembly 9.3, 9.4, decisions M20", extra=[("ca", "")], tools=["cutters", "gloves"], fig=s_rot, key="rot-liners"),
+             f"finger, and run them back through the rotor's yoke. The {tj['cmc_rot'].code} pair anchors on the pinion's drum ([[rot-liners]]).",
+             "assembly 9, decisions M12", hw=[("crimp1", 4)], tools=["crimper"], fig=s2, checks=_yoke_check()),
+        Step(6, f"Thumb rotation tendons ({tj['cmc_rot'].code})", f"Turn the two {tj['cmc_rot'].code} liners ([[wrist-on]]) a quarter turn "
+             f"(radius ≥ {fmt(P.LINER_BEND_RADIUS)} mm) into the palm-floor boss beside the comb. Trim it with {liner_spare} mm spare, push "
+             f"{fmt(P.LINER_SEAT_DEPTH)} mm to the shoulder and fix with CA glue. Lift the pinion off its bearings, feed each "
+             f"{fmt(P.TENDON_WIRE_DIAMETER)} mm wire from its groove through the {fmt(P.TENDON_BORE)} mm chordal bore out its open-bottom "
+             f"pocket, crimp a #1 tube flat in open air ({from_end} mm from the end, trim flush) and pull it home against the vertical pocket "
+             "wall. Drop the pinion back at 45° mid-range, wind one full extra turn per groove (~1.5 turns, ≤ 2 passes), and feed each free "
+             "end up into its liner: wrist-side groove round the ulnar side to the upright seat; other groove over the dorsal side to the "
+             "leaning seat. Each must run straight from palm to drum.",
+             "assembly 9.3, 9.4, decisions M20", hw=[("crimp1", 2)], extra=[("ca", "")], tools=["crimper", "cutters", "gloves"], fig=s_rot, key="rot-liners"),
         Step(6, "Liners into the hand", "The liners already end in the forearm ([[rowcombs]]), and their free ends already come up through "
              f"the ring and the wrist tunnel ([[wrist-on]]). The two {tj['cmc_rot'].code} liners are in ([[rot-liners]]); these are the other "
              f"{D.N_FINGER_TENDONS - 2}. A finger's liners end in the palm's comb. The four "
@@ -1303,8 +1305,9 @@ def _tendons() -> list[Step]:
         Step(6, "Onto the spools", "Push each rope down its liner until it comes out of the liner's seat beside its spool. The rope from an "
              "inner seat goes in the groove nearer the servo, round the side of the spool that faces the middle of the forearm; the rope "
              f"from an outer seat goes in the other groove, round the spool's outer side. Through the shell's windows, wind each {turns} turns "
-             "(one full extra turn past the anchor — at most two side-by-side passes in the 1.2 mm groove) and seat its second crimp tube in the "
-             "spool's radial slot. Leave that crimp loose until calibration. The four wrist ropes are already at their spools ([[wristropes]]): "
+             f"(one full extra turn past the anchor — at most two side-by-side passes in the {fmt(P.SERVO_SPOOL_GROOVE_W)} mm groove), push its end up "
+             f"through the angled {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bore onto the spool's recessed open-top crimp deck, and thread its second "
+             "#1 crimp tube onto the wire. Leave that crimp loose until calibration. The four wrist ropes are already at their spools ([[wristropes]]): "
              f"wind each pitch rope round its groove through the dorsal shell's last window (one full extra turn in the {fmt(P.WRIST_SPOOL_GROOVE_W, 2)} mm groove, up to two side-by-side passes across the stroke, never a third pass), push its straight end "
              "through the angled 1.5 mm chordal bore onto the open-top crimp bay on the spool's stepped top cap, and thread a #2 crimp tube onto it; "
              f"do the same for each yaw rope through the palmar shell's window, winding one full extra turn round its {fmt(P.WRIST_SPOOL_GROOVE_W, 2)} mm groove and threading through its chordal bore into its open-top crimp bay. Leave those crimps loose too.",
@@ -1503,7 +1506,8 @@ def _calibration() -> list[Step]:
              extra=[("labels", ""), ("paint_pen", "")], tools=["computer"], code=code_blocks("calibration.md", "## 2. Centre the servos")[0]),
         Step(8, "Set each tendon pair", f"One joint at a time{', all but ' + unrouted if unrouted else ''}, with the hand powered and every servo holding "
              "its centre: check the joint's witness mark lines up, set it to mid-range with the gauge, pull both tendons taut without moving "
-             "the joint or the mark, close the second crimp against the spool's seat and press Enter. Each "
+             "the joint or the mark, squeeze each second crimp flat straight down through the shell window flush against the spool's recessed open-top "
+             "crimp deck (or the wrist spool's open-top crimp bay), trim the tail flush (~0.3 mm on MG90S spools, ~2 mm on wrist spools), and press Enter. Each "
              f"joint must then hold its angle with less than {play}° of play.", "calibration 1, 3", tools=["gauge", "crimper", "computer"],
              code=code_blocks("calibration.md", "## 3. Set the tendons")[0]),
         Step(8, "Trim each joint", f"Hold mid-range, measure the joint, and set its trim to minus the error times the joint's ratio (a "

@@ -176,6 +176,14 @@ THUMB_PLATE_Z, THUMB_PLATE_T = 28.0, 6.0  # gear plate bottom z and thickness (t
 THUMB_PLATE_WALL = 2.5  # plate material around each bearing pocket
 THUMB_STACK_GAP = 1.0  # axial gap between plate, drum layer and gear layer
 THUMB_DRUM_H = 7.0  # tendon drum on the pinion: two grooves at SERVO_SPOOL_PCD
+# Thumb pinion (J13) open-bottom #1 crimp anchors (audit 2026-12-07, CARBON-R3-1): smooth 49 deg
+# chordal 1.2 mm (TENDON_BORE) through-bores into open-bottom z = 0 pockets (length x width),
+# keeping all 3D B-Rep walls >= 1.21 mm and all three drum flanges intact 360 deg.
+THUMB_PINION_POCKET = (2.20, 2.00)  # (length along chord, radial width) of open-bottom #1 crimp pocket
+THUMB_PINION_POCKET_Y = (-4.40, 4.40)  # chord y-offset for groove 0 (wrist) and groove 1 (gear)
+THUMB_PINION_POCKET_X0 = -1.10  # x of vertical bearing wall (pocket spans [X0, X0 + len])
+THUMB_PINION_POCKET_Z = (2.85, 5.35)  # axial roof of open-bottom pocket (z = 0..top) for grooves 0 and 1
+THUMB_PINION_ANCHOR_Z = ((2.15, 1.85), (4.78, 4.30))  # (entry z at r_groove, exit z at bearing wall) per groove
 THUMB_GEAR_FACE_W = 5.0
 THUMB_GEAR_PRESSURE_DEG, THUMB_GEAR_BACKLASH = 20.0, 0.15  # backlash in mm at the pitch circle
 THUMB_GEAR_RATIO = THUMB_DRIVEN_TEETH / THUMB_PINION_TEETH  # 1.5
@@ -319,8 +327,12 @@ WRIST_SERVO_X = 2.25  # body centre offset from the forearm axis, away from the 
 MG996R_HOLE_PITCH_W = 10.0  # the two holes in each MG996R tab, across the body width (nominal, measure yours)
 WRIST_SPOOL_PCD = {"wrist_pitch": 23.5, "wrist_yaw": 20.6}  # tendon pitch circle of each wrist spool
 WRIST_SPOOL_FLANGE, WRIST_SPOOL_WEB = 1.5, 1.2  # flange above the pitch radius; pocket roof, rib and top flange
-WRIST_SPOOL_CAP_H, WRIST_SPOOL_CAP_R = 3.55, 9.10  # stepped open-top crimp anchor cap above the intact top flange (audit 2026-12-07, NEON-R2-1/2/3)
-WRIST_SPOOL_FLANGE_BEVEL, WRIST_SPOOL_CAP_BEVEL = 0.60, 0.75  # 45 deg top outer bevels keeping pitch spool >= 1.23 mm clear of dorsal shell and >= 0.55 mm clear of R_IN
+WRIST_SPOOL_CAP_H = 3.55  # height of tapered stepped open-top crimp anchor cap above the intact top flange (audit 2026-12-07, NEON-R2-1/2/3, NEON-R3-1)
+# Per-spool tapered cap profile (r_bot, r_top, cyl_h): cylindrical base r_bot from z_fl_top to z_fl_top + cyl_h
+# (keeping all 3D B-Rep walls including cap_ext_void >= WRIST_SPOOL_WEB = 1.20 mm and 0 top-flange breaches),
+# tapering cleanly to r_top at z = h (keeping pitch >= 1.12 mm clear of dorsal shell and >= 0.38 mm inside R_IN).
+WRIST_SPOOL_CAP_PROFILE = {"wrist_pitch": (11.75, 8.70, 0.95), "wrist_yaw": (10.80, 9.60, 1.20)}
+WRIST_SPOOL_FLANGE_BEVEL = 0.60  # 45 deg top outer flange bevel
 WRIST_PITCH_ROOF_MIN = 1.50  # minimum 3D B-Rep roof PETG above every wrist spool chordal bore exit (actual >= 1.59 mm)
 WRIST_RING_SEAT_INSET = 0.35  # radial inset of pitch sector lug crimp seat toward ring interior, raising outer wall from 0.69 to 1.04 mm (audit 2026-12-07)
 WRIST_SERVO_END_MARGIN_DEG = 10.0  # servo travel each wrist servo keeps unused at both ends
@@ -338,8 +350,16 @@ MG90S_HORN_HUB_D, MG90S_HORN_HUB_H = 7.0, 4.0  # stock single-arm horn (nominal,
 MG90S_HORN_ARM_W, MG90S_HORN_ARM_T, MG90S_HORN_ARM_LEN = 5.5, 2.0, 4.5  # arm trimmed to 4.5 mm from the centre
 HORN_SCREW_CLEAR, HORN_SCREW_HEAD_D, HORN_SCREW_HEAD_H = 2.4, 4.4, 1.0
 SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat depth in wrist ring sector lug
-SERVO_SPOOL_SLOT_W, SERVO_SPOOL_SLOT_H = 2.00, 1.60  # obround radial through-flange #1 crimp slot (tangential x axial; audit 2026-12-07, NEON-R2-2)
-SERVO_SPOOL_SLOT_R0, SERVO_SPOOL_SLOT_Z = 4.95, (2.06, 4.94)  # radial floor (>= 1.25 mm from horn hub) and groove-0/1 axial centres (>= 1.20 mm from faces & other groove)
+# MG90S servo_spool positive-retention +Z top-accessible #1 crimp anchors (audit 2026-12-07, NEON-R3-2, CARBON-R3-2):
+# recessed open-top crimp deck at z = SERVO_SPOOL_DECK_Z (1.203 mm intact 360 deg top flange above groove 1, central M2
+# screw boss r <= 3.40 and outer rim r >= 7.60 kept at z = SPOOL_HEIGHT = 7.00 mm so worst_rope = 1.250 mm and
+# horn_plastic = 1.80 mm stay unchanged), with 0.90 mm chordal through-bores exiting at r = 4.70 mm.
+SERVO_SPOOL_DECK_Z = 6.47
+SERVO_SPOOL_DECK_R = (3.40, 7.60)  # (central M2 boss outer r, outer flange rim inner r)
+SERVO_SPOOL_ANCHOR_BORE = 0.90  # passes 0.50 mm bare wire with 0.40 mm clearance; blocks 1.30 mm uncrimped & 1.90x1.50 flat #1 tubes
+SERVO_SPOOL_ANCHOR_R = 4.70  # bore exit radius on z = SERVO_SPOOL_DECK_Z (seated #1 crimps stay inside r <= 5.50, clearing all liners & P+)
+SERVO_SPOOL_ANCHOR_ANG = ((85.0, 140.0), (265.0, 320.0))  # (groove entry deg, deck exit deg) for grooves 0 and 1
+SERVO_SPOOL_ANCHOR_Z_IN = (2.10, 4.85)  # groove root entry z for grooves 0 and 1
 SHELL_EAR_Z = (-32.0, -115.0, -180.0, -262.0)  # clamshell ears: M3 bolt through shell, spine, shell. Two rows on each printed length of a shell, none on a joint
 SHELL_EAR_REACH, SHELL_EAR_T, SHELL_EAR_LEN, SHELL_EAR_BOLT_X = 8.0, 4.0, 10.0, 42.0
 M3_NUT_AF, M3_NUT_T = 5.5, 2.4
