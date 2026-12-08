@@ -503,13 +503,16 @@ def test_thumb_pinion_open_bottom_chordal_anchors_walls_and_j13_docs():
 def test_servo_spool_positive_retention_top_deck_and_window_crimper_access():
     """NEON-R3-2 + CARBON-R3-2 + CARBON-R4-1: servo_spool_cw / servo_spool_ccw (J01-J15) must keep:
     - 360 deg intact bottom, middle, and top flanges (1.733 mm top flange above Groove 1);
-    - forward-tangent 1.00 mm chordal bores exiting strictly normally (90.0 deg incidence) through
-      upward-facing bore-normal bearing walls into open-top locating crimp pockets (z = 5.50 mm floor)
+    - forward-tangent 0.80 mm chordal bores exiting strictly normally (90.0 deg incidence) through
+      upward-facing bore-normal bearing walls into outward-relieved open-side crimper bays
       inside a compact 0.60 mm stepped central anchor cap (r = 5.50 mm, z = 7.60 mm);
-    - non-tautological 3D B-Rep bearing check (un-subtracted denominator: >= 2.00 mm^2 solid PETG
-      bearing area at >= 70% solid fill across 0.80 mm and 1.20 mm depth, >= 1.20 mm unbroken PETG
-      behind all 48 perimeter samples around the bore in the -d pull direction, >= 0.90 mm vertical
-      PETG roof above the bore ceiling, and 0.0000 mm^3 blind step at exit);
+    - physically conservative perimeter- and solid-area-conserving 3D B-Rep bearing check for
+      Beadalon #1 crimp tubes (OD 1.30 x ID 0.80 mm, C = pi*1.30 = 4.084 mm, solid tube+wire area
+      <= 1.021 mm^2): flattened stadiums (1.47x1.00 mm at t=1.00, 1.53x0.90 mm at t=0.90, both
+      outer stadium and hollow-subtracted solid metal, horiz & vert) and uncrimped Ø1.30 mm ring
+      all keep 27.4 N stall bearing stress <= 45 MPa PETG limit, with >= 1.20 mm unbroken PETG
+      behind all perimeter samples in -d, >= 1.00 mm BRepClass3d vertical roof above G1, and
+      0.0000 mm^3 blind step at exit;
     - >= 1.20 mm walls for Groove 1 bore, both pockets, M2 head/shaft, and cap rim (>= 0.80 mm
       non-bearing annulus walls at Groove 0);
     - 0.0000 mm^3 clash for coaxial #1 crimp + 0.3 mm tail & vertical drop-in, plus 4.50 x 2.50 x 25 mm
@@ -531,6 +534,7 @@ def test_servo_spool_positive_retention_top_deck_and_window_crimper_access():
     from cad import wrist_bay as WB
     from cad.palm import _box
     from cad.thumb import _zcyl
+    from tools import loads as L
     from tools.guide import scene as S
 
     def bdist(wp1: cq.Workplane, wp2: cq.Workplane) -> float:
@@ -616,20 +620,58 @@ def test_servo_spool_positive_retention_top_deck_and_window_crimper_access():
             wire = cq.Workplane("XY").add(cq.Solid.makeCylinder(P.TENDON_WIRE_DIAMETER / 2, (b - a).Length + 1.8, a, d))
             assert W._overlap(spool, wire) == pytest.approx(0.0, abs=1e-5), f"servo_spool_{parity} G{k}: 0.5 mm wire blocked"
 
-            # OPUS-R5-1/2 + NEON-R5-1: HONEST 3D B-Rep bearing-area (actual #1 crimp footprints!), unbroken PETG, & real BRepClass3d roof checks!
+            # NEON-R6-1 + OPUS-R5-1/2 + NEON-R5-1: PHYSICALLY CONSERVATIVE 3D B-Rep bearing check for Beadalon #1 crimp tubes!
+            # Beadalon #1 tube: OD = 1.30 mm, ID = 0.80 mm (wall = 0.25 mm), C_od = pi*1.30 = 4.084 mm,
+            # metal + 0.50 mm wire solid cross-section = pi/4*(1.30^2 - 0.80^2 + 0.50^2) = 1.0210 mm^2.
+            stall_n = max(t.tension_n for t in L.tendon_loads() if t.joint not in L.WRIST_JOINTS)
+            d_od, d_id, d_wire = 1.30, 0.80, P.TENDON_WIRE_DIAMETER
+            wall_c = (d_od - d_id) / 2.0
+            c_od = math.pi * d_od
+            a_solid_max = math.pi / 4.0 * (d_od**2 - d_id**2 + d_wire**2)
+            bore_area = math.pi * (P.SERVO_SPOOL_ANCHOR_BORE / 2.0) ** 2
             wpl = cq.Plane(origin=(b.x, b.y, b.z), xDir=(-uy, ux, 0.0), normal=(d.x, d.y, d.z))
-            # (a) Actual un-subtracted coplanar solid bearing area for 1.90 x 1.00 horizontal, 1.00 x 1.90 vertical, and Ø1.30 uncrimped footprints
-            for flab, fprobe, min_area in (
-                ("horiz_1.90x1.00", cq.Workplane(wpl).rect(1.90, 1.00).extrude(-0.05), 1.05),
-                ("vert_1.00x1.90", cq.Workplane(wpl).rect(1.00, 1.90).extrude(-0.05), 1.05),
-                ("round_1.30", cq.Workplane(wpl).circle(1.30 / 2).extrude(-0.05), 0.50),
-            ):
-                bear_area = W._overlap(spool, fprobe) / 0.05
-                assert bear_area >= min_area, f"OPUS-R5-2: servo_spool_{parity} G{k} {flab} real bearing area = {bear_area:.3f} mm^2 < {min_area:.2f} mm^2"
-            # (b) Direct 48-point B-Rep perimeter unbroken PETG depth >= 1.20 mm behind bore-normal wall along -d
             e1 = np.array([-uy, ux, 0.0])
             e2 = np.cross(d_np, e1)
-            for rad in (0.58, 0.65):
+            wpl_v = cq.Plane(origin=(b.x, b.y, b.z), xDir=(float(e2[0]), float(e2[1]), float(e2[2])), normal=(d.x, d.y, d.z))
+            # (a) Uncrimped Ø1.30 x 0.80 mm tube & perimeter-/area-conserving flattened stadiums (t = 1.00 and 0.90 mm, horiz & vert)
+            c_unc_full = cq.Workplane(wpl).circle(d_od / 2.0).extrude(-0.05)
+            c_unc_solid = cq.Workplane(wpl).circle(d_od / 2.0).circle(d_id / 2.0).extrude(-0.05).union(
+                cq.Workplane(wpl).circle(d_wire / 2.0).extrude(-0.05)
+            )
+            assert c_unc_solid.val().Volume() / 0.05 <= a_solid_max + 1e-4
+            for flab, fprobe in (("round_1.30_outer", c_unc_full), ("round_1.30_solid", c_unc_solid)):
+                bear_area = W._overlap(spool, fprobe) / 0.05
+                stress = stall_n / bear_area
+                assert stress <= P.PETG_COMPRESSIVE_MPA, (
+                    f"NEON-R6-1: servo_spool_{parity} G{k} {flab} bearing = {bear_area:.3f} mm^2 -> {stress:.1f} MPa > {P.PETG_COMPRESSIVE_MPA} MPa"
+                )
+            for t_fl in (1.00, 0.90):
+                w_st = t_fl + math.pi * (d_od - t_fl) / 2.0
+                perim = math.pi * t_fl + 2.0 * (w_st - t_fl)
+                assert perim <= c_od + 1e-9, f"stadium perimeter {perim:.4f} > pi*1.30 = {c_od:.4f}"
+                a_stad_expected = w_st * t_fl - (4.0 - math.pi) / 4.0 * t_fl**2 - bore_area
+                for orient, pl_o in (("horiz", wpl), ("vert", wpl_v)):
+                    s_out = cq.Workplane(pl_o).slot2D(w_st, t_fl).extrude(-0.05)
+                    s_in = cq.Workplane(pl_o).slot2D(w_st - 2.0 * wall_c, t_fl - 2.0 * wall_c).extrude(-0.05)
+                    s_wire = cq.Workplane(pl_o).circle(d_wire / 2.0).extrude(-0.05)
+                    s_solid = s_out.cut(s_in).union(s_wire)
+                    solid_area = s_solid.val().Volume() / 0.05
+                    assert solid_area <= a_solid_max + 1e-4, (
+                        f"NEON-R6-1: #1 crimp solid area {solid_area:.4f} > {a_solid_max:.4f} mm^2"
+                    )
+                    bear_outer = W._overlap(spool, s_out) / 0.05
+                    bear_solid = W._overlap(spool, s_solid) / 0.05
+                    assert bear_outer == pytest.approx(a_stad_expected, abs=0.01), (
+                        f"NEON-R6-1: servo_spool_{parity} G{k} {orient}_t{t_fl:.2f} wall clips stadium ({bear_outer:.3f} vs {a_stad_expected:.3f})"
+                    )
+                    assert stall_n / bear_outer <= P.PETG_COMPRESSIVE_MPA, (
+                        f"NEON-R6-1: servo_spool_{parity} G{k} {orient}_t{t_fl:.2f} outer stadium {bear_outer:.3f} mm^2 -> {stall_n / bear_outer:.1f} MPa > {P.PETG_COMPRESSIVE_MPA} MPa"
+                    )
+                    assert stall_n / bear_solid <= P.PETG_COMPRESSIVE_MPA, (
+                        f"NEON-R6-1: servo_spool_{parity} G{k} {orient}_t{t_fl:.2f} solid metal {bear_solid:.3f} mm^2 -> {stall_n / bear_solid:.1f} MPa > {P.PETG_COMPRESSIVE_MPA} MPa"
+                    )
+            # (b) Direct 72-point B-Rep perimeter unbroken PETG depth >= 1.20 mm behind bore-normal wall along -d
+            for rad in (0.48, 0.58, 0.65):
                 for iang in range(24):
                     th = 2.0 * math.pi * iang / 24.0
                     p_start = b_np + rad * (math.cos(th) * e1 + math.sin(th) * e2)
@@ -1846,18 +1888,21 @@ def test_r5_neon_r4_2_and_opus_r4_1_hand_mount_ear_headroom_wall_and_palm_cleara
 
 
 def test_r5_neon_r4_3_and_opus_r4_2_servo_spool_tangential_entry_and_honest_liner_clearance():
-    """NEON-R4-3 + OPUS-R4-2: every active MG90S tendon (all 30 across J01-J15) must enter its
-    servo spool chordal bore in the forward winding direction (bend <= 65 deg, zero backward
-    hairpins), bore diameter >= 1.00 mm (with 1.0 mm drill bit in assembly/TOOLS), and the real
-    1.90 mm flattened #1 crimp envelope (half-width +0.95 mm and full half-diagonal +1.21 mm)
-    must clear all 30 overhead PTFE liners by >= CLEARANCE - 0.01 mm."""
+    """NEON-R4-3 + OPUS-R4-2 + NEON-R6-1: every active MG90S tendon (all 30 across J01-J15) must
+    enter its servo spool chordal bore in the forward winding direction (bend <= 65 deg, zero
+    backward hairpins), bore diameter in [0.80, 0.85] mm (matching the #1 crimp's 0.80 mm ID for
+    0.50 mm wire, reamed with 0.8 mm hand micro-drill, keeping perimeter-conserving #1 stadium
+    bearing stress <= 45 MPa at 27.4 N stall), and even a generous 1.90 mm flattened #1 crimp
+    clearance envelope must clear all 30 overhead PTFE liners by >= CLEARANCE - 0.01 mm."""
     import numpy as np
 
     from cad import forearm as F
     from cad import kinematics as K
     from cad import routes as R
 
-    assert P.SERVO_SPOOL_ANCHOR_BORE >= 1.00, f"NEON-R4-3: servo_spool bore {P.SERVO_SPOOL_ANCHOR_BORE} mm < 1.00 mm"
+    assert P.TENDON_WIRE_DIAMETER + 0.30 - 1e-9 <= P.SERVO_SPOOL_ANCHOR_BORE <= 0.85 + 1e-9, (
+        f"NEON-R6-1: servo_spool bore {P.SERVO_SPOOL_ANCHOR_BORE} mm must be in [0.80, 0.85] mm"
+    )
 
     tf = K.instance_transforms()
     by_j: dict[str, list] = {}
@@ -2218,6 +2263,44 @@ def test_r6_guide_docs_bom_and_generator_catches():
                 assert "bench" in title, f"{rel}: guide step {n} is {title!r}, not bench test"
             if "10°" in ctx or "range check" in ctx:
                 assert "range" in title, f"{rel}: guide step {n} is {title!r}, not range check"
+
+
+# --- R7 Blind Council (NEON-R6-1 major, NEON-R6-2 / CARBON-R6-1 minor) ---
+def test_r7_neon_r6_1_and_r6_2_crimp_conservation_and_readme_yaw_sf():
+    """NEON-R6-1 + NEON-R6-2 / CARBON-R6-1:
+    1. SERVO_SPOOL_ANCHOR_BORE == 0.80 mm (matching #1 tube 0.80 mm ID), with zero stale impossible
+       1.90x1.00 bearing-area claims (1.11 mm^2 / 24.6 MPa) or 1.0 mm MG90S chordal bore docs left
+       in cad/parameters.py, cad/forearm.py, docs/decisions.md, docs/assembly.md, or tools/guide/book.py.
+    2. README.md and the committed 73-page HTML build guide both match live tools/loads.py wrist
+       safety factors (2.42 / 1.21 pitch and 4.22 / 2.11 yaw) with zero stale 4.23 / 2.12 figures."""
+    from pathlib import Path
+
+    from tools import loads as L
+    from tools.guide import book
+
+    root = Path(__file__).resolve().parents[1]
+    assert P.SERVO_SPOOL_ANCHOR_BORE == pytest.approx(0.80, abs=1e-6)
+
+    for rel in ("cad/parameters.py", "cad/forearm.py", "docs/decisions.md", "docs/assembly.md"):
+        txt = (root / rel).read_text()
+        for bad in ("1.11 mm^2", "1.11 mm²", "24.6 MPa", "1.00 mm chordal", "1.0 mm chordal", "1.0 mm hand micro-drill", "ream 1.0 mm bore"):
+            assert bad not in txt, f"NEON-R6-1: stale {bad!r} still in {rel}"
+
+    # Verify guide book dynamically propagates 0.8 mm hand drill and chordal bore
+    assert "0.8 mm hand drills" in book.TOOLS["drills"][0], book.TOOLS["drills"]
+    step33 = next(s for s in book.steps() if s.title == "Spools onto the MG90S")
+    assert "0.8 mm chordal bores" in step33.text and "0.8 mm micro-drill" in step33.text, step33.text
+    step53 = next(s for s in book.steps() if s.title == "Onto the spools")
+    assert "angled 0.8 mm forward-tangent chordal bore" in step53.text, step53.text
+
+    # NEON-R6-2 / CARBON-R6-1: README.md and committed guide HTML match live tools/loads.py
+    wp, wy = L.wrist_load("wrist_pitch"), L.wrist_load("wrist_yaw")
+    want = f"{wp.sf_stall:.2f} / {wp.sf_cont:.2f} (pitch, stall / continuous) and {wy.sf_stall:.2f} / {wy.sf_cont:.2f} (yaw)"
+    readme = (root / "README.md").read_text()
+    guide_html = (root / "docs" / "guide" / "hand1-build-guide.html").read_text()
+    assert want in readme and "4.23 / 2.12" not in readme, "NEON-R6-2/CARBON-R6-1: README.md wrist SF stale"
+    assert want in guide_html and "4.23 / 2.12" not in guide_html, "NEON-R6-2/CARBON-R6-1: build guide HTML wrist SF stale"
+
 
 
 
