@@ -186,9 +186,9 @@ TOOLS = {
     "drill": ("Drill and a bit that clears an M4 screw", "the bench board's four holes"),
     "driver": ("Small cross-head screwdriver", "servo-bag screws"),
     "cutters": ("Wire cutters", "rope, liners, hookup wire and servo horns"),
-    "crimper": ("Crimping pliers", "crimp tubes and fork terminals"),
+    "crimper": (f"{P.CRIMPER_TOOL} pliers; fork crimper", "#1/#2 crimps; 16 AWG forks"),
     "knife": ("Craft knife", "cutting the junction board's signal tracks"),
-    "weight": (f"{fmt(D.PULL_TEST_KG, 0)} kg test load", "the wrist crimp pull test"),
+    "weight": (f"{fmt(D.PULL_TEST_KG, 0)} & {fmt(D.FINGER_PULL_TEST_KG, 1)} kg loads", "wrist #2 & finger #1 tests"),
     "strippers": ("Wire strippers", "16 AWG ends, the logic wires and the ribbon"),
     "meter": ("Multimeter", f"the {N_METER} checks before power"),
     "gauge": ("Protractor or printed angle gauge", "setting and measuring joint angles"),
@@ -373,7 +373,7 @@ def _stage0() -> list[Step]:
         Step(0, "Measure your servos", f"Clone servos vary by about ±{tol} mm. Measure two MG90S and one MG996R. If they differ from this "
              "table, edit <code>MG90S</code> and <code>MG996R</code> in <code>cad/parameters.py</code> and regenerate before you print.",
              "assembly 1", tools=["calipers", "computer"], table=_servo_table(), code=regen),
-        Step(0, "Print one joint first", "Print an intermediate and a distal phalanx and try each fit below. If a dowel will not seat or a "
+        Step(0, "Print one joint first", "Print an intermediate and a distal phalanx plus one spare <code>servo_spool_cw</code> and try each fit below. If a dowel will not seat or a "
              "bearing falls out, change <code>PIN_BORE</code> or <code>BEARING_POCKET_D</code>, regenerate, then print the rest.",
              "assembly 1, 3", tools=["printer", "press"], table=_fits_table(), full=True,
              fig=Fig("s-test-joint", test, V_FINGER, (60.0, 40.0), max_scale=1.0)),
@@ -417,10 +417,14 @@ def _stage0() -> list[Step]:
                      Check(f"If your meter reads frequency, put it on a board's PWM pin while a servo holds: it should read "
                            f"{P.PWM_FREQUENCY_HZ} Hz. Every pulse scales with the PCA9685's clock, which the firmware takes as exactly what "
                            "NXP gives only as typical. Write the reading down with the ends.")]),
-        Step(0, "Check the rope, crimp tubes, servo leads, inserts and horn screws", "", "assembly 1", tools=["magnifier", "calipers"],
+        Step(0, "Check the rope, crimp tubes, servo leads, inserts and horn screws", "", "assembly 1", tools=["magnifier", "calipers", "crimper", "weight"],
              table="<table class='t'><tr><th>Part</th><th>Check</th><th>If not</th></tr>"
              f"<tr><td>Both ropes, {fmt(P.TENDON_WIRE_DIAMETER)} mm and {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm</td><td>7 strands, each twisted from "
              "7 wires (7x7)</td><td>1x7 rope: return it, use a fallback from the BOM note</td></tr>"
+             f"<tr><td>#1 crimp tube &amp; MG90S spool bay ({P.CRIMPER_TOOL})</td><td>On a spare printed <code>servo_spool_cw</code> with an M2 head seated at z = {fmt(P.SERVO_SPOOL_M2_FLOOR_Z, 2)}–{fmt(P.SERVO_SPOOL_M2_FLOOR_Z + P.HORN_SCREW_HEAD_H, 2)} mm, "
+             f"confirm {P.CRIMPER_TOOL} ({fmt(P.CRIMPER_TIP_T)} × {fmt(P.CRIMPER_TIP_W)} mm tip, {fmt(2 * P.CRIMPER_TIP_T)} mm closed; or {P.CRIMPER_ALT_TOOL}) reaches the z = {fmt(P.SERVO_SPOOL_BAY_Z, 2)} mm bay floor around an uncrimped Ø1.3 mm #1 tube "
+             f"(≥ {fmt(P.CRIMPER_OPEN, 2)} mm side play), crimp flat on a {fmt(P.TENDON_WIRE_DIAMETER)} mm offcut, and hang {fmt(D.FINGER_PULL_TEST_KG, 1)} kg ({fmt(D.FINGER_PULL_TEST_N, 0)} N = {fmt(P.TENDON_MIN_SAFETY_FACTOR)}× {fmt(D.FINGER_STALL_N)} N stall) for 60 s</td>"
+             "<td>If jaws bind, use a slimmer jaw or open <code>SERVO_SPOOL_BAY_*</code>; if the #1 crimp slips or PETG creeps, double-crimp or switch to micro-swage sleeves before printing all 15 spools</td></tr>"
              f"<tr><td>#2 crimp tube &amp; backing washers</td><td>Tube threads {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm rope, is no more than {fmt(slot_t)} mm across, and ≤ 2.2 mm long; "
              f"McMaster 90107A001 No. 0 316 SS washer ID ≤ 1.65 mm, OD ≤ {fmt(P.WRIST_WASHER_OD)} mm, stacked pair ({P.WRIST_WASHER_STACK}×) {fmt(P.WRIST_WASHER_STACK * P.WRIST_WASHER_MIN_EACH_T, 2)}–1.15 mm (or 3× DIN 125A M1.6 / shim fallback)</td>"
              f"<td>Crimp may protrude above the Ø{fmt(P.WRIST_WASHER_OD + P.WRIST_WASHER_CLEAR)} × {fmt(P.WRIST_FERRULE_SEAT_DEPTH)} mm ear counterbore (trim stub flush / flatten tube harder, or replace oversize washers) or washers may cone under load</td></tr>"
@@ -943,8 +947,8 @@ def _forearm() -> list[Step]:
              f"Match each joint to its mirrored spool so every tendon enters forward tangentially: <code>servo_spool_cw</code> on {cw_csv} and "
              f"<code>servo_spool_ccw</code> on {ccw_csv}. Trim each single-arm horn to {fmt(P.MG90S_HORN_ARM_LEN)} mm from its centre, fit it in the spool's "
              "pocket (mark the horn-arm side on the rim), and clock each spool on its centred servo with the horn arm pointing straight toward "
-             "the spine's +X (radial/thumb) edge — 9 o'clock looking onto the +Y dorsal face (wrist at 12 o'clock; open-side bay exits at 1:20 and 4:40, G0 inner at 1:20 on CW and 4:40 on CCW) "
-             "and 3 o'clock on the -Y palmar face (bay exits at 7:20 and 10:40, G0 inner at 7:20 on CW and 10:40 on CCW). Fix with the horn screw.", "assembly 8.4",
+             "the spine's +X (radial/thumb) edge — 9 o'clock looking onto the +Y dorsal face (wrist at 12 o'clock; CW bays at 1:14 G0 / 4:46 G1, CCW bays at 10:46 G0 / 7:14 G1) "
+             "and 3 o'clock on the -Y palmar face (CW bays at 7:14 G0 / 10:46 G1, CCW bays at 4:46 G0 / 1:14 G1, clear of the palmar wrist rope). Fix with the horn screw.", "assembly 8.4",
              printed=["servo_spool_cw", "servo_spool_ccw"],
              show=[("servo_spool_cw", f"servo_spool_cw ({cw_short})", D.PRINTED["servo_spool_cw"].qty),
                    ("servo_spool_ccw", f"servo_spool_ccw ({ccw_short})", D.PRINTED["servo_spool_ccw"].qty)],
@@ -1526,11 +1530,12 @@ def _calibration() -> list[Step]:
              extra=[("labels", ""), ("paint_pen", "")], tools=["computer"], code=code_blocks("calibration.md", "## 2. Centre the servos")[0]),
         Step(8, "Set each tendon pair", f"One joint at a time{', all but ' + unrouted if unrouted else ''}, with the hand powered and every servo holding "
              "its centre: check the joint's witness mark lines up, set it to mid-range with the gauge, pull both tendons taut without moving "
-             "the joint or the mark, squeeze each second crimp flat straight down through the shell window coaxially against the bore-normal bearing wall inside the MG90S spool's open-side "
-             "crimper bay (or against the wrist spool's stacked pair of No. 0 316 SS backing washers in its perpendicular pocket using slim-tip crimper jaws), trim the tail flush (~0.3 mm on MG90S spools, 1–2 mm on wrist spools), and press Enter. Each "
+             f"the joint or the mark, squeeze each second crimp flat straight down through the shell window using {P.CRIMPER_TOOL} ({fmt(P.CRIMPER_TIP_T)} × {fmt(P.CRIMPER_TIP_W)} mm slim-tip smooth jaws; or {P.CRIMPER_ALT_TOOL} on MG90S bays) coaxially against the bore-normal bearing wall inside the MG90S spool's open-side "
+             "crimper bay (or against the wrist spool's stacked pair of No. 0 316 SS backing washers in its perpendicular pocket), trim the tail flush (~0.3 mm on MG90S spools, 1–2 mm on wrist spools), and press Enter. Each "
              f"joint must then hold its angle with less than {play}° of play.", "calibration 1, 3", tools=["gauge", "crimper", "cutters", "eyes", "computer"],
              code=code_blocks("calibration.md", "## 3. Set the tendons")[0],
-             checks=[Check("Before closing each finger's MCP extensor spool crimp, confirm the backlash spring fitted in Stage 6 sits clear mid-span inside the palm cavity with ~1–2 mm of preload once taut, and never stretch it past 10.67 mm (decisions M19).")]),
+             checks=[Check(f"Confirm the Stage-0 <code>servo_spool_cw</code> jaw-fit check with {P.CRIMPER_TOOL} and the {fmt(D.FINGER_PULL_TEST_KG, 1)} kg ({fmt(D.FINGER_PULL_TEST_N, 0)} N = {fmt(P.TENDON_MIN_SAFETY_FACTOR)}× MG90S stall) #1-crimp pull test passed before crimping J01–J15."),
+                     Check("Before closing each finger's MCP extensor spool crimp, confirm the backlash spring fitted in Stage 6 sits clear mid-span inside the palm cavity with ~1–2 mm of preload once taut, and never stretch it past 10.67 mm (decisions M19).")]),
         Step(8, "Trim each joint", f"Hold mid-range, measure the joint, and set its trim to minus the error times the joint's ratio (a "
              f"positive trim raises the angle on every joint), within "
              f"±{fmt(P.CAL_TRIM_LIMIT_DEG)} servo degrees, and within ±{fmt(P.WRIST_SERVO_END_MARGIN_DEG)} for a wrist joint (J18 forearm roll uses "

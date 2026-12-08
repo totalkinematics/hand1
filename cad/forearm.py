@@ -741,19 +741,20 @@ SERVO_SPOOL_PARITIES = ("cw", "ccw")
 
 def servo_spool_parity(side: int, col: int) -> str:
     """Winding parity of the MG90S spool at `(side, col)`: 'cw' when Groove 0 (inner) winds CW
-    and Groove 1 (outer) winds CCW (`side * col > 0`: 7 active slots), 'ccw' for the exact XZ
-    mirror where Groove 0 winds CCW and Groove 1 winds CW (`side * col < 0`: 8 active slots)."""
+    and Groove 1 (outer) winds CCW (`side * col > 0`: 7 active slots, bays at -X), 'ccw' for
+    the exact YZ mirror (`x -> -x`, bays at +X) where Groove 0 winds CCW and Groove 1 winds CW
+    (`side * col < 0`: 8 active slots, keeping J03/J07/J11/J15 bays completely clear of P-)."""
     return "cw" if side * col > 0 else "ccw"
 
 
 def servo_spool_anchors(parity: str = "cw") -> tuple[dict, dict]:
     """Forward-tangent chordal 0.80 mm through-bores and outward-relieved bore-normal open-side
-    crimper bays for mirrored MG90S spools (`servo_spool_cw`, `servo_spool_ccw`; audit 2026-12-07,
+    crimper bays for YZ-mirrored MG90S spools (`servo_spool_cw`, `servo_spool_ccw`; audit 2026-12-07,
     NEON-R3-2, CARBON-R3-2, NEON-R4-3, OPUS-R4-2, CARBON-R4-1, NEON-R5-1, OPUS-R5-1, OPUS-R5-2,
-    NEON-R6-1).
+    NEON-R6-1, OPUS-R6-1, OPUS-R6-2).
 
     Every active MG90S tendon enters its 0.80 mm (SERVO_SPOOL_ANCHOR_BORE, matching the #1 crimp's
-    0.80 mm ID) chordal bore in the true forward winding direction (<= 61.5 deg bend across all 30
+    0.80 mm ID) chordal bore in the true forward winding direction (<= 62.2 deg bend across all 30
     tendons, zero backward hairpins) and exits strictly normally (90.0 deg incidence, zero blind
     exit step) through an upward-facing self-supporting bore-normal bearing wall. Under a physically
     conservative perimeter- and solid-area-conserving Beadalon #1 crimp stadium (OD 1.30 x ID 0.80 mm,
@@ -761,16 +762,16 @@ def servo_spool_anchors(parity: str = "cw") -> tuple[dict, dict]:
     0.693 mm^2 solid-metal bearing area at 1.47x1.00 mm (36.3 / 39.6 MPa at 27.4 N stall),
     0.699 mm^2 outer / 0.628 mm^2 solid-metal at 1.53x0.90 mm (39.2 / 43.6 MPa), and 0.825 mm^2
     for uncrimped Ø1.30 mm (33.2 MPa) — all <= 45 MPa PETG limit (100% unbroken >= 1.20 mm PETG
-    behind the bore perimeter, >= 1.10 mm BRepClass3d-verified vertical roof above Groove 1 and
-    >= 2.62 mm above Groove 0) into a wide outward-relieved open-side crimper bay (outer deck
+    behind the bore perimeter, >= 1.15 mm BRepClass3d-verified vertical roof above Groove 1 and
+    >= 2.85 mm above Groove 0) into a wide outward-relieved open-side crimper bay (outer deck
     z = 6.47 mm leaving a 1.203 mm intact 360 deg top flange above Groove 1, blade bay floor
-    z = 6.00 mm flush with the intact 1.800 mm M2 screw floor across r = 2.40..6.42 mm, local
-    crimp relief floor z = 5.25 mm inside r = 3.85..5.55 mm). Two opposing >= 1.20 mm crimper blades
-    straddling an uncrimped Ø1.30 mm #1 tube descend all the way to crimp_mid.z - 0.50 mm with
-    0.0000 mm^3 overlap against spool, installed M2 screw head, and all 15 bolted forearm shell
-    windows; uncrimped, horizontal, and vertical #1 crimps + 0.30 mm tails seat with 0.0000 mm^3
-    clash and clear all 30 overhead PTFE liners (>= +0.58 mm cap, >= +0.77 mm exact 3D crimp+tail)
-    and P+ wrist rope (>= +1.11 mm cap, >= +1.01 mm crimp+tail)."""
+    z = 6.07 mm across r = 2.20..6.75 mm above the counterbored M2 head at z = 5.40..6.40 mm,
+    local crimp relief floor z = 5.25 mm inside r = 3.85..5.55 mm). Both widened straight blades
+    (up to 1.58 mm/jaw at 0 open or 1.38 mm/jaw with +0.20 mm opening per side) AND full 3D
+    pivot-joint tapered jaws of the named slim-tip precision pliers (Knipex 34 22 130 primary and
+    Knipex 35 22 115 alternate, each with +0.25 mm/side opening + printed-fit allowance) reach the
+    bay floor with 0.0000 mm^3 overlap against spool, installed M2 head, all 15 bolted forearm shell
+    windows, all 4 wrist ropes, all 30 overhead PTFE liners, and all 30 bare finger ropes."""
     if parity not in SERVO_SPOOL_PARITIES:
         raise ValueError(f"unknown servo spool parity {parity!r}")
     r_gr = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2
@@ -781,7 +782,8 @@ def servo_spool_anchors(parity: str = "cw") -> tuple[dict, dict]:
     for k in range(2):
         a_in_d, a_out_d = P.SERVO_SPOOL_ANCHOR_ANG[k]
         if parity == "ccw":
-            a_in_d, a_out_d = (360.0 - a_in_d) % 360.0, (360.0 - a_out_d) % 360.0
+            # YZ mirror (x -> -x): keeps G0=CCW/G1=CW while shifting ccw bays to +X, away from P- at J03/J07/J11/J15 (OPUS-R6-1)
+            a_in_d, a_out_d = (180.0 - a_in_d) % 360.0, (180.0 - a_out_d) % 360.0
         a_in, a_out = math.radians(a_in_d), math.radians(a_out_d)
         entry = (r_gr * math.cos(a_in), r_gr * math.sin(a_in), P.SERVO_SPOOL_ANCHOR_Z_IN[k])
         seat = (r_out * math.cos(a_out), r_out * math.sin(a_out), P.SERVO_SPOOL_ANCHOR_Z_OUT[k])
@@ -818,10 +820,11 @@ def _servo_spool_half_spaces(anc: dict) -> tuple[cq.Plane, cq.Workplane, cq.Work
 
 def _servo_spool_pocket(k: int, parity: str = "cw") -> cq.Workplane:
     """Outward-relieved open-side bore-normal crimper bay for groove k of servo_spool (NEON-R5-1,
-    OPUS-R5-1): combines outer deck relief above SERVO_SPOOL_BAY_DECK_Z (leaving a 1.203 mm intact
-    360 deg top flange above Groove 1), annular blade bay down to SERVO_SPOOL_BAY_Z = 6.00 mm across
-    SERVO_SPOOL_BAY_R, and local vertical/horizontal #1 crimp relief down to SERVO_SPOOL_POCKET_Z =
-    5.25 mm inside SERVO_SPOOL_POCKET_R, bounded cleanly behind by the bore-normal bearing plane."""
+    OPUS-R5-1, OPUS-R6-2): combines outer deck relief above SERVO_SPOOL_BAY_DECK_Z (leaving a
+    1.203 mm intact 360 deg top flange above Groove 1), wide annular blade bay down to
+    SERVO_SPOOL_BAY_Z = 6.07 mm across SERVO_SPOOL_BAY_R = (2.20, 6.75), and local vertical /
+    horizontal #1 crimp relief down to SERVO_SPOOL_POCKET_Z = 5.25 mm inside SERVO_SPOOL_POCKET_R,
+    bounded cleanly behind by the bore-normal bearing plane."""
     anc = servo_spool_anchors(parity)[k]
     bx, by, _ = anc["seat"]
     ux, uy = anc["u_xy"]
@@ -886,22 +889,28 @@ def _servo_spool_bore(k: int, parity: str = "cw") -> cq.Workplane:
 
 def servo_spool(parity: str = "cw") -> cq.Workplane:
     """Two-groove antagonistic MG90S spool keyed to the trimmed single-arm horn, with 360 deg
-    intact groove flanges (1.203 mm top flange above Groove 1), mirrored forward-tangent 0.80 mm
-    chordal bores ('cw' or 'ccw'), C-shaped stepped central anchor cap (r = 5.50 mm, z = 7.60 mm),
-    and wide outward-relieved open-side crimper bays clearing opposing 1.20 mm blades through all
-    15 bolted forearm shell windows."""
+    intact groove flanges (1.203 mm top flange above Groove 1), YZ-mirrored forward-tangent 0.80 mm
+    chordal bores ('cw' bays at -X, 'ccw' bays at +X), C-shaped stepped central anchor cap
+    (r = 5.50 mm, z = 7.60 mm), counterbored M2 head below the bay deck (z = 5.40..6.40 mm),
+    and wide outward-relieved open-side crimper bays clearing Knipex 34 22 130 / 35 22 115 tapered
+    jaws (+0.25 mm/side) through all 15 bolted forearm shell windows with zero wrist-rope or liner clash."""
     r, h, z_cap = P.SPOOL_FLANGE_D / 2, P.SPOOL_HEIGHT, P.SERVO_SPOOL_CAP_Z
     part = _zcyl(r, 0.0, h).union(_servo_spool_cap(parity))
     r_groove = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2
     gw = P.SERVO_SPOOL_GROOVE_W
-    z_m2 = h - P.HORN_SCREW_HEAD_H
+    z_m2 = P.SERVO_SPOOL_M2_FLOOR_Z
     anchors = servo_spool_anchors(parity)
     half_fwds = [_servo_spool_half_spaces(anc)[1] for anc in anchors]
     for k, zc in enumerate(SPOOL_GROOVE_Z):
         part = part.cut(_zcyl(r + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw)))
         part = part.cut(_servo_spool_pocket(k, parity))
-    # Remove any thin forward collar between the two open-side bays and M2 head above z_m2 = 6.00 mm
-    sliver = _zcyl(P.SERVO_SPOOL_BAY_R[1], z_m2, z_cap + 1.0).intersect(half_fwds[0]).intersect(half_fwds[1])
+    # Remove any forward collar between the two open-side bays above z_bay = 6.07 mm and outer deck z_deck = 6.47 mm
+    sliver = (
+        _zcyl(P.SERVO_SPOOL_BAY_R[1], P.SERVO_SPOOL_BAY_Z, z_cap + 1.0)
+        .union(_zcyl(r + 2.0, P.SERVO_SPOOL_BAY_DECK_Z, z_cap + 1.0))
+        .intersect(half_fwds[0])
+        .intersect(half_fwds[1])
+    )
     part = part.cut(sliver)
     for k in range(2):
         part = part.cut(_servo_spool_bore(k, parity))

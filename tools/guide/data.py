@@ -169,6 +169,9 @@ def fmt(x: float, digits: int = 1) -> str:
 TENDONS = {t.joint: t for t in L.tendon_loads()}
 PULL_TEST_N = P.TENDON_MIN_SAFETY_FACTOR * TENDONS["wrist_yaw"].tension_n
 PULL_TEST_KG = PULL_TEST_N / G
+FINGER_STALL_N = max(t.tension_n for j, t in TENDONS.items() if j not in L.WRIST_JOINTS)
+FINGER_PULL_TEST_N = P.TENDON_MIN_SAFETY_FACTOR * FINGER_STALL_N
+FINGER_PULL_TEST_KG = FINGER_PULL_TEST_N / G
 N_SERVO = {m: sum(1 for j in P.JOINTS if j.servo == m) for m in ("MG90S", "MG996R")}
 N_FINGER_TENDONS = 2 * sum(1 for j in P.JOINTS if j.name in TENDONS and j.name not in L.WRIST_JOINTS)
 N_WRIST_TENDONS = 2 * len(L.WRIST_JOINTS)
@@ -196,7 +199,7 @@ def horn_plastic() -> dict[str, float]:
 
     mg996r = P.MG996R_HORN_T + P.HORN_CLEAR
     return {
-        "an MG90S spool": round(P.SPOOL_HEIGHT - P.HORN_SCREW_HEAD_H - (P.MG90S_HORN_HUB_H + P.HORN_CLEAR), 2),
+        "an MG90S spool": round(P.SERVO_SPOOL_M2_FLOOR_Z - (P.MG90S_HORN_HUB_H + P.HORN_CLEAR), 2),
         "the pitch spool": round(F.wrist_spool_height("wrist_pitch") - P.M3_HEAD_H - mg996r, 2),
         "the yaw spool": round(F.wrist_spool_height("wrist_yaw") - P.M3_HEAD_H - mg996r, 2),
         "the roll hub": round(P.ROLL_HUB_T - mg996r, 2),

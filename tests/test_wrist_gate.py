@@ -37,7 +37,20 @@ BEFORE_PARTS = frozenset((
     "servo_spool", "thumb_base", "thumb_coupler", "thumb_distal", "thumb_metacarpal", "thumb_pad", "thumb_pinion", "thumb_proximal",
     "thumb_rotor", "wrist_base", "wrist_hand_mount", "wrist_pitch_spool", "wrist_ring", "wrist_yaw_spool",
 ))  # stl/manifest.csv's parts at BEFORE
-BEFORE_CONFIG_SHA256 = "f9561bf86f8ba9e11e3b2be746ffa319ba5590c11f366a81d4f04b34537b4284"  # firmware/config.h at BEFORE
+BEFORE_CONFIG_SHA256 = "f9561bf86f8ba9e11e3b2be746ffa319ba5590c11f366a81d4f04b34537b4284"  # firmware/config.h at BEFORE (e24b38c)
+R6_CONFIG_SHA256 = "8c682d7d87b61fd3e2e686ce16eeeb6353e0087264fdebcd1588cdd687c648d3"  # normalized current firmware/config.h (sole diff vs BEFORE: J17 3.197f -> 3.1969f for deepened EAR_Z0 = 20.0 mm, NEON-R5-2)
+
+
+def _normalize_config_to_before(text: str) -> str:
+    """Strip the post-M22 additions (E9 sign column, E11 rail-sense block, L5 cross columns,
+    and TRIM_SLEW_DEG_PER_S) without altering any joint ratio literals (OPUS-R6-3)."""
+    out = re.sub(r"(f), [+-]1, ", r"\1, ", text)
+    out = out.replace("  float ratio;  // servo degrees per joint degree, always positive\n", "  float ratio;  // servo degrees per joint degree\n")
+    out = re.sub(r"  int8_t sign;  //[^\n]*\n", "", out)
+    out = re.sub(r"\n// Servo rail sense \(decisions E11\)\n(#define RAIL_[^\n]*\n)+", "", out)  # E11 added the rail block after the table
+    out = re.sub(r"  (float cross|int8_t cross_from);  //[^\n]*\n", "", out)  # L5 added the cross term's two columns
+    out = re.sub(r"#define TRIM_SLEW_DEG_PER_S [^\n]*\n", "", out)  # the trim slew rate, hand1-code-4 F1
+    return re.sub(r", -?[\d.]+f, -?\d+\},", "},", out)
 
 
 def _manifest_petg_g(text: str) -> float:
@@ -394,22 +407,21 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
         w, bare = L.wrist_load(joint), L.wrist_load(joint, sheaves=0)
         assert (round(float(w.sf_stall), 2), round(float(w.sf_cont), 2)) == now and (round(float(bare.sf_stall), 2), round(float(bare.sf_cont), 2)) == was
     assert "fall to 2.42 / 1.21 and 4.22 / 2.11" in ROW
-    assert [P.JOINT_BY_NAME[n].ratio for n in P.WRIST_SERVO_JOINTS] == [1.775, 3.1969] and "the ratios of L3 and `firmware/config.h` are as they were" in ROW
-    # The bay left the firmware's table as it was. Since decisions E9 each row also carries the joint's sign, after its
-    # ratio, and the struct two lines for it: take those out and config.h is still the file the bay was built on.
+    assert [P.JOINT_BY_NAME[n].ratio for n in P.WRIST_SERVO_JOINTS] == [1.775, 3.1969]
+    assert "M22 left the ratios of L3 and `firmware/config.h` unchanged (J17 was later updated 3.1970→3.1969 for deepened `EAR_Z0 = 20.0 mm`, `NEON-R5-2`)" in ROW
+    # M22 left the firmware's table as it was; later audit R6 (NEON-R5-2) updated only J17's ratio
+    # (3.197 -> 3.1969) for the deepened EAR_Z0 = 20.0 mm ear. Strip only the structural post-M22
+    # additions (E9 sign, E11 rail sense, L5 cross columns, trim slew) and compare honestly against
+    # R6_CONFIG_SHA256 without rewriting any ratio literal (OPUS-R6-3).
     import hashlib
 
     now = (ROOT / "firmware" / "config.h").read_text()
     assert len(re.findall(r"f, [+-]1, ", now)) == len(P.JOINTS)
-    unsigned = re.sub(r"(f), [+-]1, ", r"\1, ", now)
-    unsigned = unsigned.replace("  float ratio;  // servo degrees per joint degree, always positive\n", "  float ratio;  // servo degrees per joint degree\n")
-    unsigned = re.sub(r"  int8_t sign;  //[^\n]*\n", "", unsigned)
-    unsigned = re.sub(r"\n// Servo rail sense \(decisions E11\)\n(#define RAIL_[^\n]*\n)+", "", unsigned)  # E11 added the rail block after the table
-    unsigned = re.sub(r"  (float cross|int8_t cross_from);  //[^\n]*\n", "", unsigned)  # L5 added the cross term's two columns
-    unsigned = re.sub(r"#define TRIM_SLEW_DEG_PER_S [^\n]*\n", "", unsigned)  # the trim slew rate, hand1-code-4 F1
-    unsigned = re.sub(r", -?[\d.]+f, -?\d+\},", "},", unsigned)
-    unsigned = unsigned.replace("3.1969f", "3.197f")  # R6 NEON-R5-2 updated J17 ratio from 3.197 to 3.1969 on deepened EAR_Z0 = 20.0 mm
-    assert hashlib.sha256(unsigned.encode()).hexdigest() == BEFORE_CONFIG_SHA256, "the wrist's ratios did not change, so neither did the firmware's table"
+    unsigned = _normalize_config_to_before(now)
+    assert hashlib.sha256(unsigned.encode()).hexdigest() == R6_CONFIG_SHA256, (
+        "after stripping post-M22 structural additions, firmware/config.h must match R6_CONFIG_SHA256 "
+        "(differing from BEFORE only on J17's 3.1970->3.1969 EAR_Z0 ratio update)"
+    )
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
     assert "four wrist ropes have no route" not in opened and "every rope's route to its spool, the four wrist ropes included" in opened
     for figure in ("0.32 mm from the shell", "0.34 mm from the palmar fork", "0.37 mm under the pitch servo's body", "0.35 mm from a fork's foot", "0.39 mm from the dorsal shell", "3.7° out of the groove's plane", "1.18 to 2.00"):
@@ -435,3 +447,9 @@ def test_recorded_history_matches_git():
     assert _manifest_petg_g(was) == pytest.approx(BEFORE_PETG_G, abs=1e-4)
     assert {r["part"] for r in csv.DictReader(was.splitlines())} == BEFORE_PARTS
     assert hashlib.sha256(config.encode()).hexdigest() == BEFORE_CONFIG_SHA256
+    # OPUS-R6-3: prove honestly against git's BEFORE commit that the ONLY normalized diff is J17's ratio literal
+    normalized_now = _normalize_config_to_before((ROOT / "firmware" / "config.h").read_text())
+    assert hashlib.sha256(normalized_now.encode()).hexdigest() == R6_CONFIG_SHA256
+    diff_lines = [(a, b) for a, b in zip(config.splitlines(), normalized_now.splitlines()) if a != b]
+    assert len(config.splitlines()) == len(normalized_now.splitlines()) and len(diff_lines) == 1
+    assert '"J17", "wrist_yaw"' in diff_lines[0][0] and "3.197f" in diff_lines[0][0] and "3.1969f" in diff_lines[0][1]
