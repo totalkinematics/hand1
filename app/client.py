@@ -9,6 +9,7 @@ the tests.
 from __future__ import annotations
 
 import math
+import numbers
 import re
 import threading
 import time
@@ -42,6 +43,32 @@ _ENABLE_REFUSAL_RE = re.compile(
 def _resolve_joint_code(name: str) -> str | None:
     idx = parse_joint(name)
     return P.JOINTS[idx].code if idx >= 0 else None
+
+
+def _validate_command_line(line: object, *, allow_empty: bool) -> str:
+    if (
+        not isinstance(line, str)
+        or (not allow_empty and not line)
+        or "\n" in line
+        or "\r" in line
+        or "\x00" in line
+        or not line.isascii()
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in line)
+    ):
+        raise ValueError(f"not a single ASCII command line: {line!r}")
+    return line
+
+
+def _finite_real(val: object, label: str) -> float:
+    if isinstance(val, bool) or not isinstance(val, numbers.Real):
+        raise ValueError(f"{label} must be a finite number, got {val!r}")
+    try:
+        num = float(val)
+    except OverflowError as exc:
+        raise ValueError(f"{label} must be a finite number, got {val!r}") from exc
+    if not math.isfinite(num):
+        raise ValueError(f"{label} must be a finite number, got {val!r}")
+    return num
 
 
 class LinkError(RuntimeError):
@@ -255,6 +282,7 @@ class SerialLink:
         raise LinkError("no reply to dirty-TX flush")
 
     def request(self, line: str, timeout_s: float | None = None) -> str:
+        _validate_command_line(line, allow_empty=True)
         payload = (line + "\n").encode("ascii")
         try:
             if self._dirty_tx:
@@ -339,8 +367,7 @@ class HandClient:
             raise
 
     def request(self, line: str, timeout_s: float | None = None) -> str:
-        if not line or "\n" in line or "\r" in line or "\x00" in line or not line.isascii():  # one non-empty command, one line (M18; hand1-firmware-app-6; OPUS-R5-2)
-            raise ValueError(f"not a single ASCII command line: {line!r}")
+        _validate_command_line(line, allow_empty=False)  # one non-empty command, one line (M18; hand1-firmware-app-6; OPUS-R5-2; CARBON-R12-3)
         try:
             reply = self.link.request(line) if timeout_s is None else self.link.request(line, timeout_s)
         except LinkError:
@@ -354,8 +381,11 @@ class HandClient:
 
     def _ok(self, line: str, prefix: str | None = None, timeout_s: float | None = None, *, exact: bool = False) -> str:
         """Send a command and check its reply starts with (or exactly equals) prefix."""
-        reply = self.request(line, timeout_s)
+        _validate_command_line(line, allow_empty=False)
         toks = line.split()
+        if not toks:
+            raise ValueError(f"empty command: {line!r}")
+        reply = self.request(line, timeout_s)
         want = prefix or f"OK {toks[0]}"
         if reply != want if exact else not reply.startswith(want):
             refused = len(toks) == 1 and toks[0].upper() == "E" and bool(_ENABLE_REFUSAL_RE.fullmatch(reply))
@@ -417,8 +447,7 @@ class HandClient:
         expected_code = _resolve_joint_code(name) if isinstance(name, str) else None
         if expected_code is None:
             raise ValueError(f"unknown joint: {name!r}")
-        if isinstance(deg, bool) or not isinstance(deg, (int, float)) or not math.isfinite(deg):
-            raise ValueError(f"angle must be a finite number, got {deg!r}")
+        deg = _finite_real(deg, "angle")
         cmd = f"S {name} {deg:.2f}"
         reply = self._ok(cmd, "OK S ")
         parts = reply.split()
@@ -476,8 +505,7 @@ class HandClient:
         expected_code = _resolve_joint_code(name) if isinstance(name, str) else None
         if expected_code is None:
             raise ValueError(f"unknown joint: {name!r}")
-        if isinstance(deg, bool) or not isinstance(deg, (int, float)) or not math.isfinite(deg):
-            raise ValueError(f"trim must be a finite number, got {deg!r}")
+        deg = _finite_real(deg, "trim")
         cmd = f"C {name} {deg:.2f}"
         reply = self._ok(cmd, "OK C ")
         parts = reply.split()

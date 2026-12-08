@@ -5643,5 +5643,140 @@ def test_carbon_r12_1_neon_r12_2_protocol_mismatch_arms_resync_and_refused_only_
     assert exc_info.value.refused is False
 
 
+def test_carbon_r12_3_serial_link_ascii_validation_and_ok_whitespace_guard() -> None:
+    """CARBON-R12-3:
+    1) SerialLink.request() must reject non-str, CR/LF/NUL/control/non-ASCII inputs with ValueError
+       BEFORE touching serial buffers or transmitting a single byte (blocking 'H\\nE' injection),
+       while preserving SerialLink.request('') -> LinkError and SerialLink.request('   ') -> 'ERR empty command'.
+    2) HandClient.request() must reject non-str and control characters cleanly with ValueError.
+    3) HandClient._ok() must reject empty/whitespace-only commands cleanly with ValueError BEFORE
+       transmitting, instead of crashing with IndexError on line.split()[0]."""
+    from app.client import HandClient, LinkError, SerialLink
+
+    class SpyPort:
+        def __init__(self) -> None:
+            self.sim = SimulatedHand()
+            self.sim.begin(0)
+            self.timeout = 0.05
+            self.writes: list[bytes] = []
+            self.in_resets = 0
+            self.out_resets = 0
+            self.rx: list[bytes] = []
+
+        def reset_input_buffer(self) -> None:
+            self.in_resets += 1
+            self.rx.clear()
+
+        def reset_output_buffer(self) -> None:
+            self.out_resets += 1
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            for raw_ln in data.splitlines():
+                _, rep = self.sim.handle(raw_ln.decode("ascii"), 0)
+                if rep is not None:
+                    self.rx.append((rep + "\r\n").encode("ascii"))
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.rx.pop(0) if self.rx else b""
+
+    port = SpyPort()
+    link = SerialLink.__new__(SerialLink)
+    link.timeout_s = 0.05
+    link._dirty_tx = False
+    link._sync_seq = 0
+    link.ser = port
+
+    # 1. Invalid inputs to SerialLink.request() raise ValueError with ZERO serial touches.
+    for bad in ("H\nE", "H\rE", "H\x00X", "\x00", "H\x07", "H\x1b", "H\x7f", "H\tE", "H\xe9", b"H", None, 123):
+        with pytest.raises(ValueError, match="not a single ASCII command line"):
+            link.request(bad)  # type: ignore[arg-type]
+    assert port.writes == []
+    assert port.in_resets == 0
+    assert port.out_resets == 0
+    assert not port.sim.enabled
+    assert link._dirty_tx is False
+
+    # Preserved OPUS-R5-2 contracts on SerialLink: "" -> LinkError, "   " -> "ERR empty command".
+    with pytest.raises(LinkError, match="no reply"):
+        link.request("")
+    assert link.request("   ") == "ERR empty command"
+
+    # 2. HandClient.request() rejects non-str and control chars without counting a drop or touching wire.
+    port2 = SpyPort()
+    link2 = SerialLink.__new__(SerialLink)
+    link2.timeout_s = 0.05
+    link2._dirty_tx = False
+    link2._sync_seq = 0
+    link2.ser = port2
+    hc = HandClient(link2)
+    for bad in ("", "H\nE", "H\rE", "H\x00X", "H\x07", "H\x7f", "H\tE", "H\xe9", b"H", None, 123):
+        with pytest.raises(ValueError, match="not a single ASCII command line"):
+            hc.request(bad)  # type: ignore[arg-type]
+    assert hc.drops == 0 and port2.writes == []
+
+    # 3. HandClient._ok() rejects empty and whitespace-only commands with ValueError (never IndexError)
+    #    and sends zero bytes on the wire.
+    for blank in ("", "   ", "\t", "  ", None, 42):
+        with pytest.raises(ValueError):
+            hc._ok(blank)  # type: ignore[arg-type]
+    assert port2.writes == []
+    assert hc.drops == 0
+
+
+def test_neon_r12_3_set_joint_and_set_trim_accept_numpy_real_scalars_and_reject_bool() -> None:
+    """NEON-R12-3: HandClient.set_joint() and set_trim() must accept numbers.Real scalars
+    (int, float, np.int32, np.int64, np.float32, np.float64, Fraction) and coerce to finite float,
+    while rejecting bool, np.bool_, str, complex, None, NaN, inf, and overflow before touching wire."""
+    from fractions import Fraction
+
+    import numpy as np
+
+    from app.client import HandClient, ManualClock, SimLink
+
+    class SpySimLink(SimLink):
+        def __init__(self) -> None:
+            super().__init__(clock=ManualClock())
+            self.sent: list[str] = []
+
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            self.sent.append(line)
+            return super().request(line, timeout_s)
+
+    link = SpySimLink()
+    hc = HandClient(link)
+
+    for good in (15, 15.5, np.int32(15), np.int64(15), np.float32(15.5), np.float64(15.5), Fraction(31, 2)):
+        rep = hc.set_joint("J02", good)  # type: ignore[arg-type]
+        assert rep == f"OK S J02 {float(good):.2f}"
+        hc.set_trim("J02", good)  # type: ignore[arg-type]
+        assert link.sim.trims[1] == pytest.approx(float(good), abs=1e-4)
+
+    before = len(link.sent)
+    for bad in (
+        True,
+        False,
+        np.bool_(True),
+        np.bool_(False),
+        "15.0",
+        1 + 0j,
+        None,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        np.float32("nan"),
+        np.float32("inf"),
+        np.float64("-inf"),
+        10**400,
+    ):
+        with pytest.raises(ValueError, match="angle must be a finite number"):
+            hc.set_joint("J02", bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="trim must be a finite number"):
+            hc.set_trim("J02", bad)  # type: ignore[arg-type]
+    assert len(link.sent) == before, "invalid scalars must be rejected before transmitting"
+
+
+
 
 
