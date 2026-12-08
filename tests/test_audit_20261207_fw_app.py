@@ -4460,19 +4460,20 @@ def test_carbon_r9_4_no_import_time_parameter_caches_in_client_main_visualizer(m
         assert seen_baud == [230400]
 
         # 3. P.JOINTS subset: HandClient.limits/check_limits/set_pose/query/trims/set_joint/set_trim
-        mp.setattr(P, "JOINTS", P.JOINTS[:2])
-        hc = HandClient(SimLink(clock=ManualClock()))
-        lim = hc.limits()
-        assert list(lim) == [P.JOINTS[0].name, P.JOINTS[1].name]
-        hc.check_limits()
-        assert hc.set_pose({"index_mcp_flex": 45.0}) == 0
-        st = hc.query()
-        assert list(st.targets) == [P.JOINTS[0].name, P.JOINTS[1].name]
-        assert list(hc.trims()) == [P.JOINTS[0].name, P.JOINTS[1].name]
-        assert hc.set_joint("index_mcp_flex", 30.0) == "OK S J02 30.00"
-        hc.set_trim("index_mcp_flex", 1.5)
+        with monkeypatch.context() as mp_sub:
+            mp_sub.setattr(P, "JOINTS", P.JOINTS[:2])
+            hc = HandClient(SimLink(clock=ManualClock()))
+            lim = hc.limits()
+            assert list(lim) == [P.JOINTS[0].name, P.JOINTS[1].name]
+            hc.check_limits()
+            assert hc.set_pose({"index_mcp_flex": 45.0}) == 0
+            st = hc.query()
+            assert list(st.targets) == [P.JOINTS[0].name, P.JOINTS[1].name]
+            assert list(hc.trims()) == [P.JOINTS[0].name, P.JOINTS[1].name]
+            assert hc.set_joint("index_mcp_flex", 30.0) == "OK S J02 30.00"
+            hc.set_trim("index_mcp_flex", 1.5)
 
-        # 4. FOREARM_END_Z in visualizer.frame()
+        # 4. FOREARM_END_Z in visualizer.frame() (with full 18-joint table restored for strict FK)
         mp.setattr(P, "FOREARM_END_Z", -400.0)
         shifted_frame = visualizer.frame()
         assert shifted_frame != default_frame
