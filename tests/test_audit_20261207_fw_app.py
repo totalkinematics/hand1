@@ -5948,6 +5948,21 @@ def test_r13_neon_and_carbon_guards_huge_repr_simlink_parse_joint_run_gui_teleop
     assert se.value.code != 0
 
 
+def test_opus_r13_3_pose_loaders_catch_recursion_error_with_path(tmp_path):
+    """OPUS-R13-3: Deeply nested JSON files raise path-tagged ValueError instead of bare RecursionError."""
+    import pytest
+
+    from app import poses
+
+    nested = tmp_path / "nested.json"
+    nested.write_text("[" * 100_000 + "]" * 100_000)
+    with pytest.raises(ValueError, match=r"nested\.json"):
+        poses.load_presets(nested)
+    with pytest.raises(ValueError, match=r"nested\.json"):
+        poses.PoseStore(nested)
+
+
+
 
 
 

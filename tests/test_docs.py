@@ -948,3 +948,10 @@ def test_no_step_commands_a_joint_whose_tendons_are_not_fitted(monkeypatch, wait
     assert table.count("no ropes yet") == len(waiting) and ("until their ropes have a route" in table) == bool(waiting)
 
 
+def test_wiring_protocol_documents_dtr_session_reset():
+    """OPUS-R13-2: docs/wiring.md §5 must document the RP2040 DTR requirement and disconnect session reset."""
+    sec5 = (DOCS / "wiring.md").read_text().split("## 5. Serial protocol", 1)[1]
+    assert "DTR" in sec5 and "partial command line" in sec5 and r"\0\r\n" in sec5
+
+
+

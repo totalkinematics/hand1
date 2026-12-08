@@ -32,7 +32,7 @@ def load_presets(path: Path | None = None) -> dict[str, dict[str, float]]:
     path = PRESETS_FILE if path is None else Path(path)
     try:
         data = json.loads(path.read_text())
-    except (ValueError, UnicodeDecodeError) as exc:
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         raise ValueError(f"{path}: not valid JSON ({exc})") from exc
     if not isinstance(data, dict) or not data:
         raise ValueError(f"{path}: expected a non-empty object of named poses")
@@ -64,7 +64,7 @@ class PoseStore:
         if self.path.exists():
             try:
                 raw = json.loads(self.path.read_text())
-            except (ValueError, UnicodeDecodeError) as exc:
+            except (ValueError, UnicodeDecodeError, RecursionError) as exc:
                 raise ValueError(f"{self.path}: not valid JSON ({exc}); fix or delete the file") from exc
             if not isinstance(raw, dict):
                 raise ValueError(f"{self.path}: expected an object of named poses; fix or delete the file")
