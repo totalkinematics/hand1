@@ -5943,6 +5943,8 @@ def test_r13_neon_and_carbon_guards_huge_repr_simlink_parse_joint_run_gui_teleop
 
     fake_tk = types.ModuleType("tkinter")
     fake_tk.Tk = FakeRoot  # type: ignore[attr-defined]
+    fake_tk.simpledialog = types.ModuleType("tkinter.simpledialog")  # type: ignore[attr-defined]
+    fake_tk.ttk = types.ModuleType("tkinter.ttk")  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "tkinter", fake_tk)
 
     def boom(*_a, **_kw):
@@ -8218,6 +8220,8 @@ def test_r20_neon_r19_4_run_gui_restores_sigint_and_check_limits_epsilon(
             observed_in_mainloop.clear()
             fake_tk = types.ModuleType("tkinter")
             fake_tk.Tk = lambda _rk=raise_kb: FakeRoot(_rk)  # type: ignore[attr-defined]
+            fake_tk.simpledialog = types.ModuleType("tkinter.simpledialog")  # type: ignore[attr-defined]
+            fake_tk.ttk = types.ModuleType("tkinter.ttk")  # type: ignore[attr-defined]
             with monkeypatch.context() as mp:
                 mp.setitem(sys.modules, "tkinter", fake_tk)
                 mp.setattr(app_main, "App", FakeApp)
@@ -8234,6 +8238,8 @@ def test_r20_neon_r19_4_run_gui_restores_sigint_and_check_limits_epsilon(
         observed_in_mainloop.clear()
         fake_tk_ign = types.ModuleType("tkinter")
         fake_tk_ign.Tk = lambda: FakeRoot(False)  # type: ignore[attr-defined]
+        fake_tk_ign.simpledialog = types.ModuleType("tkinter.simpledialog")  # type: ignore[attr-defined]
+        fake_tk_ign.ttk = types.ModuleType("tkinter.ttk")  # type: ignore[attr-defined]
         with monkeypatch.context() as mp:
             mp.setitem(sys.modules, "tkinter", fake_tk_ign)
             mp.setattr(app_main, "App", FakeApp)
@@ -8334,6 +8340,8 @@ def test_r20_carbon_r19_1_run_gui_sigint_unwinds_modal_dialog_and_closes_link_on
         events: list[str] = []
         fake_tk = types.ModuleType("tkinter")
         fake_tk.Tk = lambda _log=events: FakeRoot(_log)  # type: ignore[attr-defined]
+        fake_tk.simpledialog = types.ModuleType("tkinter.simpledialog")  # type: ignore[attr-defined]
+        fake_tk.ttk = types.ModuleType("tkinter.ttk")  # type: ignore[attr-defined]
 
         with monkeypatch.context() as mp:
             mp.setitem(sys.modules, "tkinter", fake_tk)
@@ -9422,8 +9430,9 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
         return sum(1 for o in gc.get_objects() if isinstance(o, (tk.Misc, tk.Variable)))
 
     def _assert_tb_has_no_tk(exc: BaseException) -> None:
-        tk_types = (tk.Tk, tk.Misc, tk.Variable, _tkinter.TkappType)
+        tk_types = (tk.Tk, tk.Misc, tk.Variable, _tkinter.TkappType, app_main.App)
         seen: set[int] = set()
+        seen_frames: set[int] = set()
         stack: list[BaseException] = [exc]
         while stack:
             cur = stack.pop()
@@ -9432,20 +9441,44 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
             seen.add(id(cur))
             tb = cur.__traceback__
             while tb is not None:
-                for name, val in list(tb.tb_frame.f_locals.items()):
-                    assert not isinstance(val, tk_types), (
-                        f"frame {tb.tb_frame.f_code.co_name!r} retained {name}={type(val).__name__}"
-                    )
-                    if isinstance(val, dict):
-                        for dk, dv in list(val.items()):
-                            assert not isinstance(dv, tk_types), (
-                                f"frame {tb.tb_frame.f_code.co_name!r} retained {name}[{dk!r}]={type(dv).__name__}"
-                            )
+                frame = tb.tb_frame
+                while frame is not None and id(frame) not in seen_frames:
+                    seen_frames.add(id(frame))
+                    for name, val in list(frame.f_locals.items()):
+                        assert not isinstance(val, tk_types), (
+                            f"frame {frame.f_code.co_name!r} retained {name}={type(val).__name__}"
+                        )
+                        widget = getattr(val, "widget", None)
+                        assert not isinstance(widget, tk_types), (
+                            f"frame {frame.f_code.co_name!r} retained {name}.widget={type(widget).__name__}"
+                        )
+                        if isinstance(val, dict):
+                            for dk, dv in list(val.items()):
+                                assert not isinstance(dv, tk_types), (
+                                    f"frame {frame.f_code.co_name!r} retained {name}[{dk!r}]={type(dv).__name__}"
+                                )
+                    for ref in gc.get_referents(frame):
+                        closure = getattr(ref, "__closure__", None)
+                        if closure:
+                            for cell in closure:
+                                try:
+                                    cval = cell.cell_contents
+                                except ValueError:
+                                    continue
+                                assert not isinstance(cval, tk_types), (
+                                    f"frame {frame.f_code.co_name!r} closure retained {type(cval).__name__}"
+                                )
+                    frame = frame.f_back
                 tb = tb.tb_next
             if cur.__cause__ is not None:
                 stack.append(cur.__cause__)
             if cur.__context__ is not None:
                 stack.append(cur.__context__)
+            sub = getattr(cur, "exceptions", None)
+            if isinstance(sub, tuple):
+                for child in sub:
+                    if isinstance(child, BaseException):
+                        stack.append(child)
 
     gc.collect()
     assert _live_tk_count() == 0
@@ -9618,6 +9651,7 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
             finally:
                 simpledialog._QueryString.body = orig_body  # type: ignore[method-assign]
                 app.close()
+                app = None
                 r = None
             raise AssertionError("expected TclError")
 
@@ -10185,6 +10219,660 @@ def test_r24_carbon_r23_3_import_errors_for_tk_dylib_and_pyserial(
     assert res_pytest.returncode == 0, (res_pytest.returncode, res_pytest.stdout, res_pytest.stderr)
     assert "4 skipped" in res_pytest.stdout, (res_pytest.stdout, res_pytest.stderr)
     assert "failed" not in res_pytest.stdout.lower(), (res_pytest.stdout, res_pytest.stderr)
+
+
+def test_r26_callback_exceptions_do_not_pin_tk_in_sys_last_and_survive_off_thread_gc() -> None:
+    """NEON-R25-1, CARBON-R25-1, OPUS-R25-1: Non-KeyboardInterrupt Tk callback exceptions in
+    run_gui() must print to sys.stderr WITHOUT calling orig_report / writing sys.last_*, must
+    leave 0 live Tk/TkappObject refs after run_gui() exits (with gc.disable()), and must exit 0
+    with zero Tcl_AsyncDelete SIGTRAP when a worker thread overwrites/clears sys.last_* and runs
+    gc.collect(). Also verifies _run_gui_body's finally scrubs any Tk refs injected into sys.last_*
+    while preserving unrelated pre-existing sys.last_*."""
+    import sys
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    def _run_sub(code: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-B", "-c", f"import sys; sys.path.insert(0, {str(ROOT)!r})\n{code}"],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    cases = {
+        "step_runtime_error_callback": """
+import gc, sys, threading, tkinter as tk
+from app.client import HandClient, ManualClock, SimLink
+from app import main as app_main
+
+gc.disable()
+orig_tk = tk.Tk
+orig_step = app_main.App.step
+calls = 0
+
+def flaky_step(self):
+    global calls
+    calls += 1
+    if calls == 1:
+        raise RuntimeError("transient step boom")
+    if calls == 2:
+        self.root.quit()
+    return orig_step(self)
+
+class HiddenTk(orig_tk):
+    def mainloop(self, n=0):
+        self.withdraw()
+        return super().mainloop(n)
+
+def session():
+    tk.Tk = HiddenTk
+    app_main.App.step = flaky_step
+    try:
+        link = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(link), link, "hand1-cb-step") == 0
+    finally:
+        tk.Tk = orig_tk
+        app_main.App.step = orig_step
+
+session()
+assert calls >= 2, calls
+assert not hasattr(sys, "last_traceback"), getattr(sys, "last_traceback", None)
+assert not hasattr(sys, "last_exc"), getattr(sys, "last_exc", None)
+assert not hasattr(sys, "last_value"), getattr(sys, "last_value", None)
+live = [type(o).__name__ for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable))]
+assert live == [], f"leaked Tk objects: {live}"
+
+def worker():
+    for attr in ("last_type", "last_value", "last_traceback", "last_exc"):
+        if hasattr(sys, attr):
+            delattr(sys, attr)
+    gc.collect()
+
+t = threading.Thread(target=worker)
+t.start()
+t.join()
+""",
+        "save_pose_tclerror_callback_in_mainloop": """
+import gc, sys, threading, tkinter as tk
+from tkinter import simpledialog, ttk
+from app.client import HandClient, ManualClock, SimLink
+from app import main as app_main
+
+gc.disable()
+orig_tk = tk.Tk
+orig_body = simpledialog._QueryString.body
+
+def boom_body(self_dlg, master):
+    orig_body(self_dlg, master)
+    raise tk.TclError("save dialog boom")
+
+class SaveClickTk(orig_tk):
+    def mainloop(self, n=0):
+        self.withdraw()
+        def _click_save():
+            for f in self.winfo_children():
+                for w in f.winfo_children():
+                    for sub in (w, *w.winfo_children()):
+                        if isinstance(sub, ttk.Button) and str(sub.cget("text")) == "Save":
+                            sub.invoke()
+                            return
+        self.after(20, _click_save)
+        self.after(60, self.quit)
+        return super().mainloop(n)
+
+def session():
+    tk.Tk = SaveClickTk
+    simpledialog._QueryString.body = boom_body
+    try:
+        link = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(link), link, "hand1-cb-save") == 0
+    finally:
+        tk.Tk = orig_tk
+        simpledialog._QueryString.body = orig_body
+
+session()
+assert not hasattr(sys, "last_traceback"), getattr(sys, "last_traceback", None)
+assert not hasattr(sys, "last_exc"), getattr(sys, "last_exc", None)
+live = [type(o).__name__ for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable))]
+assert live == [], f"leaked Tk objects: {live}"
+
+def worker():
+    sys.last_exc = sys.last_value = ValueError("other")
+    sys.last_traceback = None
+    gc.collect()
+
+t = threading.Thread(target=worker)
+t.start()
+t.join()
+""",
+        "finally_scrubs_injected_sys_last_and_preserves_unrelated": """
+import gc, sys, threading, tkinter as tk
+from app.client import HandClient, ManualClock, SimLink
+from app import main as app_main
+
+gc.disable()
+orig_tk = tk.Tk
+
+# 1. Pre-existing unrelated sys.last_exc must survive run_gui() untouched
+sentinel = ValueError("unrelated prior error")
+sys.last_exc = sentinel
+sys.last_value = sentinel
+sys.last_type = ValueError
+sys.last_traceback = None
+
+class AutoQuitTk(orig_tk):
+    def mainloop(self, n=0):
+        self.withdraw()
+        self.after(20, self.quit)
+        return super().mainloop(n)
+
+def session_clean():
+    tk.Tk = AutoQuitTk
+    try:
+        link = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(link), link, "hand1-unrelated") == 0
+    finally:
+        tk.Tk = orig_tk
+
+session_clean()
+assert sys.last_exc is sentinel
+assert sum(1 for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable))) == 0
+
+# 2. If callback/user code explicitly invokes tk.Tk.report_callback_exception (writing sys.last_*),
+#    _run_gui_body's finally must scrub it so 0 live Tk objects remain on exit
+class InjectLastTk(orig_tk):
+    def mainloop(self, n=0):
+        self.withdraw()
+        def _inject():
+            try:
+                raise RuntimeError("injected sys.last error")
+            except RuntimeError:
+                orig_tk.report_callback_exception(self, *sys.exc_info())
+        self.after(15, _inject)
+        self.after(40, self.quit)
+        return super().mainloop(n)
+
+def session_injected():
+    tk.Tk = InjectLastTk
+    try:
+        link = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(link), link, "hand1-injected") == 0
+    finally:
+        tk.Tk = orig_tk
+
+session_injected()
+live = [type(o).__name__ for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable))]
+assert live == [], f"leaked Tk objects via sys.last_*: {live}"
+
+def worker():
+    for attr in ("last_type", "last_value", "last_traceback", "last_exc"):
+        if hasattr(sys, attr):
+            delattr(sys, attr)
+    gc.collect()
+
+t = threading.Thread(target=worker)
+t.start()
+t.join()
+""",
+    }
+    expected_stderr = {
+        "step_runtime_error_callback": ("Exception in Tkinter callback", "RuntimeError: transient step boom"),
+        "save_pose_tclerror_callback_in_mainloop": ("Exception in Tkinter callback", "TclError: save dialog boom"),
+        "finally_scrubs_injected_sys_last_and_preserves_unrelated": ("RuntimeError: injected sys.last error",),
+    }
+    for label, script in cases.items():
+        res = _run_sub(script)
+        assert res.returncode == 0, (label, res.returncode, res.stdout, res.stderr)
+        assert "Tcl_AsyncDelete" not in res.stderr, (label, res.stderr)
+        for needle in expected_stderr[label]:
+            assert needle in res.stderr, (label, needle, res.stderr)
+
+
+def test_r26_escaping_systemexit_and_direct_app_method_errors_detach_tb_and_survive_off_thread_gc(
+    tmp_path: Path,
+) -> None:
+    """NEON-R25-2, CARBON-R25-3: _clear_exc_frames() must detach __traceback__ = None recursively
+    across __cause__, __context__, and BaseExceptionGroup.exceptions so CPython frame->f_funcobj
+    closures (e.g. tkinter.Misc.after.<locals>.callit) and executing-frame self bindings never pin
+    Tk/TkappObject/App on escaping SystemExit from root.after() or direct App method errors cleaned
+    up via r.destroy() without app.close()."""
+    import sys
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    def _run_sub(code: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-B", "-c", f"import sys; sys.path.insert(0, {str(ROOT)!r})\n{code}"],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    cases = {
+        "systemexit_direct_and_chained_from_after_tick": """
+import gc, threading, tkinter as tk
+from app.client import HandClient, ManualClock, SimLink
+from app import main as app_main
+
+gc.disable()
+orig_tk = tk.Tk
+orig_step = app_main.App.step
+
+class HiddenTk(orig_tk):
+    def mainloop(self, n=0):
+        self.withdraw()
+        return super().mainloop(n)
+
+def run_step_exc(step_fn, expected_cls):
+    tk.Tk = HiddenTk
+    app_main.App.step = step_fn
+    try:
+        link = SimLink(clock=ManualClock())
+        try:
+            app_main.run_gui(HandClient(link), link, "hand1-sysexit")
+        except expected_cls as exc:
+            return exc
+    finally:
+        tk.Tk = orig_tk
+        app_main.App.step = orig_step
+    raise AssertionError(f"expected {expected_cls.__name__}")
+
+def direct_exit(self):
+    raise SystemExit(7)
+
+def chained_exit(self):
+    try:
+        raise RuntimeError("inner tick failure")
+    except RuntimeError as inner:
+        raise SystemExit(9) from inner
+
+def group_exc(self):
+    raise ExceptionGroup("tick group", [RuntimeError("sub err")])
+
+e1 = run_step_exc(direct_exit, SystemExit)
+e2 = run_step_exc(chained_exit, SystemExit)
+
+orig_redraw = app_main.App.redraw
+def boom_redraw(self):
+    raise ExceptionGroup("redraw group", [RuntimeError("sub redraw")])
+app_main.App.redraw = boom_redraw
+try:
+    link = SimLink(clock=ManualClock())
+    try:
+        app_main.run_gui(HandClient(link), link, "hand1-eg")
+    except ExceptionGroup as eg:
+        e3 = eg
+    else:
+        raise AssertionError("expected ExceptionGroup")
+finally:
+    app_main.App.redraw = orig_redraw
+
+box = [e1, e2, e3]
+del e1, e2, e3
+assert box[1].__cause__ is not None and box[1].__cause__.__traceback__ is None
+assert box[2].exceptions[0].__traceback__ is None
+live = [type(o).__name__ for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable, app_main.App))]
+assert live == [], f"leaked Tk/App objects while exceptions held: {live}"
+
+def drop_off_thread():
+    box.clear()
+    gc.collect()
+
+t = threading.Thread(target=drop_off_thread)
+t.start()
+t.join()
+""",
+        "direct_app_methods_destroy_without_close": f"""
+import gc, threading, tkinter as tk
+from pathlib import Path
+from tkinter import simpledialog
+from app.client import HandClient, ManualClock, SimLink
+from app import main as app_main
+from app.poses import PoseStore
+
+gc.disable()
+pfile = Path({str(tmp_path / "direct_methods.json")!r})
+
+def run_method_case(name):
+    r = tk.Tk()
+    r.withdraw()
+    link = SimLink(clock=ManualClock())
+    app = app_main.App(r, HandClient(link), link, store=PoseStore(pfile))
+    orig_body = simpledialog._QueryString.body
+    try:
+        if name == "tick":
+            app.step = _raise_rt
+        elif name in ("apply", "_apply_hand", "release"):
+            app.vars["index_mcp_flex"] = _BoomVar()
+        elif name == "_set_status":
+            app.status = _BoomVar()
+        elif name == "redraw":
+            app.view = _BoomVar()
+        elif name in ("refresh_list", "selected"):
+            app.listbox = _BoomListbox()
+        elif name == "save_pose":
+            def _boom_body(self_dlg, master):
+                orig_body(self_dlg, master)
+                raise tk.TclError("save_pose boom")
+            simpledialog._QueryString.body = _boom_body
+        try:
+            if name == "tick":
+                app.tick()
+            elif name == "apply":
+                app.apply(app.presets["fist"])
+            elif name == "_apply_hand":
+                app._apply_hand(app.presets["fist"])
+            elif name == "_set_status":
+                app._set_status("hello")
+            elif name == "redraw":
+                app.redraw()
+            elif name == "refresh_list":
+                app.refresh_list()
+            elif name == "selected":
+                app.selected()
+            elif name == "save_pose":
+                app.save_pose()
+            elif name == "release":
+                app.release()
+        except BaseException as exc:
+            return exc
+    finally:
+        simpledialog._QueryString.body = orig_body
+        # Intentionally destroy root WITHOUT calling app.close() (CARBON-R25-3)
+        r.destroy()
+        del app, r
+    raise AssertionError(f"expected exception from {{name}}")
+
+def _raise_rt(*_a, **_kw):
+    raise RuntimeError("method boom")
+
+class _BoomVar:
+    def set(self, _v):
+        raise tk.TclError("var boom")
+    def get(self):
+        raise tk.TclError("var get boom")
+
+class _BoomListbox:
+    def delete(self, *_a):
+        raise tk.TclError("listbox boom")
+    def curselection(self):
+        raise tk.TclError("curselection boom")
+
+method_names = (
+    "tick",
+    "apply",
+    "_apply_hand",
+    "_set_status",
+    "redraw",
+    "refresh_list",
+    "selected",
+    "save_pose",
+    "release",
+)
+box = [run_method_case(name) for name in method_names]
+live = [type(o).__name__ for o in gc.get_objects() if isinstance(o, (tk.Tk, tk.Misc, tk.Variable, app_main.App))]
+assert live == [], f"leaked Tk/App objects after r.destroy() without app.close(): {{live}}"
+
+def drop_off_thread():
+    box.clear()
+    gc.collect()
+
+t = threading.Thread(target=drop_off_thread)
+t.start()
+t.join()
+""",
+    }
+    for label, script in cases.items():
+        res = _run_sub(script)
+        assert res.returncode == 0, (label, res.returncode, res.stdout, res.stderr)
+        assert "Tcl_AsyncDelete" not in res.stderr, (label, res.stderr)
+
+
+def test_r26_save_pose_exception_releases_grab_and_keeps_stop_button_clickable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """CARBON-R25-2: Any non-closing exception escaping simpledialog.askstring(...) in App.save_pose()
+    must release grab_current() and destroy any orphan modal Toplevel (e.g. .!_querystring) BEFORE
+    re-raising so clicking the GUI STOP button is never locked out while servos are energized."""
+    import gc
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    from tkinter import simpledialog, ttk
+
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    from app.client import HandClient, ManualClock, SimLink
+    from app.main import App
+    from app.poses import PoseStore
+
+    orig_body = simpledialog._QueryString.body
+
+    def _find_stop_button(root) -> ttk.Button:
+        matches = [
+            w
+            for f in root.winfo_children()
+            for w in f.winfo_children()
+            if isinstance(w, ttk.Button) and str(w.cget("text")) == "STOP"
+        ]
+        assert len(matches) == 1, f"expected 1 STOP button, found {len(matches)}"
+        return matches[0]
+
+    for mode, exc_cls in (
+        ("wait_window_tclerror", tk.TclError),
+        ("wait_window_runtimeerror", RuntimeError),
+        ("body_tclerror", tk.TclError),
+    ):
+        r = tk.Tk()
+        r.withdraw()
+        # Keep an unrelated pre-existing Toplevel to verify save_pose() cleanup only destroys orphan dialog windows
+        preexisting = tk.Toplevel(r)
+        preexisting.withdraw()
+        link = SimLink(clock=ManualClock())
+        app = App(r, HandClient(link), link, store=PoseStore(tmp_path / f"p_{mode}.json"))
+        try:
+            with monkeypatch.context() as mp:
+                # Avoid multi-second window-manager wait_visibility delay while still running real grab_set()
+                mp.setattr(
+                    simpledialog._QueryString,
+                    "wait_visibility",
+                    lambda self_dlg, _win=None: self_dlg.update_idletasks(),
+                )
+                if mode == "body_tclerror":
+
+                    def _boom_body(self_dlg, master):
+                        orig_body(self_dlg, master)
+                        raise tk.TclError("body boom")
+
+                    mp.setattr(simpledialog._QueryString, "body", _boom_body)
+                else:
+
+                    def _boom_wait(_self_dlg, _win, cls=exc_cls, label=mode):
+                        raise cls(f"{label} boom")
+
+                    mp.setattr(simpledialog._QueryString, "wait_window", _boom_wait)
+
+                app.enable()
+                assert link.sim.enabled is True
+                with pytest.raises(exc_cls, match="boom"):
+                    app.save_pose()
+
+                assert r.grab_current() is None, f"{mode}: modal grab leaked: {r.grab_current()!r}"
+                toplevels = [w for w in r.winfo_children() if isinstance(w, tk.Toplevel)]
+                assert toplevels == [preexisting], f"{mode}: orphan Toplevel(s) leaked: {[str(w) for w in toplevels]}"
+
+                # Verify clicking the real GUI STOP button via Tk pointer events actually disarms the hand
+                stop_btn = _find_stop_button(r)
+                r.update_idletasks()
+                stop_btn.event_generate("<Enter>", when="tail")
+                stop_btn.event_generate("<ButtonPress-1>", x=5, y=5, when="tail")
+                stop_btn.event_generate("<ButtonRelease-1>", x=5, y=5, when="tail")
+                r.update()
+                assert link.sim.enabled is False, f"{mode}: STOP button click was swallowed while servos energized"
+                assert app.was_enabled is False
+        finally:
+            preexisting.destroy()
+            del preexisting
+            app.close()
+            del app, r
+            gc.collect()
+
+
+def test_r26_partial_tk_install_wraps_ttk_and_simpledialog_import_error_without_creating_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NEON-R25-3: A partial Tk installation where tkinter imports but tkinter.ttk or
+    tkinter.simpledialog raises ImportError must fail cleanly inside _run_gui_body BEFORE
+    creating tk.Tk(), format a single CLI error line mentioning --test-mode with rc=1 and zero
+    traceback, and also wrap cleanly if App.__init__ is invoked directly."""
+    import builtins
+    import sys
+    import types
+
+    from app import main as app_main
+    from app.client import HandClient, ManualClock, SimLink
+
+    for missing_submod in ("tkinter.ttk", "tkinter.simpledialog"):
+        # 1. Subprocess CLI test using a sentinel tkinter module whose Tk() fails the test if ever called
+        cli_script = f"""
+import builtins, runpy, sys, types
+root, main_path = sys.argv[1], sys.argv[2]
+sys.path.insert(0, root)
+fake_tk = types.ModuleType("tkinter")
+fake_tk.__path__ = []
+def _forbid_tk(*_a, **_kw):
+    raise AssertionError("tk.Tk() must not be instantiated when {missing_submod} import fails")
+fake_tk.Tk = _forbid_tk
+sys.modules["tkinter"] = fake_tk
+sys.modules.pop("tkinter.ttk", None)
+sys.modules.pop("tkinter.simpledialog", None)
+real_imp = builtins.__import__
+def _fail_sub(name, globals=None, locals=None, fromlist=(), level=0):
+    if name == {missing_submod!r} or (
+        name == "tkinter" and fromlist and {missing_submod.split(".")[1]!r} in fromlist
+    ):
+        raise ImportError("cannot import {missing_submod}")
+    return real_imp(name, globals, locals, fromlist, level)
+builtins.__import__ = _fail_sub
+sys.argv = [main_path, "--sim"]
+runpy.run_path(main_path, run_name="__main__")
+"""
+        res = subprocess.run(
+            [sys.executable, "-B", "-c", cli_script, str(ROOT), str(ROOT / "app" / "main.py")],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res.returncode == 1, (missing_submod, res.returncode, res.stdout, res.stderr)
+        assert "Traceback" not in res.stderr, (missing_submod, res.stderr)
+        assert "AssertionError" not in res.stderr, (missing_submod, res.stderr)
+        lines = [ln for ln in res.stderr.splitlines() if ln.strip()]
+        assert len(lines) == 1, (missing_submod, res.stderr)
+        assert lines[0].startswith(f"{P.FIRMWARE_NAME}: error:"), (missing_submod, lines[0])
+        assert f"cannot import {missing_submod}" in lines[0] and "--test-mode" in lines[0], (missing_submod, lines[0])
+
+        # 2. Programmatic run_gui() and direct App() calls must also raise RuntimeError (not raw ImportError)
+        #    and must never call tk.Tk()
+        tk_called = False
+        fake_tk = types.ModuleType("tkinter")
+        fake_tk.__path__ = []  # type: ignore[attr-defined]
+
+        def _forbid_tk(*_a, **_kw):
+            nonlocal tk_called
+            tk_called = True
+            raise AssertionError("tk.Tk() must not be instantiated")
+
+        fake_tk.Tk = _forbid_tk  # type: ignore[attr-defined]
+        orig_import = builtins.__import__
+        sub_attr = missing_submod.split(".")[1]
+
+        def _fail_sub_inproc(
+            name,
+            globals=None,
+            locals=None,
+            fromlist=(),
+            level=0,
+            target=missing_submod,
+            attr=sub_attr,
+            real_imp=orig_import,
+        ):
+            if name == target or (name == "tkinter" and fromlist and attr in fromlist):
+                raise ImportError(f"cannot import {target}")
+            return real_imp(name, globals, locals, fromlist, level)
+
+        with monkeypatch.context() as mp:
+            mp.setitem(sys.modules, "tkinter", fake_tk)
+            mp.delitem(sys.modules, "tkinter.ttk", raising=False)
+            mp.delitem(sys.modules, "tkinter.simpledialog", raising=False)
+            mp.setattr(builtins, "__import__", _fail_sub_inproc)
+            link = SimLink(clock=ManualClock())
+            with pytest.raises(RuntimeError, match=rf"cannot import {missing_submod}.*--test-mode"):
+                app_main.run_gui(HandClient(link), link, "hand1-partial-tk")
+            assert not tk_called
+            with pytest.raises(RuntimeError, match=rf"cannot import {missing_submod}.*--test-mode"):
+                app_main.App(object(), HandClient(link), link)
+
+    # 3. Also test against real tkinter when available (blocking only tkinter.ttk via builtins.__import__)
+    try:
+        import tkinter  # noqa: F401
+    except ImportError:
+        return
+    real_cli_script = """
+import builtins, runpy, sys
+root, main_path = sys.argv[1], sys.argv[2]
+sys.path.insert(0, root)
+import tkinter as _tk
+orig_tk_init = _tk.Tk.__init__
+def _forbid_init(self, *a, **kw):
+    raise AssertionError("real tk.Tk.__init__ must not be called when ttk import fails")
+_tk.Tk.__init__ = _forbid_init
+real_imp = builtins.__import__
+def _fail_ttk(name, globals=None, locals=None, fromlist=(), level=0):
+    if name == "tkinter.ttk" or (name == "tkinter" and fromlist and "ttk" in fromlist):
+        raise ImportError("cannot import ttk")
+    return real_imp(name, globals, locals, fromlist, level)
+builtins.__import__ = _fail_ttk
+sys.argv = [main_path, "--sim"]
+runpy.run_path(main_path, run_name="__main__")
+"""
+    res_real = subprocess.run(
+        [sys.executable, "-B", "-c", real_cli_script, str(ROOT), str(ROOT / "app" / "main.py")],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res_real.returncode == 1, (res_real.returncode, res_real.stdout, res_real.stderr)
+    assert "Traceback" not in res_real.stderr, res_real.stderr
+    assert "AssertionError" not in res_real.stderr, res_real.stderr
+    real_lines = [ln for ln in res_real.stderr.splitlines() if ln.strip()]
+    assert len(real_lines) == 1, res_real.stderr
+    assert real_lines[0].startswith(f"{P.FIRMWARE_NAME}: error:"), real_lines[0]
+    assert "cannot import ttk" in real_lines[0] and "--test-mode" in real_lines[0], real_lines[0]
+
 
 
 

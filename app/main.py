@@ -14,6 +14,8 @@ app stops, the hand turns its outputs off by itself.
 from __future__ import annotations
 
 import argparse
+import functools
+import gc
 import json
 import math
 import signal
@@ -157,11 +159,13 @@ def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
 
 # --- GUI ---------------------------------------------------------------------------
 def _clear_exc_frames(exc: BaseException | None) -> None:
-    """Clear local references in finished traceback frames of *exc* (and any chained causes/contexts)
-    so propagating exceptions can never pin Tk/widget/Variable/TkappObject instances across threads
-    (CARBON-R24-1, NEON-R24-1, NEON-R24-2, OPUS-R24-1)."""
+    """Clear local references in finished traceback frames and detach __traceback__ on *exc*
+    (recursively across __cause__, __context__, and BaseExceptionGroup.exceptions) so
+    propagating exceptions can never pin Tk/widget/Variable/TkappObject/App instances or
+    CPython frame->f_funcobj closures (e.g. tkinter.Misc.after.<locals>.callit) across threads
+    (CARBON-R24-1, NEON-R24-1, NEON-R24-2, OPUS-R24-1, NEON-R25-2, CARBON-R25-3)."""
     stack: list[BaseException] = []
-    if exc is not None:
+    if isinstance(exc, BaseException):
         stack.append(exc)
     seen: set[int] = set()
     while stack:
@@ -170,8 +174,11 @@ def _clear_exc_frames(exc: BaseException | None) -> None:
         if obj_id in seen:
             continue
         seen.add(obj_id)
-        if cur.__traceback__ is not None:
-            traceback.clear_frames(cur.__traceback__)
+        tb = cur.__traceback__
+        if tb is not None:
+            traceback.clear_frames(tb)
+            cur.__traceback__ = None
+            tb = None
         if cur.__cause__ is not None:
             stack.append(cur.__cause__)
         if cur.__context__ is not None:
@@ -183,6 +190,145 @@ def _clear_exc_frames(exc: BaseException | None) -> None:
                     stack.append(child)
 
 
+def _clear_app_exc(fn):
+    """Wrap App methods so any escaping BaseException detaches its traceback and drops bound
+    self/args before unwinding, preventing direct callers that destroy root without app.close()
+    from pinning App -> root -> TkappObject across threads (CARBON-R25-3)."""
+
+    @functools.wraps(fn)
+    def _wrapped(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except BaseException as exc:
+            _clear_exc_frames(exc)
+            args = ()
+            kwargs = {}
+            raise
+
+    return _wrapped
+
+
+def _import_tk():
+    """Import tkinter together with its ttk and simpledialog submodules so partial Tk
+    installations fail cleanly before any tk.Tk() window is created (NEON-R25-3)."""
+    try:
+        import tkinter as tk
+        from tkinter import simpledialog, ttk
+    except ImportError as exc:
+        detail = _format_cli_error(exc)
+        raise RuntimeError(
+            f"GUI/Tk unavailable ({detail}; install Tk support, e.g. python-tk / python3-tk, "
+            "or use a uv-managed Python); use --test-mode for a headless self-test"
+        ) from exc
+    return tk, simpledialog, ttk
+
+
+def _tb_has_tk_ref(tb, tk_types: tuple[type, ...], target_ids: set[int]) -> bool:
+    seen_frames: set[int] = set()
+    cur_tb = tb
+    while cur_tb is not None:
+        frame = cur_tb.tb_frame
+        while frame is not None and id(frame) not in seen_frames:
+            seen_frames.add(id(frame))
+            for obj in list(frame.f_locals.values()):
+                if id(obj) in target_ids or isinstance(obj, tk_types):
+                    return True
+                widget = getattr(obj, "widget", None)
+                if widget is not None and (id(widget) in target_ids or isinstance(widget, tk_types)):
+                    return True
+                if isinstance(obj, dict):
+                    for dv in list(obj.values()):
+                        if id(dv) in target_ids or isinstance(dv, tk_types):
+                            return True
+                elif isinstance(obj, (tuple, list, set)):
+                    for item in list(obj):
+                        if id(item) in target_ids or isinstance(item, tk_types):
+                            return True
+                        iwidget = getattr(item, "widget", None)
+                        if iwidget is not None and (id(iwidget) in target_ids or isinstance(iwidget, tk_types)):
+                            return True
+            for ref in gc.get_referents(frame):
+                closure = getattr(ref, "__closure__", None)
+                if closure:
+                    for cell in closure:
+                        try:
+                            cval = cell.cell_contents
+                        except ValueError:
+                            continue
+                        if id(cval) in target_ids or isinstance(cval, tk_types):
+                            return True
+            frame = frame.f_back
+        cur_tb = cur_tb.tb_next
+    return False
+
+
+def _exc_has_tk_ref(exc: BaseException, tk_types: tuple[type, ...], target_ids: set[int]) -> bool:
+    stack: list[BaseException] = [exc]
+    seen: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        obj_id = id(cur)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        if _tb_has_tk_ref(cur.__traceback__, tk_types, target_ids):
+            return True
+        for arg in getattr(cur, "args", ()):
+            if id(arg) in target_ids or isinstance(arg, tk_types):
+                return True
+        if cur.__cause__ is not None:
+            stack.append(cur.__cause__)
+        if cur.__context__ is not None:
+            stack.append(cur.__context__)
+        sub = getattr(cur, "exceptions", None)
+        if isinstance(sub, tuple):
+            for child in sub:
+                if isinstance(child, BaseException):
+                    stack.append(child)
+    return False
+
+
+def _scrub_sys_last_tk(tk_mod, *targets) -> None:
+    """Ensure no Tk/TkappObject/App references linger in sys.last_* after run_gui() teardown
+    while leaving unrelated pre-existing sys.last_* entries intact (NEON-R25-1, CARBON-R25-1, OPUS-R25-1)."""
+    tk_type_list: list[type] = [App]
+    for name in ("Misc", "Variable"):
+        cls = getattr(tk_mod, name, None)
+        if isinstance(cls, type):
+            tk_type_list.append(cls)
+    _tk = sys.modules.get("_tkinter")
+    tkapp_type = getattr(_tk, "TkappType", None)
+    if isinstance(tkapp_type, type):
+        tk_type_list.append(tkapp_type)
+    tk_types = tuple(tk_type_list)
+    target_ids = {id(t) for t in targets if t is not None}
+
+    scrub_all = False
+    last_tb = getattr(sys, "last_traceback", None)
+    if last_tb is not None and _tb_has_tk_ref(last_tb, tk_types, target_ids):
+        traceback.clear_frames(last_tb)
+        scrub_all = True
+    last_tb = None
+
+    for attr in ("last_exc", "last_value"):
+        val = getattr(sys, attr, None)
+        if isinstance(val, BaseException) and _exc_has_tk_ref(val, tk_types, target_ids):
+            _clear_exc_frames(val)
+            scrub_all = True
+        val = None
+
+    if scrub_all:
+        for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
+            val = getattr(sys, attr, None)
+            if isinstance(val, BaseException):
+                _clear_exc_frames(val)
+            elif attr == "last_traceback" and val is not None:
+                traceback.clear_frames(val)
+            val = None
+            if hasattr(sys, attr):
+                delattr(sys, attr)
+
+
 class App:
     def __init__(
         self,
@@ -192,26 +338,27 @@ class App:
         camera: int | None = None,
         store: PoseStore | None = None,
     ):
-        import tkinter as tk
-        from tkinter import simpledialog, ttk
-
-        from app import visualizer
-
         self.root = None
-        self.tk = tk
-        self.simpledialog = simpledialog
-        self.vis = visualizer
+        self.tk = None
+        self.simpledialog = None
+        self.vis = None
         self.hc, self.link = hc, link
         self._tick_after_id: str | None = None
-        self.vars: dict[str, tk.DoubleVar] = {}
-        self.view: tk.StringVar | None = None
-        self.status: tk.StringVar | None = None
-        self.canvas: tk.Canvas | None = None
-        self.estimate_label: ttk.Label | None = None
-        self.listbox: tk.Listbox | None = None
+        self.vars: dict[str, object] = {}
+        self.view = None
+        self.status = None
+        self.canvas = None
+        self.estimate_label = None
+        self.listbox = None
         self._camera_stop = threading.Event()
         self._camera_thread: threading.Thread | None = None
         try:
+            tk, simpledialog, ttk = _import_tk()
+            from app import visualizer
+
+            self.tk = tk
+            self.simpledialog = simpledialog
+            self.vis = visualizer
             self._init_ui(root, tk, ttk, visualizer, camera, store)
         except BaseException as exc:
             self._camera_stop.set()
@@ -219,6 +366,7 @@ class App:
             self._clear_tk_refs()
             root = None
             _clear_exc_frames(exc)
+            self = None
             raise
 
     def _init_ui(self, root, tk, ttk, visualizer, camera: int | None, store: PoseStore | None) -> None:
@@ -325,13 +473,10 @@ class App:
         parts = [p for p in (base, self.note, self.action_error, self.tick_error, self.camera_error) if p]
         return ". ".join(parts)
 
+    @_clear_app_exc
     def _set_status(self, text: str) -> None:
         if getattr(self, "status", None) is not None:
-            try:
-                self.status.set(text)
-            except BaseException as exc:
-                _clear_exc_frames(exc)
-                raise
+            self.status.set(text)
 
     def _cancel_tick(self) -> None:
         after_id = getattr(self, "_tick_after_id", None)
@@ -348,6 +493,7 @@ class App:
             raise
         finally:
             root = None
+            self = None
 
     def _clear_tk_refs(self) -> None:
         """Break all App -> Tkapp/widget/variable references on the Tk creator thread so a slow
@@ -363,6 +509,7 @@ class App:
         self.estimate_label = None
         self.root = None
 
+    @_clear_app_exc
     def call(self, fn, ok_msg: str | None = None, *, action: bool = False):
         try:
             result = fn()
@@ -382,6 +529,7 @@ class App:
             self._set_status(self._compose_status(ok_msg))
         return result
 
+    @_clear_app_exc
     def on_slider(self, name: str, value: float) -> None:
         self.pose[name] = value
         if name in self._hand_base:
@@ -393,16 +541,13 @@ class App:
         self.dirty = True
         self.clear_stop_note()
 
+    @_clear_app_exc
     def apply(self, pose) -> None:
         q = K.clamp(pose)
         self.pose = dict(q)
-        try:
-            for n, v in q.items():
-                if n in self.vars:
-                    self.vars[n].set(v)
-        except BaseException as exc:
-            _clear_exc_frames(exc)
-            raise
+        for n, v in q.items():
+            if n in self.vars:
+                self.vars[n].set(v)
         with self._teleop_lock:
             for n in teleop.hand_joints():
                 self._hand_base[n] = q[n]
@@ -412,6 +557,7 @@ class App:
         self.dirty = True
         self.clear_stop_note()
 
+    @_clear_app_exc
     def _apply_hand(self, pose) -> None:
         """Apply only the tracked hand joints so wrist/roll slider drags are never overwritten (hand1-firmware-app-4)."""
         hand_names = teleop.hand_joints()
@@ -420,14 +566,10 @@ class App:
             if n in pose:
                 merged[n] = pose[n]
         q = K.clamp(merged)
-        try:
-            for n in hand_names:
-                self.pose[n] = q[n]
-                if n in self.vars:
-                    self.vars[n].set(q[n])
-        except BaseException as exc:
-            _clear_exc_frames(exc)
-            raise
+        for n in hand_names:
+            self.pose[n] = q[n]
+            if n in self.vars:
+                self.vars[n].set(q[n])
         with self._teleop_lock:
             for n in hand_names:
                 self._hand_base[n] = q[n]
@@ -439,6 +581,7 @@ class App:
         if self.note == STOP_NOTE:
             self.note = ""
 
+    @_clear_app_exc
     def enable(self) -> None:
         if self.stop_pending:  # P would feed the hand's timeout while a STOP has not got through (hand1-code-3 F2)
             self._set_status(self._compose_status("STOP not confirmed: Enable waits until the hand takes the stop"))
@@ -496,12 +639,14 @@ class App:
 
         self.call(go, "outputs on", action=True)
 
+    @_clear_app_exc
     def stop(self) -> None:
         self.action_error = ""
         self.stop_pending = True
         self.release()
         self.send_stop()
 
+    @_clear_app_exc
     def send_stop(self) -> None:
         """Send X until the hand takes it. Until then tick() sends no P and no H, the commands that keep the hand on, so
         the firmware's timeout turns the outputs off even if X never gets through (review 2026-12-02, C18)."""
@@ -522,6 +667,7 @@ class App:
         self._clear_teleop()
         self._set_status(self._compose_status("stopped: outputs off"))
 
+    @_clear_app_exc
     def release(self) -> None:
         # after any stop the next Enable must open the hand, never jump back into the grasp it was stopped in
         self.was_enabled = False
@@ -530,22 +676,26 @@ class App:
         self.note = STOP_NOTE
 
     def tick(self) -> None:
-        self._cancel_tick()
-        if self.closing:
-            return
         try:
-            self.step()
-        except BaseException as exc:
-            _clear_exc_frames(exc)
-            raise
-        finally:  # an error in one tick must not end the heartbeat, the status or the STOP retries
-            if not self.closing and self.root is not None:
-                try:
-                    self._tick_after_id = self.root.after(HEARTBEAT_MS, self.tick)
-                except BaseException as exc:
-                    _clear_exc_frames(exc)
-                    raise
+            self._cancel_tick()
+            if self.closing:
+                return
+            try:
+                self.step()
+            except BaseException as exc:
+                _clear_exc_frames(exc)
+                raise
+            finally:  # an error in one tick must not end the heartbeat, the status or the STOP retries
+                if not self.closing and self.root is not None:
+                    try:
+                        self._tick_after_id = self.root.after(HEARTBEAT_MS, self.tick)
+                    except BaseException as exc:
+                        _clear_exc_frames(exc)
+                        raise
+        finally:
+            self = None
 
+    @_clear_app_exc
     def step(self) -> None:
         with self._teleop_lock:
             pose, self._teleop_pose = self._teleop_pose, None
@@ -601,50 +751,123 @@ class App:
                 self._set_status(self._compose_status(f"outputs {state}; comm drops {self.hc.drops}"))
                 self.redraw()
 
+    @_clear_app_exc
     def redraw(self) -> None:
         if self.canvas is not None and self.view is not None:
-            try:
-                self.vis.draw(self.canvas, self.shown, self.view.get())
-            except BaseException as exc:
-                _clear_exc_frames(exc)
-                raise
+            self.vis.draw(self.canvas, self.shown, self.view.get())
 
+    @_clear_app_exc
     def refresh_list(self) -> None:
         if self.listbox is None:
             return
-        try:
-            self.listbox.delete(0, "end")
-            for name in self.store.names():
-                self.listbox.insert("end", name)
-        except BaseException as exc:
-            _clear_exc_frames(exc)
-            raise
+        self.listbox.delete(0, "end")
+        for name in self.store.names():
+            self.listbox.insert("end", name)
 
+    @_clear_app_exc
     def selected(self) -> str | None:
         if self.listbox is None:
             return None
-        try:
-            sel = self.listbox.curselection()
-            return self.listbox.get(sel[0]) if sel else None
-        except BaseException as exc:
-            _clear_exc_frames(exc)
-            raise
+        sel = self.listbox.curselection()
+        return self.listbox.get(sel[0]) if sel else None
 
+    def _cleanup_modal_dialog(self, before_children: set[str] | None, toplevel_cls) -> None:
+        """Release any active Tk grab and destroy orphan modal Toplevels spawned by a failed
+        dialog (e.g. simpledialog._QueryString) so clicking STOP is never locked out while
+        servos are energized (CARBON-R25-2)."""
+        root = getattr(self, "root", None)
+        if root is None:
+            return
+        grab = None
+        child = None
+        children = None
+        try:
+            if hasattr(root, "grab_current"):
+                try:
+                    grab = root.grab_current()
+                except Exception:  # noqa: BLE001
+                    grab = None
+                if grab is not None and hasattr(grab, "grab_release"):
+                    try:
+                        grab.grab_release()
+                    except Exception:  # noqa: BLE001, S110
+                        pass
+            if hasattr(root, "winfo_children"):
+                try:
+                    children = list(root.winfo_children())
+                except Exception:  # noqa: BLE001
+                    children = ()
+                for child in children:
+                    if before_children is not None and str(child) in before_children:
+                        continue
+                    is_toplevel = isinstance(child, toplevel_cls) if isinstance(toplevel_cls, type) else False
+                    if not is_toplevel and hasattr(child, "winfo_toplevel"):
+                        try:
+                            is_toplevel = child.winfo_toplevel() is child
+                        except Exception:  # noqa: BLE001
+                            is_toplevel = False
+                    if not is_toplevel:
+                        continue
+                    if hasattr(child, "grab_release"):
+                        try:
+                            child.grab_release()
+                        except Exception:  # noqa: BLE001, S110
+                            pass
+                    if hasattr(child, "destroy"):
+                        try:
+                            child.destroy()
+                        except Exception:  # noqa: BLE001, S110
+                            pass
+            if hasattr(root, "grab_current"):
+                try:
+                    grab = root.grab_current()
+                except Exception:  # noqa: BLE001
+                    grab = None
+                if grab is not None and hasattr(grab, "grab_release"):
+                    try:
+                        grab.grab_release()
+                    except Exception:  # noqa: BLE001, S110
+                        pass
+            tk_interp = getattr(root, "tk", None)
+            if tk_interp is not None and hasattr(tk_interp, "call"):
+                try:
+                    cur_grab = tk_interp.call("grab", "current")
+                    if cur_grab:
+                        tk_interp.call("grab", "release", cur_grab)
+                except Exception:  # noqa: BLE001, S110
+                    pass
+        finally:
+            tk_interp = None
+            grab = None
+            child = None
+            children = None
+            root = None
+            self = None
+
+    @_clear_app_exc
     def save_pose(self) -> None:
         if self.root is None:
             return
         pose = dict(self.pose)  # the pose when Save was pressed: tracking may move the sliders while the dialog is open
         tcl_error = getattr(getattr(self, "tk", None), "TclError", ())
+        toplevel_cls = getattr(getattr(self, "tk", None), "Toplevel", None)
+        before_children: set[str] | None = None
+        if hasattr(self.root, "winfo_children"):
+            try:
+                before_children = {str(w) for w in self.root.winfo_children()}
+            except Exception:  # noqa: BLE001
+                before_children = None
         try:
             name = self.simpledialog.askstring(P.FIRMWARE_NAME, "Pose name:", parent=self.root)
-        except tcl_error as exc:
-            _clear_exc_frames(exc)
-            if self.closing:
-                return
-            raise
         except BaseException as exc:
+            self._cleanup_modal_dialog(before_children, toplevel_cls)
+            before_children = None
             _clear_exc_frames(exc)
+            if tcl_error and isinstance(exc, tcl_error) and self.closing:
+                return
+            self = None
             raise
+        before_children = None
         if self.closing or not name or not name.strip():
             return
         try:
@@ -656,6 +879,7 @@ class App:
         self.action_error = ""
         self.refresh_list()
 
+    @_clear_app_exc
     def load_pose(self) -> None:
         name = self.selected()
         if name is not None:
@@ -668,6 +892,7 @@ class App:
             self.action_error = ""
             self.apply(pose)
 
+    @_clear_app_exc
     def delete_pose(self) -> None:
         name = self.selected()
         if name is not None:
@@ -711,37 +936,41 @@ class App:
                     self._camera_error = f"camera: {detail}"
 
     def close(self) -> None:
-        if self.closing:
-            return
-        self.closing = True
-        self._camera_stop.set()
         try:
+            if self.closing:
+                return
+            self.closing = True
+            self._camera_stop.set()
             try:
-                self.hc.stop()
-            except (HandError, LinkError, *_SERIAL_ERRORS):
-                pass
-        finally:
-            try:
-                self.link.close()
-            except (LinkError, *_SERIAL_ERRORS):
-                pass
+                try:
+                    self.hc.stop()
+                except (HandError, LinkError, *_SERIAL_ERRORS):
+                    pass
             finally:
                 try:
-                    if self._camera_thread is not None and self._camera_thread is not threading.current_thread():
-                        self._camera_thread.join(timeout=0.5)
+                    self.link.close()
+                except (LinkError, *_SERIAL_ERRORS):
+                    pass
                 finally:
                     try:
-                        self._cancel_tick()
-                        if self.root is not None:
-                            try:
-                                self.root.destroy()
-                            except Exception:  # noqa: BLE001, S110 - tkinter.TclError: the window is already gone
-                                pass
-                            except BaseException as exc:
-                                _clear_exc_frames(exc)
-                                raise
+                        if self._camera_thread is not None and self._camera_thread is not threading.current_thread():
+                            self._camera_thread.join(timeout=0.5)
                     finally:
-                        self._clear_tk_refs()
+                        try:
+                            self._cancel_tick()
+                            if self.root is not None:
+                                try:
+                                    self.root.destroy()
+                                except Exception:  # noqa: BLE001, S110 - tkinter.TclError: the window is already gone
+                                    pass
+                        finally:
+                            self._clear_tk_refs()
+        except BaseException as exc:
+            _clear_exc_frames(exc)
+            self = None
+            raise
+        finally:
+            self = None
 
 
 def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
@@ -753,20 +982,12 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
 
 
 def _run_gui_body(hc: HandClient, link, title: str, camera: int | None = None) -> int:
-    try:
-        import tkinter as tk
-    except ImportError as exc:
-        detail = _format_cli_error(exc)
-        raise RuntimeError(
-            f"GUI/Tk unavailable ({detail}; install Tk support, e.g. python-tk / python3-tk, "
-            "or use a uv-managed Python); use --test-mode for a headless self-test"
-        ) from exc
+    tk, _simpledialog, _ttk = _import_tk()
 
     is_main = threading.current_thread() is threading.main_thread()
     prev_sigint = signal.getsignal(signal.SIGINT) if is_main else None
     root = None
     app: App | None = None
-    orig_report = None
     tk_interp = None
     _unwind_toplevels = None
     _report_callback_exception = None
@@ -808,7 +1029,6 @@ def _run_gui_body(hc: HandClient, link, title: str, camera: int | None = None) -
                 signal.SIGINT,
                 signal.SIG_IGN if prev_sigint == signal.SIG_IGN else signal.default_int_handler,
             )
-        orig_report = getattr(root, "report_callback_exception", None)
         interrupted = False
         tk_interp = getattr(root, "tk", None)
         if tk_interp is not None and hasattr(tk_interp, "eval"):
@@ -855,26 +1075,32 @@ interp bgerror {} _hand1_bgerror
 
         def _report_callback_exception(exc, val, tb) -> None:
             nonlocal interrupted
-            if issubclass(exc, KeyboardInterrupt):
-                interrupted = True
+            try:
+                if isinstance(exc, type) and issubclass(exc, KeyboardInterrupt):
+                    interrupted = True
+                    # Destroy child modal Toplevels (unblocking tkwait window without destroying root mid-callback)
+                    # and quit mainloop so finally below sends X, closes link, and destroys root safely (DEEP-H1FW-M7, CARBON-R19-1).
+                    _unwind_toplevels()
+                    try:
+                        root.quit()
+                    except Exception:  # noqa: BLE001, S110
+                        pass
+                    return
+                if interrupted:
+                    return
+                # Format and print directly to sys.stderr instead of calling tk.Tk.report_callback_exception,
+                # which writes sys.last_exc/sys.last_value/sys.last_traceback pinning CallWrapper/Misc.mainloop/
+                # callit.__closure__ -> root -> TkappObject past run_gui() (NEON-R25-1, CARBON-R25-1, OPUS-R25-1).
+                if sys.stderr is not None:
+                    print("Exception in Tkinter callback", file=sys.stderr)
+                    traceback.print_exception(exc, val, tb, file=sys.stderr)
+            finally:
                 _clear_exc_frames(val)
                 if tb is not None:
                     traceback.clear_frames(tb)
-                # Destroy child modal Toplevels (unblocking tkwait window without destroying root mid-callback)
-                # and quit mainloop so finally below sends X, closes link, and destroys root safely (DEEP-H1FW-M7, CARBON-R19-1).
-                _unwind_toplevels()
-                try:
-                    root.quit()
-                except Exception:  # noqa: BLE001, S110
-                    pass
-                return
-            if interrupted:
-                _clear_exc_frames(val)
-                if tb is not None:
-                    traceback.clear_frames(tb)
-                return
-            if orig_report is not None:
-                orig_report(exc, val, tb)
+                exc = None
+                val = None
+                tb = None
 
         root.report_callback_exception = _report_callback_exception
         root.title(title)
@@ -887,13 +1113,13 @@ interp bgerror {} _hand1_bgerror
             interrupted = True
         if interrupted:
             raise KeyboardInterrupt
-    finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, breaks Tk closure cycles, and restores SIGINT (CARBON-R13-3, DEEP-H1FW-M7, NEON-R19-4, CARBON-R19-1, CARBON-R23-1, CARBON-R24-1)
+    finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, breaks Tk closure cycles, scrubs sys.last_*, and restores SIGINT (CARBON-R13-3, DEEP-H1FW-M7, NEON-R19-4, CARBON-R19-1, CARBON-R23-1, CARBON-R24-1, NEON-R25-1, CARBON-R25-1, OPUS-R25-1)
         try:
             _teardown()
         finally:
             if isinstance(getattr(root, "__dict__", None), dict):
                 root.__dict__.pop("report_callback_exception", None)
-            orig_report = None
+            _scrub_sys_last_tk(tk, root, tk_interp, app)
             tk_interp = None
             _unwind_toplevels = None
             _report_callback_exception = None
