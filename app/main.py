@@ -16,18 +16,23 @@ from __future__ import annotations
 import argparse
 import builtins
 import collections
+import ctypes
 import datetime
 import decimal
 import functools
 import gc
+import itertools
 import json
 import math
+import re
 import signal
 import sys
 import threading
 import traceback
 import types
+import typing
 import weakref
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -165,11 +170,23 @@ def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
 
 # --- GUI ---------------------------------------------------------------------------
 _DETACHED_TB_HEADER = "Original traceback (frames detached to prevent Tk ref pinning):\n"
+_PTR_SIZE = ctypes.sizeof(ctypes.c_void_p)
+_OBJECT_SIZEOF = object.__sizeof__
 _TPFLAGS_HEAPTYPE = 1 << 9
 _TPFLAGS_HAVE_GC = 1 << 14
 _TYPE_FLAGS_GET = type.__dict__["__flags__"].__get__
 _TYPE_MRO_GET = type.__dict__["__mro__"].__get__
+_TYPE_NAME_GET = type.__dict__["__name__"].__get__
+_TYPE_QUALNAME_GET = type.__dict__["__qualname__"].__get__
 _MODULE_DICT_GET = types.ModuleType.__dict__["__dict__"].__get__
+_PEP695_NAME_GETTERS: dict[int, object] = {
+    id(cls): cls.__dict__["__name__"].__get__
+    for name in ("TypeVar", "ParamSpec", "TypeVarTuple", "TypeAliasType")
+    if isinstance(cls := getattr(typing, name, None), type) and "__name__" in cls.__dict__
+}
+_SRE_SCANNER_TYPE = type(re.compile("").scanner(""))
+_ZLIB_COMPRESS_TYPE = type(zlib.compressobj())
+_ZLIB_DECOMPRESS_TYPE = type(zlib.decompressobj())
 _TK_SCAN_SKIP_EXACT_TYPES = (
     type(None),
     bool,
@@ -214,6 +231,8 @@ _CODE_ATTR_GETTERS = tuple(
 _NP_NDARRAY_BASE_GET = np.ndarray.base.__get__
 _NP_NDARRAY_DTYPE_GET = np.ndarray.dtype.__get__
 _NP_NDARRAY_FLAT_GET = np.ndarray.flat.__get__
+_NP_NDARRAY_SHAPE_GET = np.ndarray.__dict__["shape"].__get__
+_NP_NDARRAY_STRIDES_GET = np.ndarray.__dict__["strides"].__get__
 _NP_NDARRAY_VIEW = np.ndarray.__dict__["view"]
 _NP_NDARRAY_GETITEM = np.ndarray.__getitem__
 _NP_VOID_BASE_GET = np.void.__dict__["base"].__get__
@@ -221,6 +240,8 @@ _NP_VOID_DTYPE_GET = np.void.__dict__["dtype"].__get__
 _NP_GENERIC_ITEM = np.generic.__dict__["item"]
 _NP_DTYPE_TYPE_GET = np.dtype.__dict__["type"].__get__
 _NP_DTYPE_HASOBJECT_GET = np.dtype.__dict__["hasobject"].__get__
+_NP_DTYPE_KIND_GET = np.dtype.__dict__["kind"].__get__
+_NP_DTYPE_ITEMSIZE_GET = np.dtype.__dict__["itemsize"].__get__
 _NP_DTYPE_METADATA_GET = np.dtype.__dict__["metadata"].__get__
 _NP_DTYPE_FIELDS_GET = np.dtype.__dict__["fields"].__get__
 _NP_DTYPE_SUBDTYPE_GET = np.dtype.__dict__["subdtype"].__get__
@@ -233,6 +254,22 @@ _NP_STRING_DTYPE_NA_GET = (
     if isinstance(_NP_STRING_DTYPE, type) and hasattr(_NP_STRING_DTYPE, "na_object")
     else None
 )
+_NP_FLAGS_TYPE = type(np.empty(0, dtype=np.uint8).flags)
+_NP_ARRAY_CONVERTER_TYPE = getattr(
+    getattr(getattr(np, "_core", None), "_multiarray_umath", None),
+    "_array_converter",
+    None,
+)
+_NP_ARRAY_CONVERTER_LEN = (
+    _NP_ARRAY_CONVERTER_TYPE.__dict__["__len__"]
+    if isinstance(_NP_ARRAY_CONVERTER_TYPE, type) and "__len__" in _NP_ARRAY_CONVERTER_TYPE.__dict__
+    else None
+)
+_NP_ARRAY_CONVERTER_GETITEM = (
+    _NP_ARRAY_CONVERTER_TYPE.__dict__["__getitem__"]
+    if isinstance(_NP_ARRAY_CONVERTER_TYPE, type) and "__getitem__" in _NP_ARRAY_CONVERTER_TYPE.__dict__
+    else None
+)
 _NP_FLATITER_BASE_GET = np.flatiter.base.__get__
 _NP_BROADCAST_ITERS_GET = np.broadcast.iters.__get__
 _NP_NDITER_OPERANDS_GET = np.nditer.operands.__get__
@@ -242,6 +279,231 @@ _DT_DATETIME_TZINFO_GET = datetime.datetime.tzinfo.__get__
 _DT_TIME_TZINFO_GET = datetime.time.tzinfo.__get__
 _DT_TIMEZONE_UTCOFFSET = datetime.timezone.utcoffset
 _DT_TIMEZONE_TZNAME = datetime.timezone.tzname
+
+
+def _read_ptr_at(addr: int) -> int:
+    return int.from_bytes(ctypes.string_at(addr, _PTR_SIZE), sys.byteorder)
+
+
+def _read_pyobj_at(addr: int) -> object:
+    ptr = _read_ptr_at(addr)
+    if not ptr:
+        return None
+    return ctypes.cast(ptr, ctypes.py_object).value
+
+
+def _calibrate_np_flags_arr_offset() -> int | None:
+    """Self-calibrate ``PyArrayFlagsObject->arr`` offset against two live arrays (zero hardcoded offsets)."""
+    a1 = np.empty(0, dtype=np.uint8)
+    f1 = a1.flags
+    a2 = np.empty(2, dtype=np.float64)
+    f2 = a2.flags
+    sz = min(_OBJECT_SIZEOF(f1), _OBJECT_SIZEOF(f2))
+    offs = [
+        off
+        for off in range(2 * _PTR_SIZE, sz - _PTR_SIZE + 1, _PTR_SIZE)
+        if _read_ptr_at(id(f1) + off) == id(a1) and _read_ptr_at(id(f2) + off) == id(a2)
+    ]
+    return offs[0] if len(offs) == 1 else None
+
+
+def _calibrate_np_array_data_offset() -> int | None:
+    """Self-calibrate ``PyArrayObject->data`` offset against two live arrays."""
+    a1 = np.empty(1, dtype=np.uint8)
+    a2 = np.empty(2, dtype=np.int64)
+    d1 = a1.ctypes.data
+    d2 = a2.ctypes.data
+    sz = min(_OBJECT_SIZEOF(a1), _OBJECT_SIZEOF(a2))
+    offs = [
+        off
+        for off in range(2 * _PTR_SIZE, sz - _PTR_SIZE + 1, _PTR_SIZE)
+        if _read_ptr_at(id(a1) + off) == d1 and _read_ptr_at(id(a2) + off) == d2
+    ]
+    return offs[0] if len(offs) == 1 else None
+
+
+def _calibrate_np_void_obval_offset() -> int | None:
+    """Self-calibrate ``PyVoidScalarObject->obval`` offset against two live structured scalars."""
+    dt = np.dtype([("x", object)])
+    a1 = np.empty(1, dtype=dt)
+    a1[0]["x"] = object()
+    v1 = a1[0]
+    a2 = np.empty(1, dtype=dt)
+    a2[0]["x"] = object()
+    v2 = a2[0]
+    d1 = a1.ctypes.data
+    d2 = a2.ctypes.data
+    sz = min(_OBJECT_SIZEOF(v1), _OBJECT_SIZEOF(v2))
+    offs = [
+        off
+        for off in range(2 * _PTR_SIZE, sz - _PTR_SIZE + 1, _PTR_SIZE)
+        if _read_ptr_at(id(v1) + off) == d1 and _read_ptr_at(id(v2) + off) == d2
+    ]
+    return offs[0] if len(offs) == 1 else None
+
+
+def _calibrate_np_array_converter_orig_layout() -> tuple[int, int] | None:
+    """Self-calibrate ``_array_converter`` inline ``orig_object`` ``(base_offset, stride)``."""
+    if not isinstance(_NP_ARRAY_CONVERTER_TYPE, type):
+        return None
+    x1, x2, x3 = object(), object(), object()
+    c1 = _NP_ARRAY_CONVERTER_TYPE(x1)
+    c2 = _NP_ARRAY_CONVERTER_TYPE(x1, x2)
+    c3 = _NP_ARRAY_CONVERTER_TYPE(x1, x2, x3)
+    sz1, sz2, sz3 = _OBJECT_SIZEOF(c1), _OBJECT_SIZEOF(c2), _OBJECT_SIZEOF(c3)
+    base_offs = [
+        off
+        for off in range(2 * _PTR_SIZE, sz1 - _PTR_SIZE + 1, _PTR_SIZE)
+        if _read_ptr_at(id(c1) + off) == id(x1) and _read_ptr_at(id(c2) + off) == id(x1)
+    ]
+    if len(base_offs) != 1:
+        return None
+    base_off = base_offs[0]
+    second_offs = [
+        off
+        for off in range(base_off + _PTR_SIZE, sz2 - _PTR_SIZE + 1, _PTR_SIZE)
+        if _read_ptr_at(id(c2) + off) == id(x2)
+    ]
+    if len(second_offs) != 1:
+        return None
+    stride = second_offs[0] - base_off
+    if stride <= 0 or stride != sz2 - sz1 or base_off + 2 * stride + _PTR_SIZE > sz3:
+        return None
+    if _read_ptr_at(id(c3) + base_off + 2 * stride) != id(x3):
+        return None
+    return base_off, stride
+
+
+def _calibrate_heaptype_slots_offset() -> int | None:
+    """Self-calibrate ``PyHeapTypeObject->ht_slots`` offset using GC-tracked slot tuples
+    (zero unsafe pointer dereferences; works even after ``del C.__slots__`` / ``delattr``)."""
+
+    class _SlotProbeStr(str):
+        pass
+
+    u1 = _SlotProbeStr("_hand1_ht_slot_1")
+    c1 = type("_Hand1HtSlotProbe1", (), {"__slots__": (u1,)})
+    del c1.__slots__
+    u2a = _SlotProbeStr("_hand1_ht_slot_2a")
+    u2b = _SlotProbeStr("_hand1_ht_slot_2b")
+    c2 = type("_Hand1HtSlotProbe2", (), {"__slots__": (u2a, u2b)})
+    del c2.__slots__
+    c3 = type("_Hand1HtSlotProbe3", (), {})
+
+    t1_ids = {id(t) for t in gc.get_referrers(u1) if type(t) is tuple and len(t) == 1 and t[0] is u1}
+    t2_ids = {
+        id(t)
+        for t in gc.get_referrers(u2a)
+        if type(t) is tuple and len(t) == 2 and t[0] is u2a and t[1] is u2b
+    }
+    if not t1_ids or not t2_ids:
+        return None
+    sz = min(_OBJECT_SIZEOF(c1), _OBJECT_SIZEOF(c2), _OBJECT_SIZEOF(c3))
+    offs = [
+        off
+        for off in range(2 * _PTR_SIZE, sz - _PTR_SIZE + 1, _PTR_SIZE)
+        if _read_ptr_at(id(c1) + off) in t1_ids
+        and _read_ptr_at(id(c2) + off) in t2_ids
+        and not _read_ptr_at(id(c3) + off)
+    ]
+    if len(offs) != 1:
+        return None
+    delattr(c1, u1)
+    recovered = _read_pyobj_at(id(c1) + offs[0])
+    if type(recovered) is not tuple or len(recovered) != 1 or recovered[0] is not u1:
+        return None
+    return offs[0]
+
+
+def _calibrate_sre_scanner_string_offset() -> int | None:
+    """Self-calibrate ``_sre.SRE_Scanner`` subject string offset across ``str`` and ``bytearray``."""
+
+    class _SreProbeStr(str):
+        pass
+
+    s1 = _SreProbeStr("_hand1_sre_probe_1")
+    sc1 = re.compile("_").scanner(s1)
+    b2 = bytearray(b"_hand1_sre_probe_2")
+    sc2 = re.compile(b"_").scanner(b2)
+    sz = min(_OBJECT_SIZEOF(sc1), _OBJECT_SIZEOF(sc2))
+    offs = [
+        off
+        for off in range(2 * _PTR_SIZE, sz - _PTR_SIZE + 1, _PTR_SIZE)
+        if _read_ptr_at(id(sc1) + off) == id(s1) and _read_ptr_at(id(sc2) + off) == id(b2)
+    ]
+    return offs[0] if len(offs) == 1 else None
+
+
+_NP_FLAGS_ARR_OFFSET = _calibrate_np_flags_arr_offset()
+_NP_ARRAY_DATA_OFFSET = _calibrate_np_array_data_offset()
+_NP_VOID_OBVAL_OFFSET = _calibrate_np_void_obval_offset()
+_NP_ARRAY_CONVERTER_ORIG_LAYOUT = _calibrate_np_array_converter_orig_layout()
+_HEAPTYPE_SLOTS_OFFSET = _calibrate_heaptype_slots_offset()
+_SRE_SCANNER_STRING_OFFSET = _calibrate_sre_scanner_string_offset()
+
+
+def _collect_dtype_object_offsets(
+    dt: np.dtype,
+    base_off: int = 0,
+    *,
+    _depth: int = 0,
+    _max_offsets: int = 65_536,
+) -> list[int] | None:
+    """Return all byte offsets of ``PyObject*`` (``kind == 'O'``) slots inside one element of
+    *dt* using pure-C ``np.dtype`` descriptors and ``fields.values()`` (never hashing or
+    comparing field-name keys, so ``EvilStr`` / custom-metaclass hooks never execute). Returns
+    ``None`` if recursion depth or offset count exceeds bounds (fail closed)."""
+    if _depth > 32:
+        return None
+    if not _NP_DTYPE_HASOBJECT_GET(dt):
+        return []
+    if _NP_STRING_DTYPE is not None and type(dt) is _NP_STRING_DTYPE:
+        return []
+    sub = _NP_DTYPE_SUBDTYPE_GET(dt)
+    if type(sub) is tuple and len(sub) >= 2:
+        sub_dt, sub_shape = sub[0], sub[1]
+        inner = _collect_dtype_object_offsets(sub_dt, 0, _depth=_depth + 1, _max_offsets=_max_offsets)
+        if inner is None:
+            return None
+        if not inner:
+            return []
+        elem_sz = _NP_DTYPE_ITEMSIZE_GET(sub_dt)
+        total = 1
+        for dim in sub_shape if type(sub_shape) is tuple else (sub_shape,):
+            total *= dim
+            if total * len(inner) > _max_offsets:
+                return None
+        out: list[int] = []
+        for idx in range(total):
+            elem_base = base_off + idx * elem_sz
+            for off in inner:
+                out.append(elem_base + off)
+        return out
+    fields = _NP_DTYPE_FIELDS_GET(dt)
+    if fields is not None:
+        out = []
+        seen_specs: set[tuple[int, int]] = set()
+        for spec in fields.values():
+            if type(spec) is not tuple or len(spec) < 2:
+                return None
+            fdt, foff = spec[0], spec[1]
+            spec_key = (foff, id(fdt))
+            if spec_key in seen_specs:
+                continue
+            seen_specs.add(spec_key)
+            inner = _collect_dtype_object_offsets(
+                fdt,
+                base_off + foff,
+                _depth=_depth + 1,
+                _max_offsets=_max_offsets,
+            )
+            if inner is None or len(out) + len(inner) > _max_offsets:
+                return None
+            out.extend(inner)
+        return out
+    if _NP_DTYPE_KIND_GET(dt) == "O":
+        return [base_off]
+    return None
 
 
 def _collect_builtin_non_heap_subclasses(root_cls: type) -> tuple[type, ...]:
@@ -285,6 +547,8 @@ _TK_SCAN_KNOWN_NON_GC_TYPES = (
     datetime.timezone,
     datetime.tzinfo,
     decimal.Decimal,
+    _ZLIB_COMPRESS_TYPE,
+    _ZLIB_DECOMPRESS_TYPE,
     np.ndarray,
     np.dtype,
     *_TK_SCAN_KNOWN_NP_DTYPE_TYPES,
@@ -292,6 +556,15 @@ _TK_SCAN_KNOWN_NON_GC_TYPES = (
     np.flatiter,
     np.broadcast,
     np.nditer,
+    *((_NP_FLAGS_TYPE,) if _NP_FLAGS_ARR_OFFSET is not None else ()),
+    *(
+        (_NP_ARRAY_CONVERTER_TYPE,)
+        if _NP_ARRAY_CONVERTER_TYPE is not None
+        and _NP_ARRAY_CONVERTER_LEN is not None
+        and _NP_ARRAY_CONVERTER_GETITEM is not None
+        and _NP_ARRAY_CONVERTER_ORIG_LAYOUT is not None
+        else ()
+    ),
 )
 _TK_SCAN_KNOWN_NON_GC_IDS = frozenset(map(id, _TK_SCAN_KNOWN_NON_GC_TYPES))
 
@@ -637,6 +910,39 @@ def _scan_tk_ref(
                         return True, saw_opaque
                 continue
 
+            if obj_type is _NP_FLAGS_TYPE:
+                if _NP_FLAGS_ARR_OFFSET is not None and _OBJECT_SIZEOF(obj) >= _NP_FLAGS_ARR_OFFSET + _PTR_SIZE:
+                    flags_arr = _read_pyobj_at(id(obj) + _NP_FLAGS_ARR_OFFSET)
+                    if flags_arr is not None and _enqueue(flags_arr, next_depth):
+                        return True, saw_opaque
+                else:
+                    saw_opaque = True
+                continue
+
+            if _NP_ARRAY_CONVERTER_TYPE is not None and obj_type is _NP_ARRAY_CONVERTER_TYPE:
+                if _NP_ARRAY_CONVERTER_LEN is not None and _NP_ARRAY_CONVERTER_GETITEM is not None:
+                    n_items = _NP_ARRAY_CONVERTER_LEN(obj)
+                    for idx in range(n_items):
+                        conv_arr = _NP_ARRAY_CONVERTER_GETITEM(obj, idx)
+                        if conv_arr is not None and _enqueue(conv_arr, next_depth):
+                            return True, saw_opaque
+                    if _NP_ARRAY_CONVERTER_ORIG_LAYOUT is not None:
+                        ac_base, ac_stride = _NP_ARRAY_CONVERTER_ORIG_LAYOUT
+                        ac_size = _OBJECT_SIZEOF(obj)
+                        for idx in range(n_items):
+                            off = ac_base + idx * ac_stride
+                            if off + _PTR_SIZE > ac_size:
+                                saw_opaque = True
+                                break
+                            orig_item = _read_pyobj_at(id(obj) + off)
+                            if orig_item is not None and _enqueue(orig_item, next_depth):
+                                return True, saw_opaque
+                    else:
+                        saw_opaque = True
+                else:
+                    saw_opaque = True
+                continue
+
             if obj_type is datetime.timezone:
                 tz_offset = _DT_TIMEZONE_UTCOFFSET(obj, None)
                 if tz_offset is not None and _enqueue(tz_offset, next_depth):
@@ -646,7 +952,32 @@ def _scan_tk_ref(
                     return True, saw_opaque
                 continue
 
-            if issubclass(obj_type, BaseException):
+            if issubclass(obj_type, type):
+                ht_name = _TYPE_NAME_GET(obj, type)
+                if ht_name is not None and _enqueue(ht_name, next_depth):
+                    return True, saw_opaque
+                ht_qualname = _TYPE_QUALNAME_GET(obj, type)
+                if ht_qualname is not None and _enqueue(ht_qualname, next_depth):
+                    return True, saw_opaque
+                if _TYPE_FLAGS_GET(obj, type) & _TPFLAGS_HEAPTYPE:
+                    if _HEAPTYPE_SLOTS_OFFSET is not None and _OBJECT_SIZEOF(obj) >= _HEAPTYPE_SLOTS_OFFSET + _PTR_SIZE:
+                        ht_slots = _read_pyobj_at(id(obj) + _HEAPTYPE_SLOTS_OFFSET)
+                        if ht_slots is not None and _enqueue(ht_slots, next_depth):
+                            return True, saw_opaque
+                    else:
+                        saw_opaque = True
+            elif obj_type_id in _PEP695_NAME_GETTERS:
+                tp_name = _PEP695_NAME_GETTERS[obj_type_id](obj)
+                if tp_name is not None and _enqueue(tp_name, next_depth):
+                    return True, saw_opaque
+            elif obj_type is _SRE_SCANNER_TYPE:
+                if _SRE_SCANNER_STRING_OFFSET is not None and _OBJECT_SIZEOF(obj) >= _SRE_SCANNER_STRING_OFFSET + _PTR_SIZE:
+                    sre_str = _read_pyobj_at(id(obj) + _SRE_SCANNER_STRING_OFFSET)
+                    if sre_str is not None and _enqueue(sre_str, next_depth):
+                        return True, saw_opaque
+                else:
+                    saw_opaque = True
+            elif issubclass(obj_type, BaseException):
                 for linear in (_EXC_CAUSE_GET(obj), _EXC_CONTEXT_GET(obj)):
                     if linear is not None and _enqueue(linear, depth):
                         return True, saw_opaque
@@ -665,28 +996,45 @@ def _scan_tk_ref(
                     if _enqueue(arr_dtype, next_depth):
                         return True, saw_opaque
                     if _NP_DTYPE_HASOBJECT_GET(arr_dtype) and type(arr_dtype) is not _NP_STRING_DTYPE:
-                        base_arr = _NP_NDARRAY_VIEW(obj, np.ndarray)
                         arr_fields = _NP_DTYPE_FIELDS_GET(arr_dtype)
-                        if arr_fields is not None:
-                            if _dtype_has_only_exact_str_keys(arr_dtype):
-                                arr_names = _NP_DTYPE_NAMES_GET(arr_dtype)
-                                for fname in arr_names:
-                                    spec = arr_fields[fname]
-                                    if _NP_DTYPE_HASOBJECT_GET(spec[0]):
-                                        field_arr = _NP_NDARRAY_GETITEM(base_arr, fname)
-                                        if _enqueue(field_arr, next_depth):
-                                            return True, saw_opaque
+                        if arr_fields is not None and _dtype_has_only_exact_str_keys(arr_dtype):
+                            base_arr = _NP_NDARRAY_VIEW(obj, np.ndarray)
+                            arr_names = _NP_DTYPE_NAMES_GET(arr_dtype)
+                            for fname in arr_names:
+                                spec = arr_fields[fname]
+                                if _NP_DTYPE_HASOBJECT_GET(spec[0]):
+                                    field_arr = _NP_NDARRAY_GETITEM(base_arr, fname)
+                                    if _enqueue(field_arr, next_depth):
+                                        return True, saw_opaque
+                        elif arr_fields is not None or _NP_DTYPE_SUBDTYPE_GET(arr_dtype) is not None:
+                            obj_offsets = _collect_dtype_object_offsets(arr_dtype)
+                            if obj_offsets is not None and _NP_ARRAY_DATA_OFFSET is not None:
+                                if obj_offsets:
+                                    data_ptr = _read_ptr_at(id(obj) + _NP_ARRAY_DATA_OFFSET)
+                                    arr_shape = _NP_NDARRAY_SHAPE_GET(obj)
+                                    arr_strides = _NP_NDARRAY_STRIDES_GET(obj)
+                                    if data_ptr:
+                                        for coord in itertools.product(*(range(d) for d in arr_shape)):
+                                            elem_addr = data_ptr
+                                            for c_i, s_i in zip(coord, arr_strides):
+                                                elem_addr += c_i * s_i
+                                            for off in obj_offsets:
+                                                item = _read_pyobj_at(elem_addr + off)
+                                                if item is not None and _enqueue(item, next_depth):
+                                                    return True, saw_opaque
+                                                flat_steps += 1
+                                                if len(seen) + flat_steps >= max_nodes:
+                                                    return True, saw_opaque
                             else:
                                 saw_opaque = True
-                        elif _NP_DTYPE_SUBDTYPE_GET(arr_dtype) is None:
+                        else:
+                            base_arr = _NP_NDARRAY_VIEW(obj, np.ndarray)
                             for item in _NP_NDARRAY_FLAT_GET(base_arr):
                                 if item is not None and _enqueue(item, next_depth):
                                     return True, saw_opaque
                                 flat_steps += 1
                                 if len(seen) + flat_steps >= max_nodes:
                                     return True, saw_opaque
-                        else:
-                            saw_opaque = True
             elif issubclass(obj_type, np.void):
                 void_base = _NP_VOID_BASE_GET(obj)
                 if void_base is not None and _enqueue(void_base, next_depth):
@@ -702,7 +1050,17 @@ def _scan_tk_ref(
                             if _enqueue(_NP_GENERIC_ITEM(obj), next_depth):
                                 return True, saw_opaque
                         else:
-                            saw_opaque = True
+                            obj_offsets = _collect_dtype_object_offsets(void_dtype)
+                            if obj_offsets is not None and _NP_VOID_OBVAL_OFFSET is not None:
+                                if obj_offsets:
+                                    obval_ptr = _read_ptr_at(id(obj) + _NP_VOID_OBVAL_OFFSET)
+                                    if obval_ptr:
+                                        for off in obj_offsets:
+                                            item = _read_pyobj_at(obval_ptr + off)
+                                            if item is not None and _enqueue(item, next_depth):
+                                                return True, saw_opaque
+                            else:
+                                saw_opaque = True
             elif type(obj_type) is _NP_DTYPE_META or obj_type is np.dtype:
                 dt_type = _NP_DTYPE_TYPE_GET(obj)
                 if dt_type is not None and _enqueue(dt_type, next_depth):
@@ -785,15 +1143,19 @@ def _has_unaccounted_opaque_tk_pin(
     target_ids: set[int] | None = None,
     tracked_interps: list[object] | tuple[object, ...] = (),
     extra_own_ids: set[int] | None = None,
+    weak_targets: list[object] | tuple[object, ...] = (),
     max_nodes: int = 50_000,
 ) -> bool:
-    """Return True iff any live Tk/App object (primary, secondary, or tracked TkappType) or any
-    transitive GC holder of one has a strong reference unaccounted for by GC-tracked referrers.
+    """Return True iff any destroyed or targeted Tk/App object (primary, secondary, or tracked
+    TkappType) or any transitive GC holder of one has a strong reference unaccounted for by
+    GC-tracked referrers, or iff any explicit target ID could not be resolved among tracked/GC
+    objects (fail closed on hidden non-GC TkappType pins: NEON-R30-1, CARBON-R30-1).
 
-    Distinguishes genuine opaque non-GC C pins (e.g. ``_array_converter([sub])``, ``arr.flags``,
-    custom ``np.void`` scalars) from pure-Python module globals (e.g. ``GLOBAL_TK_REF = root``),
-    so unrelated opaque objects in ``sys.last_*`` (``np.zeros(2).flags``, ``cq.Vector``,
-    ``zlib.compressobj()``) are preserved even while ``GLOBAL_TK_REF`` is live (CARBON-R29-2)."""
+    Excludes unrelated still-live (undestroyed) ``tk.Tk`` windows not in *target_ids* (whose
+    Tcl C command tables hold legitimate non-GC ``PythonCmd_ClientData`` refs) and pure-Python
+    module globals (e.g. ``GLOBAL_TK_REF = root``), so unrelated opaque objects in ``sys.last_*``
+    (``np.zeros(2).flags``, ``cq.Vector``, ``zlib.compressobj()``) are preserved even while
+    unrelated live Tk windows or ``GLOBAL_TK_REF`` exist (CARBON-R29-2, NEON-R30-2, CARBON-R30-2)."""
     queue: collections.deque[object] = collections.deque()
     keepalive: list[object] = []
     try:
@@ -812,7 +1174,23 @@ def _has_unaccounted_opaque_tk_pin(
             for name in ("TkappType", "TkttType", "Tcl_Obj")
             if type(cls := getattr(_tk, name, None)) is type
         )
+        tk_mod = sys.modules.get("tkinter")
+        misc_cls = getattr(tk_mod, "Misc", None)
+        if type(misc_cls) is not type:
+            misc_cls = None
+        misc_dict_get = (
+            misc_cls.__dict__["__dict__"].__get__
+            if misc_cls is not None and "__dict__" in misc_cls.__dict__
+            else None
+        )
+        tk_dict_getters: list[tuple[type, object]] = []
+        for cls_name in ("Misc", "Variable", "Image"):
+            cls = getattr(tk_mod, cls_name, None)
+            if type(cls) is type and "__dict__" in cls.__dict__:
+                tk_dict_getters.append((cls, cls.__dict__["__dict__"].__get__))
+        tk_dict_getters_t = tuple(tk_dict_getters)
 
+        effective_target_ids: set[int] = set(target_ids) if target_ids else set()
         visited_ids: set[int] = set()
 
         for interp in tracked_interps:
@@ -824,18 +1202,71 @@ def _has_unaccounted_opaque_tk_pin(
                     queue.append(interp)
         interp = None
 
+        for wr in weak_targets:
+            if wr is not None:
+                wobj = wr()
+                if wobj is not None:
+                    wid = id(wobj)
+                    effective_target_ids.add(wid)
+                    if wid not in visited_ids:
+                        visited_ids.add(wid)
+                        keepalive.append(wobj)
+                        queue.append(wobj)
+                wobj = None
+        wr = None
+
         all_gc = gc.get_objects()
+
+        live_unrelated_tkapp_ids: set[int] = set()
+        if misc_cls is not None and misc_dict_get is not None:
+            for o in all_gc:
+                if issubclass(type(o), misc_cls) and id(o) not in effective_target_ids:
+                    d = misc_dict_get(o)
+                    if type(d) is dict and d.get("_tkloaded"):
+                        cmds = d.get("_tclCommands")
+                        if type(cmds) is list and cmds:
+                            tk_obj = d.get("tk")
+                            if tk_obj is not None and id(tk_obj) not in effective_target_ids:
+                                live_unrelated_tkapp_ids.add(id(tk_obj))
+            o = None
+            d = None
+            cmds = None
+            tk_obj = None
+
+        def _is_live_unrelated_tk(candidate: object) -> bool:
+            if not live_unrelated_tkapp_ids:
+                return False
+            cid = id(candidate)
+            if cid in effective_target_ids:
+                return False
+            if cid in live_unrelated_tkapp_ids:
+                return True
+            cand_t = type(candidate)
+            for cls, d_get in tk_dict_getters_t:
+                if issubclass(cand_t, cls):
+                    cd = d_get(candidate)
+                    if type(cd) is dict:
+                        c_interp = cd.get("tk")
+                        if c_interp is None:
+                            c_interp = cd.get("_tk")
+                        if c_interp is not None and id(c_interp) in live_unrelated_tkapp_ids:
+                            return True
+                    return False
+            return False
+
         for o in all_gc:
             oid = id(o)
-            if issubclass(type(o), tk_types) or (target_ids and oid in target_ids):
+            if (issubclass(type(o), tk_types) or oid in effective_target_ids) and not _is_live_unrelated_tk(o):
                 if oid not in visited_ids:
                     visited_ids.add(oid)
                     keepalive.append(o)
                     queue.append(o)
-            if tkapp_type_ids or target_ids:
+            if tkapp_type_ids or effective_target_ids:
                 for el in gc.get_referents(o):
                     eid = id(el)
-                    if id(type(el)) in tkapp_type_ids or (target_ids and eid in target_ids):
+                    if (
+                        id(type(el)) in tkapp_type_ids or eid in effective_target_ids
+                    ) and not _is_live_unrelated_tk(el):
                         if eid not in visited_ids:
                             visited_ids.add(eid)
                             keepalive.append(el)
@@ -843,6 +1274,11 @@ def _has_unaccounted_opaque_tk_pin(
                 el = None
         all_gc = None
         o = None
+
+        if effective_target_ids:
+            for tid in effective_target_ids:
+                if tid not in visited_ids:
+                    return True
 
         if not queue:
             return False
@@ -927,15 +1363,23 @@ def _clear_sys_last_attrs() -> None:
                 delattr(sys, attr)
 
 
-def _scrub_sys_last_tk(tk_mod, *targets, _tracked_interps=()) -> bool:
+def _scrub_sys_last_tk(
+    tk_mod,
+    *targets,
+    _tracked_interps=(),
+    _extra_own_ids=(),
+    _weak_targets=(),
+) -> bool:
     """Ensure no Tk/TkappObject/App references linger in sys.last_* after teardown while leaving
     unrelated pre-existing sys.last_* entries intact (NEON-R25-1, CARBON-R25-1, OPUS-R25-1,
-    NEON-R26-3, CARBON-R27-2, CARBON-R28-1, OPUS-R28-1, OPUS-R28-2, CARBON-R29-2).
+    NEON-R26-3, CARBON-R27-2, CARBON-R28-1, OPUS-R28-1, OPUS-R28-2, CARBON-R29-2, NEON-R30-1..2,
+    CARBON-R30-1..2, OPUS-R30-1).
 
     When ``_scan_tk_ref`` encounters an opaque non-GC C object without direct reachability,
-    performs a post-GC reverse-BFS unaccounted-refcount check across all live Tk/App objects
-    (including secondary ``tk.Tk()`` instances and ``_tracked_interps``) and scrubs ``sys.last_*``
-    iff an unaccounted non-GC C pin exists. Returns True iff ``sys.last_*`` was scrubbed."""
+    performs a post-GC reverse-BFS unaccounted-refcount check across destroyed/targeted Tk/App
+    objects (including secondary ``tk.Tk()`` instances and ``_tracked_interps``) and scrubs
+    ``sys.last_*`` iff an unaccounted non-GC C pin or unresolved target exists. Returns True
+    iff ``sys.last_*`` was scrubbed."""
     tk_type_list: list[type] = [App]
     for name in ("Misc", "Variable", "Image"):
         cls = getattr(tk_mod, name, None)
@@ -950,7 +1394,7 @@ def _scrub_sys_last_tk(tk_mod, *targets, _tracked_interps=()) -> bool:
 
     target_ids: set[int] = set()
     tracked_list: list[object] = []
-    extra_own_ids: set[int] = set()
+    extra_own_ids: set[int] = set(_extra_own_ids) if _extra_own_ids else set()
     if type(_tracked_interps) is list or type(_tracked_interps) is tuple:
         extra_own_ids.add(id(_tracked_interps))
     for ti in _tracked_interps:
@@ -970,6 +1414,15 @@ def _scrub_sys_last_tk(tk_mod, *targets, _tracked_interps=()) -> bool:
     targets = ()
     _tracked_interps = ()
 
+    scan_target_ids: set[int] = set(target_ids)
+    for wr in _weak_targets:
+        if wr is not None:
+            wobj = wr()
+            if wobj is not None:
+                scan_target_ids.add(id(wobj))
+            wobj = None
+    wr = None
+
     try:
         roots = tuple(
             val
@@ -983,7 +1436,7 @@ def _scrub_sys_last_tk(tk_mod, *targets, _tracked_interps=()) -> bool:
         )
         if not roots:
             return False
-        scrub_all, saw_opaque = _scan_tk_ref(roots, tk_types, target_ids)
+        scrub_all, saw_opaque = _scan_tk_ref(roots, tk_types, scan_target_ids)
         roots = ()
 
         if not scrub_all and saw_opaque:
@@ -992,6 +1445,7 @@ def _scrub_sys_last_tk(tk_mod, *targets, _tracked_interps=()) -> bool:
                 target_ids=target_ids,
                 tracked_interps=tracked_list,
                 extra_own_ids=extra_own_ids,
+                weak_targets=_weak_targets,
             )
 
         if scrub_all:
@@ -1703,6 +2157,7 @@ def _run_gui_body(hc: HandClient, link, title: str, camera: int | None = None) -
     tk, _ttk = _import_tk()
 
     is_main = threading.current_thread() is threading.main_thread()
+    gui_ident = threading.get_ident()
     prev_sigint = signal.getsignal(signal.SIGINT) if is_main else None
     root = None
     root_wr = None
@@ -1715,7 +2170,9 @@ def _run_gui_body(hc: HandClient, link, title: str, camera: int | None = None) -
     _tk_c_mod = sys.modules.get("_tkinter")
     orig_tk_create = getattr(_tk_c_mod, "create", None) if _tk_c_mod is not None else None
     tracked_interps: list[object] = []
+    track_active = [True]
     _track_tk_create = None
+    escaping_box: list[BaseException] = []
 
     def _teardown() -> None:
         nonlocal fallback_closed
@@ -1747,9 +2204,17 @@ def _run_gui_body(hc: HandClient, link, title: str, camera: int | None = None) -
         try:
             if callable(orig_tk_create):
 
-                def _track_tk_create(*c_args, **c_kwargs):
-                    interp = orig_tk_create(*c_args, **c_kwargs)
-                    tracked_interps.append(interp)
+                def _track_tk_create(
+                    *c_args,
+                    _orig=orig_tk_create,
+                    _gui_ident=gui_ident,
+                    _active=track_active,
+                    _tracked=tracked_interps,
+                    **c_kwargs,
+                ):
+                    interp = _orig(*c_args, **c_kwargs)
+                    if _active[0] and threading.get_ident() == _gui_ident:
+                        _tracked.append(interp)
                     return interp
 
                 try:
@@ -1861,17 +2326,20 @@ interp bgerror {} _hand1_bgerror
                 interrupted = True
             if interrupted:
                 raise KeyboardInterrupt
-        except BaseException as body_exc:
-            # Clear frames on any escaping Tk/App exception BEFORE finally runs _scrub_sys_last_tk
-            # so active traceback frames holding self=root cannot falsely trigger opaque scrubbing
-            # of unrelated sys.last_* entries (NEON-R29-4).
+        except BaseException as body_exc:  # noqa: BLE001 - parked in escaping_box and re-raised after finally
+            # Clear frames on any escaping Tk/App exception and park it in a GC-tracked list
+            # BEFORE finally runs _scrub_sys_last_tk so neither traceback frames nor CPython's
+            # non-GC _PyErr_StackItem can falsely trigger opaque scrubbing of unrelated sys.last_*
+            # entries (NEON-R29-4, CARBON-R30-2).
             _clear_exc_frames(body_exc)
-            raise
-    finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, breaks Tk closure cycles, scrubs sys.last_* (with post-GC reverse-BFS refcount check for opaque C containers across primary & secondary Tk instances), drops all tracked interps on the Tk thread, and restores SIGINT (CARBON-R13-3, DEEP-H1FW-M7, NEON-R19-4, CARBON-R19-1, CARBON-R23-1, CARBON-R24-1, NEON-R25-1, CARBON-R25-1, OPUS-R25-1, OPUS-R28-2, NEON-R29-4, CARBON-R29-2)
+            escaping_box.append(body_exc)
+            body_exc = None
+    finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, breaks Tk closure cycles, scrubs sys.last_* (with post-GC reverse-BFS refcount check for opaque C containers across destroyed/tracked Tk instances), drops all tracked GUI-thread interps on the Tk thread, and restores SIGINT (CARBON-R13-3, DEEP-H1FW-M7, NEON-R19-4, CARBON-R19-1, CARBON-R23-1, CARBON-R24-1, NEON-R25-1, CARBON-R25-1, OPUS-R25-1, OPUS-R28-2, NEON-R29-4, CARBON-R29-2, OPUS-R30-2, CARBON-R30-2)
         try:
             _teardown()
         finally:
             try:
+                track_active[0] = False
                 if orig_tk_create is not None and _tk_c_mod is not None:
                     if getattr(_tk_c_mod, "create", None) is _track_tk_create:
                         _tk_c_mod.create = orig_tk_create
@@ -1900,21 +2368,25 @@ interp bgerror {} _hand1_bgerror
                 for ti in tracked_interps:
                     live_targets.append(id(ti))
                 ti = None
+                weak_targets: list[object] = []
                 if root_wr is not None:
-                    live_root = root_wr()
-                    if live_root is not None:
-                        live_targets.append(id(live_root))
-                        live_root = None
+                    if root_wr() is not None:
+                        weak_targets.append(root_wr)
                 elif fallback_root_id is not None:
                     live_targets.append(fallback_root_id)
                 if app_wr is not None:
-                    live_app = app_wr()
-                    if live_app is not None:
-                        live_targets.append(id(live_app))
-                        live_app = None
-                _scrub_sys_last_tk(tk, *live_targets, _tracked_interps=tracked_interps)
+                    if app_wr() is not None:
+                        weak_targets.append(app_wr)
+                _scrub_sys_last_tk(
+                    tk,
+                    *live_targets,
+                    _tracked_interps=tracked_interps,
+                    _extra_own_ids={id(escaping_box)},
+                    _weak_targets=tuple(weak_targets),
+                )
             finally:
                 try:
+                    track_active[0] = False
                     if orig_tk_create is not None and _tk_c_mod is not None:
                         if getattr(_tk_c_mod, "create", None) is _track_tk_create:
                             _tk_c_mod.create = orig_tk_create
@@ -1927,6 +2399,8 @@ interp bgerror {} _hand1_bgerror
                 finally:
                     if is_main and prev_sigint is not None:
                         signal.signal(signal.SIGINT, prev_sigint)
+    if escaping_box:
+        raise escaping_box.pop()
     return 0
 
 
