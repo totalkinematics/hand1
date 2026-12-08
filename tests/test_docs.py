@@ -949,9 +949,11 @@ def test_no_step_commands_a_joint_whose_tendons_are_not_fitted(monkeypatch, wait
 
 
 def test_wiring_protocol_documents_dtr_session_reset():
-    """OPUS-R13-2: docs/wiring.md §5 must document the RP2040 DTR requirement and disconnect session reset."""
+    """OPUS-R13-2 / OPUS-R14-1: docs/wiring.md §5 must document RP2040 DTR handling, TinyUSB buffered TX
+    survival on disconnect, and the host 100 ms flush / V <seq> resync rule."""
     sec5 = (DOCS / "wiring.md").read_text().split("## 5. Serial protocol", 1)[1]
     assert "DTR" in sec5 and "partial command line" in sec5 and r"\0\r\n" in sec5
+    assert "TinyUSB" in sec5 and "100 ms" in sec5 and "discard" in sec5 and "V <seq>" in sec5
 
 
 
