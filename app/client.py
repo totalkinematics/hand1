@@ -206,8 +206,8 @@ class SerialLink:
                 raw = self.ser.readline()
                 if not raw.endswith(b"\n"):
                     break
-                stripped = raw.rstrip(b"\r\n")
-                if stripped and b"\x00" not in stripped and stripped.isascii():
+                stripped = raw[:-2] if raw.endswith(b"\r\n") else raw[:-1]
+                if stripped and all(0x20 <= b < 0x7F for b in stripped):
                     parts = stripped.split(b" ")
                     if (
                         len(parts) == 4
@@ -240,7 +240,7 @@ class SerialLink:
         try:
             if self._dirty_tx:
                 self._flush_dirty_tx()
-            self.ser.reset_input_buffer()  # a reply that came after its request timed out must not answer this one
+            self.ser.reset_input_buffer()  # drop already-buffered bytes; late in-flight replies arm _dirty_tx resync
             self._write_all((line + "\n").encode("ascii"))
             raw = self._readline_nonempty(timeout_s)
         except _SERIAL_ERRORS as exc:  # serial.SerialException / termios.error on cable pull or write timeout
@@ -250,19 +250,24 @@ class SerialLink:
             except _SERIAL_ERRORS:
                 pass
             raise LinkError(f"{line!r}: {exc}") from exc
-        if not raw.endswith(b"\n"):  # nothing, or a line the timeout cut short
+        if not raw.endswith(b"\n"):  # nothing, or a line the timeout cut short (reply may still be in flight)
+            self._dirty_tx = True
             raise LinkError(f"no reply to {line!r}")
         if b"\x00" in raw:  # ReplyTx mid-line stall/overflow poison terminator (\x00\r\n) (CARBON-R9-1)
+            self._dirty_tx = True
             raise HandError(f"truncated reply to {line!r}: {raw!r}")
         try:
             text = raw.decode("ascii")
         except UnicodeDecodeError as exc:
+            self._dirty_tx = True
             raise HandError(f"non-ASCII reply to {line!r}: {raw!r}") from exc
         payload = text[:-2] if text.endswith("\r\n") else text[:-1]
         if any(ord(c) < 0x20 or ord(c) == 0x7F for c in payload):
+            self._dirty_tx = True
             raise HandError(f"control byte in reply to {line!r}: {raw!r}")
         reply = payload.strip(" ")
         if not reply:
+            self._dirty_tx = True
             raise LinkError(f"no reply to {line!r}")
         return reply
 

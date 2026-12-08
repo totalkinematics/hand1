@@ -523,19 +523,30 @@ class _LatePort:
 
     def __init__(self) -> None:
         self.inbox: list[bytes] = []
+        self.pending: list[bytes] = []
         self.late = True
         self.timeout = 0.05
 
     def write(self, data: bytes) -> None:
-        self.reply = b"OK " + data.strip() + b"\r\n"
+        for raw_ln in data.splitlines():
+            if b"\x00" in raw_ln:
+                self.pending.append(b"ERR bad byte in line\r\n")
+            elif raw_ln.startswith(b"V "):
+                seq = raw_ln.split(b" ", 1)[1]
+                self.pending.append(f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} ".encode("ascii") + seq + b"\r\n")
+            elif raw_ln:
+                self.pending.append(b"OK " + raw_ln.strip() + b"\r\n")
 
     def readline(self) -> bytes:
         if self.late:  # the timeout passes, then the reply turns up
             self.late = False
-            self.inbox.append(self.reply)
+            self.inbox.extend(self.pending)
+            self.pending.clear()
             return b""
-        self.inbox.append(self.reply)
-        return self.inbox.pop(0)
+        if self.pending:
+            self.inbox.extend(self.pending)
+            self.pending.clear()
+        return self.inbox.pop(0) if self.inbox else b""
 
     def reset_input_buffer(self) -> None:
         self.inbox.clear()
@@ -568,6 +579,65 @@ def test_a_reply_cut_short_by_the_timeout_is_a_comm_drop():
     link = _make_serial_link(Cut())
     with pytest.raises(LinkError):
         link.request("Q")
+    assert link._dirty_tx is True
+
+
+def test_in_flight_late_err_after_read_timeout_cannot_fake_enable_refusal(monkeypatch):
+    """OPUS-R11-1: a late ERR reply still in flight after a read timeout must arm V-tag resync
+    so it can never answer a subsequent E as an explicit refusal (skipping X in hold_until_enter)."""
+
+    class InFlightFifoPort:
+        """FIFO port where a command's reply arrives only AFTER the next write (past reset_input_buffer)."""
+
+        def __init__(self) -> None:
+            self.sim = SimulatedHand()
+            self.sim.begin(0)
+            self.sim.handle("P " + " ".join(f"{j.home:.2f}" for j in P.JOINTS), 0)
+            self.timeout = 0.05
+            self.writes: list[bytes] = []
+            self.rx_ready: list[bytes] = []
+            self.in_flight: list[bytes] = []
+            self.delay_first = True
+
+        def reset_input_buffer(self) -> None:
+            self.rx_ready.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            for raw_ln in data.splitlines():
+                _, rep = self.sim.handle(raw_ln.decode("ascii"), 0)
+                if rep is not None:
+                    self.in_flight.append((rep + "\r\n").encode("ascii"))
+            return len(data)
+
+        def readline(self) -> bytes:
+            if self.delay_first:
+                self.delay_first = False
+                return b""  # read timeout while 'ERR unknown joint\r\n' is still in flight
+            if self.rx_ready:
+                return self.rx_ready.pop(0)
+            if self.in_flight:
+                return self.in_flight.pop(0)
+            return b""
+
+    port = InFlightFifoPort()
+    link = _make_serial_link(port)
+    hc = HandClient(link)
+
+    with pytest.raises(LinkError):
+        hc.request("S J99 1")
+    assert link._dirty_tx is True, "read timeout must arm _dirty_tx for V-tag resync"
+    assert port.in_flight == [b"ERR unknown joint\r\n"]
+
+    monkeypatch.setattr("builtins.input", lambda _prompt: "")
+    hold_until_enter(hc, "measure")
+    assert port.writes[1].startswith(b"\x00\nV 1\n"), f"expected V-tag resync before E, got {port.writes}"
+    assert port.writes[2] == b"E\n"
+    assert port.sim.enabled and port.sim.oe
+    assert port.in_flight == []
 
 
 def test_hold_until_enter_keeps_the_hand_enabled_until_enter(monkeypatch):

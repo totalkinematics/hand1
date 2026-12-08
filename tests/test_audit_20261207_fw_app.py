@@ -4097,8 +4097,9 @@ int main() {
 
     # 2) Feed the real C++ ReplyTx wire lines through SerialLink + HandClient.
     class WirePort:
-        def __init__(self, frames: list[bytes]) -> None:
+        def __init__(self, frames: list[bytes], *, reply_sync: bool = False) -> None:
             self.frames = list(frames)
+            self.reply_sync = reply_sync
             self.timeout = 0.05
 
         def reset_input_buffer(self) -> None:
@@ -4108,6 +4109,13 @@ int main() {
             pass
 
         def write(self, data: bytes) -> int:
+            if self.reply_sync and data.startswith(b"\x00\nV "):
+                seq = data.split(b"V ", 1)[1].strip()
+                # Insert the Pico's poison ERR + sync tag ahead of the next command's wire reply.
+                self.frames[:0] = [
+                    b"ERR bad byte in line\r\n",
+                    f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} ".encode("ascii") + seq + b"\r\n",
+                ]
             return len(data)
 
         def readline(self) -> bytes:
@@ -4120,7 +4128,7 @@ int main() {
         link.timeout_s = 0.05
         link._dirty_tx = False
         link._sync_seq = 0
-        link.ser = WirePort(lines)
+        link.ser = WirePort(lines, reply_sync=True)
         return HandClient(link)
 
     for tag in ("s_short", "s_valid_prefix", "s_before_lf"):
@@ -4586,7 +4594,7 @@ def test_carbon_r10_2_strict_fixed2_ascii_reason_and_semver_validation(monkeypat
     import dataclasses
     import inspect
 
-    from app.client import HandClient, HandError, SerialLink, _floats
+    from app.client import HandClient, HandError, LinkError, SerialLink, _floats
 
     # _floats must not have a dead default None on n (OPUS-R10-2).
     assert inspect.signature(_floats).parameters["n"].default is inspect.Parameter.empty
@@ -4698,13 +4706,28 @@ def test_carbon_r10_2_strict_fixed2_ascii_reason_and_semver_validation(monkeypat
     assert HandClient(StubLink("V hand1 0.1.0")).version() == "hand1 0.1.0"
     assert HandClient(StubLink("V hand2 1.23.45")).version() == "hand2 1.23.45"
 
-    # 5. _flush_dirty_tx() ignores malformed/non-ASCII sync replies and waits for a valid semver V reply.
+    # 5. _flush_dirty_tx() ignores malformed/non-ASCII/extra-CR sync replies and waits for a valid semver V reply
+    #    (CARBON-R10-2, NEON-R11-2).
     dirty_link = make_serial_link(
-        [b"V hand1 0. 1\r\n", b"V hand1 \xff 1\r\n", b"V hand1 0.1.0 1\r\n", b"OK H\r\n"],
+        [
+            b"V hand1 0. 1\r\n",
+            b"V hand1 \xff 1\r\n",
+            b"V hand1 0.1.0 1\r\r\n",
+            b"V hand1 0.1.0 1\x07\r\n",
+            b"V hand1 0.1.0 1\x7f\r\n",
+            b"V hand1 0.1.0 1\r\n",
+            b"OK H\r\n",
+        ],
         dirty=True,
     )
     assert dirty_link.request("H") == "OK H"
     assert not dirty_link._dirty_tx
+
+    # Standalone proof that b"V hand1 0.1.0 1\r\r\n" alone cannot clear _dirty_tx (NEON-R11-2).
+    cr_cr_lf_link = make_serial_link([b"V hand1 0.1.0 1\r\r\n", b"OK H\r\n"], dirty=True)
+    with pytest.raises(LinkError):
+        cr_cr_lf_link.request("H")
+    assert cr_cr_lf_link._dirty_tx is True
 
     # 6. limits() rejects duplicate joint codes even if P.JOINTS itself has a duplicate code.
     dup_joints = list(P.JOINTS)
@@ -4714,6 +4737,20 @@ def test_carbon_r10_2_strict_fixed2_ascii_reason_and_semver_validation(monkeypat
         mp.setattr(P, "JOINTS", tuple(dup_joints))
         with pytest.raises(HandError, match="duplicate joint code"):
             HandClient(StubLink(dup_reply)).limits()
+
+    # 7. Every unmatched/corrupted reply in SerialLink.request() arms _dirty_tx = True (OPUS-R11-1).
+    for frames, exc_type in (
+        ([], LinkError),                     # read timeout (no bytes)
+        ([b"OK H"], LinkError),              # partial read cut short without \n
+        ([b"OK\x00\r\n"], HandError),        # NUL-poisoned ReplyTx mid-line abort
+        ([b"OK \xff\r\n"], HandError),       # non-ASCII reply
+        ([b"OK H\x07\r\n"], HandError),      # ASCII control byte in reply
+        ([b"   \r\n"], LinkError),           # whitespace-only empty reply
+    ):
+        bad_link = make_serial_link(frames, dirty=False)
+        with pytest.raises(exc_type):
+            bad_link.request("H")
+        assert bad_link._dirty_tx is True, f"_dirty_tx not set for {frames!r}"
 
 
 def test_carbon_r10_3_opus_r10_2_live_joints_no_frozen_home_clamp_or_shims(tmp_path: Path, monkeypatch) -> None:
