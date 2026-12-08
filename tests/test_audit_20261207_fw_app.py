@@ -5441,4 +5441,207 @@ def test_carbon_r12_4_test_mode_rejects_non_positive_frames() -> None:
         assert "frames" in (proc.stdout + proc.stderr).lower()
 
 
+def test_carbon_r12_1_neon_r12_2_protocol_mismatch_arms_resync_and_refused_only_on_enable() -> None:
+    """CARBON-R12-1 & NEON-R12-2:
+    1) Any non-refusal HandError in HandClient (wrong verb, shifted reply, bad Q/L/S/C/V/P format,
+       or _floats failure) must call link.mark_dirty() so SerialLink runs V-tag resync on the very
+       next command (especially immediate recovery hc.stop() inside hold_until_enter()).
+    2) refused=True must be set ONLY when command verb is 'E' and the reply matches _ENABLE_REFUSAL_RE;
+       non-E commands (X, H, Q, V, L, C, S, P) must NEVER set refused=True even if a shifted reply
+       contains an enable-refusal ERR string, and must arm resync."""
+    from app.client import HandClient, HandError, SerialLink, SimLink, hold_until_enter
+    from cad import kinematics as K
+
+    class InFlightFifoPort:
+        def __init__(self, preloaded: list[bytes]) -> None:
+            self.sim = SimulatedHand()
+            self.sim.begin(0)
+            self.timeout = 0.05
+            self.rx_ready: list[bytes] = []
+            self.in_flight: list[bytes] = list(preloaded)
+            self.writes: list[bytes] = []
+
+        def reset_input_buffer(self) -> None:
+            self.rx_ready.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            for raw_ln in data.splitlines():
+                if b"\x00" in raw_ln:
+                    rep = "ERR bad byte in line"
+                else:
+                    _, rep = self.sim.handle(raw_ln.decode("ascii"), 0)
+                if rep is not None:
+                    self.in_flight.append((rep + "\r\n").encode("ascii"))
+            return len(data)
+
+        def readline(self) -> bytes:
+            if self.rx_ready:
+                return self.rx_ready.pop(0)
+            if self.in_flight:
+                return self.in_flight.pop(0)
+            return b""
+
+    class OneReplyPort:
+        def __init__(self, reply_line: str) -> None:
+            self.reply_bytes = (reply_line + "\r\n").encode("ascii")
+            self.timeout = 0.05
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.reply_bytes
+
+    def make_serial_link(port: object) -> SerialLink:
+        link = SerialLink.__new__(SerialLink)
+        link.timeout_s = 0.05
+        link._dirty_tx = False
+        link._sync_seq = 0
+        link.ser = port
+        return link
+
+    # 1. FIFO shifted clean replies ("OK H" / "OK C S") answering E while "OK E" is in flight:
+    #    hold_until_enter() recovery hc.stop() MUST resync via V-tag, drain "OK E", confirm "OK X",
+    #    and leave the link synchronized for subsequent commands.
+    for stale in (b"OK H\r\n", b"OK C S\r\n"):
+        port = InFlightFifoPort([stale])
+        link = make_serial_link(port)
+        hc = HandClient(link)
+        with pytest.raises(HandError) as exc_info:
+            hold_until_enter(hc, "measure")
+        assert exc_info.value.refused is False
+        assert not port.sim.enabled and not port.sim.oe and port.sim.reason == "host"
+        assert port.in_flight == []
+        assert link._dirty_tx is False
+        assert any(w.startswith(b"\x00\nV 1\n") for w in port.writes), (stale, port.writes)
+        assert port.writes[-1] == b"X\n"
+        # Next command stays completely synchronized.
+        hc.heartbeat()
+        assert port.in_flight == []
+
+    # 2. Every HandClient reply-validation failure (including _floats failures) arms SerialLink._dirty_tx = True.
+    n = len(P.JOINTS)
+    z_str = " ".join(["0.00"] * n)
+    mismatch_calls = [
+        ("OK C S", lambda c: c.version()),
+        ("V hand1 0.", lambda c: c.version()),
+        ("OK H", lambda c: c.limits()),
+        ("L J01 index_mcp_abd bad", lambda c: c.limits()),
+        (
+            "L"
+            + ";".join(
+                f" {j.code} {j.name} {j.lo:.2f} {j.hi:.2f} {'bad' if i == n - 1 else f'{j.home:.2f}'}"
+                for i, j in enumerate(P.JOINTS)
+            ),
+            lambda c: c.limits(),
+        ),
+        (
+            "L"
+            + ";".join(
+                f" {j.code} {j.name} {j.lo + (5.0 if i == 0 else 0.0):.2f} {j.hi:.2f} {j.home:.2f}"
+                for i, j in enumerate(P.JOINTS)
+            ),
+            lambda c: c.check_limits(),
+        ),
+        ("OK H", lambda c: c.enable()),
+        ("Q 0 boot 0 " + z_str + " | " + z_str, lambda c: c.stop()),
+        ("V hand1 0.1.0", lambda c: c.heartbeat()),
+        ("OK H", lambda c: c.query()),
+        ("Q 1 bogus 0 " + z_str + " | " + z_str, lambda c: c.query()),
+        ("Q 1 none 0 " + " ".join(["0.00"] * (n - 1) + ["0.0"]) + " | " + z_str, lambda c: c.query()),
+        ("OK H", lambda c: c.set_joint("J02", 10.0)),
+        ("OK S J03 10.00", lambda c: c.set_joint("J02", 10.0)),
+        ("OK S J02 10.0", lambda c: c.set_joint("J02", 10.0)),
+        ("OK H", lambda c: c.set_pose(K.home_pose())),
+        ("OK P clamped=999", lambda c: c.set_pose(K.home_pose())),
+        ("OK H", lambda c: c.trims()),
+        ("C " + " ".join(["0.00"] * (n - 1) + ["0.0"]), lambda c: c.trims()),
+        ("OK H", lambda c: c.set_trim("J02", 1.0)),
+        ("OK C J03 1.00", lambda c: c.set_trim("J02", 1.0)),
+        ("OK C J02 1.0", lambda c: c.set_trim("J02", 1.0)),
+        ("OK H", lambda c: c.save_trims()),
+        ("OK H", lambda c: c.reset_trims()),
+    ]
+    for bad_reply, fn in mismatch_calls:
+        link = make_serial_link(OneReplyPort(bad_reply))
+        hc = HandClient(link)
+        with pytest.raises(HandError) as exc_info:
+            fn(hc)
+        assert exc_info.value.refused is False, bad_reply
+        assert link._dirty_tx is True, f"mark_dirty() not called for reply {bad_reply!r}"
+
+    # 3. refused=True is strictly scoped to 'E' matching _ENABLE_REFUSAL_RE; non-E commands NEVER set refused=True
+    #    even when a shifted enable-refusal ERR arrives, and MUST arm _dirty_tx.
+    shifted_errs = (
+        "ERR send P first: after a stop E needs a new pose",
+        "ERR board A not answering",
+        "ERR no servo power: rail 4.00 V, needs 4.50 V",
+        "ERR line too long",
+        "ERR bad byte in line",
+        "ERR stop first: C S writes flash",
+    )
+    non_enable_calls = [
+        lambda c: c.stop(),
+        lambda c: c.heartbeat(),
+        lambda c: c.query(),
+        lambda c: c.version(),
+        lambda c: c.limits(),
+        lambda c: c.trims(),
+        lambda c: c.reset_trims(),
+        lambda c: c.save_trims(),
+        lambda c: c.set_joint("J02", 10.0),
+        lambda c: c.set_pose(K.home_pose()),
+        lambda c: c.set_trim("J02", 1.0),
+    ]
+    for err in shifted_errs:
+        for fn in non_enable_calls:
+            link = make_serial_link(OneReplyPort(err))
+            with pytest.raises(HandError) as exc_info:
+                fn(HandClient(link))
+            assert exc_info.value.refused is False, err
+            assert link._dirty_tx is True, err
+
+    # Complete firmware E refusals keep refused=True and do NOT dirty the link.
+    for e_refusal in (
+        "ERR send P first: after a stop E needs a new pose",
+        "ERR board B not answering",
+        "ERR no servo power: rail 4.10 V, needs 4.50 V",
+    ):
+        link = make_serial_link(OneReplyPort(e_refusal))
+        with pytest.raises(HandError) as exc_info:
+            HandClient(link).enable()
+        assert exc_info.value.refused is True, e_refusal
+        assert link._dirty_tx is False, e_refusal
+
+    # Non-refusal ERR to E (truncated/framing/unrelated) -> refused=False AND arms _dirty_tx.
+    for bad_e in ("ERR line too long", "ERR bad byte in line", "ERR bad angle", "ERR no servo power: rail 4."):
+        link = make_serial_link(OneReplyPort(bad_e))
+        with pytest.raises(HandError) as exc_info:
+            HandClient(link).enable()
+        assert exc_info.value.refused is False, bad_e
+        assert link._dirty_tx is True, bad_e
+
+    # 4. SimLink.mark_dirty() is a clean no-op, and custom links without mark_dirty() still work.
+    SimLink().mark_dirty()
+
+    class BareLink:
+        def request(self, _line: str) -> str:
+            return "OK H"
+
+    with pytest.raises(HandError) as exc_info:
+        HandClient(BareLink()).enable()
+    assert exc_info.value.refused is False
+
+
+
 

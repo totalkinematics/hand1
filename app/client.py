@@ -51,9 +51,10 @@ class LinkError(RuntimeError):
 class HandError(RuntimeError):
     """The hand answered with an error, or with something the client cannot parse.
 
-    `refused` is True only when the firmware explicitly refused the command with a clean
-    'ERR ...' reply; indeterminate protocol/truncation errors leave `refused=False` so
-    callers fail safe on side-effecting commands such as 'E' (CARBON-R10-1).
+    `refused` is True only when the firmware explicitly refused an 'E' command with a
+    complete documented refusal reply; all other errors leave `refused=False` and arm
+    link resync so callers fail safe on side-effecting commands such as 'E'
+    (CARBON-R10-1, CARBON-R12-1, NEON-R12-2).
     """
 
     def __init__(self, message: str, *, refused: bool = False) -> None:
@@ -105,6 +106,9 @@ class SimLink:
             raise LinkError(f"no reply to {line!r}")
         return reply
 
+    def mark_dirty(self) -> None:
+        pass
+
     def close(self) -> None:
         pass
 
@@ -153,6 +157,10 @@ class SerialLink:
 
     def poll(self) -> None:
         pass
+
+    def mark_dirty(self) -> None:
+        """Arm V-tag resync before the next command (NEON-R12-2, CARBON-R12-1)."""
+        self._dirty_tx = True
 
     def _write_all(self, data: bytes) -> None:
         written = self.ser.write(data)
@@ -313,6 +321,23 @@ class HandClient:
         self.link = link
         self.drops = 0  # requests that got no reply
 
+    def _mark_link_dirty(self) -> None:
+        mark = getattr(self.link, "mark_dirty", None)
+        if callable(mark):
+            mark()
+
+    def _hand_error(self, message: str, *, refused: bool = False) -> HandError:
+        if not refused:
+            self._mark_link_dirty()
+        return HandError(message, refused=refused)
+
+    def _parse_floats(self, tokens: list[str], what: str, n: int) -> list[float]:
+        try:
+            return _floats(tokens, what, n)
+        except HandError:
+            self._mark_link_dirty()
+            raise
+
     def request(self, line: str, timeout_s: float | None = None) -> str:
         if not line or "\n" in line or "\r" in line or "\x00" in line or not line.isascii():  # one non-empty command, one line (M18; hand1-firmware-app-6; OPUS-R5-2)
             raise ValueError(f"not a single ASCII command line: {line!r}")
@@ -322,18 +347,19 @@ class HandClient:
             self.drops += 1
             raise
         if "\x00" in reply:
-            raise HandError(f"truncated reply to {line!r}: {reply!r}")
+            raise self._hand_error(f"truncated reply to {line!r}: {reply!r}")
         if not reply.isascii() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in reply):
-            raise HandError(f"non-ASCII or control reply to {line!r}: {reply!r}")
+            raise self._hand_error(f"non-ASCII or control reply to {line!r}: {reply!r}")
         return reply
 
     def _ok(self, line: str, prefix: str | None = None, timeout_s: float | None = None, *, exact: bool = False) -> str:
         """Send a command and check its reply starts with (or exactly equals) prefix."""
         reply = self.request(line, timeout_s)
-        want = prefix or f"OK {line.split()[0]}"
+        toks = line.split()
+        want = prefix or f"OK {toks[0]}"
         if reply != want if exact else not reply.startswith(want):
-            refused = reply.startswith("ERR ")
-            raise HandError(f"{line!r} -> {reply!r}", refused=refused)
+            refused = len(toks) == 1 and toks[0].upper() == "E" and bool(_ENABLE_REFUSAL_RE.fullmatch(reply))
+            raise self._hand_error(f"{line!r} -> {reply!r}", refused=refused)
         return reply
 
     def version(self) -> str:
@@ -345,7 +371,7 @@ class HandClient:
             or not _IDENT.fullmatch(parts[1])
             or not _SEMVER.fullmatch(parts[2])
         ):
-            raise HandError(f"'V' -> {reply!r}")
+            raise self._hand_error(f"'V' -> {reply!r}")
         return f"{parts[1]} {parts[2]}"
 
     def limits(self) -> dict[str, tuple[float, float, float]]:
@@ -353,21 +379,21 @@ class HandClient:
         joints = P.JOINTS
         rows = reply[1:].split(";")
         if len(rows) != len(joints):
-            raise HandError(f"expected {len(joints)} limit rows, got {len(rows)}: {reply!r}")
+            raise self._hand_error(f"expected {len(joints)} limit rows, got {len(rows)}: {reply!r}")
         out: dict[str, tuple[float, float, float]] = {}
         seen_codes: set[str] = set()
         for i, (row, j) in enumerate(zip(rows, joints)):
             parts = row.split()
             if len(parts) != 5:
-                raise HandError(f"bad limit row {row!r}")
+                raise self._hand_error(f"bad limit row {row!r}")
             if parts[0] != j.code or parts[1] != j.name:
-                raise HandError(f"limit row {i} is {parts[0]} {parts[1]}, expected {j.code} {j.name}")
+                raise self._hand_error(f"limit row {i} is {parts[0]} {parts[1]}, expected {j.code} {j.name}")
             if parts[0] in seen_codes:
-                raise HandError(f"duplicate joint code in limits: {parts[0]!r}")
+                raise self._hand_error(f"duplicate joint code in limits: {parts[0]!r}")
             seen_codes.add(parts[0])
             if parts[1] in out:
-                raise HandError(f"duplicate joint in limits: {parts[1]!r}")
-            out[parts[1]] = tuple(_floats(parts[2:], "limit row", 3))
+                raise self._hand_error(f"duplicate joint in limits: {parts[1]!r}")
+            out[parts[1]] = tuple(self._parse_floats(parts[2:], "limit row", 3))
         return out
 
     def check_limits(self) -> None:
@@ -376,12 +402,10 @@ class HandClient:
         for j in P.JOINTS:
             got = lim.get(j.name)
             if got is None or any(abs(a - b) > 0.005 for a, b in zip(got, (j.lo, j.hi, j.home))):
-                raise HandError(f"{j.name}: hand reports {got}, parameters say {(j.lo, j.hi, j.home)}")
+                raise self._hand_error(f"{j.name}: hand reports {got}, parameters say {(j.lo, j.hi, j.home)}")
 
     def enable(self) -> None:
-        reply = self.request("E")
-        if reply != "OK E":
-            raise HandError(f"'E' -> {reply!r}", refused=bool(_ENABLE_REFUSAL_RE.fullmatch(reply)))
+        self._ok("E", "OK E", exact=True)
 
     def stop(self) -> None:
         self._ok("X", "OK X", exact=True)
@@ -404,8 +428,8 @@ class HandClient:
             or parts[2] != expected_code
             or (len(parts) == 5 and parts[4] != "clamped")
         ):
-            raise HandError(f"{cmd!r} -> {reply!r}")
-        _floats([parts[3]], "angle", 1)
+            raise self._hand_error(f"{cmd!r} -> {reply!r}")
+        self._parse_floats([parts[3]], "angle", 1)
         return reply
 
     def set_pose(self, pose: Mapping[str, float]) -> int:
@@ -415,10 +439,10 @@ class HandClient:
         reply = self._ok("P " + " ".join(f"{q[n]:.2f}" for n in names), "OK P clamped=")
         tail = reply.removeprefix("OK P clamped=")
         if not tail.isascii() or not tail.isdigit():
-            raise HandError(f"bad reply to P: {reply!r}")
+            raise self._hand_error(f"bad reply to P: {reply!r}")
         clamped = int(tail)
         if clamped > len(names):
-            raise HandError(f"bad reply to P: {reply!r}")
+            raise self._hand_error(f"bad reply to P: {reply!r}")
         return clamped
 
     def query(self) -> Status:
@@ -427,15 +451,15 @@ class HandClient:
         head, sep, est = reply.partition(" |")
         parts = head.split()
         if not sep or len(parts) != 4 + len(names) or parts[0] != "Q":
-            raise HandError(f"bad query reply {reply!r}")
+            raise self._hand_error(f"bad query reply {reply!r}")
         if parts[1] not in ("0", "1") or not (parts[3].isascii() and parts[3].isdigit()):
-            raise HandError(f"bad query reply {reply!r}")
+            raise self._hand_error(f"bad query reply {reply!r}")
         enabled = parts[1] == "1"
         reason = parts[2]
         if (enabled and reason != "none") or (not enabled and reason not in _STOP_REASONS):
-            raise HandError(f"bad query reply {reply!r}")
-        targets = _floats(parts[4:], "targets", len(names))
-        estimates = _floats(est.split(), "estimates", len(names))
+            raise self._hand_error(f"bad query reply {reply!r}")
+        targets = self._parse_floats(parts[4:], "targets", len(names))
+        estimates = self._parse_floats(est.split(), "estimates", len(names))
         return Status(
             enabled, reason, int(parts[3]), dict(zip(names, targets)), dict(zip(names, estimates))
         )
@@ -445,8 +469,8 @@ class HandClient:
         reply = self._ok("C ?", "C ")
         parts = reply.split()
         if parts[0] != "C":
-            raise HandError(f"bad trims reply {reply!r}")
-        return dict(zip(names, _floats(parts[1:], "trims", len(names))))
+            raise self._hand_error(f"bad trims reply {reply!r}")
+        return dict(zip(names, self._parse_floats(parts[1:], "trims", len(names))))
 
     def set_trim(self, name: str, deg: float) -> None:
         expected_code = _resolve_joint_code(name) if isinstance(name, str) else None
@@ -462,8 +486,8 @@ class HandClient:
             or parts[:2] != ["OK", "C"]
             or parts[2] != expected_code
         ):
-            raise HandError(f"{cmd!r} -> {reply!r}")
-        _floats([parts[3]], "trim", 1)
+            raise self._hand_error(f"{cmd!r} -> {reply!r}")
+        self._parse_floats([parts[3]], "trim", 1)
 
     def save_trims(self) -> None:
         self._ok("C S", "OK C S", timeout_s=SAVE_TIMEOUT_S, exact=True)
