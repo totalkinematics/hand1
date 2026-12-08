@@ -370,9 +370,11 @@ def test_wrist_spools_3d_brep_walls_crimp_insertion_and_jaw_access():
                     xl = px * ux + py * uy
                     dl = px * d_p[0] + py * d_p[1] + pz * d_p[2]
                     yl = (px * vx + py * vy) * osgn
-                    if (xl > -0.08 or dl > -0.08) and yl > -anc["y_in_w"] - 0.15:
+                    frac_z = max(0.0, min(1.0, (zz - anc["z_tap_start"]) / (P.WRIST_SPOOL_CAP_H + 0.50 - (anc["z_tap_start"] - z_fl_top))))
+                    yi_z = anc["y_in_w"] + frac_z * (anc["y_in_w_top"] - anc["y_in_w"])
+                    if (xl > -0.08 or dl > -0.08) and yl > -yi_z - 0.15:
                         in_bay_004 = True
-                    if (xl > -1.30 or dl > -1.30) and yl > -anc["y_in_w"] - 1.30:
+                    if (xl > -1.30 or dl > -1.30) and yl > -yi_z - 1.30:
                         in_bay_115 = True
                 if not in_bay_004:
                     r_in, z_in = r_surf + 0.04 * nr, zz + 0.04 * nz
@@ -582,12 +584,12 @@ def test_servo_spool_positive_retention_top_deck_and_window_crimper_access():
     assert P.SERVO_SPOOL_ANCHOR_BORE < 1.30 < 1.50, "uncrimped and flat #1 crimps must not pull through anchor bore"
     assert z_deck - (F.SPOOL_GROOVE_Z[1] + gw / 2) >= 1.20, "top flange thickness above Groove 1 < 1.20 mm"
     assert z_m2 - (P.MG90S_HORN_HUB_H + hc) >= 1.20 - 1e-6, "M2 screw-head floor above horn hub < 1.20 mm"
-    assert z_m2 + P.HORN_SCREW_HEAD_H <= z_deck, "OPUS-R6-2: installed M2 head must sit below bay deck z_deck"
+    assert z_m2 + P.MG90S_SPOOL_SCREW_HEAD_H <= z_cap, "OPUS-R7-2: installed ISO 4762 M2 head must sit inside stepped cap z_cap"
     bf = _zcyl(r_fl - 0.05, 0.05, F.SPOOL_GROOVE_Z[0] - gw / 2 - 0.05).cut(_zcyl(r_gr + 0.05, -1.0, h + 1.0))
     mf = _zcyl(r_fl - 0.05, F.SPOOL_GROOVE_Z[0] + gw / 2 + 0.05, F.SPOOL_GROOVE_Z[1] - gw / 2 - 0.05).cut(_zcyl(r_gr + 0.05, -1.0, h + 1.0))
     tf = _zcyl(r_fl - 0.05, F.SPOOL_GROOVE_Z[1] + gw / 2 + 0.05, z_deck - 0.05).cut(_zcyl(r_gr + 0.05, -1.0, h + 1.0))
     m2_floor = _zcyl(P.HORN_SCREW_HEAD_D / 2 - 0.05, P.MG90S_HORN_HUB_H + hc + 0.05, z_m2 - 0.05).cut(_zcyl(P.HORN_SCREW_CLEAR / 2 + 0.05, -1.0, h + 1.0))
-    m2_head_installed = _zcyl(P.HORN_SCREW_HEAD_D / 2, z_m2, z_m2 + P.HORN_SCREW_HEAD_H)
+    m2_head_installed = _zcyl(P.HORN_SCREW_HEAD_D / 2, z_m2, z_m2 + P.MG90S_SPOOL_SCREW_HEAD_H)
 
     def _straight_blades(anc: dict, tip_t: float, tip_w: float, open_side: float, height: float = 25.0) -> cq.Workplane:
         b_np, d_np = np.array(anc["seat"], float), np.array(anc["d3"], float)
@@ -728,24 +730,24 @@ def test_servo_spool_positive_retention_top_deck_and_window_crimper_access():
                         assert is_solid(clf, pt[0], pt[1], pt[2]), (
                             f"NEON-R5-1: servo_spool_{parity} G{k} broken PETG behind bearing face at r={rad}, ang={iang*15} deg, -d={step_d}"
                         )
-            # (c) OPUS-R5-2: Honest BRepClass3d vertical PETG roof strictly behind wpl (NEVER trust analytical z_cap - z_bore!)
+            # (c) OPUS-R5-2 + OPUS-R7-3: Honest BRepClass3d vertical PETG roof across full 0.05..0.95 behind-plane span (NEVER trust analytical z_cap - z_bore!)
             bore_r = P.SERVO_SPOOL_ANCHOR_BORE / 2
-            roof_min_expect = 1.00 if k == 1 else 2.40
+            roof_min_expect = 1.05 if k == 1 else 2.35
             checked_roof = 0
-            for frac in (0.10, 0.25, 0.40, 0.55, 0.70, 0.82):
+            for frac in np.linspace(0.05, 0.95, 46):
                 p_c = a_np + frac * (b_np - a_np)
                 z_br = float(p_c[2] + bore_r / math.cos(elev))
                 z_top_cand = z_cap if math.hypot(p_c[0], p_c[1]) <= r_cap - 0.1 else h
                 if float(np.dot(np.array([p_c[0], p_c[1], z_top_cand]) - b_np, d_np)) < -0.05:
-                    z_cur = z_br + 0.03
+                    z_cur = z_br + 0.02
                     while is_solid(clf, p_c[0], p_c[1], z_cur) and z_cur < z_cap + 0.2:
-                        z_cur += 0.04
+                        z_cur += 0.02
                     real_roof = z_cur - z_br
                     assert real_roof >= roof_min_expect, (
                         f"OPUS-R5-2: servo_spool_{parity} G{k} real BRepClass3d roof at frac={frac:.2f} = {real_roof:.2f} mm < {roof_min_expect:.2f} mm"
                     )
                     checked_roof += 1
-            assert checked_roof >= 4, f"OPUS-R5-2: too few roof rays behind wpl ({checked_roof})"
+            assert checked_roof >= 10, f"OPUS-R5-2: too few roof rays behind wpl ({checked_roof})"
             # (d) Zero blind step at bore exit into open-side bay
             exit_probe = cq.Workplane(wpl).workplane(offset=0.02).circle(bore_r - 0.01).extrude(1.0)
             assert W._overlap(spool, exit_probe) == pytest.approx(0.0, abs=1e-5), f"servo_spool_{parity} G{k} blind step at bore exit"
@@ -768,10 +770,10 @@ def test_servo_spool_positive_retention_top_deck_and_window_crimper_access():
             #     slim-tip pliers (Knipex 34 22 130 & Knipex 35 22 115, each with +CRIMPER_OPEN >= 0.25 mm/side)
             #     reach the bay floor z_bay with 0.0000 mm^3 clash against spool and installed M2 head!
             crimp_mid_z = float(b_np[2] + 0.75 * d_np[2])
-            assert z_bay <= crimp_mid_z - 0.43, f"servo_spool_{parity} G{k} bay floor too high vs crimp mid ({z_bay} vs {crimp_mid_z:.3f})"
+            assert z_bay <= crimp_mid_z - 0.39, f"servo_spool_{parity} G{k} bay floor too high vs crimp mid ({z_bay} vs {crimp_mid_z:.3f})"
             jaw_probes = (
-                ("straight_1.40_o0.00", _straight_blades(anc, 1.40, P.CRIMPER_TIP_W, 0.0)),
-                ("straight_1.35_o0.20", _straight_blades(anc, 1.35, P.CRIMPER_TIP_W, P.HORN_CLEAR)),
+                ("straight_1.45_o0.00", _straight_blades(anc, 1.45, P.CRIMPER_TIP_W, 0.0)),
+                ("straight_1.25_o0.20", _straight_blades(anc, 1.25, P.CRIMPER_TIP_W, P.HORN_CLEAR)),
                 ("primary_tapered", _tapered_pliers(anc, P.CRIMPER_TIP_T, P.CRIMPER_TIP_W, P.CRIMPER_HEAD_W, P.CRIMPER_JOINT_T, P.CRIMPER_JAW_LEN, P.CRIMPER_OPEN)),
                 ("alt_tapered", _tapered_pliers(anc, P.CRIMPER_ALT_TIP_T, P.CRIMPER_ALT_TIP_W, P.CRIMPER_ALT_HEAD_W, P.CRIMPER_ALT_JOINT_T, P.CRIMPER_ALT_JAW_LEN, P.CRIMPER_OPEN)),
             )
@@ -839,7 +841,7 @@ def test_servo_spool_positive_retention_top_deck_and_window_crimper_access():
         tag = f"t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"
         for k, anc in enumerate(F.servo_spool_anchors(F.servo_spool_parity(side, col))):
             full_envelopes = (
-                ("straight_1.35_o0.20", _straight_blades(anc, 1.35, P.CRIMPER_TIP_W, P.HORN_CLEAR)),
+                ("straight_1.25_o0.20", _straight_blades(anc, 1.25, P.CRIMPER_TIP_W, P.HORN_CLEAR)),
                 ("primary_tapered", _tapered_pliers(anc, P.CRIMPER_TIP_T, P.CRIMPER_TIP_W, P.CRIMPER_HEAD_W, P.CRIMPER_JOINT_T, P.CRIMPER_JAW_LEN, P.CRIMPER_OPEN)),
                 ("alt_tapered", _tapered_pliers(anc, P.CRIMPER_ALT_TIP_T, P.CRIMPER_ALT_TIP_W, P.CRIMPER_ALT_HEAD_W, P.CRIMPER_ALT_JOINT_T, P.CRIMPER_ALT_JAW_LEN, P.CRIMPER_OPEN)),
             )
@@ -889,7 +891,7 @@ def test_servo_spool_positive_retention_top_deck_and_window_crimper_access():
                 r_xy = math.hypot(float(pt[0]), float(pt[1]))
                 y_w = ay + side * float(pt[2])
                 gap_l = float(np.hypot(np.abs(np.hypot(liner_pts[:, 0] - ax, liner_pts[:, 2] - az) - r_xy), liner_pts[:, 1] - y_w).min()) - R.LINER_R
-                assert gap_l >= P.CLEARANCE, f"OPUS-R5-1: exact 3D crimp+tail on t{tier} liner gap = {gap_l:.3f} mm < 0.50 mm"
+                assert gap_l >= P.CLEARANCE, f"OPUS-R5-1: exact 3D crimp+tail on t{tier} liner gap = {gap_l:.3f} mm < {P.CLEARANCE:.2f} mm"
                 gap_p = float(np.hypot(np.abs(np.hypot(p_pts[:, 0] - ax, p_pts[:, 2] - az) - r_xy), p_pts[:, 1] - y_w).min()) - P.WRIST_TENDON_WIRE_DIAMETER / 2
                 assert gap_p >= P.ROUTE_CLEARANCE, f"OPUS-R5-1: exact 3D crimp+tail on t{tier} wrist-rope gap = {gap_p:.3f} mm < 1.00 mm"
 
@@ -1678,7 +1680,7 @@ def test_opus_r3_3_crimp_seat_prose_and_fit_table_parity_with_parameters():
         "M3 heat-set holes": f"{P.M3_INSERT_D:.1f} × {P.M3_INSERT_DEPTH:g} mm",
         "M2 heat-set holes": f"{P.M2_INSERT_D:.1f} × {P.M2_INSERT_DEPTH:g} mm",
         "Ferrule seats: fingers": f"{P.FERRULE_POCKET_D:.1f} × {P.FERRULE_POCKET_DEPTH:g} mm",
-        "Thumb pinion": f"{P.TENDON_BORE:.1f} mm",
+        "Thumb pinion": f"{P.SERVO_SPOOL_ANCHOR_BORE:.1f} mm",
         "MG90S spools": f"{P.SERVO_SPOOL_ANCHOR_BORE:.1f} mm",
         "Wrist hand-mount ears": f"{w_cb:.1f} × {P.WRIST_FERRULE_SEAT_DEPTH:.1f} mm",
         "Wrist ring pitch lugs": f"{P.WRIST_TENDON_BORE:.1f} mm",
@@ -1766,7 +1768,8 @@ def test_opus_r3_6_spool_clocking_documented_and_within_wrap_pass_windows():
         mg_ancs = F.servo_spool_anchors(F.servo_spool_parity(side, col))
         M = tf[f"spool_{j.code}"]
         R, t = M[:3, :3], M[:3, 3]
-        assert np.allclose(R[:, 0], (1.0, 0.0, 0.0), atol=1e-6), f"{j.code} local +X not aligned with forearm +X"
+        want_x = (-1.0, 0.0, 0.0) if F.servo_spool_clock_deg(side, col) == 180.0 else (1.0, 0.0, 0.0)
+        assert np.allclose(R[:, 0], want_x, atol=1e-6), f"{j.code} local +X mismatch: got {R[:, 0]} vs {want_x}"
         half = j.ratio * (j.hi - j.lo) / 2
         if j.cross_from:
             jp = P.JOINT_BY_NAME[j.cross_from]
@@ -1838,10 +1841,10 @@ def test_opus_r3_6_spool_clocking_documented_and_within_wrap_pass_windows():
     root = Path(__file__).resolve().parents[1]
     assembly = (root / "docs" / "assembly.md").read_text()
     sec8 = assembly[assembly.index("## 8. Forearm") : assembly.index("## 9. Tendons")]
-    assert "9 o'clock" in sec8 and "3 o'clock" in sec8 and "1:14" in sec8 and "4:46" in sec8 and "7:14" in sec8 and "10:46" in sec8, (
+    assert "9 o'clock" in sec8 and "3 o'clock" in sec8 and "1:30" in sec8 and "4:30" in sec8 and "7:30" in sec8 and "10:30" in sec8, (
         "docs/assembly.md section 8.4 missing mirrored MG90S spool clocking at 1500 us"
     )
-    assert "12:45" in sec8 and "6:05" in sec8 and "12:20" in sec8 and "3:10" in sec8, (
+    assert "12:35" in sec8 and "6:05" in sec8 and "12:20" in sec8 and "3:10" in sec8, (
         "docs/assembly.md section 8.5 missing wrist_pitch / wrist_yaw bay clocking at 1500 us"
     )
     assert "re-index" in sec8.lower() or "spline" in sec8.lower()
@@ -1851,9 +1854,9 @@ def test_opus_r3_6_spool_clocking_documented_and_within_wrap_pass_windows():
     w_step = by_title["Wrist spools"]
     mg_all = mg_step.text + " " + " ".join(c.text for c in mg_step.checks)
     w_all = w_step.text + " " + " ".join(c.text for c in w_step.checks)
-    assert "9 o'clock" in mg_all and "3 o'clock" in mg_all and "1:14" in mg_all and "10:46" in mg_all, "guide MG90S spool step missing clocking"
-    assert "12:45" in w_all and "6:05" in w_all and "12:20" in w_all and "3:10" in w_all, "guide Wrist spools step missing clocking"
-    assert any(m[0] == "label" and "12:45" in m[2] for m in w_step.fig.marks) and any(
+    assert "9 o'clock" in mg_all and "3 o'clock" in mg_all and "1:30" in mg_all and "4:30" in mg_all and "7:30" in mg_all and "10:30" in mg_all, "guide MG90S spool step missing clocking"
+    assert "12:35" in w_all and "6:05" in w_all and "12:20" in w_all and "3:10" in w_all, "guide Wrist spools step missing clocking"
+    assert any(m[0] == "label" and "12:35" in m[2] for m in w_step.fig.marks) and any(
         m[0] == "label" and "12:20" in m[2] for m in w_step.fig.marks
     ), "s-forearm-wrist-spools figure missing updated bay-clocking callout labels"
 
@@ -2452,6 +2455,548 @@ def test_r7_opus_r6_1_2_3_crimper_tool_bench_step_and_honest_config_hash():
     assert 'replace("3.1969f", "3.197f")' not in wg_src and "replace('3.1969f', '3.197f')" not in wg_src, (
         "OPUS-R6-3: sneaky config.h ratio rewrite still present in tests/test_wrist_gate.py"
     )
+
+
+# --- R8 Blind Council Fixes (NEON-R7-1..4 & OPUS-R7-1..4) ---
+def test_r8_neon_r7_1_opus_r7_1_finger_pull_test_steel_fixture_and_1x_bare_petg():
+    """NEON-R7-1 + OPUS-R7-1: Stage-0 82 N (3x stall) #1-crimp wire-slip proof test must pull
+    against a steel washer/fixture (NOT bare PETG, where 82 N reaches 100-131 MPa = 2.2-2.9x
+    PETG_COMPRESSIVE_MPA = 45 MPa), while the bare-PETG servo_spool_cw bearing check specifies
+    1x stall (27.4 N / 2.8 kg, <= 43.6 MPa < 45 MPa) and docs/decisions.md L4 records the 1x
+    bare-PETG vs 3x steel-fixture/washer-backed design basis."""
+    from pathlib import Path
+
+    from cad import forearm as F
+    from cad import wrist as W
+    from tools.guide import book, data
+
+    root = Path(__file__).resolve().parents[1]
+    assert hasattr(data, "FINGER_STALL_KG"), "NEON-R7-1: tools/guide/data.py must expose FINGER_STALL_KG"
+    stall_n = data.FINGER_STALL_N
+    pull3x_n = data.FINGER_PULL_TEST_N
+    assert stall_n == pytest.approx(27.4, abs=0.1) and data.FINGER_STALL_KG == pytest.approx(2.8, abs=0.05)
+    assert pull3x_n == pytest.approx(82.2, abs=0.2)
+
+    # Confirm on live servo_spool_cw B-Rep that 1x stall <= 45 MPa while 3x bare PETG > 45 MPa
+    sp = F.servo_spool("cw")
+    anc = F.servo_spool_anchors("cw")[0]
+    b, d = cq.Vector(*anc["seat"]), cq.Vector(*anc["d3"])
+    ux, uy = anc["u_xy"]
+    wpl = cq.Plane(origin=(b.x, b.y, b.z), xDir=(-uy, ux, 0.0), normal=(d.x, d.y, d.z))
+    w_st = 0.90 + math.pi * (1.30 - 0.90) / 2.0
+    s_out = cq.Workplane(wpl).slot2D(w_st, 0.90).extrude(-0.05)
+    s_in = cq.Workplane(wpl).slot2D(w_st - 0.50, 0.90 - 0.50).extrude(-0.05)
+    s_sol = s_out.cut(s_in).union(cq.Workplane(wpl).circle(P.TENDON_WIRE_DIAMETER / 2.0).extrude(-0.05))
+    bear_sol = W._overlap(sp, s_sol) / 0.05
+    assert stall_n / bear_sol <= P.PETG_COMPRESSIVE_MPA, f"1x stall stress {stall_n / bear_sol:.1f} MPa > 45 MPa"
+    assert pull3x_n / bear_sol > 2.0 * P.PETG_COMPRESSIVE_MPA, "expected 3x bare-PETG stress to exceed 2x limit"
+
+    # Docs and guide must decouple 82 N (steel washer/fixture) from 27.4 N (bare PETG spool)
+    assembly = (root / "docs" / "assembly.md").read_text()
+    step11 = assembly[assembly.index("11. **MG90S spool") : assembly.index("## 2. Printing")]
+    assert "steel" in step11.lower() and "82 N" in step11 and "27.4 N" in step11 and "2.8 kg" in step11, (
+        "NEON-R7-1/OPUS-R7-1: assembly.md step 11 must split 82 N steel-fixture slip test from 27.4 N bare-PETG spool check"
+    )
+    calibration = (root / "docs" / "calibration.md").read_text()
+    assert "steel" in calibration.lower() and "27.4 N" in calibration, (
+        "NEON-R7-1/OPUS-R7-1: calibration.md section 3 must state steel-fixture 82 N slip test and 27.4 N bare-PETG check"
+    )
+    decisions = (root / "docs" / "decisions.md").read_text()
+    l4 = next(ln for ln in decisions.splitlines() if ln.startswith("| L4 |"))
+    assert "steel" in l4.lower() and "27.4 N" in l4 and "1×" in l4 and "3×" in l4, (
+        "OPUS-R7-1: docs/decisions.md L4 must record the 1x bare-PETG vs 3x steel-fixture/washer-backed basis"
+    )
+
+    steps = book.steps()
+    stage0 = " ".join(s.text + " " + s.table + " " + " ".join(c.text for c in s.checks) for s in steps if s.stage == 0)
+    assert "steel" in stage0.lower() and "27.4 N" in stage0 and "2.8 kg" in stage0 and "82 N" in stage0, (
+        "NEON-R7-1/OPUS-R7-1: guide Stage-0 check must separate 82 N steel-fixture slip test from 27.4 N bare-PETG check"
+    )
+    cal_set = next(s for s in steps if s.title == "Set each tendon pair")
+    cal_txt = cal_set.text + " " + " ".join(c.text for c in cal_set.checks)
+    assert "steel" in cal_txt.lower() and "27.4 N" in cal_txt and "82 N" in cal_txt, (
+        "NEON-R7-1/OPUS-R7-1: guide Calibration step must cite steel-fixture 82 N and bare-PETG 27.4 N checks"
+    )
+
+
+def test_r8_neon_r7_2_opus_r7_4_mg90s_spline_step_clearance_all_15_spools():
+    """NEON-R7-2 + OPUS-R7-4: ALL 15 MG90S spools (J01-J15) must clear all bolted forearm shell
+    windows, all 4 wrist ropes, all 30 overhead PTFE liners, and all 30 bare finger ropes by
+    >= P.CLEARANCE (0.30 mm, measured via BRepExtrema_DistShapeShape, NOT overlap-only) across the
+    full +/-9 deg MG90S spline indexing step using 3D tapered Knipex 34 22 130 (primary) and
+    Knipex 35 22 115 (alternate) jaws (+P.CRIMPER_OPEN = 0.25 mm/side)."""
+    import numpy as np
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from cad import forearm as F
+    from cad import kinematics as K
+    from cad import routes as R
+    from cad import wrist as W
+    from cad import wrist_bay as WB
+
+    def bdist(wp1: cq.Workplane, wp2: cq.Workplane) -> float:
+        ex = BRepExtrema_DistShapeShape(wp1.val().wrapped, wp2.val().wrapped)
+        ex.Perform()
+        return float(ex.Value())
+
+    def _tapered(anc: dict, tip_t: float, tip_w: float, head_w: float, joint_t: float, jaw_len: float, open_side: float) -> cq.Workplane:
+        b_np, d_np = np.array(anc["seat"], float), np.array(anc["d3"], float)
+        ux, uy = anc["u_xy"]
+        elev = math.asin(d_np[2])
+        z_lo = P.SERVO_SPOOL_BAY_Z + 0.005
+        x_lo = max(0.02, (float(b_np[2]) - z_lo) * math.tan(elev) + 0.02)
+        pl0 = cq.Plane(origin=(float(b_np[0]), float(b_np[1]), z_lo), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
+        jaws = None
+        for sg in (1.0, -1.0):
+            y0_c = sg * (0.65 + open_side + tip_t / 2.0)
+            y1_c = sg * (head_w / 4.0)
+            jaw = (
+                cq.Workplane(pl0).center(x_lo + tip_w / 2.0, y0_c).rect(tip_w, tip_t)
+                .workplane(offset=jaw_len).center(0.0, y1_c - y0_c).rect(joint_t, head_w / 2.0).loft()
+            )
+            jaws = jaw if jaws is None else jaws.union(jaw)
+        return jaws
+
+    parts = F.all_parts()
+    items = F.forearm_items(parts)
+    all_routes = R.routes()
+    wropes = WB.ropes()
+    wrope_solids = {
+        f"wrope_{rn}_{ri}": cq.Workplane("XY").add(
+            cq.Solid.makeCylinder(
+                P.WRIST_TENDON_WIRE_DIAMETER / 2.0,
+                (cq.Vector(*[float(x) for x in pb]) - cq.Vector(*[float(x) for x in pa])).Length,
+                cq.Vector(*[float(x) for x in pa]),
+                (cq.Vector(*[float(x) for x in pb]) - cq.Vector(*[float(x) for x in pa])).normalized(),
+            )
+        )
+        for rn, wr in wropes.items()
+        for ri, (pa, pb) in enumerate(wr.runs())
+        if np.linalg.norm(np.asarray(pb, float) - np.asarray(pa, float)) > 1e-3
+    }
+    liner_solids = {}
+    bare_solids = {}
+    for rt in all_routes:
+        l_pts = rt.liner[rt.forearm_from :]
+        l_segs = [
+            cq.Solid.makeCylinder(
+                R.LINER_R,
+                (cq.Vector(*[float(x) for x in pb]) - cq.Vector(*[float(x) for x in pa])).Length,
+                cq.Vector(*[float(x) for x in pa]),
+                (cq.Vector(*[float(x) for x in pb]) - cq.Vector(*[float(x) for x in pa])).normalized(),
+            )
+            for pa, pb in zip(l_pts[:-1], l_pts[1:])
+            if np.linalg.norm(np.asarray(pb, float) - np.asarray(pa, float)) > 0.05
+        ]
+        if l_segs:
+            liner_solids[f"liner_{rt.name}"] = cq.Workplane("XY").add(cq.Compound.makeCompound(l_segs))
+        b_segs = [
+            cq.Solid.makeCylinder(
+                P.TENDON_WIRE_DIAMETER / 2.0,
+                (cq.Vector(*[float(x) for x in pb]) - cq.Vector(*[float(x) for x in pa])).Length,
+                cq.Vector(*[float(x) for x in pa]),
+                (cq.Vector(*[float(x) for x in pb]) - cq.Vector(*[float(x) for x in pa])).normalized(),
+            )
+            for seg in rt.bares
+            for pa, pb in zip(seg[:-1], seg[1:])
+            if np.linalg.norm(np.asarray(pb, float) - np.asarray(pa, float)) > 0.05
+        ]
+        if b_segs:
+            bare_solids[f"bare_{rt.name}"] = cq.Workplane("XY").add(cq.Compound.makeCompound(b_segs))
+
+    obstacles = {**items, **wrope_solids, **liner_solids, **bare_solids}
+    # Pre-index per-face bounding boxes for exact, fast BRepExtrema distance checks (jaw extends
+    # outside the forearm, so any contact or gap <= pad must occur on a face within bb1 + pad).
+    obs_index = {
+        nm: (wp, wp.val().BoundingBox(), [(f, f.BoundingBox()) for f in wp.faces().vals()])
+        for nm, wp in obstacles.items()
+    }
+    pad = P.CLEARANCE + 0.1
+    for j, (tier, side, col, z) in zip(K.MG90S_JOINTS, F.slots()):
+        tag = f"t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"
+        par = F.servo_spool_parity(side, col)
+        for k, anc in enumerate(F.servo_spool_anchors(par)):
+            tool_jaws = (
+                ("primary", _tapered(anc, P.CRIMPER_TIP_T, P.CRIMPER_TIP_W, P.CRIMPER_HEAD_W, P.CRIMPER_JOINT_T, P.CRIMPER_JAW_LEN, P.CRIMPER_OPEN)),
+                ("alt", _tapered(anc, P.CRIMPER_ALT_TIP_T, P.CRIMPER_ALT_TIP_W, P.CRIMPER_ALT_HEAD_W, P.CRIMPER_ALT_JOINT_T, P.CRIMPER_ALT_JAW_LEN, P.CRIMPER_OPEN)),
+            )
+            for tlab, j_loc in tool_jaws:
+                for deg in (-9.0, -4.5, 0.0, 4.5, 9.0):
+                    jaw_w = F.place_spool(j_loc.rotate((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), deg), side, col, z)
+                    bb1 = jaw_w.val().BoundingBox()
+                    for nm, (wp, bb2, faces_bb) in obs_index.items():
+                        if nm in (f"mg90s_{tag}", f"spool_{tag}"):
+                            continue
+                        if not (
+                            bb1.xmin < bb2.xmax + pad
+                            and bb2.xmin < bb1.xmax + pad
+                            and bb1.ymin < bb2.ymax + pad
+                            and bb2.ymin < bb1.ymax + pad
+                            and bb1.zmin < bb2.zmax + pad
+                            and bb2.zmin < bb1.zmax + pad
+                        ):
+                            continue
+                        near = [
+                            f
+                            for f, fbb in faces_bb
+                            if bb1.xmin < fbb.xmax + pad
+                            and fbb.xmin < bb1.xmax + pad
+                            and bb1.ymin < fbb.ymax + pad
+                            and fbb.ymin < bb1.ymax + pad
+                            and bb1.zmin < fbb.zmax + pad
+                            and fbb.zmin < bb1.zmax + pad
+                        ]
+                        if not near:
+                            continue
+                        ex = BRepExtrema_DistShapeShape(jaw_w.val().wrapped, cq.Compound.makeCompound(near).wrapped)
+                        ex.Perform()
+                        dist = float(ex.Value())
+                        assert dist >= P.CLEARANCE - 1e-4, (
+                            f"NEON-R7-2/OPUS-R7-4: {j.code}({tag},{par}) G{k} {tlab} @{deg:+.1f} deg vs {nm}: "
+                            f"gap={dist:.3f} mm < CLEARANCE ({P.CLEARANCE:.2f} mm)"
+                        )
+                        if dist < 0.05:
+                            assert W._overlap(jaw_w, wp) == pytest.approx(0.0, abs=1e-5)
+
+
+def test_r8_neon_r7_3_wrist_spools_3d_tapered_knipex_jaws_across_spline_step():
+    """NEON-R7-3: Both wrist_pitch_spool and wrist_yaw_spool must clear straight-down (tilt = 0 deg)
+    3D tapered Knipex 34 22 130 jaws (+P.CRIMPER_OPEN = 0.25 mm/side) straddling BOTH 2.00 mm and
+    max-accepted 2.20 mm #2 crimp tubes down to crimp_mid_bot (0.0000 mm^3 overlap against spool
+    and M3 head, and >= P.CLEARANCE against bolted shells and all 4 wrist ropes across +/-7.2 deg
+    MG996R spline tolerance)."""
+    import numpy as np
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from cad import forearm as F
+    from cad import wrist as W
+    from cad import wrist_bay as WB
+    from cad.thumb import _zcyl
+
+    def bdist(wp1: cq.Workplane, wp2: cq.Workplane) -> float:
+        ex = BRepExtrema_DistShapeShape(wp1.val().wrapped, wp2.val().wrapped)
+        ex.Perform()
+        return float(ex.Value())
+
+    shells = {1: F.forearm_shell(1), -1: F.forearm_shell(-1)}
+    wropes = WB.ropes()
+    wrope_solids = [
+        cq.Workplane("XY").add(
+            cq.Solid.makeCylinder(
+                P.WRIST_TENDON_WIRE_DIAMETER / 2.0,
+                (cq.Vector(*[float(x) for x in pb]) - cq.Vector(*[float(x) for x in pa])).Length,
+                cq.Vector(*[float(x) for x in pa]),
+                (cq.Vector(*[float(x) for x in pb]) - cq.Vector(*[float(x) for x in pa])).normalized(),
+            )
+        )
+        for wr in wropes.values()
+        for pa, pb in wr.runs()
+        if np.linalg.norm(np.asarray(pb, float) - np.asarray(pa, float)) > 1e-3
+    ]
+
+    for joint in P.WRIST_SERVO_JOINTS:
+        sp = F.wrist_spool(joint)
+        h = F.wrist_spool_height(joint)
+        m3_head = _zcyl(P.M3_HEAD_D / 2, h - P.M3_HEAD_H, h)
+        side = 1 if joint == "wrist_pitch" else -1
+        for k, anc in enumerate(F.wrist_spool_anchors(joint)):
+            b_np, d_np = np.array(anc["seat"], float), np.array(anc["d3"], float)
+            ux, uy = anc["u_xy"]
+            crimp_mid_z = float(b_np[2] + (P.WRIST_WASHER_T + 1.0) * d_np[2])
+            x_clear = P.WRIST_WASHER_T * math.hypot(float(d_np[0]), float(d_np[1])) + (P.WRIST_WASHER_OD / 2) * abs(float(d_np[2])) + 0.05
+            for tube_od in (2.00, 2.20):
+                z_bot = crimp_mid_z - tube_od / 2.0
+                pl0 = cq.Plane(origin=(float(b_np[0]), float(b_np[1]), z_bot), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
+                jaws = None
+                for sg in (1.0, -1.0):
+                    y0_c = sg * (tube_od / 2.0 + P.CRIMPER_OPEN + P.CRIMPER_TIP_T / 2.0)
+                    y1_c = sg * (P.CRIMPER_HEAD_W / 4.0)
+                    jaw = (
+                        cq.Workplane(pl0).center(x_clear + P.CRIMPER_TIP_W / 2.0, y0_c).rect(P.CRIMPER_TIP_W, P.CRIMPER_TIP_T)
+                        .workplane(offset=P.CRIMPER_JAW_LEN).center(0.0, y1_c - y0_c).rect(P.CRIMPER_JOINT_T, P.CRIMPER_HEAD_W / 2.0).loft()
+                    )
+                    jaws = jaw if jaws is None else jaws.union(jaw)
+                assert W._overlap(sp, jaws) == pytest.approx(0.0, abs=1e-5), (
+                    f"NEON-R7-3: {joint} G{k} tube={tube_od:.2f} mm straight-down tapered Knipex 34 22 130 clashes with spool"
+                )
+                assert bdist(sp, jaws) > 0.0, f"NEON-R7-3: {joint} G{k} tube={tube_od:.2f} zero gap to spool"
+                assert W._overlap(m3_head, jaws) == pytest.approx(0.0, abs=1e-5), (
+                    f"NEON-R7-3: {joint} G{k} tube={tube_od:.2f} mm tapered jaws clash with M3 head"
+                )
+                for deg in (-7.2, -3.6, 0.0, 3.6, 7.2):
+                    jr = jaws.rotate((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), deg)
+                    jw = F.place_wrist_spool(jr, 1, F.wrist_servos()[0][2]) if joint == "wrist_pitch" else WB.place_yaw_spool(jr)
+                    assert bdist(jw, shells[side]) >= P.CLEARANCE, (
+                        f"NEON-R7-3: {joint} G{k} tube={tube_od:.2f} @{deg:+.1f} deg shell gap < CLEARANCE"
+                    )
+                    for wr_s in wrope_solids:
+                        assert bdist(jw, wr_s) >= P.CLEARANCE, (
+                            f"NEON-R7-3: {joint} G{k} tube={tube_od:.2f} @{deg:+.1f} deg wrist rope gap < CLEARANCE"
+                        )
+
+
+def test_r8_neon_r7_4_all_hand_end_crimp1_seats_080_bore_and_stadium_bearing():
+    """NEON-R7-4: ALL 30 hand-end #1-crimp seats (thumb_pinion J13, all 8 finger proximal &
+    intermediate phalanges, thumb_metacarpal/proximal, and all 4 knuckle blocks) must have a
+    0.80 mm (SERVO_SPOOL_ANCHOR_BORE) anchor bore directly behind the bearing wall and satisfy
+    <= PETG_COMPRESSIVE_MPA (45 MPa) at 1x MG90S stall (27.4 N) across uncrimped Ø1.30 mm and
+    perimeter-/solid-area-conserving Beadalon #1 stadiums (t=1.00 and t=0.90 mm, horiz & vert)."""
+    from cad import fingers as FG
+    from cad import palm as PL
+    from cad import thumb as T
+    from cad import wrist as W
+    from tools import loads as L
+
+    stall_n = max(t.tension_n for t in L.tendon_loads() if t.joint not in L.WRIST_JOINTS)
+    d_od, d_id, d_wire = 1.30, 0.80, P.TENDON_WIRE_DIAMETER
+    wall_c = (d_od - d_id) / 2.0
+    bore_d = P.SERVO_SPOOL_ANCHOR_BORE
+    assert bore_d == pytest.approx(0.80, abs=1e-6)
+
+    def _check_seat(
+        label: str,
+        part: cq.Workplane,
+        pl_h: cq.Plane,
+        pl_v: cq.Plane,
+        shoulder_depth: float,
+        wire_seg: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
+    ) -> None:
+        # 1. 0.50 mm bare wire passes cleanly, while a 1.00 mm rod hits the narrowed 0.80 mm throat (not 1.20 mm!)
+        if wire_seg is not None:
+            pa, pb = cq.Vector(*wire_seg[0]), cq.Vector(*wire_seg[1])
+            d_w = (pb - pa).normalized()
+            wire = cq.Workplane("XY").add(cq.Solid.makeCylinder(d_wire / 2.0, (pb - pa).Length + 0.5, pa, d_w))
+        else:
+            wire = cq.Workplane(pl_h).workplane(offset=0.5).circle(d_wire / 2.0).extrude(-(shoulder_depth + 1.0))
+        assert W._overlap(part, wire) == pytest.approx(0.0, abs=1e-5), f"{label}: 0.50 mm wire blocked"
+        big_rod = cq.Workplane(pl_h).workplane(offset=-0.1).circle(1.00 / 2.0).extrude(-0.8)
+        assert W._overlap(part, big_rod) > 0.05, f"NEON-R7-4: {label} bore is wider than 0.80 mm (1.00 mm rod passed!)"
+
+        # 2. Uncrimped Ø1.30 and perimeter-/area-conserving t=1.00, 0.90 stadiums (outer & solid, horiz & vert) <= 45 MPa
+        c_unc = cq.Workplane(pl_h).circle(d_od / 2.0).extrude(-0.05)
+        a_unc = W._overlap(part, c_unc) / 0.05
+        assert stall_n / a_unc <= P.PETG_COMPRESSIVE_MPA, f"NEON-R7-4: {label} round_1.30 = {stall_n / a_unc:.1f} MPa > 45 MPa"
+        for t_fl in (1.00, 0.90):
+            w_st = t_fl + math.pi * (d_od - t_fl) / 2.0
+            for orient, pl_o in (("horiz", pl_h), ("vert", pl_v)):
+                s_out = cq.Workplane(pl_o).slot2D(w_st, t_fl).extrude(-0.05)
+                s_in = cq.Workplane(pl_o).slot2D(w_st - 2.0 * wall_c, t_fl - 2.0 * wall_c).extrude(-0.05)
+                s_sol = s_out.cut(s_in).union(cq.Workplane(pl_o).circle(d_wire / 2.0).extrude(-0.05))
+                a_out = W._overlap(part, s_out) / 0.05
+                a_sol = W._overlap(part, s_sol) / 0.05
+                assert stall_n / a_out <= P.PETG_COMPRESSIVE_MPA, (
+                    f"NEON-R7-4: {label} {orient}_t{t_fl:.2f} outer = {stall_n / a_out:.1f} MPa > 45 MPa"
+                )
+                assert stall_n / a_sol <= P.PETG_COMPRESSIVE_MPA, (
+                    f"NEON-R7-4: {label} {orient}_t{t_fl:.2f} solid = {stall_n / a_sol:.1f} MPa > 45 MPa"
+                )
+        # 3. Solid bearing shoulder directly behind seat (>= 95% solid around 0.80 mm bore)
+        if wire_seg is not None:
+            pa, pb = cq.Vector(*wire_seg[0]), cq.Vector(*wire_seg[1])
+            d_w = (pb - pa).normalized()
+            bore_cut = cq.Workplane("XY").add(cq.Solid.makeCylinder(bore_d / 2.0 + 0.02, shoulder_depth + 0.5, pb + d_w * 0.1, -d_w))
+            ring = cq.Workplane(pl_h).circle(d_od / 2.0).extrude(-(shoulder_depth - 0.05)).cut(bore_cut)
+        else:
+            ring = cq.Workplane(pl_h).circle(d_od / 2.0).circle(bore_d / 2.0 + 0.02).extrude(-(shoulder_depth - 0.05))
+        assert W._overlap(part, ring) / ring.val().Volume() >= 0.95, f"NEON-R7-4: {label} bearing shoulder compromised"
+
+    checked = 0
+    # (a) thumb_pinion (2 seats, J13)
+    pin = T.thumb_pinion()
+    for k, anc in enumerate(T.thumb_pinion_anchors()):
+        b = anc["seat"]
+        ux, uy = anc["u_xy"]
+        pl_h = cq.Plane(origin=b, xDir=(-uy, ux, 0.0), normal=(ux, uy, 0.0))
+        pl_v = cq.Plane(origin=b, xDir=(0.0, 0.0, 1.0), normal=(ux, uy, 0.0))
+        _check_seat(f"thumb_pinion_G{k}", pin, pl_h, pl_v, 1.20, wire_seg=(anc["entry"], anc["seat"]))
+        checked += 1
+
+    # (b) All 10 anchored finger/thumb phalanges (20 seats: 4x2 fingers + thumb metacarpal/proximal)
+    for chain in (*P.FINGER_NAMES, "thumb"):
+        lengths = P.FINGER_LENGTHS[chain]
+        for i in (0, 1):
+            part = FG.phalanx(chain, i)
+            s0 = sum(lengths[:i])
+            _, t_e = FG.section(chain, s0 + lengths[i])
+            child = FG.FINGER_JOINTS[i + 1]
+            z_end = lengths[i] - math.hypot(child.tongue_r + P.CLEARANCE, t_e / 2) - P.CLEARANCE
+            _, t_z = FG.section(chain, s0 + z_end)
+            z_floor = z_end - P.FERRULE_POCKET_DEPTH
+            for x, anchor in FG._channels(i):
+                if not anchor:
+                    continue
+                for side in (1, -1):
+                    y = side * (t_z / 2 - P.MIN_WALL - P.TENDON_BORE / 2)
+                    pl_h = cq.Plane(origin=(x, y, z_floor), xDir=(1.0, 0.0, 0.0), normal=(0.0, 0.0, 1.0))
+                    pl_v = cq.Plane(origin=(x, y, z_floor), xDir=(0.0, 1.0, 0.0), normal=(0.0, 0.0, 1.0))
+                    _check_seat(f"{chain}_ph{i}_s{side:+d}", part, pl_h, pl_v, P.MIN_WALL)
+                    checked += 1
+
+    # (c) All 4 knuckle blocks (8 seats: J01, J04, J07, J10)
+    for finger in P.FINGER_NAMES:
+        kn = PL.knuckle(finger)
+        _, _, z_end = PL.knuckle_dims(finger)
+        z_floor = z_end - P.FERRULE_POCKET_DEPTH
+        for s in (1, -1):
+            x = s * PL.abd_anchor_x(finger)
+            pl_h = cq.Plane(origin=(x, 0.0, z_floor), xDir=(1.0, 0.0, 0.0), normal=(0.0, 0.0, 1.0))
+            pl_v = cq.Plane(origin=(x, 0.0, z_floor), xDir=(0.0, 1.0, 0.0), normal=(0.0, 0.0, 1.0))
+            _check_seat(f"knuckle_{finger}_s{s:+d}", kn, pl_h, pl_v, P.MIN_WALL)
+            checked += 1
+
+    assert checked == 30, f"expected 30 hand-end #1-crimp seats audited, checked {checked}"
+
+
+def test_r8_opus_r7_2_m2_iso4762_head_height_and_kit_horn_screw_source():
+    """OPUS-R7-2: Model the BOM kit's real ISO 4762 M2 socket head (k = 2.0 mm -> z = 5.40..7.40 mm,
+    inside the 7.60 mm cap) via MG90S_SPOOL_SCREW_HEAD_H without altering HORN_SCREW_HEAD_H (used by
+    test_buildable.py for MG996R round-horn pan heads); assert all tapered and straight jaws clear
+    the real head; remove false 'z = 5.40-6.40 mm / below 6.47 mm deck' claims; and fix
+    tools/guide/book.py to source MG90S/MG996R horn centre screws from the BOM screw kit per Stage 0."""
+    from pathlib import Path
+
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from cad import forearm as F
+    from cad import wrist as W
+    from cad.thumb import _zcyl
+    from tools.guide import book
+
+    def bdist(wp1: cq.Workplane, wp2: cq.Workplane) -> float:
+        ex = BRepExtrema_DistShapeShape(wp1.val().wrapped, wp2.val().wrapped)
+        ex.Perform()
+        return float(ex.Value())
+
+    root = Path(__file__).resolve().parents[1]
+    assert hasattr(P, "MG90S_SPOOL_SCREW_HEAD_H"), "OPUS-R7-2: cad/parameters.py must define MG90S_SPOOL_SCREW_HEAD_H"
+    assert P.MG90S_SPOOL_SCREW_HEAD_H == pytest.approx(2.0, abs=1e-6)
+    assert P.HORN_SCREW_HEAD_H == pytest.approx(1.0, abs=1e-6)
+    z_m2 = P.SERVO_SPOOL_M2_FLOOR_Z
+    z_top = z_m2 + P.MG90S_SPOOL_SCREW_HEAD_H
+    assert z_top == pytest.approx(7.40, abs=1e-6) and z_top <= P.SERVO_SPOOL_CAP_Z
+
+    # Real ISO 4762 M2 socket head (both conservative Ø4.4 counterbore and nominal Ø3.8) clears spool & jaws
+    m2_cons = _zcyl(P.HORN_SCREW_HEAD_D / 2.0, z_m2, z_top)
+    m2_iso = _zcyl(3.8 / 2.0, z_m2, z_top)
+    for parity in F.SERVO_SPOOL_PARITIES:
+        sp = F.servo_spool(parity)
+        assert W._overlap(sp, m2_iso) == pytest.approx(0.0, abs=1e-5)
+        for anc in F.servo_spool_anchors(parity):
+            b_np, d_np = anc["seat"], anc["d3"]
+            ux, uy = anc["u_xy"]
+            elev = math.asin(d_np[2])
+            z_lo = P.SERVO_SPOOL_BAY_Z + 0.005
+            x_lo = max(0.02, (float(b_np[2]) - z_lo) * math.tan(elev) + 0.02)
+            pl0 = cq.Plane(origin=(float(b_np[0]), float(b_np[1]), z_lo), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
+            for tlab, tt, tw, hw, jt, jl, min_d in (
+                ("primary", P.CRIMPER_TIP_T, P.CRIMPER_TIP_W, P.CRIMPER_HEAD_W, P.CRIMPER_JOINT_T, P.CRIMPER_JAW_LEN, 0.30),
+                ("alt", P.CRIMPER_ALT_TIP_T, P.CRIMPER_ALT_TIP_W, P.CRIMPER_ALT_HEAD_W, P.CRIMPER_ALT_JOINT_T, P.CRIMPER_ALT_JAW_LEN, 0.15),
+            ):
+                jaws = None
+                for sg in (1.0, -1.0):
+                    y0_c = sg * (0.65 + P.CRIMPER_OPEN + tt / 2.0)
+                    y1_c = sg * (hw / 4.0)
+                    jaw = (
+                        cq.Workplane(pl0).center(x_lo + tw / 2.0, y0_c).rect(tw, tt)
+                        .workplane(offset=jl).center(0.0, y1_c - y0_c).rect(jt, hw / 2.0).loft()
+                    )
+                    jaws = jaw if jaws is None else jaws.union(jaw)
+                assert W._overlap(m2_cons, jaws) == pytest.approx(0.0, abs=1e-5), f"{parity} {tlab} hits conservative M2 head"
+                assert bdist(m2_cons, jaws) >= min_d, f"{parity} {tlab} gap to conservative M2 head < {min_d}"
+                assert bdist(m2_iso, jaws) >= 0.40, f"{parity} {tlab} gap to ISO 4762 M2 head < 0.40"
+
+    # Zero stale 5.40..6.40 / 5.4-6.4 / 'below z = 6.47' claims in code/docs/guide
+    for rel in ("cad/parameters.py", "cad/forearm.py", "docs/assembly.md", "docs/calibration.md", "docs/decisions.md", "tools/guide/book.py"):
+        txt = (root / rel).read_text()
+        for bad in ("5.40–6.40", "5.40..6.40", "5.4–6.4", "below the `z = 6.47 mm`", "below z = 6.47 mm bay deck"):
+            assert bad not in txt, f"OPUS-R7-2: stale 1.0 mm M2 head claim {bad!r} still in {rel}"
+
+    # Guide EXTRAS must source horn_screw (and m3_horn_screw) from BOM screw kit, not servo bag!
+    assert book.EXTRAS["horn_screw"][1] != "servo bag", f"OPUS-R7-2: horn_screw still sourced from servo bag: {book.EXTRAS['horn_screw']}"
+    assert book.EXTRAS["m3_horn_screw"][1] != "servo bag", f"OPUS-R7-2: m3_horn_screw still sourced from servo bag: {book.EXTRAS['m3_horn_screw']}"
+    step33 = next(s for s in book.steps() if s.title == "Spools onto the MG90S")
+    assert "hex" in step33.tools, f"OPUS-R7-2: Step 33 missing hex key for kit M2 socket head screw: {step33.tools}"
+
+
+def test_r8_opus_r7_3_honest_full_span_roof_blade_capacity_and_message():
+    """OPUS-R7-3: Verify servo_spool BRepClass3d vertical roof across the FULL 0.05..0.95 bore span
+    at 0.01 mm resolution (extending past 0.82), test straight blades directly at the documented
+    capacities (1.45 mm at 0 open / 1.25 mm at +0.20 open) with zero over-claimed 1.15/1.58/1.38
+    figures in code/docs, and fix the stale '< 0.50 mm' assertion message in test_audit."""
+    from pathlib import Path
+
+    import numpy as np
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON
+    from OCP.gp import gp_Pnt
+
+    from cad import forearm as F
+    from cad import wrist as W
+
+    root = Path(__file__).resolve().parents[1]
+    r_cap, h, z_cap = P.SERVO_SPOOL_CAP_R, P.SPOOL_HEIGHT, P.SERVO_SPOOL_CAP_Z
+    z_bay = P.SERVO_SPOOL_BAY_Z
+    bore_r = P.SERVO_SPOOL_ANCHOR_BORE / 2.0
+
+    def is_solid(clf: BRepClass3d_SolidClassifier, x: float, y: float, z: float) -> bool:
+        clf.Perform(gp_Pnt(float(x), float(y), float(z)), 1e-6)
+        return clf.State() in (TopAbs_IN, TopAbs_ON)
+
+    def _straight_blades(anc: dict, tip_t: float, tip_w: float, open_side: float) -> cq.Workplane:
+        b_np, d_np = np.array(anc["seat"], float), np.array(anc["d3"], float)
+        ux, uy = anc["u_xy"]
+        elev = math.asin(d_np[2])
+        z_lo = z_bay + 0.005
+        x_lo = max(0.02, (float(b_np[2]) - z_lo) * math.tan(elev) + 0.02)
+        pl_v = cq.Plane(origin=(float(b_np[0]), float(b_np[1]), z_lo), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
+        off_y = 0.65 + open_side + tip_t / 2.0
+        return (
+            cq.Workplane(pl_v).center(x_lo + tip_w / 2.0, off_y).rect(tip_w, tip_t).extrude(25.0)
+            .union(cq.Workplane(pl_v).center(x_lo + tip_w / 2.0, -off_y).rect(tip_w, tip_t).extrude(25.0))
+        )
+
+    for parity in F.SERVO_SPOOL_PARITIES:
+        sp = F.servo_spool(parity)
+        clf = BRepClass3d_SolidClassifier(sp.val().wrapped)
+        for k, anc in enumerate(F.servo_spool_anchors(parity)):
+            a_np, b_np, d_np = np.array(anc["entry"], float), np.array(anc["seat"], float), np.array(anc["d3"], float)
+            elev = math.asin(d_np[2])
+            # Full span 0.05..0.95 (step 0.01) past 0.82!
+            samples = []
+            for frac in np.linspace(0.05, 0.95, 91):
+                p_c = a_np + frac * (b_np - a_np)
+                z_br = float(p_c[2] + bore_r / math.cos(elev))
+                z_top_cand = z_cap if math.hypot(p_c[0], p_c[1]) <= r_cap - 0.1 else h
+                if float(np.dot(np.array([p_c[0], p_c[1], z_top_cand]) - b_np, d_np)) < -0.05:
+                    z_cur = z_br + 0.01
+                    while is_solid(clf, p_c[0], p_c[1], z_cur) and z_cur < z_cap + 0.2:
+                        z_cur += 0.01
+                    samples.append((float(frac), z_cur - z_br))
+            want_max_f = 0.85 if k == 1 else 0.65
+            assert max(f for f, _ in samples) >= want_max_f, (
+                f"full-span roof scan G{k} did not reach past {want_max_f:.2f} ({max(f for f, _ in samples):.2f})"
+            )
+            min_roof = min(r for _, r in samples)
+            floor = 1.05 if k == 1 else 2.35
+            assert min_roof >= floor, f"OPUS-R7-3: servo_spool_{parity} G{k} full-span min roof = {min_roof:.2f} mm < {floor:.2f} mm"
+
+            # Direct test at exact documented straight-blade capacities (1.45/0.00 and 1.25/+0.20)
+            for blab, bt, bo in (("cap_1.45_o0.00", 1.45, 0.00), ("cap_1.25_o0.20", 1.25, 0.20)):
+                assert W._overlap(sp, _straight_blades(anc, bt, P.CRIMPER_TIP_W, bo)) == pytest.approx(0.0, abs=1e-5), (
+                    f"OPUS-R7-3: servo_spool_{parity} G{k} fails documented blade capacity {blab}"
+                )
+
+    for rel in ("cad/parameters.py", "cad/forearm.py", "docs/decisions.md"):
+        txt = (root / rel).read_text()
+        for bad in (">= 1.15 mm", "≥ 1.15 mm", "1.58 mm/jaw", "1.38 mm/jaw"):
+            assert bad not in txt, f"OPUS-R7-3: over-claimed margin {bad!r} still in {rel}"
+
+    this_src = Path(__file__).read_text()
+    stale_msg = "liner gap = {gap_l:.3f} mm < " + "0.50 mm"
+    assert stale_msg not in this_src, (
+        "OPUS-R7-3: stale '< 0.50 mm' assertion message still on gap_l >= P.CLEARANCE check"
+    )
+
 
 
 

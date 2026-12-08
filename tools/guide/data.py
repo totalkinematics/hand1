@@ -170,6 +170,7 @@ TENDONS = {t.joint: t for t in L.tendon_loads()}
 PULL_TEST_N = P.TENDON_MIN_SAFETY_FACTOR * TENDONS["wrist_yaw"].tension_n
 PULL_TEST_KG = PULL_TEST_N / G
 FINGER_STALL_N = max(t.tension_n for j, t in TENDONS.items() if j not in L.WRIST_JOINTS)
+FINGER_STALL_KG = FINGER_STALL_N / G
 FINGER_PULL_TEST_N = P.TENDON_MIN_SAFETY_FACTOR * FINGER_STALL_N
 FINGER_PULL_TEST_KG = FINGER_PULL_TEST_N / G
 N_SERVO = {m: sum(1 for j in P.JOINTS if j.servo == m) for m in ("MG90S", "MG996R")}

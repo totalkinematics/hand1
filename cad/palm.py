@@ -93,11 +93,21 @@ def knuckle(finger: str) -> cq.Workplane:
     for s in (1, -1):
         body = body.cut(_y_cyl(P.ABD_PIN_BORE / 2, h, z=-a).translate((0, s * (stub0 + h / 2), 0)))
         x = s * abd_anchor_x(finger)
+        # NEON-R7-4: step down to SERVO_SPOOL_ANCHOR_BORE (0.80 mm) over a MIN_WALL (1.60 mm)
+        # bearing shoulder behind the ferrule pocket so flattened #1 crimp stadiums stay <= 43.6 MPa
+        # (< 45 MPa PETG limit) at 27.4 N stall without shifting abduction moment arms.
+        z_floor = z_end - P.FERRULE_POCKET_DEPTH
+        z_step = z_floor - P.MIN_WALL
         body = body.cut(
-            cq.Workplane("XY", origin=(x, 0, back)).circle(P.TENDON_BORE / 2).extrude(z_end - back + 1.0)
+            cq.Workplane("XY", origin=(x, 0, back)).circle(P.TENDON_BORE / 2).extrude(z_step - back)
         )
         body = body.cut(
-            cq.Workplane("XY", origin=(x, 0, z_end - P.FERRULE_POCKET_DEPTH))
+            cq.Workplane("XY", origin=(x, 0, z_step - 0.5))
+            .circle(P.SERVO_SPOOL_ANCHOR_BORE / 2)
+            .extrude(z_end - z_step + 1.5)
+        )
+        body = body.cut(
+            cq.Workplane("XY", origin=(x, 0, z_floor))
             .circle(P.FERRULE_POCKET_D / 2)
             .extrude(P.FERRULE_POCKET_DEPTH + 1.0)
         )

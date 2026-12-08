@@ -192,10 +192,11 @@ def test_thumb_gears_mesh_without_interference():
 
 
 # --- Parts that are being printed (decisions M22) ------------------------------------
-LOCKED_FOLDERS = ("index", "middle", "ring", "pinky", "thumb")  # the fingers and the thumb: every phalanx, knuckle, coupler, pad and gear (except REDRAWN thumb/thumb_pinion.stl)
-# palm and palm_cover stay byte-identical to main; thumb/thumb_pinion.stl, wrist/wrist_ring.stl,
-# and wrist/wrist_hand_mount.stl are explicitly listed in REDRAWN (with reprint notices in
-# README.md, docs/assembly.md section 1, and the build guide).
+LOCKED_FOLDERS = ("index", "middle", "ring", "pinky", "thumb")  # locked distal phalanges, couplers, pads, thumb_base and thumb_rotor (anchored phalanges, knuckles and thumb_pinion are in REDRAWN)
+# palm and palm_cover stay byte-identical to main; the 31 updated STLs (including the 14 hand-end
+# anchored parts with stepped 0.80 mm anchor throats, thumb/thumb_pinion.stl, the 4 forearm shells
+# with widened 43 x 28 mm MG90S windows, wrist/wrist_ring.stl, and wrist/wrist_hand_mount.stl) are
+# explicitly listed in REDRAWN (with reprint notices in README.md and docs/assembly.md section 1).
 UNTOUCHED = ("palm/palm.stl", "palm/palm_cover.stl")
 
 
@@ -212,10 +213,11 @@ def _on_main(path: str) -> bytes:
 
 
 def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_export):
-    """Every locked finger, thumb, coupler, pad, palm, and palm_cover STL (31 finger/thumb/coupler/pad
-    parts plus UNTOUCHED palm & palm_cover; excluding explicitly REDRAWN thumb/thumb_pinion.stl,
-    wrist/wrist_hand_mount.stl, and wrist/wrist_ring.stl) must remain byte-identical to main. Both
-    the committed files and what cad/build_all.py writes now are held to main."""
+    """Every locked finger, thumb, coupler, pad, palm, and palm_cover STL (17 unchanged
+    finger/thumb/coupler/pad parts — 5 distal phalanges, 5 couplers, 5 pads, thumb_base, thumb_rotor —
+    plus UNTOUCHED palm & palm_cover; excluding explicitly REDRAWN hand-end parts with stepped
+    0.80 mm #1-crimp anchor throats) must remain byte-identical to main. Both the committed files
+    and what cad/build_all.py writes now are held to main."""
     import hashlib
 
     listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main", "stl"], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60).stdout.split()
@@ -224,9 +226,10 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
     out, _ = fresh_export
     fresh = _locked(p.relative_to(out).as_posix() for p in out.rglob("*.stl"))
     assert on_main == here == fresh, "a locked part was added, removed or renamed"
-    # CARBON-R3-1 intentionally redrew thumb/thumb_pinion.stl (now in REDRAWN); all 31 other
-    # finger/thumb/coupler/pad STLs + UNTOUCHED stay byte-identical to main.
-    assert len(on_main) == 31 + len(UNTOUCHED) and sum(1 for n in on_main if "coupler" in n) == 5 and sum(1 for n in on_main if "pad" in n) == 5
+    # CARBON-R3-1 redrew thumb/thumb_pinion.stl and NEON-R7-4 stepped the 14 hand-end anchored
+    # finger/thumb phalanges and knuckle blocks to 0.80 mm anchor throats (now in REDRAWN); all 17
+    # other finger/thumb/coupler/pad STLs + UNTOUCHED stay byte-identical to main.
+    assert len(on_main) == 17 + len(UNTOUCHED) and sum(1 for n in on_main if "coupler" in n) == 5 and sum(1 for n in on_main if "pad" in n) == 5
     for name in on_main:
         want = hashlib.sha256(_on_main(name)).hexdigest()
         assert hashlib.sha256((ROOT / "stl" / name).read_bytes()).hexdigest() == want, f"stl/{name} differs from main"
@@ -234,20 +237,28 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
 
 
 # --- Branch lock vs main (decisions E9 / Audit 2026-12-07) -----------------------------
-# Files under stl/ this branch intentionally redraws relative to main (all other 42 STLs —
-# 31 finger/thumb/coupler/pad parts, palm, palm_cover, 4 forearm shells, 3 roll parts, and
-# 2 wrist sheaves — stay byte-identical to main; test_every_committed_stl_and_manifest_matches_fresh_export
+# Files under stl/ this branch intentionally redraws relative to main (all other 24 STLs —
+# 5 distal phalanges, 5 couplers, 5 TPU pads, palm, palm_cover, thumb_base, thumb_rotor,
+# 3 roll parts, and 2 wrist sheaves — stay byte-identical to main; test_every_committed_stl_and_manifest_matches_fresh_export
 # checks ALL 55 STLs + manifest.csv against fresh cad/build_all.py with zero exclusions, and the
 # staleness guard below fails if any REDRAWN entry matches main after merge).
 # Clear to () after merge to main:
-# - Audit 2026-12-07 R2–R6: wrist_pitch_spool, wrist_yaw_spool (1.85 mm grooves, tapered anchor cap,
+# - Audit 2026-12-07 R2–R8: wrist_pitch_spool, wrist_yaw_spool (1.85 mm grooves, tapered anchor cap,
 #   blind horn pilots, perpendicular 4.2 mm backing-washer pockets for 2x stacked McMaster 90107A001
-#   No. 0 316 SS washers, widened open-top jaw bays), wrist_ring (flat tangent-normal lug faces with 1.8 mm lug height),
+#   No. 0 316 SS washers, upward-tapering open-top jaw bays clearing 3D Knipex 34 22 130 jaws on
+#   2.00..2.20 mm #2 tubes), wrist_ring (flat tangent-normal lug faces with 1.8 mm lug height),
 #   wrist_hand_mount (deepened 6.0 mm ears with Ø4.2 x 3.9 mm counterbores and 0.5 mm underside chamfer),
 #   YZ-mirrored servo_spool_cw / servo_spool_ccw (replacing legacy servo_spool.stl; 0.80 mm forward-tangent
-#   chordal bores + outward-relieved bore-normal open-side crimper bays, z = 6.07 mm blade floor / M2 head z = 5.40..6.40 mm / z = 5.25 mm crimp floor / z = 7.60 mm C-cap), thumb_pinion (open-bottom chordal crimp pockets),
+#   chordal bores at 135/225 deg, r = 4.50 mm, ISO 4762 M2 head z = 5.40..7.40 mm inside z = 7.60 mm C-cap),
+#   the 4 forearm shells (widened 43 x 28 mm MG90S windows for >= CLEARANCE across +/-9 deg spline step),
+#   thumb_pinion (0.80 mm chordal bores + open-bottom pockets), the 14 hand-end anchored phalanges and
+#   knuckle blocks (stepped 0.80 mm anchor throats behind ferrule pockets for <= 45 MPa at 1x stall),
 #   and the wrist bay brackets/forks/spine/wrist_base driven by the widened wrist spool groove planes; manifest.csv
 REDRAWN: tuple[str, ...] = (
+    "forearm/forearm_shell_dorsal_hub.stl",
+    "forearm/forearm_shell_dorsal_wrist.stl",
+    "forearm/forearm_shell_palmar_hub.stl",
+    "forearm/forearm_shell_palmar_wrist.stl",
     "forearm/forearm_spine.stl",
     "forearm/servo_spool_cw.stl",
     "forearm/servo_spool_ccw.stl",
@@ -257,7 +268,21 @@ REDRAWN: tuple[str, ...] = (
     "forearm/wrist_yaw_bracket_radial.stl",
     "forearm/wrist_yaw_bracket_ulnar.stl",
     "forearm/wrist_yaw_spool.stl",
+    "index/index_intermediate.stl",
+    "index/index_proximal.stl",
+    "index/knuckle_index.stl",
+    "middle/knuckle_middle.stl",
+    "middle/middle_intermediate.stl",
+    "middle/middle_proximal.stl",
+    "pinky/knuckle_pinky.stl",
+    "pinky/pinky_intermediate.stl",
+    "pinky/pinky_proximal.stl",
+    "ring/knuckle_ring.stl",
+    "ring/ring_intermediate.stl",
+    "ring/ring_proximal.stl",
+    "thumb/thumb_metacarpal.stl",
     "thumb/thumb_pinion.stl",
+    "thumb/thumb_proximal.stl",
     "wrist/wrist_base.stl",
     "wrist/wrist_hand_mount.stl",
     "wrist/wrist_ring.stl",
@@ -281,7 +306,7 @@ def test_every_stl_and_the_manifest_are_byte_identical_to_main(fresh_export):
     assert on_main == here == fresh, "a file under stl/ was added, removed or renamed"
     for old in REPLACED_ON_MAIN:
         assert old in main_all and not (STL_DIR / old).exists() and not (out / old).exists(), f"replaced file {old} still present or not on main"
-    assert ("manifest.csv" in on_main) == ("manifest.csv" not in REDRAWN) and sum(n.endswith(".stl") for n in on_main) == len(STL_FILES) - sum(n.endswith(".stl") for n in REDRAWN) >= 40
+    assert ("manifest.csv" in on_main) == ("manifest.csv" not in REDRAWN) and sum(n.endswith(".stl") for n in on_main) == len(STL_FILES) - sum(n.endswith(".stl") for n in REDRAWN) >= 24
     for name in on_main:
         want = hashlib.sha256(_on_main(name)).hexdigest()
         assert hashlib.sha256((STL_DIR / name).read_bytes()).hexdigest() == want, f"stl/{name} differs from main"

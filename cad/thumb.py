@@ -178,15 +178,16 @@ def thumb_pinion_anchors() -> tuple[dict, dict]:
 
 
 def _pinion_anchor_bore(k: int) -> cq.Workplane:
-    """Chordal TENDON_BORE (1.2 mm) through-bore for groove k of thumb_pinion, clipped cleanly
-    outside DRUM_ROOT_R to the groove axial span (zero flange cut)."""
+    """Chordal SERVO_SPOOL_ANCHOR_BORE (0.80 mm) through-bore for groove k of thumb_pinion
+    (NEON-R7-4: matches #1 crimp tube 0.80 mm ID for <= 43.9 MPa PETG bearing stress at 27.4 N
+    stall), clipped cleanly outside DRUM_ROOT_R to the groove axial span (zero flange cut)."""
     r_drum, r_gr, gw = P.SPOOL_FLANGE_D / 2, DRUM_ROOT_R, P.SERVO_SPOOL_GROOVE_W
     zc = DRUM_GROOVE_Z[k]
     anc = thumb_pinion_anchors()[k]
     a, b = cq.Vector(*anc["entry"]), cq.Vector(*anc["seat"])
     d = (b - a).normalized()
     p0, p1 = a - d * 0.4, b + d * 0.5
-    raw = cq.Workplane("XY").add(cq.Solid.makeCylinder(P.TENDON_BORE / 2, (p1 - p0).Length, p0, d))
+    raw = cq.Workplane("XY").add(cq.Solid.makeCylinder(P.SERVO_SPOOL_ANCHOR_BORE / 2, (p1 - p0).Length, p0, d))
     clip = _zcyl(r_gr + 0.15, 0.0, P.THUMB_DRUM_H + 1.0).union(
         _zcyl(r_drum + 2.0, zc - gw / 2 + 0.02, zc + gw / 2 - 0.02)
     )

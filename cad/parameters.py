@@ -176,9 +176,10 @@ THUMB_PLATE_Z, THUMB_PLATE_T = 28.0, 6.0  # gear plate bottom z and thickness (t
 THUMB_PLATE_WALL = 2.5  # plate material around each bearing pocket
 THUMB_STACK_GAP = 1.0  # axial gap between plate, drum layer and gear layer
 THUMB_DRUM_H = 7.0  # tendon drum on the pinion: two grooves at SERVO_SPOOL_PCD
-# Thumb pinion (J13) open-bottom #1 crimp anchors (audit 2026-12-07, CARBON-R3-1): smooth 49 deg
-# chordal 1.2 mm (TENDON_BORE) through-bores into open-bottom z = 0 pockets (length x width),
-# keeping all 3D B-Rep walls >= 1.21 mm and all three drum flanges intact 360 deg.
+# Thumb pinion (J13) open-bottom #1 crimp anchors (audit 2026-12-07, CARBON-R3-1, NEON-R7-4): smooth 49 deg
+# chordal 0.80 mm (SERVO_SPOOL_ANCHOR_BORE, matching the #1 crimp tube's 0.80 mm ID -> <= 43.9 MPa PETG bearing
+# stress at 27.4 N stall) through-bores into open-bottom z = 0 pockets (length x width), keeping all 3D B-Rep
+# walls >= 1.21 mm and all three drum flanges intact 360 deg.
 THUMB_PINION_POCKET = (2.20, 2.00)  # (length along chord, radial width) of open-bottom #1 crimp pocket
 THUMB_PINION_POCKET_Y = (-4.40, 4.40)  # chord y-offset for groove 0 (wrist) and groove 1 (gear)
 THUMB_PINION_POCKET_X0 = -1.10  # x of vertical bearing wall (pocket spans [X0, X0 + len])
@@ -369,22 +370,25 @@ HORN_CLEAR = 0.2  # horn pocket clearance
 MG90S_HORN_HUB_D, MG90S_HORN_HUB_H = 7.0, 4.0  # stock single-arm horn (nominal, measure yours)
 MG90S_HORN_ARM_W, MG90S_HORN_ARM_T, MG90S_HORN_ARM_LEN = 5.5, 2.0, 4.5  # arm trimmed to 4.5 mm from the centre
 HORN_SCREW_CLEAR, HORN_SCREW_HEAD_D, HORN_SCREW_HEAD_H = 2.4, 4.4, 1.0
+MG90S_SPOOL_SCREW_HEAD_H = 2.0  # ISO 4762 M2 socket head cap screw from BOM kit (k = 2.0 mm -> z = 5.40..7.40 mm inside 7.60 mm cap; OPUS-R7-2)
 SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat depth in wrist ring sector lug
 # MG90S YZ-mirrored forward-tangent servo_spool_cw / servo_spool_ccw positive-retention bore-normal
 # open-side crimper-bay #1 crimp anchors (audit 2026-12-07, NEON-R3-2, CARBON-R3-2, NEON-R4-3,
-# OPUS-R4-2, CARBON-R4-1, NEON-R5-1, OPUS-R5-1, OPUS-R5-2, NEON-R6-1, OPUS-R6-1, OPUS-R6-2):
+# OPUS-R4-2, CARBON-R4-1, NEON-R5-1, OPUS-R5-1, OPUS-R5-2, NEON-R6-1, OPUS-R6-1, OPUS-R6-2,
+# NEON-R7-2, OPUS-R7-2, OPUS-R7-3, OPUS-R7-4):
 # - YZ-mirrored pair (x -> -x: servo_spool_cw for the 7 side*col > 0 slots with bays at -X;
-#   servo_spool_ccw for the 8 side*col < 0 slots with bays at +X) so ALL 30 MG90S tendons enter their
-#   0.80 mm chordal bores in the forward winding direction (<= 62.2 deg bend, zero backward hairpins)
-#   AND every open-side crimper bay faces completely away from P- at J03/J07/J11/J15, P+ at J01, and
-#   all 30 overhead PTFE liners (0.0000 mm^3 tool-path overlap against all 4 wrist ropes, 30 liners,
-#   30 bare finger ropes, and all 15 bolted forearm shell windows);
+#   servo_spool_ccw for the 8 side*col < 0 slots with bays at +X, with dorsal -X slots J02/06/10/14
+#   clocked 180 deg about local +Z so their bays face outward -X away from liner_thumb_cmc_rot a) so
+#   ALL 30 MG90S tendons enter their 0.80 mm chordal bores in the forward winding direction (zero
+#   backward hairpins) AND every open-side crimper bay clears all 4 wrist ropes (P+/P-/Y+/Y-), all 30
+#   overhead PTFE liners, all 30 bare finger ropes, and all 15 bolted forearm shell windows by
+#   >= CLEARANCE (0.30 mm) across the full +/-9 deg MG90S spline indexing step;
 # - Full 1.203 mm (>= 1.20 mm, 3 perimeters) intact 360 deg top flange above Groove 1 (z = 5.267..6.47 mm)
-#   and full 1.200 mm intact 360 deg M2 screw head floor (z = 4.20..5.40 mm, counterboring the M2 head to
-#   z = 5.40..6.40 mm completely below the z = 6.47 mm bay deck so tapered jaws never land on the M2 head),
-#   plus a chunky C-shaped 0.60 mm stepped central anchor cap (r = 5.50 mm, z = 7.00..7.60 mm, inside the
-#   liner-free r <= 5.50 mm core) standing strictly behind both bore-normal bearing walls (zero < 1.20 mm
-#   slivers anywhere around the M2 head);
+#   and full 1.200 mm intact 360 deg M2 screw head floor (z = 4.20..5.40 mm; the BOM kit's ISO 4762 M2
+#   socket head k = 2.0 mm sits at z = 5.40..7.40 mm inside the 7.60 mm cap and >= 0.35 mm clear of
+#   tapered crimper jaws), plus a chunky C-shaped 0.60 mm stepped central anchor cap (r = 5.50 mm,
+#   z = 7.00..7.60 mm, inside the liner-free r <= 5.50 mm core) standing strictly behind both bore-normal
+#   bearing walls (zero < 1.20 mm slivers anywhere around the M2 head);
 # - Both 0.80 mm chordal bores (SERVO_SPOOL_ANCHOR_BORE = 0.80 mm, matching the #1 crimp tube's own 0.80 mm ID
 #   for 0.50 mm bare wire) exit strictly normally (90.0 deg incidence, zero grazing open slot, zero blind
 #   exit step) through upward-facing self-supporting bore-normal bearing walls. Under a physically conservative
@@ -392,16 +396,17 @@ SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat depth in wrist ring sector lug
 #   solid tube+wire cross-section <= 1.021 mm^2): 0.754 mm^2 outer / 0.693 mm^2 solid-metal bearing area at
 #   t = 1.00 mm (1.47x1.00 mm -> 36.3 / 39.6 MPa at 27.4 N stall), 0.699 mm^2 outer / 0.628 mm^2 solid-metal at
 #   t = 0.90 mm (1.53x0.90 mm -> 39.2 / 43.6 MPa), and 0.825 mm^2 for uncrimped Ø1.30 mm ring (33.2 MPa) — all
-#   <= 45 MPa PETG limit (100% unbroken >= 1.20 mm PETG behind the entire bore perimeter; >= 1.15 mm
-#   BRepClass3d-verified vertical PETG roof above Groove 1 and >= 2.85 mm above Groove 0) into wide
-#   outward-relieved open-side crimper bays (deck z = 6.47 mm, annular blade bay z = 6.07 mm across
-#   r = 2.20..6.75 mm leaving >= 0.803 mm to Groove 1 and >= 1.204 mm to M2 shaft, local crimp relief floor
-#   z = 5.25 mm inside r = 3.85..5.55 mm) that clear BOTH widened straight blades (up to 1.58 mm/jaw at 0 open
-#   or 1.38 mm/jaw with +0.20 mm opening per side) AND full 3D pivot-joint tapered jaws of the named
-#   purchasable slim-tip smooth-jaw pliers (Knipex 34 22 130 primary and Knipex 35 22 115 alternate, each
-#   with +0.25 mm/side opening + printed-fit allowance) with 0.0000 mm^3 overlap against spool, installed
-#   Ø4.4 mm M2 screw head, all 15 bolted forearm shell windows, all 4 wrist ropes, all 30 overhead PTFE
-#   liners, and all 30 bare finger ropes, while seating uncrimped/horizontal/vertical #1 crimps + 0.30 mm
+#   <= 45 MPa PETG limit at 1x stall (100% unbroken >= 1.20 mm PETG behind the entire bore perimeter; >= 1.05 mm
+#   BRepClass3d-verified vertical PETG roof above Groove 1 and >= 2.35 mm above Groove 0 across the full
+#   0.05..0.95 behind-plane span) into wide outward-relieved open-side crimper bays (deck z = 6.47 mm, annular
+#   blade bay z = 6.07 mm across r = 2.20..6.75 mm leaving >= 0.803 mm to Groove 1 and >= 1.204 mm to M2 shaft,
+#   local crimp relief floor z = 5.25 mm inside r = 3.85..5.55 mm) that clear BOTH widened straight blades
+#   (up to 1.45 mm/jaw at 0 open or 1.25 mm/jaw with +0.20 mm opening per side, directly tested) AND full 3D
+#   pivot-joint tapered jaws of the named purchasable slim-tip smooth-jaw pliers (Knipex 34 22 130 primary
+#   and Knipex 35 22 115 alternate, each with +0.25 mm/side opening + printed-fit allowance) with 0.0000 mm^3
+#   overlap against spool and installed ISO 4762 Ø4.4 x 2.0 mm M2 head and >= CLEARANCE (0.30 mm) against all
+#   15 bolted forearm shell windows, all 4 wrist ropes, all 30 overhead PTFE liners, and all 30 bare finger
+#   ropes across +/-9 deg spline indexing, while seating uncrimped/horizontal/vertical #1 crimps + 0.30 mm
 #   tails with 0.0000 mm^3 interference and clearing all 30 overhead liners (>= +0.58 mm cap, >= +0.77 mm
 #   exact 3D crimp+tail) and wrist ropes (>= +1.11 mm cap, >= +1.01 mm crimp+tail) across 360 deg rotation.
 #
@@ -419,7 +424,7 @@ CRIMPER_ALT_TIP_T, CRIMPER_ALT_TIP_W = 1.00, 1.50
 CRIMPER_ALT_JAW_LEN, CRIMPER_ALT_HEAD_W, CRIMPER_ALT_JOINT_T = 22.5, 11.0, 6.5
 SERVO_SPOOL_CAP_R = 5.50  # stepped central anchor cap radius above z = SPOOL_HEIGHT = 7.00 mm
 SERVO_SPOOL_CAP_Z = 7.60  # stepped central anchor cap top z (0.60 mm above SPOOL_HEIGHT)
-SERVO_SPOOL_M2_FLOOR_Z = 5.40  # M2 screw-head counterbore floor z (1.20 mm intact 360 deg floor above z = 4.20 mm horn hub; M2 head z = 5.40..6.40 mm sits below z = 6.47 mm bay deck; OPUS-R6-2)
+SERVO_SPOOL_M2_FLOOR_Z = 5.40  # M2 screw-head counterbore floor z (1.20 mm intact 360 deg floor above z = 4.20 mm horn hub; ISO 4762 M2 head z = 5.40..7.40 mm sits inside z = 7.60 mm cap and clear of tapered jaws; OPUS-R6-2, OPUS-R7-2)
 SERVO_SPOOL_BAY_DECK_Z = 6.47  # outer open-side bay deck z (leaves 1.203 mm intact 360 deg top flange above G1; NEON-R5-1)
 SERVO_SPOOL_BAY_Z = 6.07  # open-side crimper-blade bay floor z (0.803 mm >= 2*NOZZLE above G1 across r = 2.20..6.75 mm; OPUS-R6-2)
 SERVO_SPOOL_BAY_R = (2.20, 6.75)  # radial span of open-side crimper-blade bay (flush with M2 counterbore, zero slivers, >= 1.204 mm to M2 shaft, >= 0.803 mm to G1; OPUS-R6-2)
@@ -427,9 +432,9 @@ SERVO_SPOOL_POCKET_Z = 5.25  # local vertical-#1-crimp relief floor z (1.05 mm a
 SERVO_SPOOL_POCKET_FLAT_Z = 5.50  # local horizontal-#1-crimp relief floor z (1.30 mm above horn hub)
 SERVO_SPOOL_POCKET_R = (3.85, 5.55)  # radial span of local crimp relief (>= 1.20 mm wall to G1 at r = 6.75 mm)
 SERVO_SPOOL_POCKET = (1.30, 2.10, 1.50)  # (vertical-crimp relief width, horizontal-crimp relief width, #1 crimp length)
-SERVO_SPOOL_ANCHOR_BORE = 0.80  # passes 0.50 mm bare wire (0.15 mm radial clearance = #1 tube ID; ream with 0.8 mm hand drill); blocks Ø1.30 uncrimped & perimeter-conserving 1.47x1.00..1.53x0.90 flat #1 stadiums <= 45 MPa at 27.4 N stall (NEON-R6-1)
-SERVO_SPOOL_ANCHOR_R = 4.55  # bore exit radius on the bore-normal bearing wall (balanced between r = 2.20 M2 head and r = 6.75 Groove 1 root; OPUS-R6-2)
-SERVO_SPOOL_ANCHOR_ANG = ((270.0, 233.0), (90.0, 127.0))  # (groove entry deg, bore-normal seat deg) for parity="cw" (G0=CW, G1=CCW, bays at -X); parity="ccw" mirrors across YZ (x -> -x, bays at +X) to clear P- at J03/J07/J11/J15 (OPUS-R6-1)
+SERVO_SPOOL_ANCHOR_BORE = 0.80  # passes 0.50 mm bare wire (0.15 mm radial clearance = #1 tube ID; ream with 0.8 mm hand drill); blocks Ø1.30 uncrimped & perimeter-conserving 1.47x1.00..1.53x0.90 flat #1 stadiums <= 45 MPa at 27.4 N stall on every MG90S spool, thumb_pinion, phalanx, and knuckle seat (NEON-R6-1, NEON-R7-4)
+SERVO_SPOOL_ANCHOR_R = 4.50  # bore exit radius on the bore-normal bearing wall (balanced between r = 2.20 M2 head, r = 6.75 Groove 1 root, and J01 P+ clearance across +/-9 deg; OPUS-R6-2, NEON-R7-2)
+SERVO_SPOOL_ANCHOR_ANG = ((270.0, 225.0), (90.0, 135.0))  # (groove entry deg, bore-normal seat deg) for parity="cw" (G0=CW, G1=CCW, bays at -X, exact 1:30/4:30 clock); parity="ccw" mirrors across YZ (x -> -x, bays at +X; dorsal -X slots clock 180 deg) to clear P+, P-, and all liners by >= CLEARANCE across +/-9 deg spline step (OPUS-R6-1, NEON-R7-2, OPUS-R7-4)
 SERVO_SPOOL_ANCHOR_Z_IN = (1.85, 4.78)  # groove root entry z for grooves 0 and 1
 SERVO_SPOOL_ANCHOR_Z_OUT = (5.98, 6.28)  # bore exit center z on the bore-normal bearing walls for grooves 0 and 1 (NEON-R5-1, OPUS-R5-1, OPUS-R6-2)
 SHELL_EAR_Z = (-32.0, -115.0, -180.0, -262.0)  # clamshell ears: M3 bolt through shell, spine, shell. Two rows on each printed length of a shell, none on a joint
@@ -492,6 +497,7 @@ HUB_POST_DEPTH, HUB_POST_HALF_W, HUB_POST_FIT = 7.0, 5.0, 0.1  # post, radial an
 # past the tendon pitch circle across the forearm, this far past the spool's rim along it, and stopping
 # this far from the shell's ends.
 SHELL_WINDOW_SIDE, SHELL_WINDOW_REACH, SHELL_WINDOW_RIM = 1.0, 5.0, 3.0
+MG90S_WINDOW_SIDE = 3.5  # wider lateral window margin past MG90S spool PCD (half = 21.5 mm -> 43 x 28 mm windows) so Knipex 34 22 130 / 35 22 115 jaws clear bolted shells by >= CLEARANCE (0.30 mm) across +/-9 deg spline step (NEON-R7-2, OPUS-R7-4)
 # Clock spring (decisions E7, E10). Only the 17 servo signals cross the roll joint on the ribbon: two layers of
 # 1.27 mm ribbon stacked face to face, RIBBON_LAYER_CONDUCTORS wide, wound in the roll base between the hub's
 # skirt (which turns) and the base's wall, on a floor ring (roll_coil_floor) that rests on three ledges of the

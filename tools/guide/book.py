@@ -136,10 +136,10 @@ HW_LABEL = {
 EXTRAS = {
     "tab_screw": ("M2 self-tapping screw", "servo bag"),
     "horn": ("single-arm horn", "servo bag"),
-    "horn_screw": ("horn screw", "servo bag"),
+    "horn_screw": ("M2 horn screw (longer kit screw per Stage 0)", "BOM screw kit"),
     "round_horn": ("round horn", "servo bag"),
     "round_horn_screw": ("round-horn screw", "servo bag"),
-    "m3_horn_screw": ("M3 horn screw", "servo bag"),
+    "m3_horn_screw": ("M3 horn screw (longer kit screw per Stage 0)", "BOM screw kit"),
     "rope05": (f"{fmt(P.TENDON_WIRE_DIAMETER)} mm rope", "BOM"),
     "rope08": (f"{fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm rope", "BOM"),
     "liner": (f"{fmt(P.PTFE_TUBE_ID)} × {fmt(P.PTFE_TUBE_OD)} mm liner", "BOM"),
@@ -179,16 +179,16 @@ TOOLS = {
     "rotary": ("Rotary tool, cut-off disc and file", "cutting dowels to length"),
     "press": ("Small arbor press, or a vice with soft jaws", "seating bearings and dowels"),
     "punch": (f"{fmt(P.BEARING_AXLE_D)} mm punch", "driving dowels and stubs"),
-    "drills": (f"{fmt(P.BEARING_AXLE_D)} mm, {fmt(P.PIVOT_PIN_DIAMETER)} mm and {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm hand drills", "reaming tight bores & MG90S spool bores"),
+    "drills": (f"{fmt(P.BEARING_AXLE_D)} mm, {fmt(P.PIVOT_PIN_DIAMETER)} mm and {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm hand drills", "reaming tight & 0.8 mm anchor bores"),
     "iron": ("Soldering iron with M2 and M3 insert tips", "heat-set inserts and wiring"),
-    "hex": (f"Hex keys for {_and([f'M{fmt(t)}' for t in HEX_THREADS])} socket screws", "every screw but the servo bags'"),
+    "hex": (f"Hex keys for {_and([f'M{fmt(t)}' for t in HEX_THREADS])} socket screws", "kit socket screws"),
     "spanner": ("Small spanner or pliers", "holding an M3 or M4 nut that is not in a trap"),
     "drill": ("Drill and a bit that clears an M4 screw", "the bench board's four holes"),
     "driver": ("Small cross-head screwdriver", "servo-bag screws"),
     "cutters": ("Wire cutters", "rope, liners, hookup wire and servo horns"),
     "crimper": (f"{P.CRIMPER_TOOL} pliers; fork crimper", "#1/#2 crimps; 16 AWG forks"),
     "knife": ("Craft knife", "cutting the junction board's signal tracks"),
-    "weight": (f"{fmt(D.PULL_TEST_KG, 0)} & {fmt(D.FINGER_PULL_TEST_KG, 1)} kg loads", "wrist #2 & finger #1 tests"),
+    "weight": (f"{fmt(D.PULL_TEST_KG, 0)}, {fmt(D.FINGER_PULL_TEST_KG, 1)} & {fmt(D.FINGER_STALL_KG, 1)} kg loads", "wrist #2 & finger #1 tests"),
     "strippers": ("Wire strippers", "16 AWG ends, the logic wires and the ribbon"),
     "meter": ("Multimeter", f"the {N_METER} checks before power"),
     "gauge": ("Protractor or printed angle gauge", "setting and measuring joint angles"),
@@ -421,10 +421,10 @@ def _stage0() -> list[Step]:
              table="<table class='t'><tr><th>Part</th><th>Check</th><th>If not</th></tr>"
              f"<tr><td>Both ropes, {fmt(P.TENDON_WIRE_DIAMETER)} mm and {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm</td><td>7 strands, each twisted from "
              "7 wires (7x7)</td><td>1x7 rope: return it, use a fallback from the BOM note</td></tr>"
-             f"<tr><td>#1 crimp tube &amp; MG90S spool bay ({P.CRIMPER_TOOL})</td><td>On a spare printed <code>servo_spool_cw</code> with an M2 head seated at z = {fmt(P.SERVO_SPOOL_M2_FLOOR_Z, 2)}–{fmt(P.SERVO_SPOOL_M2_FLOOR_Z + P.HORN_SCREW_HEAD_H, 2)} mm, "
+             f"<tr><td>#1 crimp tube &amp; MG90S spool bay ({P.CRIMPER_TOOL})</td><td>On a spare printed <code>servo_spool_cw</code> with a BOM-kit ISO 4762 M2 socket head seated at z = {fmt(P.SERVO_SPOOL_M2_FLOOR_Z, 2)}–{fmt(P.SERVO_SPOOL_M2_FLOOR_Z + P.MG90S_SPOOL_SCREW_HEAD_H, 2)} mm (inside the z = {fmt(P.SERVO_SPOOL_CAP_Z, 2)} mm cap), "
              f"confirm {P.CRIMPER_TOOL} ({fmt(P.CRIMPER_TIP_T)} × {fmt(P.CRIMPER_TIP_W)} mm tip, {fmt(2 * P.CRIMPER_TIP_T)} mm closed; or {P.CRIMPER_ALT_TOOL}) reaches the z = {fmt(P.SERVO_SPOOL_BAY_Z, 2)} mm bay floor around an uncrimped Ø1.3 mm #1 tube "
-             f"(≥ {fmt(P.CRIMPER_OPEN, 2)} mm side play), crimp flat on a {fmt(P.TENDON_WIRE_DIAMETER)} mm offcut, and hang {fmt(D.FINGER_PULL_TEST_KG, 1)} kg ({fmt(D.FINGER_PULL_TEST_N, 0)} N = {fmt(P.TENDON_MIN_SAFETY_FACTOR)}× {fmt(D.FINGER_STALL_N)} N stall) for 60 s</td>"
-             "<td>If jaws bind, use a slimmer jaw or open <code>SERVO_SPOOL_BAY_*</code>; if the #1 crimp slips or PETG creeps, double-crimp or switch to micro-swage sleeves before printing all 15 spools</td></tr>"
+             f"(≥ {fmt(P.CRIMPER_OPEN, 2)} mm side play, clear of the M2 head). Then run two 60 s pull checks on a crimped {fmt(P.TENDON_WIRE_DIAMETER)} mm offcut: (1) hang {fmt(D.FINGER_PULL_TEST_KG, 1)} kg ({fmt(D.FINGER_PULL_TEST_N, 0)} N = {fmt(P.TENDON_MIN_SAFETY_FACTOR)}× stall) against a steel washer/fixture (0.8–1.0 mm hole) to proof-test #1 crimp wire slip without crushing PETG; (2) hang {fmt(D.FINGER_STALL_KG, 1)} kg ({fmt(D.FINGER_STALL_N)} N = 1× stall, ≤ 43.6 MPa &lt; 45 MPa) through the bare PETG <code>servo_spool_cw</code> bore</td>"
+             "<td>If jaws bind, use a slimmer jaw or open <code>SERVO_SPOOL_BAY_*</code>; if the #1 crimp slips on steel, double-crimp or switch to micro-swage sleeves; if bare PETG indents at 1× stall, reprint hotter / 100% infill before printing all 15 spools</td></tr>"
              f"<tr><td>#2 crimp tube &amp; backing washers</td><td>Tube threads {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm rope, is no more than {fmt(slot_t)} mm across, and ≤ 2.2 mm long; "
              f"McMaster 90107A001 No. 0 316 SS washer ID ≤ 1.65 mm, OD ≤ {fmt(P.WRIST_WASHER_OD)} mm, stacked pair ({P.WRIST_WASHER_STACK}×) {fmt(P.WRIST_WASHER_STACK * P.WRIST_WASHER_MIN_EACH_T, 2)}–1.15 mm (or 3× DIN 125A M1.6 / shim fallback)</td>"
              f"<td>Crimp may protrude above the Ø{fmt(P.WRIST_WASHER_OD + P.WRIST_WASHER_CLEAR)} × {fmt(P.WRIST_FERRULE_SEAT_DEPTH)} mm ear counterbore (trim stub flush / flatten tube harder, or replace oversize washers) or washers may cone under load</td></tr>"
@@ -791,7 +791,7 @@ def _forearm() -> list[Step]:
     old6 = old5 + S.hw(wrist_hw)
     s6 = build("s-forearm-wrist-spools", old6, [(new(wspools[:1], (0, 30, 0)), (0, 30, 0)), (new(wspools[1:], (0, -30, 0)), (0, -30, 0))], view, fit=HALF,
                marks=[tag(S.T0[wspools[0]][:3, 3] + (0, 44, 0), wj[0].code), tag(S.T0[wspools[1]][:3, 3] + (0, -44, 0), wj[1].code),
-                      label(S.T0[wspools[0]][:3, 3] + (0, 30, 6), "outer bay ~12:45\n(wrist end, opens 8:35)", -12, -16),
+                      label(S.T0[wspools[0]][:3, 3] + (0, 30, 6), "outer bay ~12:35\n(wrist end, opens 8:55)", -12, -16),
                       label(S.T0[wspools[1]][:3, 3] + (0, -30, 6), "outer bay ~12:20\n(wrist end, opens 8:50)", 14, 14)])  # fmt: skip
     # The four sheaves (decisions M22): each into its fork or bracket on the bench, then the brackets onto the spine.
     sheaves = WB.sheaves()
@@ -946,13 +946,13 @@ def _forearm() -> list[Step]:
         Step(5, "Spools onto the MG90S", f"Ream the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bores by hand with a {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm micro-drill if strings print tight. "
              f"Match each joint to its mirrored spool so every tendon enters forward tangentially: <code>servo_spool_cw</code> on {cw_csv} and "
              f"<code>servo_spool_ccw</code> on {ccw_csv}. Trim each single-arm horn to {fmt(P.MG90S_HORN_ARM_LEN)} mm from its centre, fit it in the spool's "
-             "pocket (mark the horn-arm side on the rim), and clock each spool on its centred servo with the horn arm pointing straight toward "
-             "the spine's +X (radial/thumb) edge — 9 o'clock looking onto the +Y dorsal face (wrist at 12 o'clock; CW bays at 1:14 G0 / 4:46 G1, CCW bays at 10:46 G0 / 7:14 G1) "
-             "and 3 o'clock on the -Y palmar face (CW bays at 7:14 G0 / 10:46 G1, CCW bays at 4:46 G0 / 1:14 G1, clear of the palmar wrist rope). Fix with the horn screw.", "assembly 8.4",
+             "pocket (mark the horn-arm side on the rim), and clock each spool on its centred servo (wrist at 12 o'clock): on the +Y dorsal face, put "
+             "CW horn arms at 9 o'clock (+X; bays at 1:30 G0 / 4:30 G1) and CCW horn arms at 3 o'clock (-X, rotated 180°; bays at 4:30 G0 / 1:30 G1, clear of overhead liners and P+); "
+             "on the -Y palmar face, put both CW and CCW horn arms at 3 o'clock (+X; CW bays at 7:30 G0 / 10:30 G1, CCW bays at 4:30 G0 / 1:30 G1, clear of P-). Fix with the longer M2 socket-head screw from the BOM screw kit (per Stage 0).", "assembly 8.4",
              printed=["servo_spool_cw", "servo_spool_ccw"],
              show=[("servo_spool_cw", f"servo_spool_cw ({cw_short})", D.PRINTED["servo_spool_cw"].qty),
                    ("servo_spool_ccw", f"servo_spool_ccw ({ccw_short})", D.PRINTED["servo_spool_ccw"].qty)],
-             extra=[("horn", str(D.N_SERVO["MG90S"])), ("horn_screw", str(D.N_SERVO["MG90S"]))], tools=["drills", "cutters", "driver"], fig=s4, full=True,
+             extra=[("horn", str(D.N_SERVO["MG90S"])), ("horn_screw", str(D.N_SERVO["MG90S"]))], tools=["drills", "cutters", "hex"], fig=s4, full=True,
              checks=[Check("The horn's fit in the spool pocket has not been checked on hardware: the pocket is cut for a nominal "
                            f"{fmt(P.MG90S_HORN_HUB_D)} mm hub and a {fmt(P.MG90S_HORN_ARM_W)} mm wide arm. Try one before trimming the rest. "
                            "Re-index on the spline if post-wind turns fall outside 1.1–1.9 passes.")]),
@@ -967,7 +967,7 @@ def _forearm() -> list[Step]:
         Step(5, "Wrist spools", f"Before fitting each wrist spool onto its servo, set a round horn in its pocket and drive four small screws from "
              f"the servo bag up from the horn's underside into the four blind {fmt(P.MG996R_HORN_SCREW_PILOT)} mm PETG pilots (stopping safely below the tapered cap). Clock each on its centred "
              f"spline (wrist at 12 o'clock): pitch spool ({fmt(D.PRINTED['wrist_pitch_spool'].bbox[0])} mm, {wj[0].code} on +Y) with outer bay at "
-             "~12:45 (opening 8:35 radial) and diagonal bay at ~6:05 (opening 7:30); yaw spool "
+             "~12:35 (opening 8:55 radial) and diagonal bay at ~6:05 (opening 7:30); yaw spool "
              f"({fmt(D.PRINTED['wrist_yaw_spool'].bbox[0])} mm, taller, {wj[1].code} on -Y) with outer bay at ~12:20 (opening 8:50 ulnar) and "
              "diagonal bay at ~3:10 (opening 4:25 radial). Fix with the M3 horn screw.", "assembly 8.5",
              printed=["wrist_pitch_spool", "wrist_yaw_spool"],
@@ -1287,21 +1287,21 @@ def _tendons() -> list[Step]:
              "[[yaw-anchors]] and [[wrist-pitch]] and are already in ([[wristropes]]).",
              "assembly 9.1, decisions M21", extra=[("rope05", f"cut into {D.N_FINGER_TENDONS} lengths"), ("labels", f"for {D.N_FINGER_TENDONS} tendons")],
              tools=["cutters", "eyes"], table=_tendon_table(), full=True),
-        Step(6, "Anchor and route the finger tendons", f"Thread a #1 tube onto one end of each tendon, squeeze it flat about {from_end} mm "
+        Step(6, "Anchor and route the finger tendons", f"Ream the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm anchor throat behind each ferrule seat by hand if tight. Thread a #1 tube onto one end of each tendon, squeeze it flat about {from_end} mm "
              "from the end, seat it in its ferrule seat and run the rope back through its channel. The four flex tendons pass the knuckle "
-             "block's window.", "assembly 9.2, 9.3", hw=[("crimp1", 6)], tools=["crimper"], fig=s1, repeat=4, full=True),
+             "block's window.", "assembly 9.2, 9.3", hw=[("crimp1", 6)], tools=["drills", "crimper"], fig=s1, repeat=4, full=True),
         Step(6, "Thumb tendons", f"Anchor {tj['cmc_abd'].code} in the metacarpal and {tj['mcp_flex'].code} in the proximal phalanx, as for a "
              f"finger, and run them back through the rotor's yoke. The {tj['cmc_rot'].code} pair anchors on the pinion's drum ([[rot-liners]]).",
              "assembly 9, decisions M12", hw=[("crimp1", 4)], tools=["crimper"], fig=s2, checks=_yoke_check()),
         Step(6, f"Thumb rotation tendons ({tj['cmc_rot'].code})", f"Turn the two {tj['cmc_rot'].code} liners ([[wrist-on]]) a quarter turn "
              f"(radius ≥ {fmt(P.LINER_BEND_RADIUS)} mm) into the palm-floor boss beside the comb. Trim it with {liner_spare} mm spare, push "
-             f"{fmt(P.LINER_SEAT_DEPTH)} mm to the shoulder and fix with CA glue. Lift the pinion off its bearings, feed each "
-             f"{fmt(P.TENDON_WIRE_DIAMETER)} mm wire from its groove through the {fmt(P.TENDON_BORE)} mm chordal bore out its open-bottom "
+             f"{fmt(P.LINER_SEAT_DEPTH)} mm to the shoulder and fix with CA glue. Lift the pinion off its bearings, ream each {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm bore by hand if tight, feed each "
+             f"{fmt(P.TENDON_WIRE_DIAMETER)} mm wire from its groove through the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bore out its open-bottom "
              f"pocket, crimp a #1 tube flat in open air ({from_end} mm from the end, trim flush) and pull it home against the vertical pocket "
              "wall. Drop the pinion back at 45° mid-range, wind one full extra turn per groove (~1.5 turns, ≤ 2 passes), and feed each free "
              "end up into its liner: wrist-side groove round the ulnar side to the upright seat; other groove over the dorsal side to the "
              "leaning seat. Each must run straight from palm to drum.",
-             "assembly 9.3, 9.4, decisions M20", hw=[("crimp1", 2)], extra=[("ca", "")], tools=["crimper", "cutters", "gloves"], fig=s_rot, key="rot-liners"),
+             "assembly 9.3, 9.4, decisions M20", hw=[("crimp1", 2)], extra=[("ca", "")], tools=["drills", "crimper", "cutters", "gloves"], fig=s_rot, key="rot-liners"),
         Step(6, "Liners into the hand", "The liners already end in the forearm ([[rowcombs]]), and their free ends already come up through "
              f"the ring and the wrist tunnel ([[wrist-on]]). The two {tj['cmc_rot'].code} liners are in ([[rot-liners]]); these are the other "
              f"{D.N_FINGER_TENDONS - 2}. A finger's liners end in the palm's comb. The four "
@@ -1534,7 +1534,7 @@ def _calibration() -> list[Step]:
              "crimper bay (or against the wrist spool's stacked pair of No. 0 316 SS backing washers in its perpendicular pocket), trim the tail flush (~0.3 mm on MG90S spools, 1–2 mm on wrist spools), and press Enter. Each "
              f"joint must then hold its angle with less than {play}° of play.", "calibration 1, 3", tools=["gauge", "crimper", "cutters", "eyes", "computer"],
              code=code_blocks("calibration.md", "## 3. Set the tendons")[0],
-             checks=[Check(f"Confirm the Stage-0 <code>servo_spool_cw</code> jaw-fit check with {P.CRIMPER_TOOL} and the {fmt(D.FINGER_PULL_TEST_KG, 1)} kg ({fmt(D.FINGER_PULL_TEST_N, 0)} N = {fmt(P.TENDON_MIN_SAFETY_FACTOR)}× MG90S stall) #1-crimp pull test passed before crimping J01–J15."),
+             checks=[Check(f"Confirm the Stage-0 <code>servo_spool_cw</code> jaw-fit check with {P.CRIMPER_TOOL}, the steel-fixture {fmt(D.FINGER_PULL_TEST_KG, 1)} kg ({fmt(D.FINGER_PULL_TEST_N, 0)} N = {fmt(P.TENDON_MIN_SAFETY_FACTOR)}× stall) #1-crimp wire-slip proof test, and the bare-PETG {fmt(D.FINGER_STALL_KG, 1)} kg ({fmt(D.FINGER_STALL_N)} N = 1× stall) bearing check all passed before crimping J01–J15."),
                      Check("Before closing each finger's MCP extensor spool crimp, confirm the backlash spring fitted in Stage 6 sits clear mid-span inside the palm cavity with ~1–2 mm of preload once taut, and never stretch it past 10.67 mm (decisions M19).")]),
         Step(8, "Trim each joint", f"Hold mid-range, measure the joint, and set its trim to minus the error times the joint's ratio (a "
              f"positive trim raises the angle on every joint), within "

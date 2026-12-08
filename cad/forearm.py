@@ -103,8 +103,19 @@ def spool_axis(side: int, col: int, z: float) -> tuple[float, float, float]:
     return (x, y, z)
 
 
+def servo_spool_clock_deg(side: int, col: int) -> float:
+    """Local +Z clocking angle (deg) of an MG90S spool on its centred 1500 us spline (NEON-R7-2,
+    OPUS-R7-4): dorsal -X slots (J02, J06, J10, J14, parity='ccw') rotate 180 deg so their
+    open-side crimper bays face outward (-X), away from overhead liner_thumb_cmc_rot a and
+    maintaining >= CLEARANCE across the full +/-9 deg MG90S spline indexing step."""
+    return 180.0 if (side > 0 and col < 0) else 0.0
+
+
 def place_spool(wp: cq.Workplane, side: int, col: int, z: float) -> cq.Workplane:
     """Spool frame to hand frame: local +Z points away from the spine."""
+    clk = servo_spool_clock_deg(side, col)
+    if clk:
+        wp = wp.rotate((0, 0, 0), (0, 0, 1), clk)
     return wp.rotate((0, 0, 0), (1, 0, 0), -90.0 * side).translate(spool_axis(side, col, z))
 
 
@@ -173,7 +184,7 @@ def shell_windows(side: int) -> list[tuple[float, float, float]]:
     MG90S row on that face, and one over that face's wrist spool."""
     top = Z_TOP - P.SHELL_WINDOW_RIM
     reach = P.SPOOL_FLANGE_D / 2 + P.SHELL_WINDOW_REACH
-    half = abs(spool_axis(1, 1, 0.0)[0]) + P.SERVO_SPOOL_PCD / 2 + P.SHELL_WINDOW_SIDE
+    half = abs(spool_axis(1, 1, 0.0)[0]) + P.SERVO_SPOOL_PCD / 2 + P.MG90S_WINDOW_SIDE
     out = [(half, z - reach, min(z + reach, top)) for z in sorted({z for _, s, _, z in slots() if s == side}, reverse=True)]
     if side > 0:  # over the pitch spool
         ws = [(abs(wrist_spool_axis(flip, z)[0]), z, name) for name, flip, z in wrist_servos()]
@@ -576,32 +587,32 @@ def wrist_spool_anchors(joint: str) -> tuple[dict, dict]:
     s2 = math.sqrt(2.0)
 
     if joint == "wrist_pitch":
-        # Groove 0 (P-, wraps CW from tan=0 deg): 135 deg diagonal corridor (NEON-R5-4 widened inner blade bay)
+        # Groove 0 (P-, wraps CW from tan=0 deg): 135 deg diagonal corridor (NEON-R5-4, NEON-R7-3 tapered inner wall)
         rm_a, rm_b, sb0 = 3.95, 4.85, 4.42
         si0 = -math.sqrt(r_groove**2 - rm_a**2)
         a0 = ((-rm_a + si0) / s2, (rm_a + si0) / s2, z_drum + 0.85)
         b0 = ((-rm_b + sb0) / s2, (rm_b + sb0) / s2, z_fl_top + 0.98)
-        # Groove 1 (P+, wraps CCW from tan=356.3 deg): -Y chordal bore
-        y1_in = -8.15
+        # Groove 1 (P+, wraps CCW from tan=356.3 deg): -Y chordal bore (NEON-R7-3 shifted + tapered for 3D Knipex 34 22 130 jaws)
+        y1_in = -7.55
         a1 = (-math.sqrt(r_groove**2 - y1_in**2), y1_in, grooves_z[1])
-        b1 = (-2.85, -7.05, z_fl_top + 0.92)
-        specs = ((a0, b0, 2.25), (a1, b1, 2.05))
+        b1 = (-2.35, -7.25, z_fl_top + 0.92)
+        specs = ((a0, b0, 2.25, 2.75, 5.05, 0.60), (a1, b1, 2.20, 2.70, 4.65, 0.60))
     elif joint == "wrist_yaw":
-        # Groove 0 (Y+, wraps CW from tan=327.5 deg): 45 deg diagonal corridor (NEON-R5-4 widened inner blade bay)
+        # Groove 0 (Y+, wraps CW from tan=327.5 deg): 45 deg diagonal corridor (NEON-R5-4, NEON-R7-3 tapered inner wall)
         rm_a, rm_b, sb0 = 3.80, 4.75, 5.30
         si0 = -math.sqrt(r_groove**2 - rm_a**2)
         a0 = ((rm_a + si0) / s2, (rm_a - si0) / s2, z_drum + 0.70)
         b0 = ((rm_b + sb0) / s2, (rm_b - sb0) / s2, z_fl_top + 1.08)
-        # Groove 1 (Y-, wraps CCW from tan=203.2 deg): +Y chordal bore (never unwinds!)
+        # Groove 1 (Y-, wraps CCW from tan=203.2 deg): +Y chordal bore (NEON-R7-3 tapered inner wall for 2.20 mm #2 tubes)
         y1_in = 7.85
         a1 = (math.sqrt(r_groove**2 - y1_in**2), y1_in, grooves_z[1] - 0.05)
         b1 = (1.30, 7.35, z_fl_top + 1.08)
-        specs = ((a0, b0, 2.50), (a1, b1, 2.50))
+        specs = ((a0, b0, 2.50, 2.90, 5.25, 0.60), (a1, b1, 2.50, 2.85, 5.25, 0.60))
     else:
         raise ValueError(f"unknown wrist joint {joint!r}")
 
     out = []
-    for k, (a_pt, b_pt, y_in_w) in enumerate(specs):
+    for k, (a_pt, b_pt, y_in_w, y_in_w_top, u_end, u_tap_start) in enumerate(specs):
         ux, uy = b_pt[0] - a_pt[0], b_pt[1] - a_pt[1]
         un = math.hypot(ux, uy)
         ux, uy = ux / un, uy / un
@@ -618,6 +629,10 @@ def wrist_spool_anchors(joint: str) -> tuple[dict, dict]:
                 "d3": (d_vec.x, d_vec.y, d_vec.z),
                 "out_sign": out_sign,
                 "y_in_w": y_in_w,
+                "y_in_w_top": y_in_w_top,
+                "u_end": u_end,
+                "u_tap_start": u_tap_start,
+                "z_tap_start": z_fl_top + 0.60,
             }
         )
     return (out[0], out[1])
@@ -649,19 +664,49 @@ def _wrist_anchor_bore(joint: str, k: int) -> cq.Workplane:
 
 def _wrist_anchor_bay(joint: str, k: int) -> cq.Workplane:
     """Open-top crimp and crimper-jaw bay cut into the anchor cap above the intact top flange,
+    with an upward-widening inner wall above z_tap_start (NEON-R7-3) so straight-down 3D tapered
+    Knipex 34 22 130 jaws clear both 2.00 mm and 2.20 mm #2 tubes with zero spool overlap while
+    keeping every 3D B-Rep wall (M3 head, blind horn pilots, other bore/bay) >= WRIST_SPOOL_WEB,
     terminated behind by the tilted plane perpendicular to the 3D chordal bore vector d (NEON-R4-1)."""
     anc = wrist_spool_anchors(joint)[k]
     b = anc["seat"]
     ux, uy = anc["u_xy"]
     dx, dy, dz = anc["d3"]
-    out_sign, y_in_w = anc["out_sign"], anc["y_in_w"]
-    ex = P.WRIST_WASHER_T + (1.2 if joint == "wrist_pitch" else 1.4)
-    plane = cq.Plane(origin=(b[0], b[1], anc["z_floor"]), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
-    yi, yo = -out_sign * y_in_w, out_sign * 7.0
-    pts = [(-3.0, yi), (2.85 + ex, yi), (5.3 + ex, yi + out_sign * 5.0), (8.0 + ex, yo), (-3.0, yo)]
+    out_sign = anc["out_sign"]
+    yi_lo = -out_sign * anc["y_in_w"]
+    yi_hi = -out_sign * anc["y_in_w_top"]
+    yo = out_sign * 7.0
+    u_tap, u_end = anc["u_tap_start"], anc["u_end"]
+    z_fl, z_tap = anc["z_floor"], anc["z_tap_start"]
+    dh = P.WRIST_SPOOL_CAP_H + 0.50 - (z_tap - z_fl)
+
+    pts_lo = [
+        (-3.0, yi_lo),
+        (u_tap, yi_lo),
+        (u_tap + 0.45, yi_lo),
+        (u_end, yi_lo),
+        (u_end + 2.45, yi_lo + out_sign * 5.0),
+        (u_end + 5.15, yo),
+        (-3.0, yo),
+    ]
+    pts_hi = [
+        (-3.0, yi_lo),
+        (u_tap, yi_lo),
+        (u_tap + 0.45, yi_hi),
+        (u_end, yi_hi),
+        (u_end + 2.45, yi_hi + out_sign * 5.0),
+        (u_end + 5.15, yo),
+        (-3.0, yo),
+    ]
     if out_sign < 0:
-        pts = list(reversed(pts))
-    raw_bay = cq.Workplane(plane).polyline(pts).close().extrude(P.WRIST_SPOOL_CAP_H + 2.0)
+        pts_lo = list(reversed(pts_lo))
+        pts_hi = list(reversed(pts_hi))
+
+    pl_lo = cq.Plane(origin=(b[0], b[1], z_fl), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
+    pl_hi = cq.Plane(origin=(b[0], b[1], z_tap), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
+    low_bay = cq.Workplane(pl_lo).polyline(pts_lo).close().extrude((z_tap - z_fl) + 0.02)
+    hi_bay = cq.Workplane(pl_hi).polyline(pts_lo).close().workplane(offset=dh).polyline(pts_hi).close().loft()
+    raw_bay = low_bay.union(hi_bay)
     wpl = cq.Plane(origin=(b[0], b[1], b[2]), xDir=(-uy, ux, 0.0), normal=(dx, dy, dz))
     half_fwd = cq.Workplane(wpl).rect(30.0, 30.0).extrude(20.0)
     return raw_bay.intersect(half_fwd)
@@ -761,17 +806,19 @@ def servo_spool_anchors(parity: str = "cw") -> tuple[dict, dict]:
     C = pi*1.30 = 4.084 mm, solid tube+wire cross-section <= 1.021 mm^2): 0.754 mm^2 outer /
     0.693 mm^2 solid-metal bearing area at 1.47x1.00 mm (36.3 / 39.6 MPa at 27.4 N stall),
     0.699 mm^2 outer / 0.628 mm^2 solid-metal at 1.53x0.90 mm (39.2 / 43.6 MPa), and 0.825 mm^2
-    for uncrimped Ø1.30 mm (33.2 MPa) — all <= 45 MPa PETG limit (100% unbroken >= 1.20 mm PETG
-    behind the bore perimeter, >= 1.15 mm BRepClass3d-verified vertical roof above Groove 1 and
-    >= 2.85 mm above Groove 0) into a wide outward-relieved open-side crimper bay (outer deck
-    z = 6.47 mm leaving a 1.203 mm intact 360 deg top flange above Groove 1, blade bay floor
-    z = 6.07 mm across r = 2.20..6.75 mm above the counterbored M2 head at z = 5.40..6.40 mm,
-    local crimp relief floor z = 5.25 mm inside r = 3.85..5.55 mm). Both widened straight blades
-    (up to 1.58 mm/jaw at 0 open or 1.38 mm/jaw with +0.20 mm opening per side) AND full 3D
-    pivot-joint tapered jaws of the named slim-tip precision pliers (Knipex 34 22 130 primary and
-    Knipex 35 22 115 alternate, each with +0.25 mm/side opening + printed-fit allowance) reach the
-    bay floor with 0.0000 mm^3 overlap against spool, installed M2 head, all 15 bolted forearm shell
-    windows, all 4 wrist ropes, all 30 overhead PTFE liners, and all 30 bare finger ropes."""
+    for uncrimped Ø1.30 mm (33.2 MPa) — all <= 45 MPa PETG limit at 1x stall (100% unbroken >= 1.20 mm
+    PETG behind the bore perimeter, >= 1.05 mm BRepClass3d-verified vertical roof above Groove 1 and
+    >= 2.35 mm above Groove 0 across the full 0.05..0.95 behind-plane span) into a wide outward-relieved
+    open-side crimper bay (outer deck z = 6.47 mm leaving a 1.203 mm intact 360 deg top flange above
+    Groove 1, blade bay floor z = 6.07 mm across r = 2.20..6.75 mm clearing the counterbored ISO 4762
+    M2 socket head at z = 5.40..7.40 mm inside the 7.60 mm cap, local crimp relief floor z = 5.25 mm
+    inside r = 3.85..5.55 mm). Both widened straight blades (up to 1.45 mm/jaw at 0 open or 1.25 mm/jaw
+    with +0.20 mm opening per side, directly tested) AND full 3D pivot-joint tapered jaws of the named
+    slim-tip precision pliers (Knipex 34 22 130 primary and Knipex 35 22 115 alternate, each with
+    +0.25 mm/side opening + printed-fit allowance) reach the bay floor with 0.0000 mm^3 overlap against
+    spool and installed ISO 4762 M2 head and >= CLEARANCE (0.30 mm) against all 15 bolted forearm shell
+    windows, all 4 wrist ropes, all 30 overhead PTFE liners, and all 30 bare finger ropes across the
+    full +/-9 deg MG90S spline indexing step."""
     if parity not in SERVO_SPOOL_PARITIES:
         raise ValueError(f"unknown servo spool parity {parity!r}")
     r_gr = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2
@@ -890,10 +937,11 @@ def _servo_spool_bore(k: int, parity: str = "cw") -> cq.Workplane:
 def servo_spool(parity: str = "cw") -> cq.Workplane:
     """Two-groove antagonistic MG90S spool keyed to the trimmed single-arm horn, with 360 deg
     intact groove flanges (1.203 mm top flange above Groove 1), YZ-mirrored forward-tangent 0.80 mm
-    chordal bores ('cw' bays at -X, 'ccw' bays at +X), C-shaped stepped central anchor cap
-    (r = 5.50 mm, z = 7.60 mm), counterbored M2 head below the bay deck (z = 5.40..6.40 mm),
-    and wide outward-relieved open-side crimper bays clearing Knipex 34 22 130 / 35 22 115 tapered
-    jaws (+0.25 mm/side) through all 15 bolted forearm shell windows with zero wrist-rope or liner clash."""
+    chordal bores ('cw' bays at -X, 'ccw' bays at +X; dorsal -X slots clocked 180 deg), C-shaped
+    stepped central anchor cap (r = 5.50 mm, z = 7.60 mm), counterbored ISO 4762 M2 socket head
+    (z = 5.40..7.40 mm inside the 7.60 mm cap), and wide outward-relieved open-side crimper bays
+    clearing Knipex 34 22 130 / 35 22 115 tapered jaws (+0.25 mm/side) through all 15 bolted forearm
+    shell windows with >= CLEARANCE (0.30 mm) across +/-9 deg spline indexing."""
     r, h, z_cap = P.SPOOL_FLANGE_D / 2, P.SPOOL_HEIGHT, P.SERVO_SPOOL_CAP_Z
     part = _zcyl(r, 0.0, h).union(_servo_spool_cap(parity))
     r_groove = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2

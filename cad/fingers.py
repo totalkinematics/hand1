@@ -197,14 +197,28 @@ def phalanx(finger: str, i: int) -> cq.Workplane:
     for x, anchor in _channels(i):
         for side in (1, -1):
             y = side * (t_z / 2 - P.MIN_WALL - P.TENDON_BORE / 2)
-            part = part.cut(
-                cq.Workplane("XY", origin=(x, y, z0)).circle(P.TENDON_BORE / 2).extrude(z_end - z0 + 0.5)
-            )
             if anchor:
+                # NEON-R7-4: step down to SERVO_SPOOL_ANCHOR_BORE (0.80 mm) over a MIN_WALL (1.60 mm)
+                # bearing shoulder behind the ferrule pocket so flattened #1 crimp stadiums stay <= 43.6 MPa
+                # (< 45 MPa PETG limit) at 27.4 N stall without shifting tendon moment arms.
+                z_floor = z_end - P.FERRULE_POCKET_DEPTH
+                z_step = z_floor - P.MIN_WALL
                 part = part.cut(
-                    cq.Workplane("XY", origin=(x, y, z_end - P.FERRULE_POCKET_DEPTH))
+                    cq.Workplane("XY", origin=(x, y, z0)).circle(P.TENDON_BORE / 2).extrude(z_step - z0)
+                )
+                part = part.cut(
+                    cq.Workplane("XY", origin=(x, y, z_step - 0.5))
+                    .circle(P.SERVO_SPOOL_ANCHOR_BORE / 2)
+                    .extrude(z_end - z_step + 1.0)
+                )
+                part = part.cut(
+                    cq.Workplane("XY", origin=(x, y, z_floor))
                     .circle(P.FERRULE_POCKET_D / 2)
                     .extrude(P.FERRULE_POCKET_DEPTH + 1.0)
+                )
+            else:
+                part = part.cut(
+                    cq.Workplane("XY", origin=(x, y, z0)).circle(P.TENDON_BORE / 2).extrude(z_end - z0 + 0.5)
                 )
     if i == 0:  # the coupler: the ear on the phalanx before the intermediate, slots in the other two
         part = part.union(coupler.ear(finger, z_end))

@@ -62,6 +62,7 @@ p {{ margin: 0 0 1.6mm }}
 table.t {{ border-collapse: collapse; width: 100%; font-size: 7.3pt; line-height: 1.28 }}
 table.t th {{ text-align: left; font-weight: 700; border-bottom: .25mm solid {INK}; padding: 0 1.4mm .9mm 0; vertical-align: bottom }}
 table.t td {{ border-bottom: .1mm solid #bbb; padding: .8mm 1.4mm .8mm 0; vertical-align: top }}
+.tools-col table.t td {{ padding: .6mm 1.4mm .6mm 0 }}
 table.t td.r, table.t th.r {{ text-align: right; padding-right: 3mm; padding-left: 1.4mm; white-space: nowrap }}
 table.t tr.cat td {{ font-weight: 700; border-bottom: .25mm solid {INK}; padding-top: 3mm }}
 table.t tr.sub td {{ font-weight: 700; border-bottom: 0; padding-bottom: 1mm }}
@@ -465,7 +466,7 @@ def tools_page(doc: Doc, steps: list[B.Step]) -> None:
         f"<pre>{esc(setup.rstrip())}</pre><p style='margin-top:2mm'>The RP2040 core for arduino-cli is installed in [[flash]]. The Pico is "
         "powered and programmed over USB.</p>"
         "</div>"
-        f"<div><h2>Hand tools and instruments</h2>{table(rows)}</div></div>"
+        f"<div class=tools-col><h2>Hand tools and instruments</h2>{table(rows)}</div></div>"
     )
     doc.page("0", B.STAGES[0], body, anchor="tools")
     doc.page("0", B.STAGES[0], "<h1>Consumables and bench parts</h1><p class=lead>What the steps use besides the parts in their boxes, "
@@ -704,13 +705,19 @@ def print_plan(doc: Doc) -> None:
         doc.page("0", B.STAGES[0], f"<h1>{title}</h1>{intro}<div class=grid5>{''.join(cells[i : i + per_page])}</div>", anchor="print" if i == 0 else "")
     # The batches take a page of their own: with the wrist's sheaves and the shells in two lengths they no longer fit under the last parts.
     reprint_notice = (
-        "<div class=check style='margin-top:4mm'><b class=k>Reprint notice (upgrading from an earlier print run)</b>"
-        "If you already printed parts from an earlier revision of this repo, reprint these 13 updated STLs before assembly: "
-        "<code>forearm_spine</code>, <code>servo_spool_cw</code> (7×) and <code>servo_spool_ccw</code> (8×, replacing the single legacy <code>servo_spool</code>), "
+        "<div class=check style='margin-top:3mm;font-size:7.6pt;line-height:1.3'><b class=k>Reprint notice (upgrading from an earlier print run)</b>"
+        "If you already printed parts from an earlier revision of this repo, reprint these 31 updated STLs before assembly: "
+        "<code>forearm_shell_dorsal_hub</code>, <code>forearm_shell_dorsal_wrist</code>, <code>forearm_shell_palmar_hub</code>, <code>forearm_shell_palmar_wrist</code>, "
+        "<code>forearm_spine</code>, <code>servo_spool_cw</code> (7×), <code>servo_spool_ccw</code> (8×, replacing legacy <code>servo_spool</code>), "
         "<code>wrist_fork_dorsal</code>, <code>wrist_fork_palmar</code>, <code>wrist_pitch_spool</code>, "
         "<code>wrist_yaw_bracket_radial</code>, <code>wrist_yaw_bracket_ulnar</code>, <code>wrist_yaw_spool</code>, "
-        "<code>thumb_pinion</code>, <code>wrist_base</code>, <code>wrist_hand_mount</code>, and <code>wrist_ring</code>. "
-        "All other 42 STLs (fingers, thumb base/rotor/phalanges, couplers, pads, palm, palm cover, forearm shells, roll parts, and wrist sheaves) are unchanged.</div>"
+        "<code>wrist_base</code>, <code>wrist_hand_mount</code>, <code>wrist_ring</code>, "
+        "<code>thumb_pinion</code>, <code>thumb_metacarpal</code>, <code>thumb_proximal</code>, "
+        "<code>index_proximal</code>, <code>index_intermediate</code>, <code>knuckle_index</code>, "
+        "<code>middle_proximal</code>, <code>middle_intermediate</code>, <code>knuckle_middle</code>, "
+        "<code>ring_proximal</code>, <code>ring_intermediate</code>, <code>knuckle_ring</code>, "
+        "<code>pinky_proximal</code>, <code>pinky_intermediate</code>, and <code>knuckle_pinky</code>. "
+        "All other 24 STLs (distal phalanges, couplers, pads, palm, palm cover, thumb base/rotor, roll parts, and wrist sheaves) are unchanged.</div>"
     )
     batches_html = (
         f"<h1>Print plan: batches on a {fmt(bx)} × {fmt(by)} mm bed</h1><p class=lead>Footprints in the orientation the parts pages give, {fmt(5)} mm "
