@@ -203,7 +203,7 @@ def test_step_hardware_matches_what_the_bom_and_joint_map_say(steps):
     assert total["dowel3"] == needed(r"dowel pin 3 x") and total["insert_m3"] == needed(r"insert M3 ")
     assert total["screw_fork"] == len(wrist_bay.cross_bolts()) == 2 and total["screw_yaw_bracket"] == 4
     assert total["crimp1"] == needed(r"#1 crimp") and total["crimp2"] == needed(r"#2 crimp")
-    assert total["washer_wrist"] == needed(r"backing washer") == 2 * data.N_WRIST_TENDONS
+    assert total["washer_wrist"] == needed(r"backing washer") == P.WRIST_WASHER_STACK * 2 * data.N_WRIST_TENDONS
     tendon_joints = [j for j in P.JOINTS if j.name != "forearm_roll"]
     # two tendons a joint, two ends each, and the two rope loops of each finger's backlash spring (decisions M19)
     assert total["crimp1"] + total["crimp2"] == 2 * 2 * len(tendon_joints) + 2 * len(P.FINGER_NAMES)

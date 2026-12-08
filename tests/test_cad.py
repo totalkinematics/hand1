@@ -192,10 +192,10 @@ def test_thumb_gears_mesh_without_interference():
 
 
 # --- Parts that are being printed (decisions M22) ------------------------------------
-LOCKED_FOLDERS = ("index", "middle", "ring", "pinky", "thumb")  # the fingers and the thumb: every phalanx, knuckle, coupler, pad and gear
-# palm and palm cover stay untouched; wrist_ring.stl and wrist_hand_mount.stl were redrawn in
-# Audit 2026-12-07 (OPUS-R3-1) to seat 1.3 x 4.0 x 0.8 mm 304 stainless backing washers under all
-# four hand-end #2 crimps (flat tangent-normal lug faces on wrist_ring, Ø4.2 x 2.5 mm ear counterbores on wrist_hand_mount).
+LOCKED_FOLDERS = ("index", "middle", "ring", "pinky", "thumb")  # the fingers and the thumb: every phalanx, knuckle, coupler, pad and gear (except REDRAWN thumb/thumb_pinion.stl)
+# palm and palm_cover stay byte-identical to main; thumb/thumb_pinion.stl, wrist/wrist_ring.stl,
+# and wrist/wrist_hand_mount.stl are explicitly listed in REDRAWN (with reprint notices in
+# README.md, docs/assembly.md section 1, and the build guide).
 UNTOUCHED = ("palm/palm.stl", "palm/palm_cover.stl")
 
 
@@ -212,10 +212,10 @@ def _on_main(path: str) -> bytes:
 
 
 def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_export):
-    """The owner is printing the fingers and the thumb while the wrist bay is redrawn (decisions M22), so not a
-    byte of any file in stl/index, stl/middle, stl/ring, stl/pinky or stl/thumb, nor of any coupler or pad, may
-    differ from main's. The palm, its cover and the hand mount did not change either. Both the committed files
-    and what cad/build_all.py writes now are held to main."""
+    """Every locked finger, thumb, coupler, pad, palm, and palm_cover STL (31 finger/thumb/coupler/pad
+    parts plus UNTOUCHED palm & palm_cover; excluding explicitly REDRAWN thumb/thumb_pinion.stl,
+    wrist/wrist_hand_mount.stl, and wrist/wrist_ring.stl) must remain byte-identical to main. Both
+    the committed files and what cad/build_all.py writes now are held to main."""
     import hashlib
 
     listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main", "stl"], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60).stdout.split()
@@ -234,21 +234,23 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
 
 
 # --- Branch lock vs main (decisions E9 / Audit 2026-12-07) -----------------------------
-# Files under stl/ this Round 3 branch intentionally redraws relative to main (all locked finger,
-# thumb, coupler, pad, palm, hand_mount, wrist_ring, wrist_sheave, forearm_shell, and roll STLs
-# stay byte-identical to main; test_every_committed_stl_and_manifest_matches_fresh_export checks
-# ALL 54 STLs + manifest.csv against fresh cad/build_all.py with zero exclusions, and the staleness
-# guard below fails if any REDRAWN entry matches main after merge).
+# Files under stl/ this branch intentionally redraws relative to main (all other 42 STLs —
+# 31 finger/thumb/coupler/pad parts, palm, palm_cover, 4 forearm shells, 3 roll parts, and
+# 2 wrist sheaves — stay byte-identical to main; test_every_committed_stl_and_manifest_matches_fresh_export
+# checks ALL 55 STLs + manifest.csv against fresh cad/build_all.py with zero exclusions, and the
+# staleness guard below fails if any REDRAWN entry matches main after merge).
 # Clear to () after merge to main:
-# - NEON-R2-1/2/3 + OPUS-R2-2/3 + NEON-R3-1/2 + CARBON-R3-1/2 + OPUS-R3-1: wrist_pitch_spool,
-#   wrist_yaw_spool (1.85 mm grooves + tapered stepped anchor cap + chordal bores + 4.2 mm drop-in
-#   backing-washer U-pockets), wrist_ring (flat tangent-normal backing-washer lug faces),
-#   wrist_hand_mount (Ø4.2 x 2.5 mm backing-washer ear counterbores), servo_spool (recessed open-top
-#   crimp deck + 0.90 mm chordal bores), thumb_pinion (open-bottom chordal crimp pockets), and the
-#   wrist bay brackets/forks/spine/wrist_base driven by the widened wrist spool groove planes; manifest.csv
+# - Audit 2026-12-07 R2–R5: wrist_pitch_spool, wrist_yaw_spool (1.85 mm grooves, tapered anchor cap,
+#   blind horn pilots, perpendicular 4.2 mm backing-washer pockets for 2x stacked McMaster 90107A001
+#   No. 0 316 SS washers), wrist_ring (flat tangent-normal lug faces with 1.8 mm lug height),
+#   wrist_hand_mount (deepened 6.0 mm ears with Ø4.2 x 3.7 mm counterbores and 0.7 mm underside chamfer),
+#   mirrored servo_spool_cw / servo_spool_ccw (replacing legacy servo_spool.stl; 1.0 mm forward-tangent
+#   chordal bores + z = 5.77 mm locating crimp pockets), thumb_pinion (open-bottom chordal crimp pockets),
+#   and the wrist bay brackets/forks/spine/wrist_base driven by the widened wrist spool groove planes; manifest.csv
 REDRAWN: tuple[str, ...] = (
     "forearm/forearm_spine.stl",
-    "forearm/servo_spool.stl",
+    "forearm/servo_spool_cw.stl",
+    "forearm/servo_spool_ccw.stl",
     "forearm/wrist_fork_dorsal.stl",
     "forearm/wrist_fork_palmar.stl",
     "forearm/wrist_pitch_spool.stl",
@@ -261,19 +263,24 @@ REDRAWN: tuple[str, ...] = (
     "wrist/wrist_ring.stl",
     "manifest.csv",
 )
+REPLACED_ON_MAIN: tuple[str, ...] = ("forearm/servo_spool.stl",)
 
 
 def test_every_stl_and_the_manifest_are_byte_identical_to_main(fresh_export):
-    """Every file under stl/ not listed in REDRAWN keeps main's exact bytes (none added, removed, or
-    silently drifted). Both the committed files and fresh cad/build_all.py output are held to main."""
+    """Every file under stl/ not listed in REDRAWN (or REPLACED_ON_MAIN) keeps main's exact bytes
+    (none added, removed, or silently drifted). Both committed files and fresh cad/build_all.py output
+    are held to main."""
     import hashlib
 
     listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main", "stl"], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60).stdout.split("\n")
-    on_main = sorted(n.removeprefix("stl/") for n in listed if n and n.removeprefix("stl/") not in REDRAWN)
+    main_all = {n.removeprefix("stl/") for n in listed if n}
+    on_main = sorted(n for n in main_all if n not in REDRAWN and n not in REPLACED_ON_MAIN)
     here = sorted(p.relative_to(STL_DIR).as_posix() for p in STL_DIR.rglob("*") if p.is_file() and p.relative_to(STL_DIR).as_posix() not in REDRAWN)
     out, _ = fresh_export
     fresh = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file() and p.relative_to(out).as_posix() not in REDRAWN)
     assert on_main == here == fresh, "a file under stl/ was added, removed or renamed"
+    for old in REPLACED_ON_MAIN:
+        assert old in main_all and not (STL_DIR / old).exists() and not (out / old).exists(), f"replaced file {old} still present or not on main"
     assert ("manifest.csv" in on_main) == ("manifest.csv" not in REDRAWN) and sum(n.endswith(".stl") for n in on_main) == len(STL_FILES) - sum(n.endswith(".stl") for n in REDRAWN) >= 40
     for name in on_main:
         want = hashlib.sha256(_on_main(name)).hexdigest()
@@ -281,6 +288,8 @@ def test_every_stl_and_the_manifest_are_byte_identical_to_main(fresh_export):
         assert hashlib.sha256((out / name).read_bytes()).hexdigest() == want, f"cad/build_all.py no longer writes main's {name}"
     # OPUS-R2-4: REDRAWN must never carry stale exemptions after merge to main
     for name in REDRAWN:
-        assert hashlib.sha256((STL_DIR / name).read_bytes()).hexdigest() != hashlib.sha256(_on_main(name)).hexdigest(), (
-            f"stl/{name} now matches main: remove it from REDRAWN"
-        )
+        assert (STL_DIR / name).is_file(), f"stl/{name} in REDRAWN does not exist"
+        if name in main_all:
+            assert hashlib.sha256((STL_DIR / name).read_bytes()).hexdigest() != hashlib.sha256(_on_main(name)).hexdigest(), (
+                f"stl/{name} now matches main: remove it from REDRAWN"
+            )

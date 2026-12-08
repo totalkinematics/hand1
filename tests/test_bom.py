@@ -53,6 +53,25 @@ def run_total(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def test_bom_csv_is_valid_rfc4180_with_exact_column_count():
+    """NEON-R4-4: every row of bom/bom.csv must have exact header column count (no unquoted
+    commas overflowing into csv.DictReader's None key and silently truncating notes)."""
+    import csv
+
+    path = ROOT / "bom" / "bom.csv"
+    with open(path, newline="", encoding="utf-8") as fh:
+        rows = list(csv.reader(fh))
+    assert rows, "bom/bom.csv is empty"
+    header = rows[0]
+    assert header == list(T.COLUMNS), f"unexpected BOM header: {header}"
+    bad = [(idx, len(r)) for idx, r in enumerate(rows[1:], start=2) if len(r) != len(header)]
+    assert not bad, f"NEON-R4-4: malformed CSV column counts in bom/bom.csv (line, cols): {bad}"
+    with open(path, newline="", encoding="utf-8") as fh:
+        for idx, d in enumerate(csv.DictReader(fh), start=2):
+            assert None not in d, f"NEON-R4-4: bom/bom.csv line {idx} overflows columns: {d[None]!r}"
+            assert all(v is not None for v in d.values()), f"NEON-R4-4: bom/bom.csv line {idx} missing columns"
+
+
 def test_every_line_has_link_quantity_and_price():
     assert len(LINES) >= 15
     for line in LINES:

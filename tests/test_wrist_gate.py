@@ -375,7 +375,7 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
     rows = list(csv.DictReader((ROOT / "stl" / "manifest.csv").open()))
     files, prints = len(rows), sum(int(r["qty"]) for r in rows)
     assert "53 files and 69 prints where there were 45 and 59" in ROW
-    assert (files, prints) == (53 + 1, 69 + 1)  # decisions E10 added one print since: the clock spring's floor ring
+    assert (files, prints) == (53 + 2, 69 + 1)  # E10 added roll_coil_floor (+1 file, +1 print); R5 split servo_spool into mirrored cw/ccw (+1 file, +0 prints)
     names = {r["part"]: int(r["qty"]) for r in rows}
     for part, qty in (("wrist_fork_palmar", 1), ("wrist_fork_dorsal", 1), ("wrist_yaw_bracket_radial", 1), ("wrist_yaw_bracket_ulnar", 1), ("wrist_sheave_single", 2), ("wrist_sheave_double", 2)):
         assert names[part] == qty and f"`{part}`" in ROW, part
@@ -385,7 +385,7 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
     petg, before = CLOSED_PETG_G, BEFORE_PETG_G
     assert f"{petg:.1f} g where it was {before:.1f}" in ROW and before == pytest.approx(620.4, abs=0.05) and 40.0 < petg - before < 50.0
     old = BEFORE_PARTS
-    assert len(old) == 45 and {n for n in names if n not in old} == {*F.shell_pieces_names(), *B.printed(), "roll_coil_floor"}  # the ring is E10's
+    assert len(old) == 45 and {n for n in names if n not in old} == {*F.shell_pieces_names(), *B.printed(), "roll_coil_floor", "servo_spool_cw", "servo_spool_ccw"}  # E10 roll_coil_floor; R5 mirrored servo spools
     bearings = sum(s.bearings for s in B.sheaves())
     assert bearings == 6 and "six more MF63ZZ (34 where 28)" in ROW
     lengths = sorted({round(s.dowel_length, 1) for s in B.sheaves()})

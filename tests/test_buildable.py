@@ -298,12 +298,15 @@ def test_roll_joint_can_be_assembled_from_above_and_from_outside(forearm_cad):
         )
         assert overlap(hub, collar) == pytest.approx(collar.val().Volume(), rel=0.02), f"hub pilot {k} lacks solid engagement wall"
     for name in ("wrist_pitch_spool", "wrist_yaw_spool"):
+        joint = name.removesuffix("_spool")
         spool = forearm_cad[name]
         sp_roof = P.MG996R_HORN_T + P.HORN_CLEAR
+        pil_top = forearm._wrist_horn_pilot_top(joint)
+        assert pil_top - sp_roof >= 4.0, f"{name} blind pilot engagement too shallow ({pil_top - sp_roof:.2f} mm)"
         for k in range(4):
             a = math.radians(45.0 + 90.0 * k)
             x, y = r_pcd * math.cos(a), r_pcd * math.sin(a)
-            assert overlap(spool, zcyl(P.MG996R_HORN_SCREW_PILOT / 2 - 0.05, -1.0, forearm.wrist_spool_height(name.removesuffix("_spool")) + 1.0, x, y)) == pytest.approx(0.0, abs=1e-6)
+            assert overlap(spool, zcyl(P.MG996R_HORN_SCREW_PILOT / 2 - 0.05, -1.0, pil_top - 0.05, x, y)) == pytest.approx(0.0, abs=1e-6)
             collar = zcyl(P.MG996R_HORN_SCREW_PILOT / 2 + 0.8, sp_roof + 0.2, sp_roof + 3.2, x, y).cut(
                 zcyl(P.MG996R_HORN_SCREW_PILOT / 2 + 0.05, sp_roof, sp_roof + 3.5, x, y)
             )

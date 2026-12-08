@@ -264,8 +264,8 @@ def test_assembly_guide_fits_the_wrist_rope_crimp_and_liner():
 
     text = (DOCS / "assembly.md").read_text()
     w_cb = P.WRIST_WASHER_OD + P.WRIST_WASHER_CLEAR
-    assert f"| {w_cb:.1f} × {P.WRIST_FERRULE_SEAT_DEPTH:.1f} mm counterbore, {P.WRIST_TENDON_BORE} mm bore | Seat |" in text
-    assert f"{P.WRIST_WASHER_ID} × {P.WRIST_WASHER_OD} × {P.WRIST_WASHER_T} mm 304 stainless backing washer under Beadalon #2 crimp tube" in text
+    assert f"| {w_cb:.1f} × {P.WRIST_FERRULE_SEAT_DEPTH:.1f} mm counterbore, {P.WRIST_TENDON_BORE} mm bore" in text
+    assert f"McMaster 90107A001, {P.WRIST_WASHER_ID} × {P.WRIST_WASHER_OD} × {P.WRIST_WASHER_EACH_T} mm each / {P.WRIST_WASHER_T} mm pair) under Beadalon #2 crimp tube" in text
     assert f"| {P.WRIST_PTFE_BORE} mm | Seat | {P.WRIST_PTFE_TUBE_ID:.0f} × {P.WRIST_PTFE_TUBE_OD:.0f} mm PTFE liner |" in text
     assert f"{P.WRIST_TENDON_WIRE_DIAMETER} mm rope" in text
     yaw = next(t for t in L.tendon_loads() if t.joint == "wrist_yaw")

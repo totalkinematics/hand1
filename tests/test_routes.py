@@ -354,8 +354,8 @@ def test_row_combs_stand_clear_of_the_servos_and_let_them_drop_in(spine_cad):
     body and spool. A servo still drops into its cutout from its own face: its body and tabs,
     swept out along that face's normal, meet nothing of the spine."""
     servos = [(side, F.mg90s_envelope(side, col, z)) for _, side, col, z in F.slots()]
-    spool = F.servo_spool()
-    spools = [F.place_spool(spool, side, col, z) for _, side, col, z in F.slots()]
+    spools_by_par = {par: F.servo_spool(par) for par in F.SERVO_SPOOL_PARITIES}
+    spools = [F.place_spool(spools_by_par[F.servo_spool_parity(side, col)], side, col, z) for _, side, col, z in F.slots()]
     for side, z_row in F.comb_rows():
         comb = F.row_comb(side, z_row).val()
         z0, z1 = F.row_comb_z(z_row)

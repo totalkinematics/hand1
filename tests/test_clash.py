@@ -425,18 +425,18 @@ def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
     for (x, y), name in zip(W.pitch_anchor_xy(), ("P+", "P-")):
         assert runs[name][0][:2] == pytest.approx((x, y)), "the pitch rope starts where it leaves its sector"
 
-    # Hand mount: rope through each ear, and the 4.0 x 0.8 mm backing washer + flat crimp in its Ø4.2 x 2.5 mm counterbore.
+    # Hand mount: rope through each deep ear, and stacked 4.0 x 1.0 mm backing washer pair + flat crimp in its Ø4.2 x 3.7 mm counterbore.
     wide, thick = P.WRIST_FERRULE_SEAT
     top, depth = P.WRIST_TO_PALM, P.WRIST_FERRULE_SEAT_DEPTH
     w_od, w_t = P.WRIST_WASHER_OD, P.WRIST_WASHER_T
-    assert P.WRIST_MOUNT_T - depth >= 1.5
+    assert P.WRIST_MOUNT_T + P.WRIST_YAW_EAR_DROP - depth >= P.MIN_WALL
     for x, y in W.yaw_anchor_xy():
-        assert hit(mount, rod(bore, x, y, W.MOUNT_Z0, top)) == pytest.approx(0.0, abs=1e-6)
-        assert hit(mount, rod(P.WRIST_TENDON_BORE + 0.2, x, y, W.MOUNT_Z0, top - depth)) > 0.0
+        assert hit(mount, rod(bore, x, y, W.EAR_Z0, top)) == pytest.approx(0.0, abs=1e-6)
+        assert hit(mount, rod(P.WRIST_TENDON_BORE + 0.2, x, y, W.EAR_Z0, top - depth)) > 0.0
         washer = W._zcyl(w_od / 2 - 0.01, top - depth + 0.01, top - depth + w_t, x, y)
-        assert hit(mount, washer) == pytest.approx(0.0, abs=1e-6), "backing washer in ear counterbore"
+        assert hit(mount, washer) == pytest.approx(0.0, abs=1e-6), "backing washer pair in ear counterbore"
         crimp = W._box(x - thick / 2 + 0.01, x + thick / 2 - 0.01, y - wide / 2 + 0.01, y + wide / 2 - 0.01, top - depth + w_t + 0.01, top)
-        assert hit(mount, crimp) == pytest.approx(0.0, abs=1e-6), "crimp above washer in ear counterbore"
+        assert hit(mount, crimp) == pytest.approx(0.0, abs=1e-6), "crimp above washer pair in ear counterbore"
         assert hit(mount, washer.translate((0, 0, -0.5))) > 0.0  # the counterbore is blind
 
     # Ring: the rope lies in each sector's groove over the whole wrap, and passes the anchor lug.
@@ -479,11 +479,14 @@ def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
             lead = cq.Workplane("XY").add(cq.Solid.makeCylinder(bore / 2, (b - a).Length, a, d))
             assert hit(spool, lead) == pytest.approx(0.0, abs=1e-6), f"{name}: chordal anchor bore {k}"
             ux, uy = anc["u_xy"]
-            wpl = cq.Plane(origin=(b.x, b.y, anc["z_floor"]), xDir=(-uy, ux, 0.0), normal=(ux, uy, 0.0))
-            washer_s = cq.Workplane(wpl).center(0.0, b.z - anc["z_floor"]).circle(w_od / 2 - 0.01).extrude(w_t - 0.01)
-            assert hit(spool, washer_s) == pytest.approx(0.0, abs=1e-6), f"{name}: backing washer U-pocket {k}"
+            wpl = cq.Plane(origin=(b.x, b.y, b.z), xDir=(-uy, ux, 0.0), normal=(d.x, d.y, d.z))
+            washer_s = cq.Workplane(wpl).workplane(offset=0.01).circle(w_od / 2 - 0.01).extrude(w_t - 0.01)
+            assert hit(spool, washer_s) == pytest.approx(0.0, abs=1e-6), f"{name}: perpendicular backing washer pocket {k}"
+            crimp_s = cq.Workplane(wpl).workplane(offset=w_t + 0.02).rect(wide - 0.04, thick - 0.04).extrude(2.2)
+            assert hit(spool, crimp_s) == pytest.approx(0.0, abs=1e-6), f"{name}: crimp seated on perpendicular washer {k}"
+            x_clear = w_t + (w_od / 2) * abs(d.z) + 0.05
             plane = cq.Plane(origin=(b.x, b.y, anc["z_floor"]), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
-            flat = cq.Workplane(plane).center(w_t + P.SPOOL_SEAT_DEPTH / 2 + 0.01, 0.0).rect(P.SPOOL_SEAT_DEPTH - 0.02, wide - 0.02).extrude(10.0)
+            flat = cq.Workplane(plane).center(x_clear + P.SPOOL_SEAT_DEPTH / 2, 0.0).rect(P.SPOOL_SEAT_DEPTH - 0.02, wide - 0.02).extrude(10.0)
             assert hit(spool, flat) == pytest.approx(0.0, abs=1e-6), f"{name}: open-top crimp seat & insertion {k}"
 
     # The wider sector lug still clears the hand mount at every corner of pitch and yaw.
