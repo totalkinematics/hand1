@@ -221,6 +221,13 @@ def test_decisions_l2_is_applied_with_the_model_numbers():
         assert f"{j.ratio:.3f} servo degrees per joint degree" in row, joint
     assert f"peak stall {L.peak_stall_a():.1f} A" in row and f"every servo stalled {L.all_stalled_a():.1f} A" in row
     assert f"supply limit {L.supply_limit_a():.1f} A" in row
+    # NEON-R6-2 / CARBON-R6-1: pin README.md wrist safety factors to live tools/loads.py
+    readme = (ROOT / "README.md").read_text()
+    wp, wy = L.wrist_load("wrist_pitch"), L.wrist_load("wrist_yaw")
+    assert (
+        f"{wp.sf_stall:.2f} / {wp.sf_cont:.2f} (pitch, stall / continuous) and "
+        f"{wy.sf_stall:.2f} / {wy.sf_cont:.2f} (yaw)"
+    ) in readme, "README.md wrist safety factors drifted from tools/loads.py"
 
 
 def test_readme_and_decisions_give_the_shell_length_the_cad_has():

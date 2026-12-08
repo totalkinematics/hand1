@@ -372,25 +372,30 @@ HORN_SCREW_CLEAR, HORN_SCREW_HEAD_D, HORN_SCREW_HEAD_H = 2.4, 4.4, 1.0
 SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat depth in wrist ring sector lug
 # MG90S mirrored forward-tangent servo_spool_cw / servo_spool_ccw positive-retention bore-normal
 # open-side crimper-bay #1 crimp anchors (audit 2026-12-07, NEON-R3-2, CARBON-R3-2, NEON-R4-3,
-# OPUS-R4-2, CARBON-R4-1, NEON-R5-1, OPUS-R5-1, OPUS-R5-2):
+# OPUS-R4-2, CARBON-R4-1, NEON-R5-1, OPUS-R5-1, OPUS-R5-2, NEON-R6-1):
 # - Mirrored pair (servo_spool_cw for the 7 side*col > 0 slots where G0=CW/G1=CCW; servo_spool_ccw for the 8
-#   side*col < 0 slots where G0=CCW/G1=CW) so ALL 30 MG90S tendons enter their 1.00 mm chordal bores in the
+#   side*col < 0 slots where G0=CCW/G1=CW) so ALL 30 MG90S tendons enter their 0.80 mm chordal bores in the
 #   forward winding direction (<= 61.5 deg bend, zero 122-131 deg backward hairpins);
 # - Full 1.203 mm (>= 1.20 mm, 3 perimeters) intact 360 deg top flange above Groove 1 (z = 5.267..6.47 mm)
 #   and full 1.800 mm intact 360 deg M2 screw head floor (z = 4.20..6.00 mm), plus a chunky C-shaped 0.60 mm
 #   stepped central anchor cap (r = 5.50 mm, z = 7.00..7.60 mm, inside the liner-free r <= 5.50 mm core)
 #   standing strictly behind both bore-normal bearing walls (zero < 1.20 mm slivers anywhere around the M2 head);
-# - Both 1.00 mm chordal bores exit strictly normally (90.0 deg incidence, zero grazing open slot, zero blind
-#   exit step) through upward-facing self-supporting bore-normal bearing walls (1.11 mm^2 actual solid bearing
-#   area for flat 1.90x1.00 and vertical 1.00x1.90 #1 crimps -> 24.6 MPa at 27.4 N stall <= 45 MPa PETG limit,
-#   0.54 mm^2 for uncrimped Ø1.30 mm ring; 100% unbroken >= 1.20 mm PETG behind the entire bore perimeter;
-#   >= 1.11 mm BRepClass3d-verified vertical PETG roof above Groove 1 and >= 2.79 mm above Groove 0) into wide
+# - Both 0.80 mm chordal bores (SERVO_SPOOL_ANCHOR_BORE = 0.80 mm, matching the #1 crimp tube's own 0.80 mm ID
+#   for 0.50 mm bare wire) exit strictly normally (90.0 deg incidence, zero grazing open slot, zero blind
+#   exit step) through upward-facing self-supporting bore-normal bearing walls. Under a physically conservative
+#   perimeter- and solid-area-conserving Beadalon #1 crimp stadium (OD 1.30 x ID 0.80 mm, C = pi*1.30 = 4.084 mm,
+#   solid tube+wire cross-section <= 1.021 mm^2): 0.754 mm^2 outer / 0.693 mm^2 solid-metal bearing area at
+#   t = 1.00 mm (1.47x1.00 mm -> 36.3 / 39.6 MPa at 27.4 N stall), 0.699 mm^2 outer / 0.628 mm^2 solid-metal at
+#   t = 0.90 mm (1.53x0.90 mm -> 39.2 / 43.6 MPa), and 0.825 mm^2 for uncrimped Ø1.30 mm ring (33.2 MPa) — all
+#   <= 45 MPa PETG limit (100% unbroken >= 1.20 mm PETG behind the entire bore perimeter; >= 1.10 mm
+#   BRepClass3d-verified vertical PETG roof above Groove 1 and >= 2.62 mm above Groove 0) into wide
 #   outward-relieved open-side crimper bays (deck z = 6.47 mm, blade bay z = 6.00 mm = M2 head floor across
 #   r = 2.40..6.42 mm, local crimp relief floor z = 5.25 mm inside r = 3.85..5.55 mm) that clear opposing
 #   >= 1.20 mm crimper blades down to crimp_mid.z - 0.50 mm with 0.0000 mm^3 overlap against spool, installed
-#   Ø4.4 mm M2 screw head, and all 15 bolted forearm shell windows, seat uncrimped Ø1.30 / horizontal 1.90x1.00 /
-#   vertical 1.00x1.90 #1 crimps + 0.30 mm tails with 0.0000 mm^3 interference, and clear all 30 overhead PTFE
-#   liners (>= +0.58 mm cap, >= +0.77 mm exact 3D crimp+tail) and P+ wrist rope (>= +1.11 mm cap, >= +1.01 mm crimp+tail).
+#   Ø4.4 mm M2 screw head, and all 15 bolted forearm shell windows, seat uncrimped Ø1.30 and flattened #1 crimps
+#   (verified up to a generous 1.90x1.00 / 1.00x1.90 clearance envelope) + 0.30 mm tails with 0.0000 mm^3
+#   interference, and clear all 30 overhead PTFE liners (>= +0.58 mm cap, >= +0.77 mm exact 3D crimp+tail)
+#   and P+ wrist rope (>= +1.11 mm cap, >= +1.01 mm crimp+tail).
 SERVO_SPOOL_CAP_R = 5.50  # stepped central anchor cap radius above z = SPOOL_HEIGHT = 7.00 mm
 SERVO_SPOOL_CAP_Z = 7.60  # stepped central anchor cap top z (0.60 mm above SPOOL_HEIGHT)
 SERVO_SPOOL_BAY_DECK_Z = 6.47  # outer open-side bay deck z (leaves 1.203 mm intact 360 deg top flange above G1; NEON-R5-1)
@@ -400,7 +405,7 @@ SERVO_SPOOL_POCKET_Z = 5.25  # local vertical-#1-crimp relief floor z (1.05 mm a
 SERVO_SPOOL_POCKET_FLAT_Z = 5.50  # local horizontal-#1-crimp relief floor z (1.30 mm above horn hub)
 SERVO_SPOOL_POCKET_R = (3.85, 5.55)  # radial span of local crimp relief (>= 1.20 mm wall to G1 at r = 6.75 mm)
 SERVO_SPOOL_POCKET = (1.30, 2.10, 1.50)  # (vertical-crimp relief width, horizontal-crimp relief width, #1 crimp length)
-SERVO_SPOOL_ANCHOR_BORE = 1.00  # passes 0.50 mm bare wire (ream with 1.0 mm hand drill); blocks 1.30 mm uncrimped & 1.90x1.00 flat #1 tubes (NEON-R4-3)
+SERVO_SPOOL_ANCHOR_BORE = 0.80  # passes 0.50 mm bare wire (0.15 mm radial clearance = #1 tube ID; ream with 0.8 mm hand drill); blocks Ø1.30 uncrimped & perimeter-conserving 1.47x1.00..1.53x0.90 flat #1 stadiums <= 45 MPa at 27.4 N stall (NEON-R6-1)
 SERVO_SPOOL_ANCHOR_R = 4.52  # bore exit radius on the bore-normal bearing wall (r <= 5.50 mm liner-free core)
 SERVO_SPOOL_ANCHOR_ANG = ((270.0, 230.0), (90.0, 130.0))  # (groove entry deg, bore-normal seat deg) for parity="cw" (G0=CW, G1=CCW); parity="ccw" mirrors across XZ
 SERVO_SPOOL_ANCHOR_Z_IN = (1.85, 4.78)  # groove root entry z for grooves 0 and 1

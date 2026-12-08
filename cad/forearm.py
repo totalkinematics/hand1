@@ -747,19 +747,24 @@ def servo_spool_parity(side: int, col: int) -> str:
 
 
 def servo_spool_anchors(parity: str = "cw") -> tuple[dict, dict]:
-    """Forward-tangent chordal 1.00 mm through-bores and outward-relieved bore-normal open-side
+    """Forward-tangent chordal 0.80 mm through-bores and outward-relieved bore-normal open-side
     crimper bays for mirrored MG90S spools (`servo_spool_cw`, `servo_spool_ccw`; audit 2026-12-07,
-    NEON-R3-2, CARBON-R3-2, NEON-R4-3, OPUS-R4-2, CARBON-R4-1, NEON-R5-1, OPUS-R5-1, OPUS-R5-2).
+    NEON-R3-2, CARBON-R3-2, NEON-R4-3, OPUS-R4-2, CARBON-R4-1, NEON-R5-1, OPUS-R5-1, OPUS-R5-2,
+    NEON-R6-1).
 
-    Every active MG90S tendon enters its 1.00 mm (SERVO_SPOOL_ANCHOR_BORE) chordal bore in the
-    true forward winding direction (<= 61.5 deg bend across all 30 tendons, zero backward hairpins)
-    and exits strictly normally (90.0 deg incidence, zero blind exit step) through an upward-facing
-    self-supporting bore-normal bearing wall (1.11 mm^2 actual solid bearing area for flat 1.90x1.00
-    and vertical 1.00x1.90 #1 crimps -> 24.6 MPa at 27.4 N stall <= 45 MPa PETG limit, 100% unbroken
-    >= 1.20 mm PETG behind the bore perimeter, >= 1.11 mm BRepClass3d-verified vertical roof above
-    Groove 1 and >= 2.79 mm above Groove 0) into a wide outward-relieved open-side crimper bay
-    (outer deck z = 6.47 mm leaving a 1.203 mm intact 360 deg top flange above Groove 1, blade bay
-    floor z = 6.00 mm flush with the intact 1.800 mm M2 screw floor across r = 2.40..6.42 mm, local
+    Every active MG90S tendon enters its 0.80 mm (SERVO_SPOOL_ANCHOR_BORE, matching the #1 crimp's
+    0.80 mm ID) chordal bore in the true forward winding direction (<= 61.5 deg bend across all 30
+    tendons, zero backward hairpins) and exits strictly normally (90.0 deg incidence, zero blind
+    exit step) through an upward-facing self-supporting bore-normal bearing wall. Under a physically
+    conservative perimeter- and solid-area-conserving Beadalon #1 crimp stadium (OD 1.30 x ID 0.80 mm,
+    C = pi*1.30 = 4.084 mm, solid tube+wire cross-section <= 1.021 mm^2): 0.754 mm^2 outer /
+    0.693 mm^2 solid-metal bearing area at 1.47x1.00 mm (36.3 / 39.6 MPa at 27.4 N stall),
+    0.699 mm^2 outer / 0.628 mm^2 solid-metal at 1.53x0.90 mm (39.2 / 43.6 MPa), and 0.825 mm^2
+    for uncrimped Ø1.30 mm (33.2 MPa) — all <= 45 MPa PETG limit (100% unbroken >= 1.20 mm PETG
+    behind the bore perimeter, >= 1.10 mm BRepClass3d-verified vertical roof above Groove 1 and
+    >= 2.62 mm above Groove 0) into a wide outward-relieved open-side crimper bay (outer deck
+    z = 6.47 mm leaving a 1.203 mm intact 360 deg top flange above Groove 1, blade bay floor
+    z = 6.00 mm flush with the intact 1.800 mm M2 screw floor across r = 2.40..6.42 mm, local
     crimp relief floor z = 5.25 mm inside r = 3.85..5.55 mm). Two opposing >= 1.20 mm crimper blades
     straddling an uncrimped Ø1.30 mm #1 tube descend all the way to crimp_mid.z - 0.50 mm with
     0.0000 mm^3 overlap against spool, installed M2 screw head, and all 15 bolted forearm shell
@@ -860,9 +865,9 @@ def _servo_spool_cap(parity: str = "cw") -> cq.Workplane:
 
 
 def _servo_spool_bore(k: int, parity: str = "cw") -> cq.Workplane:
-    """Chordal 1.00 mm forward-tangent through-bore for groove k of servo_spool, clipped cleanly
+    """Chordal 0.80 mm forward-tangent through-bore for groove k of servo_spool, clipped cleanly
     outside r_groove to the groove axial span (zero flange cut) and terminated at the bore-normal
-    bearing plane (zero blind exit step, zero far-wall gouge; CARBON-R4-1, NEON-R5-1)."""
+    bearing plane (zero blind exit step, zero far-wall gouge; CARBON-R4-1, NEON-R5-1, NEON-R6-1)."""
     r_fl = P.SPOOL_FLANGE_D / 2
     r_gr = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2
     gw = P.SERVO_SPOOL_GROOVE_W
@@ -881,7 +886,7 @@ def _servo_spool_bore(k: int, parity: str = "cw") -> cq.Workplane:
 
 def servo_spool(parity: str = "cw") -> cq.Workplane:
     """Two-groove antagonistic MG90S spool keyed to the trimmed single-arm horn, with 360 deg
-    intact groove flanges (1.203 mm top flange above Groove 1), mirrored forward-tangent 1.00 mm
+    intact groove flanges (1.203 mm top flange above Groove 1), mirrored forward-tangent 0.80 mm
     chordal bores ('cw' or 'ccw'), C-shaped stepped central anchor cap (r = 5.50 mm, z = 7.60 mm),
     and wide outward-relieved open-side crimper bays clearing opposing 1.20 mm blades through all
     15 bolted forearm shell windows."""
