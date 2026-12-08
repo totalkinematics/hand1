@@ -890,3 +890,38 @@ def test_the_horn_screw_check_gives_the_cads_plastic():
     text = (ROOT / "docs" / "assembly.md").read_text()
     for part, mm in data.horn_plastic().items():
         assert f"{mm:g} mm on {part}" in text, part
+
+
+def test_step_parts_panel_introduces_named_part_families_before_use(steps):
+    """OPUS-R9-2 + CARBON-R9-2: every manifest part family named for handling in a build step's text
+    must appear in that step's printed/show panel or an earlier step's, and Stage 0 Step 6 must
+    name index_intermediate (printed in Step 2) and list every tool its check table requires."""
+    seen: set[str] = set()
+    stage1_families = {
+        r"\bknuckle block\b": {f"knuckle_{f}" for f in P.FINGER_NAMES},
+        r"\bproximal (?:phalanx|tongue|cheeks)\b": {f"{f}_proximal" for f in P.FINGER_NAMES},
+        r"\bintermediate (?:phalanx|tongue|cheeks)\b": {f"{f}_intermediate" for f in P.FINGER_NAMES},
+        r"\bcoupler link\b": {f"{f}_coupler" for f in P.FINGER_NAMES},
+        r"\bdistal (?:phalanx|tongue)\b": {f"{f}_distal" for f in P.FINGER_NAMES},
+        r"\b(?:fingertip|tpu) pad\b": {f"{f}_pad" for f in P.FINGER_NAMES},
+    }
+    for s in steps:
+        seen.update(s.printed)
+        if s.stage == 1:
+            low = s.text.lower()
+            for pattern, family in stage1_families.items():
+                if re.search(pattern, low):
+                    assert family <= seen, f"OPUS-R9-2: Stage 1 Step {s.n} ({s.title}) names {pattern!r} before {sorted(family - seen)} appear in printed"
+        elif s.stage >= 2:
+            # Any explicit <code>part_name</code> matching a manifest STL in the step body (excluding Stage 4 pull test on spare wrist_yaw_spool)
+            if s.key == "pull":
+                continue
+            for code_part in re.findall(r"<code>([\w]+)</code>", s.text):
+                if code_part in data.PRINTED:
+                    assert code_part in seen, f"OPUS-R9-2: Stage {s.stage} Step {s.n} ({s.title}) names {code_part!r} before it appears in printed"
+    step6 = next(s for s in steps if s.stage == 0 and "Check the rope" in s.title)
+    assert "index_intermediate" in step6.table
+    assert {"magnifier", "calipers", "drills", "hex", "cutters", "eyes", "driver", "crimper", "weight"} <= set(step6.tools)
+    step7 = next(s for s in steps if s.title == "Bearings into the tongues")
+    assert all(f"knuckle_{f}" in step7.printed for f in P.FINGER_NAMES)
+    assert any(p == "knuckle_index" for p, _, _ in (step7.show or []))

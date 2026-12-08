@@ -3020,7 +3020,8 @@ def test_r9_neon_r8_1_hand_end_080_reaming_precedes_dowel_pressing_and_not_post_
     steps = book.steps()
     by_title = {s.title: s for s in steps}
 
-    # 1. Guide Stage 1: reaming in Step 7 (before Step 8 & before bearings/dowels), with "drills" tool
+    # 1. Guide Stage 1: reaming in Step 7 (before Step 8 & before bearings/dowels), with "drills" tool,
+    #    knuckle blocks listed in printed/show (OPUS-R9-2), and opposite entry faces noted (NEON-R9-3)
     s_f_bear = by_title["Bearings into the tongues"]
     s_f_link = by_title["Coupler link onto the ear"]
     s_f_pip = by_title["Middle joint (PIP)"]
@@ -3028,44 +3029,62 @@ def test_r9_neon_r8_1_hand_end_080_reaming_precedes_dowel_pressing_and_not_post_
     s_f_pad = by_title["Fingertip pad, then clear the channels"]
     assert s_f_bear.n < s_f_link.n < s_f_pip.n < s_f_mcp.n
     assert "drills" in s_f_bear.tools, f"NEON-R8-1: Stage 1 Step {s_f_bear.n} missing 'drills' tool"
+    for f in P.FINGER_NAMES:
+        assert f"knuckle_{f}" in s_f_bear.printed, f"OPUS-R9-2: Stage 1 Step {s_f_bear.n} printed missing knuckle_{f}"
+    assert any(p == "knuckle_index" for p, _, _ in (s_f_bear.show or [])), "OPUS-R9-2: Stage 1 Step 7 show missing knuckle block"
     ftxt = s_f_bear.text.lower()
     assert "0.8 mm" in ftxt and "0.5 mm" in ftxt and "knuckle" in ftxt and "24 seats" in ftxt
+    assert "proximal -z" in ftxt and "distal +z" in ftxt, "NEON-R9-3: Stage 1 Step 7 missing opposite ream entry faces"
     assert ftxt.index("ream") < ftxt.index("press two mf63zz"), "NEON-R8-1: finger reaming must precede pressing bearings"
     assert "0.8 mm" in s_f_pad.text.lower() and "1.2 mm" in s_f_pad.text.lower(), "NEON-R8-1: Step 13 must align with pre-reamed 0.8 mm throats + 1.2 mm channels"
 
-    # 2. Guide Stage 3: reaming in Step 21 (before thumb bearings/dowels in Steps 21-23), with "drills" tool
+    # 2. Guide Stage 3: loose thumb_pinion reaming in Step 20 (OPUS-R9-1) AND thumb phalanges in Step 21
+    s_t_gears = by_title["Pinion and rotor"]
     s_t_bear = by_title["Bearings into the thumb tongues"]
     s_t_joints = by_title["Thumb joints (MCP, IP)"]
     s_t_cmc = by_title["Thumb onto the rotor (CMC)"]
-    assert s_t_bear.n < s_t_joints.n < s_t_cmc.n
+    assert s_t_gears.n < s_t_bear.n < s_t_joints.n < s_t_cmc.n
+    assert "drills" in s_t_gears.tools, f"OPUS-R9-1: Stage 3 Step {s_t_gears.n} missing 'drills' tool"
+    gtxt = s_t_gears.text.lower()
+    assert "0.8 mm" in gtxt and "thumb_pinion" in gtxt and "groove side" in gtxt and gtxt.index("ream") < gtxt.index("press a 3")
     assert "drills" in s_t_bear.tools, f"NEON-R8-1: Stage 3 Step {s_t_bear.n} missing 'drills' tool"
     ttxt = s_t_bear.text.lower()
     assert "0.8 mm" in ttxt and "0.5 mm" in ttxt and "thumb_metacarpal" in ttxt and "thumb_proximal" in ttxt
+    assert "distal +z" in ttxt, "NEON-R9-3: Stage 3 Step 21 missing distal +Z ream entry face"
     assert ttxt.index("ream") < ttxt.index("press two mf63zz"), "NEON-R8-1: thumb reaming must precede pressing bearings"
 
-    # 3. Guide Stage 6: Step 48 must NOT instruct post-pinning reaming or list "drills"; thumb pinion lift-off ream stays intact
+    # 3. Guide Stage 6: Step 48 must NOT instruct post-pinning reaming or list "drills"; Step 50 lifts thumb_rotor first (OPUS-R9-1)
     s_f_anc = by_title["Anchor and route the finger tendons"]
     assert "ream the 0.8 mm" not in s_f_anc.text.lower() and "drills" not in s_f_anc.tools, (
         f"NEON-R8-1: Stage 6 Step {s_f_anc.n} still instructs post-pinning reaming or lists drills"
     )
     s_t_rot = next(s for s in steps if s.key == "rot-liners")
-    assert "lift the pinion off its bearings" in s_t_rot.text.lower() and "ream" in s_t_rot.text.lower() and "drills" in s_t_rot.tools
+    rtxt = s_t_rot.text.lower()
+    assert "lift the pinion off its bearings" not in rtxt and "lifts cleanly" not in rtxt
+    assert "thumb_rotor" in rtxt and "3.4 mm" in rtxt and "pre-reamed" in rtxt
+    assert rtxt.index("lift <code>thumb_rotor</code>") < rtxt.index("lift <code>thumb_pinion</code>")
 
-    # 4. docs/assembly.md Sections 4 and 6: loose-part 0.8 mm reaming BEFORE pressing bearings/dowels; Section 9 pinion lift-off intact
+    # 4. docs/assembly.md Sections 4 and 6: loose-part 0.8 mm reaming BEFORE pressing bearings/dowels;
+    #    Section 6 drops false pinion lift-cleanly claim and reams thumb_pinion loose; Section 9 lifts rotor first
     asm = (root / "docs" / "assembly.md").read_text()
+    assert "lifts cleanly off its bearings" not in asm.lower(), "OPUS-R9-1: false pinion 'lifts cleanly' claim remains in docs/assembly.md"
     sec4 = asm[asm.index("## 4. Fingers") : asm.index("## 5. Palm")].lower()
     assert "0.8 mm" in sec4 and "0.5 mm" in sec4 and "knuckle" in sec4 and "24 seats" in sec4
+    assert "proximal `-z`" in sec4 and "distal `+z`" in sec4, "NEON-R9-3: docs/assembly.md Section 4 missing opposite ream entry faces"
     assert sec4.index("hand-ream") < sec4.index("press two mf63zz") < sec4.index("press a 3 mm dowel"), (
         "NEON-R8-1: docs/assembly.md Section 4 must ream loose 0.8 mm throats before pressing bearings/dowels"
     )
     assert "pre-reamed `0.8 mm`" in sec4 and "`1.2 mm`" in sec4
     sec6 = asm[asm.index("## 6. Thumb") : asm.index("## 7. Wrist gimbal")].lower()
-    assert "0.8 mm" in sec6 and "0.5 mm" in sec6 and "thumb_metacarpal" in sec6 and "thumb_proximal" in sec6
-    assert sec6.index("hand-ream") < sec6.index("press two mf63zz") < sec6.index("press a 3 mm dowel"), (
-        "NEON-R8-1: docs/assembly.md Section 6 must ream loose thumb 0.8 mm throats before pressing bearings/dowels"
+    assert "0.8 mm" in sec6 and "0.5 mm" in sec6 and "thumb_pinion" in sec6 and "thumb_metacarpal" in sec6 and "thumb_proximal" in sec6
+    assert "groove side" in sec6 and "distal `+z`" in sec6
+    assert sec6.index("hand-ream") < sec6.index("press two mf63zz") < sec6.index("press a 3 × 18 mm dowel"), (
+        "NEON-R8-1/OPUS-R9-1: docs/assembly.md Section 6 must ream loose thumb_pinion and thumb phalanges before pressing bearings/dowels"
     )
     sec9 = asm[asm.index("## 9. Tendons") : asm.index("## 10. Roll base")].lower()
-    assert "lift the pinion off its plate bearings, ream each 0.8 mm chordal bore" in sec9
+    assert "lift the pinion off its plate bearings" not in sec9
+    assert "3.4 mm" in sec9 and "pre-reamed" in sec9
+    assert sec9.index("lift `thumb_rotor`") < sec9.index("lift `thumb_pinion`")
 
 
 def test_r9_neon_r8_2_bom_and_docs_screw_kit_checklist_includes_horn_centre_screws():
@@ -3258,10 +3277,12 @@ def test_r9_opus_r8_1_mg90s_per_groove_turn_bounds_window_and_remedy_match_cad()
 
 
 def test_r9_opus_r8_3_side_printed_hand_end_seat_1x_bare_petg_bench_check():
-    """OPUS-R8-3: Stage 0 bench checks in docs/assembly.md (§1 step 11), tools/guide/book.py
-    (Stage 0 Step 6 & Stage 8 calibration confirmation), and docs/calibration.md (§3 step 4)
-    must include a 2.8 kg (27.4 N, 1x stall) / 60 s bare-PETG bearing check on a side-printed
-    hand-end #1-crimp seat (index_proximal or knuckle block) alongside flat-printed servo_spool_cw."""
+    """OPUS-R8-3 + NEON-R9-2 + CARBON-R9-2: Stage 0 bench checks in docs/assembly.md (§1 step 11 & §11),
+    docs/decisions.md (L4), tools/guide/book.py (Stage 0 Step 6 & Stage 8 calibration confirmation),
+    and docs/calibration.md (§3 step 4) must include a 2.8 kg (27.4 N, 1x stall) / 60 s bare-PETG
+    bearing check on a side-printed hand-end #1-crimp seat explicitly naming index_intermediate
+    (the phalanx printed in Stage 0 Step 2) alongside index_proximal / knuckle block and flat-printed
+    servo_spool_cw, and Stage 0 Step 6 must list all tools required by its table."""
     from pathlib import Path
 
     from tools.guide import book
@@ -3269,23 +3290,324 @@ def test_r9_opus_r8_3_side_printed_hand_end_seat_1x_bare_petg_bench_check():
     root = Path(__file__).resolve().parents[1]
     asm = (root / "docs" / "assembly.md").read_text()
     step11 = asm[asm.index("11. **MG90S spool") : asm.index("## 2. Printing")]
-    for needle in ("servo_spool_cw", "side-printed", "index_proximal", "knuckle", "2.8 kg", "27.4 N", "60 s", "indentation"):
-        assert needle in step11, f"OPUS-R8-3: docs/assembly.md step 11 missing {needle!r}"
+    for needle in ("servo_spool_cw", "side-printed", "index_intermediate", "index_proximal", "knuckle", "2.8 kg", "27.4 N", "60 s", "indentation"):
+        assert needle in step11, f"OPUS-R8-3/NEON-R9-2: docs/assembly.md step 11 missing {needle!r}"
+    sec11 = asm[asm.index("## 11. What is still open") : asm.index("## 12. Service")]
+    for needle in ("servo_spool_cw", "index_intermediate", "index_proximal", "knuckle"):
+        assert needle in sec11, f"NEON-R9-2: docs/assembly.md section 11 missing {needle!r}"
 
     cal = (root / "docs" / "calibration.md").read_text()
     cal_step4 = cal[cal.index("4. Confirm the Stage-0") : cal.index("5. Check that the finger")]
-    for needle in ("servo_spool_cw", "side-printed", "index_proximal", "knuckle", "27.4 N", "2.8 kg", "60 s"):
-        assert needle in cal_step4, f"OPUS-R8-3: docs/calibration.md section 3 step 4 missing {needle!r}"
+    for needle in ("servo_spool_cw", "side-printed", "index_intermediate", "index_proximal", "knuckle", "27.4 N", "2.8 kg", "60 s"):
+        assert needle in cal_step4, f"OPUS-R8-3/NEON-R9-2: docs/calibration.md section 3 step 4 missing {needle!r}"
+
+    dec = (root / "docs" / "decisions.md").read_text()
+    l4 = next(ln for ln in dec.splitlines() if ln.startswith("| L4 |"))
+    for needle in ("servo_spool_cw", "side-printed", "index_intermediate", "index_proximal", "knuckle", "27.4 N", "2.8 kg", "60 s"):
+        assert needle in l4, f"NEON-R9-2: docs/decisions.md L4 missing {needle!r}"
 
     steps = book.steps()
     step6 = next(s for s in steps if s.stage == 0 and "Check the rope" in s.title)
-    for needle in ("servo_spool_cw", "side-printed", "index_proximal", "knuckle", "2.8 kg", "27.4 N", "60 s"):
-        assert needle in step6.table, f"OPUS-R8-3: guide Stage 0 Step 6 missing {needle!r}"
+    for needle in ("servo_spool_cw", "side-printed", "index_intermediate", "index_proximal", "knuckle", "2.8 kg", "27.4 N", "60 s"):
+        assert needle in step6.table, f"OPUS-R8-3/CARBON-R9-2: guide Stage 0 Step 6 missing {needle!r}"
+    want_tools = {"magnifier", "calipers", "drills", "hex", "cutters", "eyes", "driver", "crimper", "weight"}
+    assert want_tools <= set(step6.tools), f"CARBON-R9-2: Stage 0 Step 6 missing tools {sorted(want_tools - set(step6.tools))}"
 
     cal_set = next(s for s in steps if s.title == "Set each tendon pair")
     cal_chk = " ".join(c.text for c in cal_set.checks)
-    for needle in ("servo_spool_cw", "side-printed", "index_proximal", "knuckle", "2.8 kg", "27.4 N", "60 s"):
-        assert needle in cal_chk, f"OPUS-R8-3: guide Set each tendon pair check missing {needle!r}"
+    for needle in ("servo_spool_cw", "side-printed", "index_intermediate", "index_proximal", "knuckle", "2.8 kg", "27.4 N", "60 s"):
+        assert needle in cal_chk, f"OPUS-R8-3/NEON-R9-2: guide Set each tendon pair check missing {needle!r}"
+
+
+# --- R10 Blind Council Fixes (CARBON-R9-1..2, NEON-R9-1..3, OPUS-R9-1..2) ---
+def test_r10_carbon_r9_1_all_080_bores_rigid_drill_and_pin_vise_clearance():
+    """CARBON-R9-1 + NEON-R9-3: Verify real 3D B-Rep rigid 0.798/0.800 mm micro-drill reachability
+    (extending 20-25 mm straight out to open air on at least one end) across EVERY 0.80 mm bore
+    in the hand — thumb_pinion G0/G1 (plus Ø5.0 mm pin-vise chuck at 8 mm stickout and committed
+    STL FCL approach), servo_spool_cw/ccw G0/G1, all 10 anchored phalanges (distal +Z pocket),
+    and all 4 knuckle blocks (proximal -Z back face clear while distal +Z is cheek-blocked)."""
+    from pathlib import Path
+
+    import numpy as np
+    import trimesh
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from trimesh.collision import CollisionManager
+
+    from cad import fingers as FG
+    from cad import forearm as F
+    from cad import palm as PL
+    from cad import thumb as T
+    from cad import wrist as W
+
+    root = Path(__file__).resolve().parents[1]
+
+    def bdist(a, b) -> float:
+        return BRepExtrema_DistShapeShape(a.val().wrapped, b.val().wrapped).Value()
+
+    # 1. thumb_pinion (both G0 and G1): rigid 0.798 & 0.800 mm drill 25 mm out from groove side (-u),
+    #    Ø5.0 mm pin-vise chuck at 8 mm stickout, all 3D walls >= 1.23 mm, and committed STL FCL check.
+    assert P.THUMB_PINION_ANCHOR_Z[1] == (4.60, 4.45) and P.THUMB_PINION_POCKET_Z[1] == 5.45
+    pin = T.thumb_pinion()
+    r_drum, r_gr, gw = P.SPOOL_FLANGE_D / 2, T.DRUM_ROOT_R, P.SERVO_SPOOL_GROOVE_W
+    axle = T._zcyl(P.BEARING_AXLE_D / 2, -1.0, T.AXLE_TOP)
+    g_voids = [T._zcyl(r_drum + 1.0, zc - gw / 2, zc + gw / 2).cut(T._zcyl(r_gr, zc - gw, zc + gw)) for zc in T.DRUM_GROOVE_Z]
+    neck_ext = T._zcyl(r_drum + 2.0, P.THUMB_DRUM_H, T.DRUM_LAYER).cut(
+        T._zcyl(T.root_radius(P.THUMB_PINION_TEETH) - 0.2, P.THUMB_DRUM_H - 0.5, T.DRUM_LAYER + 0.5)
+    )
+    bot_plane = cq.Workplane("XY").rect(30, 30).extrude(-1.0)
+    bores = [T._pinion_anchor_bore(k) for k in range(2)]
+    pockets = [T._pinion_anchor_pocket(k) for k in range(2)]
+    cm = CollisionManager()
+    cm.add_object("pin", trimesh.load(root / "stl" / "thumb" / "thumb_pinion.stl", force="mesh"))
+
+    for k, anc in enumerate(T.thumb_pinion_anchors()):
+        a, b = np.array(anc["entry"], float), np.array(anc["seat"], float)
+        seg_l = float(np.linalg.norm(b - a))
+        u = (b - a) / seg_l
+        for d_drill in (0.798, 0.800):
+            drill = cq.Workplane("XY").add(
+                cq.Solid.makeCylinder(d_drill / 2.0, 25.0 + seg_l, cq.Vector(*(a - 25.0 * u)), cq.Vector(*u))
+            )
+            assert W._overlap(pin, drill) == pytest.approx(0.0, abs=1e-5), (
+                f"CARBON-R9-1: thumb_pinion G{k} rigid {d_drill:.3f} mm drill blocked from groove side"
+            )
+        chuck = cq.Workplane("XY").add(cq.Solid.makeCylinder(2.5, 25.0, cq.Vector(*(a - 33.0 * u)), cq.Vector(*u)))
+        assert W._overlap(pin, chuck) == pytest.approx(0.0, abs=1e-5) and bdist(pin, chuck) >= 1.0, (
+            f"CARBON-R9-1: thumb_pinion G{k} pin-vise chuck hits drum at 8 mm stickout"
+        )
+        # Committed STL FCL approach check outside bore mouth
+        seg = trimesh.creation.cylinder(radius=0.40, segment=[a - 10.0 * u, a - 0.5 * u], sections=32)
+        assert not cm.in_collision_single(seg), f"CARBON-R9-1: committed thumb_pinion.stl G{k} blocks 0.80 mm drill approach"
+        for cname, other in (
+            ("bore_axle", axle),
+            ("bore_other_groove", g_voids[1 - k]),
+            ("bore_neck", neck_ext),
+            ("bore_bottom", bot_plane),
+            ("pkt_axle", axle),
+            ("pkt_groove0", g_voids[0]),
+            ("pkt_groove1", g_voids[1]),
+            ("pkt_other_bore", bores[1 - k]),
+            ("pkt_neck", neck_ext),
+        ):
+            src = bores[k] if cname.startswith("bore") else pockets[k]
+            assert bdist(src, other) >= 1.23, f"CARBON-R9-1: thumb_pinion G{k} {cname} wall = {bdist(src, other):.3f} mm < 1.23 mm"
+
+    # 2. servo_spool_cw and servo_spool_ccw (both grooves): rigid 0.798 mm drill 20 mm out from open-side bay (+u)
+    for parity in F.SERVO_SPOOL_PARITIES:
+        sp = F.servo_spool(parity)
+        for k, anc in enumerate(F.servo_spool_anchors(parity)):
+            a, b = np.array(anc["entry"], float), np.array(anc["seat"], float)
+            seg_l = float(np.linalg.norm(b - a))
+            u = (b - a) / seg_l
+            drill_seat = cq.Workplane("XY").add(cq.Solid.makeCylinder(0.798 / 2.0, seg_l + 20.0, cq.Vector(*a), cq.Vector(*u)))
+            assert W._overlap(sp, drill_seat) < 1e-4, f"CARBON-R9-1: servo_spool_{parity} G{k} rigid drill blocked from bay side"
+
+    # 3. All 10 anchored phalanges (20 seats): rigid 0.798 mm drill 20 mm out from distal +Z ferrule pocket
+    checked_ph = 0
+    for chain in (*P.FINGER_NAMES, "thumb"):
+        lengths = P.FINGER_LENGTHS[chain]
+        for i in (0, 1):
+            part = FG.phalanx(chain, i)
+            length = lengths[i]
+            s0 = sum(lengths[:i])
+            _, t_e = FG.section(chain, s0 + length)
+            child = FG.FINGER_JOINTS[i + 1]
+            z_end = length - math.hypot(child.tongue_r + P.CLEARANCE, t_e / 2) - P.CLEARANCE
+            _, t_z = FG.section(chain, s0 + z_end)
+            z_step = z_end - P.FERRULE_POCKET_DEPTH - P.MIN_WALL
+            for x, anchor in FG._channels(i):
+                if not anchor:
+                    continue
+                for side in (1, -1):
+                    y = side * (t_z / 2 - P.MIN_WALL - P.TENDON_BORE / 2)
+                    drill_dist = cq.Workplane("XY").add(
+                        cq.Solid.makeCylinder(0.798 / 2.0, 20.0 + (z_end - z_step) + 0.5, cq.Vector(x, y, z_step - 0.5), cq.Vector(0, 0, 1))
+                    )
+                    assert W._overlap(part, drill_dist) < 1e-4, f"CARBON-R9-1: {chain}[{i}] side={side} blocked from distal +Z"
+                    checked_ph += 1
+    assert checked_ph == 20
+
+    # 4. All 4 knuckle blocks (8 seats): rigid 0.798 mm drill 20 mm out from proximal -Z back face is clear,
+    #    while distal +Z entry is blocked by the MCP cheeks (proving NEON-R9-3's opposite entry faces!).
+    checked_kn = 0
+    for f in P.FINGER_NAMES:
+        kn = PL.knuckle(f)
+        _, _, z_end = PL.knuckle_dims(f)
+        z_floor = z_end - P.FERRULE_POCKET_DEPTH
+        for s in (1, -1):
+            x = s * PL.abd_anchor_x(f)
+            drill_prox = cq.Workplane("XY").add(
+                cq.Solid.makeCylinder(0.798 / 2.0, z_floor + 30.0, cq.Vector(x, 0.0, -30.0), cq.Vector(0, 0, 1))
+            )
+            drill_dist = cq.Workplane("XY").add(
+                cq.Solid.makeCylinder(0.798 / 2.0, 20.0 + P.FERRULE_POCKET_DEPTH + P.MIN_WALL, cq.Vector(x, 0.0, z_floor - P.MIN_WALL), cq.Vector(0, 0, 1))
+            )
+            assert W._overlap(kn, drill_prox) < 1e-4, f"CARBON-R9-1: knuckle_{f} s={s} blocked from proximal -Z"
+            assert W._overlap(kn, drill_dist) > 1.0, f"NEON-R9-3: expected knuckle_{f} distal +Z to be blocked by MCP cheeks"
+            checked_kn += 1
+    assert checked_kn == 8
+
+
+def test_r10_opus_r9_1_thumb_pinion_vertical_lift_clearance_brep_and_fcl():
+    """OPUS-R9-1: Real B-Rep and FCL vertical lift-clearance geometry test proving:
+    1. thumb_rotor's 24T gear overhangs thumb_pinion's r=9.0 drum by 3.4 mm (1.0 mm stack gap),
+       so lifting thumb_pinion alone along +Z collides with thumb_rotor at 1.0 mm across J13 = 0/45/90 deg
+       (long before clearing its 7.0 mm proud axle dowel).
+    2. Lifting thumb_rotor + thumb chain first (or lifting thumb_rotor + thumb chain + thumb_pinion
+       together) through 0..12 mm along +Z has ZERO new collisions across J13 = 0/45/90 deg."""
+    from pathlib import Path
+
+    import numpy as np
+    import trimesh
+    from trimesh.collision import CollisionManager
+
+    from cad import kinematics as K
+    from cad import thumb as T
+    from cad import wrist as W
+
+    root = Path(__file__).resolve().parents[1]
+    overhang = P.SPOOL_FLANGE_D / 2 + T.tip_radius(P.THUMB_DRIVEN_TEETH) - P.THUMB_GEAR_CENTRES
+    dowel_proud = P.THUMB_AXLE_LEN - T.AXLE_TOP
+    assert overhang == pytest.approx(3.4, abs=1e-6)
+    assert P.THUMB_STACK_GAP == pytest.approx(1.0, abs=1e-6)
+    assert dowel_proud == pytest.approx(7.0, abs=1e-6)
+
+    # 1. Exact B-Rep interference check: lifting meshed thumb_pinion alone hits thumb_rotor at 1.5 and 7.0 mm
+    pin_wp = T.thumb_pinion().rotate((0, 0, 0), (0, 0, 1), T.PINION_PHASE_DEG)
+    rot_wp = T.thumb_rotor().translate((P.THUMB_GEAR_CENTRES, 0, 0))
+    assert W._overlap(pin_wp, rot_wp) == pytest.approx(0.0, abs=1e-5), "meshed gears must not collide at rest"
+    for lift_mm in (1.5, dowel_proud):
+        ov = W._overlap(pin_wp.translate((0, 0, lift_mm)), rot_wp)
+        assert ov > 1.0, f"OPUS-R9-1: expected thumb_pinion B-Rep hit against thumb_rotor at lift={lift_mm} mm (got {ov:.4f})"
+
+    # 2. Full-assembly FCL vertical sweep on committed STLs across J13 in {0, 45, 90} deg
+    meshes = {i.stl: trimesh.load(root / "stl" / i.stl, force="mesh") for i in K.INSTANCES}
+    thumb_chain = {"thumb_rotor", "thumb_metacarpal", "thumb_proximal", "thumb_distal", "thumb_coupler", "thumb_pad"}
+    for j13 in (0.0, 45.0, 90.0):
+        tf = K.instance_transforms({"thumb_cmc_rot": j13})
+        cm_rest = CollisionManager()
+        for inst in K.INSTANCES:
+            if inst.name != "thumb_pinion":
+                cm_rest.add_object(inst.name, meshes[inst.stl], transform=tf[inst.name])
+        m_pin = meshes["thumb/thumb_pinion.stl"]
+        # At rest, pinion has no contact with thumb_rotor
+        _, names0 = cm_rest.in_collision_single(m_pin, transform=tf["thumb_pinion"], return_names=True)
+        assert "thumb_rotor" not in names0
+        # Sweeping pinion alone 0 -> dowel_proud + 0.5 mm hits thumb_rotor at ~1.0 mm
+        hit_rotor_at = None
+        for lift in np.linspace(0.5, dowel_proud + 0.5, 15):
+            tl = tf["thumb_pinion"].copy()
+            tl[:3, 3] += tl[:3, 2] * lift
+            _, names = cm_rest.in_collision_single(m_pin, transform=tl, return_names=True)
+            if "thumb_rotor" in names:
+                hit_rotor_at = float(lift)
+                break
+        assert hit_rotor_at is not None and hit_rotor_at <= 1.5, (
+            f"OPUS-R9-1: J13={j13}: expected pinion-alone hit on thumb_rotor by 1.5 mm, got {hit_rotor_at}"
+        )
+
+        # Lifting rotor + thumb chain alone (leaving pinion seated) OR rotor + thumb chain + pinion together
+        # through 0..12 mm along +Z has ZERO new contacts
+        for moving_set in (thumb_chain, thumb_chain | {"thumb_pinion"}):
+            cm_static = CollisionManager()
+            for inst in K.INSTANCES:
+                if inst.name not in moving_set:
+                    cm_static.add_object(inst.name, meshes[inst.stl], transform=tf[inst.name])
+            for lift in np.linspace(0.5, 12.0, 24):
+                cm_mov = CollisionManager()
+                for inst in K.INSTANCES:
+                    if inst.name in moving_set:
+                        tl = tf[inst.name].copy()
+                        tl[:3, 3] += tf["thumb_rotor"][:3, 2] * lift
+                        cm_mov.add_object(inst.name, meshes[inst.stl], transform=tl)
+                is_col, pairs = cm_static.in_collision_other(cm_mov, return_names=True)
+                assert not is_col, f"OPUS-R9-1: J13={j13} lift={lift:.1f} mm unexpected contact {pairs}"
+
+
+def test_r10_neon_r9_1_thumb_pinion_clocking_at_j13_45_and_docs():
+    """NEON-R9-1: Verify thumb_pinion drop-in tooth clocking math at J13 = 45 deg across all 16 teeth
+    and continuous 0.5 deg grid (pure ±67.5 deg stroke and ±87.5 deg with ±20 deg trim), pinning the
+    exact [0.917, 2.00] turn single-layer pass window and verifying that the documented palmar/radial
+    (-Y/+X) bore-entry / dorsal/ulnar (+Y/-X) crimp-pocket orientation stays strictly inside
+    [0.917, 2.00] turns across the ±11.25 deg half-tooth step in both docs/assembly.md and book.py."""
+    from pathlib import Path
+
+    from cad import palm as PL
+    from cad import thumb as T
+    from tools.guide import book
+
+    anchors = T.thumb_pinion_anchors()
+    seats = PL.rot_seats()
+    j13 = P.JOINT_BY_NAME["thumb_cmc_rot"]
+    mid_j13 = (j13.lo + j13.hi) / 2.0
+    assert mid_j13 == pytest.approx(45.0)
+    half_pure = P.THUMB_GEAR_RATIO * (j13.hi - j13.lo) / 2.0  # 67.5 deg
+    half_trim = half_pure + P.CAL_TRIM_LIMIT_DEG  # 87.5 deg
+    base_rot = T.PINION_PHASE_DEG + P.THUMB_GEAR_RATIO * mid_j13  # 78.75 deg
+    tooth_step = 360.0 / P.THUMB_PINION_TEETH  # 22.5 deg
+    lo_floor = 330.0 / 360.0  # 0.91667 turns
+
+    def _turn_bounds(tot_rot_deg: float) -> tuple[list[float], tuple[float, float], tuple[float, float]]:
+        mids = []
+        p_lo, p_hi, t_lo, t_hi = math.inf, -math.inf, math.inf, -math.inf
+        for k, anc in enumerate(anchors):
+            a = anc["entry"]
+            anc_deg = math.degrees(math.atan2(a[1], a[0])) % 360.0
+            cx, cy, _ = T.drum_grooves()[k]
+            tx, ty = seats[k].tangent[0] - cx, seats[k].tangent[1] - cy
+            tan_hand = math.degrees(math.atan2(ty, tx)) % 360.0
+            wdir = -seats[k].sense
+            w_mid = (wdir * ((anc_deg + tot_rot_deg) - tan_hand)) % 360.0 + 360.0
+            mids.append(w_mid / 360.0)
+            p_lo, p_hi = min(p_lo, (w_mid - half_pure) / 360.0), max(p_hi, (w_mid + half_pure) / 360.0)
+            t_lo, t_hi = min(t_lo, (w_mid - half_trim) / 360.0), max(t_hi, (w_mid + half_trim) / 360.0)
+        return mids, (p_lo, p_hi), (t_lo, t_hi)
+
+    # Continuous 0.5 deg sweep around CAD J13 = 45 deg
+    ok_pure, ok_trim = [], []
+    for i in range(-360, 361):
+        d = i * 0.5
+        _, (p_lo, p_hi), (t_lo, t_hi) = _turn_bounds(base_rot + d)
+        if p_lo >= lo_floor and p_hi <= 2.0:
+            ok_pure.append(d)
+        if t_lo >= lo_floor and t_hi <= 2.0:
+            ok_trim.append(d)
+    assert (min(ok_pure), max(ok_pure)) == pytest.approx((-70.0, 145.5), abs=0.5)
+    assert (min(ok_trim), max(ok_trim)) == pytest.approx((-50.0, 125.5), abs=0.5)
+    center_delta = (min(ok_trim) + max(ok_trim)) / 2.0
+    assert center_delta == pytest.approx(37.75, abs=0.5)
+
+    # Verify the documented palmar/radial (-Y/+X) bore-entry / dorsal/ulnar (+Y/-X) pocket clocking:
+    # centered at base_rot + center_delta (~116.5 deg), entries midpoint (-X_local) points (+X, -Y)
+    # and pockets side (+X_local) points (-X, +Y). Every drop-in within ±half-tooth (±11.25 deg) of
+    # teeth +1 and +2 (and even ±75 deg!) stays strictly inside [0.917, 2.00] turns with ±20 deg trim.
+    tot_center = base_rot + center_delta
+    rad = math.radians(tot_center)
+    entry_dir = (-math.cos(rad), -math.sin(rad))
+    pocket_dir = (math.cos(rad), math.sin(rad))
+    assert entry_dir[0] > 0.3 and entry_dir[1] < -0.7, f"expected entries palmar/radial (+X/-Y), got {entry_dir}"
+    assert pocket_dir[0] < -0.3 and pocket_dir[1] > 0.7, f"expected pockets dorsal/ulnar (-X/+Y), got {pocket_dir}"
+
+    for tooth in (1, 2):
+        tot = base_rot + tooth * tooth_step
+        mids, (p_lo, p_hi), (t_lo, t_hi) = _turn_bounds(tot)
+        assert 1.35 <= mids[0] <= 1.45 and 1.35 <= mids[1] <= 1.46
+        assert lo_floor < p_lo and p_hi < 2.0
+        assert 1.10 < t_lo and t_hi < 1.70
+        for dt in (-tooth_step / 2.0, 0.0, tooth_step / 2.0):
+            _, _, (tl, th) = _turn_bounds(tot + dt)
+            assert lo_floor < tl and th < 2.0, f"NEON-R9-1: tooth {tooth} dt={dt:+.2f} out of [0.917, 2.00]: [{tl:.3f}, {th:.3f}]"
+
+    # Both docs/assembly.md §9 step 4 and guide Step 50 must state the clocking
+    root = Path(__file__).resolve().parents[1]
+    asm = (root / "docs" / "assembly.md").read_text()
+    j13_step = asm[asm.index("4. Anchor and wind the J13 pair") : asm.index("5. Push the wire down")]
+    for needle in ("palmar/radial", "-Y/+X", "dorsal/ulnar", "+Y/-X", "45°", "0.917–2.00"):
+        assert needle in j13_step, f"NEON-R9-1: docs/assembly.md §9.4 missing clocking detail {needle!r}"
+
+    s_rot = next(s for s in book.steps() if s.key == "rot-liners")
+    for needle in ("palmar/radial", "-Y/+X", "dorsal/ulnar", "+Y/-X", "45°", "0.917–2.00"):
+        assert needle in s_rot.text, f"NEON-R9-1: guide Step 50 missing clocking detail {needle!r}"
 
 
 

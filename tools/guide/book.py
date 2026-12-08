@@ -417,13 +417,13 @@ def _stage0() -> list[Step]:
                      Check(f"If your meter reads frequency, put it on a board's PWM pin while a servo holds: it should read "
                            f"{P.PWM_FREQUENCY_HZ} Hz. Every pulse scales with the PCA9685's clock, which the firmware takes as exactly what "
                            "NXP gives only as typical. Write the reading down with the ends.")]),
-        Step(0, "Check the rope, crimp tubes, servo leads, inserts and horn screws", "", "assembly 1", tools=["magnifier", "calipers", "crimper", "weight"],
+        Step(0, "Check the rope, crimp tubes, servo leads, inserts and horn screws", "", "assembly 1", tools=["magnifier", "calipers", "drills", "hex", "cutters", "eyes", "driver", "crimper", "weight"],
              table="<table class='t'><tr><th>Part</th><th>Check</th><th>If not</th></tr>"
              f"<tr><td>Both ropes, {fmt(P.TENDON_WIRE_DIAMETER)} mm and {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm</td><td>7 strands, each twisted from "
              "7 wires (7x7)</td><td>1x7 rope: return it, use a fallback from the BOM note</td></tr>"
              f"<tr><td>#1 crimp tube &amp; MG90S spool bay ({P.CRIMPER_TOOL})</td><td>On a spare printed <code>servo_spool_cw</code> with a BOM-kit ISO 4762 M2 socket head seated at z = {fmt(P.SERVO_SPOOL_M2_FLOOR_Z, 2)}–{fmt(P.SERVO_SPOOL_M2_FLOOR_Z + P.MG90S_SPOOL_SCREW_HEAD_H, 2)} mm (inside the z = {fmt(P.SERVO_SPOOL_CAP_Z, 2)} mm cap), "
              f"confirm {P.CRIMPER_TOOL} ({fmt(P.CRIMPER_TIP_T)} × {fmt(P.CRIMPER_TIP_W)} mm tip, {fmt(2 * P.CRIMPER_TIP_T)} mm closed; or {P.CRIMPER_ALT_TOOL}, MG90S bays only; wrist spools require 34 22 130) reaches the z = {fmt(P.SERVO_SPOOL_BAY_Z, 2)} mm bay floor around an uncrimped Ø1.3 mm #1 tube "
-             f"(≥ {fmt(P.CRIMPER_OPEN, 2)} mm side play, clear of the M2 head). Then run separate 60 s pull checks on crimped {fmt(P.TENDON_WIRE_DIAMETER)} mm offcuts: (1) hang {fmt(D.FINGER_PULL_TEST_KG, 1)} kg ({fmt(D.FINGER_PULL_TEST_N, 0)} N = {fmt(P.TENDON_MIN_SAFETY_FACTOR)}× stall) against a steel washer/fixture (0.8–1.0 mm hole) to proof-test #1 crimp wire slip without crushing PETG; (2) hang {fmt(D.FINGER_STALL_KG, 1)} kg ({fmt(D.FINGER_STALL_N)} N = 1× stall, ≤ 43.6 MPa &lt; 45 MPa) for 60 s through both the flat-printed bare PETG <code>servo_spool_cw</code> bore and one pre-reamed side-printed hand-end seat (<code>index_proximal</code> or knuckle block)</td>"
+             f"(≥ {fmt(P.CRIMPER_OPEN, 2)} mm side play, clear of the M2 head). Then run separate 60 s pull checks on crimped {fmt(P.TENDON_WIRE_DIAMETER)} mm offcuts: (1) hang {fmt(D.FINGER_PULL_TEST_KG, 1)} kg ({fmt(D.FINGER_PULL_TEST_N, 0)} N = {fmt(P.TENDON_MIN_SAFETY_FACTOR)}× stall) against a steel washer/fixture (0.8–1.0 mm hole) to proof-test #1 crimp wire slip without crushing PETG; (2) hang {fmt(D.FINGER_STALL_KG, 1)} kg ({fmt(D.FINGER_STALL_N)} N = 1× stall, ≤ 43.6 MPa &lt; 45 MPa) for 60 s through both the flat-printed bare PETG <code>servo_spool_cw</code> bore and one pre-reamed side-printed hand-end seat (<code>index_intermediate</code>, <code>index_proximal</code>, or knuckle block)</td>"
              "<td>If jaws bind, use a slimmer jaw or open <code>SERVO_SPOOL_BAY_*</code>; if the #1 crimp slips on steel, double-crimp or switch to micro-swage sleeves; if either bare-PETG seat cracks or indents permanently at 1× stall, reprint hotter / 100% infill before printing the full set</td></tr>"
              f"<tr><td>#2 crimp tube &amp; backing washers</td><td>Tube threads {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm rope, is no more than {fmt(slot_t)} mm across, and ≤ 2.2 mm long; "
              f"McMaster 90107A001 No. 0 316 SS washer ID ≤ 1.65 mm, OD ≤ {fmt(P.WRIST_WASHER_OD)} mm, stacked pair ({P.WRIST_WASHER_STACK}×) {fmt(P.WRIST_WASHER_STACK * P.WRIST_WASHER_MIN_EACH_T, 2)}–1.15 mm (or 3× DIN 125A M1.6 / shim fallback)</td>"
@@ -508,9 +508,9 @@ def _fingers() -> list[Step]:
     s7 = build("s-finger-pad", S.parts([p for p in S.FINGER_PARTS[f] if not p.endswith("_pad")], "ghost", pre=pre),
                [(new([f"{f}_pad"], down, pre), down)], V(62, 14), marks, fit=HALF)  # fmt: skip
     return [
-        Step(1, "Bearings into the tongues", f"Before pressing bearings or dowels into the loose printed parts, hand-ream all six {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm anchor throats per finger (two in the knuckle block, two in the proximal phalanx, and two in the intermediate phalanx — 24 seats across all four fingers) with a {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm micro-drill and verify a spare {fmt(P.TENDON_WIRE_DIAMETER)} mm wire passes each throat cleanly. Then press two MF63ZZ into the proximal tongue and two into the intermediate tongue, one from "
-             "each side, flanges out.", "assembly 4.1", printed=every("proximal") + every("intermediate"),
-             show=[(prox, "proximal", 1), (mid, "intermediate", 1)], hw=[("bearing", 4)], tools=["drills", "press"],
+        Step(1, "Bearings into the tongues", f"Before pressing bearings or dowels into the loose printed parts, hand-ream all six {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm anchor throats per finger — two in the knuckle block (from the proximal -Z back face, where MCP cheeks block +Z entry), two in the proximal phalanx, and two in the intermediate phalanx (from the distal +Z ferrule pocket; 24 seats across all four fingers) — with a {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm micro-drill and verify a spare {fmt(P.TENDON_WIRE_DIAMETER)} mm wire passes each throat cleanly. Then press two MF63ZZ into the proximal tongue and two into the intermediate tongue, one from "
+             "each side, flanges out.", "assembly 4.1", printed=every("proximal") + every("intermediate") + [f"knuckle_{g}" for g in P.FINGER_NAMES],
+             show=[(prox, "proximal", 1), (mid, "intermediate", 1), (f"knuckle_{f}", "knuckle block", 1)], hw=[("bearing", 4)], tools=["drills", "press"],
              fig=s1, repeat=4, table=_finger_table(),
              checks=[Check("Do not hammer bearings or dowels: PETG cracks along the layer lines. Cut every dowel to the length in the table.")]),
         Step(1, "Coupler link onto the ear", f"Hook one eye of the coupler link over the {fmt(P.PIVOT_PIN_DIAMETER)} mm journal on the proximal "
@@ -528,9 +528,8 @@ def _fingers() -> list[Step]:
              f"the coupler dowel through from the side. Then flex the middle joint 0–{fmt(j_pip.hi)}°: the fingertip must follow to about "
              f"{fmt(dip_hi)}° and come back straight.", "assembly 4.5, 4.6, decisions M5",
              hw=[("dowel2", 1, "cut to the coupler length")], tools=["rotary", "press", "eyes"], fig=s5, repeat=4, key="coupler"),
-        Step(1, "Knuckle joint (MCP)", f"Fit the proximal tongue between the knuckle block's cheeks and press a {fmt(P.BEARING_AXLE_D)} mm "
+        Step(1, "Knuckle joint (MCP)", f"Fit the proximal tongue between the pre-reamed knuckle block's cheeks and press a {fmt(P.BEARING_AXLE_D)} mm "
              f"dowel through. Check 0–{fmt(j_mcp.hi)}°. Each joint must turn under its own weight with no side play.", "assembly 4.7",
-             printed=[f"knuckle_{g}" for g in P.FINGER_NAMES], show=[(f"knuckle_{f}", "knuckle block", 1)],
              hw=[("dowel3", 1, "cut to the MCP width")], tools=["rotary", "press", "drills", "eyes"], fig=s6, repeat=4),
         Step(1, "Fingertip pad, then clear the channels", f"Glue the {P.PAD_MATERIAL} pad into the recess on the distal phalanx's palmar "
              f"face. Push a spare length of {fmt(P.TENDON_WIRE_DIAMETER)} mm rope through each of the six {fmt(P.TENDON_BORE)} mm channels and pre-reamed {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm anchor throats to confirm every path is clear of stringing.",
@@ -637,13 +636,12 @@ def _thumb() -> list[Step]:
         Step(3, "Thumb base into the palm", f"Bolt the thumb base into the thenar pocket with two {_screw_label('thumb')}s from the palmar "
              f"face, tightened to {fmt(D.INSERT_TORQUE_NM, 2)} N·m. The base goes on before the gears: the rotor's hub sits in the hex key's "
              "path to both screws.", "assembly 6.2, 3", hw=[("screw_thumb", len(P.THUMB_MOUNT_Z))], tools=["hex"], fig=s2),
-        Step(3, "Pinion and rotor", f"Press a {fmt(P.BEARING_AXLE_D)} × {fmt(S.AXLE_LEN)} mm dowel, uncut, into each gear's blind axle bore "
-             "until it stops: it stands 7 mm proud of the gear's lower face. Then fit each gear with its dowel down through the plate's two "
-             "bearings. With the gear resting on the upper bearing, the dowel's end sits about 0.2 mm inside the lower bearing's flange: "
-             f"proud of it, the dowel is not home. The {P.THUMB_PINION_TEETH}- and {P.THUMB_DRIVEN_TEETH}-tooth gears must turn smoothly with "
-             "a little backlash. Nothing yet holds a gear down on the plate: after every session, check both still sit on their bearings.",
-             "assembly 6.3", printed=["thumb_pinion", "thumb_rotor"], hw=[("dowel3", 2, "uncut")], tools=["press"], fig=s3),
-        Step(3, "Bearings into the thumb tongues", f"Before pressing bearings or dowels into the loose thumb phalanges, hand-ream all four {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm anchor throats (two in <code>thumb_metacarpal</code> for J14 and two in <code>thumb_proximal</code> for J15) with a {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm micro-drill and verify a spare {fmt(P.TENDON_WIRE_DIAMETER)} mm wire passes each throat cleanly. Then press two MF63ZZ into the metacarpal tongue and two into the proximal tongue, as for a "
+        Step(3, "Pinion and rotor", f"First hand-ream both {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bores in loose <code>thumb_pinion</code> from the groove side and verify a {fmt(P.TENDON_WIRE_DIAMETER)} mm wire passes cleanly. Then press a {fmt(P.BEARING_AXLE_D)} × {fmt(S.AXLE_LEN)} mm dowel, uncut, into each gear's blind axle bore "
+             "until it stops (7 mm proud), and drop each dowel through the plate's bearings: its end sits ~0.2 mm inside the lower flange "
+             f"(proud means not home). The {P.THUMB_PINION_TEETH}- and {P.THUMB_DRIVEN_TEETH}-tooth gears must mesh smoothly. "
+             "Nothing holds either gear axially yet: check after every session that both sit on their bearings.",
+             "assembly 6.3", printed=["thumb_pinion", "thumb_rotor"], hw=[("dowel3", 2, "uncut")], tools=["drills", "press"], fig=s3),
+        Step(3, "Bearings into the thumb tongues", f"Before pressing bearings or dowels into the loose thumb phalanges, hand-ream all four {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm anchor throats from the distal +Z ferrule pocket (two in <code>thumb_metacarpal</code> for J14 and two in <code>thumb_proximal</code> for J15) with a {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm micro-drill and verify a spare {fmt(P.TENDON_WIRE_DIAMETER)} mm wire passes each throat cleanly. Then press two MF63ZZ into the metacarpal tongue and two into the proximal tongue, as for a "
              "finger.", "assembly 6.4", printed=["thumb_metacarpal", "thumb_proximal"], hw=[("bearing", 4)], tools=["drills", "press"], fig=s4),
         Step(3, "Thumb joints (MCP, IP)", f"Build the thumb as a finger: coupler link on the metacarpal's ear, the proximal on a "
              f"{fmt(P.BEARING_AXLE_D)} × {fmt(w[1])} mm dowel, the distal on a {fmt(P.PIVOT_PIN_DIAMETER)} × {fmt(w[2])} mm dowel, then the "
@@ -1297,15 +1295,8 @@ def _tendons() -> list[Step]:
         Step(6, "Thumb tendons", f"Anchor {tj['cmc_abd'].code} in the metacarpal and {tj['mcp_flex'].code} in the proximal phalanx, as for a "
              f"finger, and run them back through the rotor's yoke. The {tj['cmc_rot'].code} pair anchors on the pinion's drum ([[rot-liners]]).",
              "assembly 9, decisions M12", hw=[("crimp1", 4)], tools=["crimper"], fig=s2, checks=_yoke_check()),
-        Step(6, f"Thumb rotation tendons ({tj['cmc_rot'].code})", f"Turn the two {tj['cmc_rot'].code} liners ([[wrist-on]]) a quarter turn "
-             f"(radius ≥ {fmt(P.LINER_BEND_RADIUS)} mm) into the palm-floor boss beside the comb. Trim it with {liner_spare} mm spare, push "
-             f"{fmt(P.LINER_SEAT_DEPTH)} mm to the shoulder and fix with CA glue. Lift the pinion off its bearings, ream each {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm bore by hand if tight, feed each "
-             f"{fmt(P.TENDON_WIRE_DIAMETER)} mm wire from its groove through the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bore out its open-bottom "
-             f"pocket, crimp a #1 tube flat in open air ({from_end} mm from the end, trim flush) and pull it home against the vertical pocket "
-             "wall. Drop the pinion back at 45° mid-range, wind one full extra turn per groove (~1.5 turns, ≤ 2 passes), and feed each free "
-             "end up into its liner: wrist-side groove round the ulnar side to the upright seat; other groove over the dorsal side to the "
-             "leaning seat. Each must run straight from palm to drum.",
-             "assembly 9.3, 9.4, decisions M20", hw=[("crimp1", 2)], extra=[("ca", "")], tools=["drills", "crimper", "cutters", "gloves"], fig=s_rot, key="rot-liners"),
+        Step(6, f"Thumb rotation tendons ({tj['cmc_rot'].code})", f"Turn both {tj['cmc_rot'].code} liners ([[wrist-on]], R ≥ {fmt(P.LINER_BEND_RADIUS)} mm) into the palm-floor boss. Trim it with {liner_spare} mm spare, push {fmt(P.LINER_SEAT_DEPTH)} mm to the shoulder, and fix with CA glue. Because <code>thumb_rotor</code>'s 24T gear overhangs the drum by 3.4 mm (blocking the pinion at 1 mm), lift <code>thumb_rotor</code> with the thumb first—or both gears together—then lift <code>thumb_pinion</code>. Feed each {fmt(P.TENDON_WIRE_DIAMETER)} mm wire through its pre-reamed {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bore out the underside pocket, crimp a #1 tube flat in open air ({from_end} mm from end, trim flush), and pull home. Re-seat <code>thumb_pinion</code> with bore entries palmar/radial (-Y/+X, away from palm floor) and pockets dorsal/ulnar (+Y/-X, toward palm floor), lower <code>thumb_rotor</code> at 45° mid-range (~1.4 turns, 1.14–1.69 with ±20° trim, inside 0.917–2.00 turns), wind one full extra turn per groove (≤ 2 passes), and feed free ends straight up: wrist groove via ulnar side to upright seat; other via dorsal side to leaning seat.",
+             "assembly 9.3, 9.4, decisions M20", hw=[("crimp1", 2)], extra=[("ca", "")], tools=["crimper", "cutters", "gloves"], fig=s_rot, key="rot-liners"),
         Step(6, "Liners into the hand", "The liners already end in the forearm ([[rowcombs]]), and their free ends already come up through "
              f"the ring and the wrist tunnel ([[wrist-on]]). The two {tj['cmc_rot'].code} liners are in ([[rot-liners]]); these are the other "
              f"{D.N_FINGER_TENDONS - 2}. A finger's liners end in the palm's comb. The four "
@@ -1538,7 +1529,7 @@ def _calibration() -> list[Step]:
              "crimper bay (or against the wrist spool's stacked pair of No. 0 316 SS backing washers in its perpendicular pocket), trim the tail flush (~0.3 mm on MG90S spools, 1–2 mm on wrist spools), and press Enter. Each "
              f"joint must then hold its angle with less than {play}° of play.", "calibration 1, 3", tools=["gauge", "crimper", "cutters", "eyes", "computer"],
              code=code_blocks("calibration.md", "## 3. Set the tendons")[0],
-             checks=[Check(f"Confirm the Stage-0 <code>servo_spool_cw</code> jaw-fit check with {P.CRIMPER_TOOL}, the steel-fixture {fmt(D.FINGER_PULL_TEST_KG, 1)} kg ({fmt(D.FINGER_PULL_TEST_N, 0)} N = {fmt(P.TENDON_MIN_SAFETY_FACTOR)}× stall) #1-crimp wire-slip proof test, and the bare-PETG {fmt(D.FINGER_STALL_KG, 1)} kg ({fmt(D.FINGER_STALL_N)} N = 1× stall, 60 s) bearing checks on both flat-printed <code>servo_spool_cw</code> and a side-printed hand-end seat (<code>index_proximal</code> or knuckle block) all passed before crimping J01–J15."),
+             checks=[Check(f"Confirm the Stage-0 <code>servo_spool_cw</code> jaw-fit check with {P.CRIMPER_TOOL}, the steel-fixture {fmt(D.FINGER_PULL_TEST_KG, 1)} kg ({fmt(D.FINGER_PULL_TEST_N, 0)} N = {fmt(P.TENDON_MIN_SAFETY_FACTOR)}× stall) #1-crimp wire-slip proof test, and the bare-PETG {fmt(D.FINGER_STALL_KG, 1)} kg ({fmt(D.FINGER_STALL_N)} N = 1× stall, 60 s) bearing checks on both flat-printed <code>servo_spool_cw</code> and a side-printed hand-end seat (<code>index_intermediate</code>, <code>index_proximal</code>, or knuckle block) all passed before crimping J01–J15."),
                      Check("Before closing each finger's MCP extensor spool crimp, confirm the backlash spring fitted in Stage 6 sits clear mid-span inside the palm cavity with ~1–2 mm of preload once taut, and never stretch it past 10.67 mm (decisions M19).")]),
         Step(8, "Trim each joint", f"Hold mid-range, measure the joint, and set its trim to minus the error times the joint's ratio (a "
              f"positive trim raises the angle on every joint), within "
