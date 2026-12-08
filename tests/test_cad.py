@@ -193,9 +193,10 @@ def test_thumb_gears_mesh_without_interference():
 
 # --- Parts that are being printed (decisions M22) ------------------------------------
 LOCKED_FOLDERS = ("index", "middle", "ring", "pinky", "thumb")  # the fingers and the thumb: every phalanx, knuckle, coupler, pad and gear
-# palm, palm cover and wrist hand mount stay untouched; wrist_ring.stl was redrawn in Audit 2026-12-07
-# (HAND1-CAD-BOM-GUIDE-6) to inset its pitch lug crimp seats 0.35 mm inward for a >= 1.04 mm outer wall.
-UNTOUCHED = ("palm/palm.stl", "palm/palm_cover.stl", "wrist/wrist_hand_mount.stl")
+# palm and palm cover stay untouched; wrist_ring.stl and wrist_hand_mount.stl were redrawn in
+# Audit 2026-12-07 (OPUS-R3-1) to seat 1.3 x 4.0 x 0.8 mm 304 stainless backing washers under all
+# four hand-end #2 crimps (flat tangent-normal lug faces on wrist_ring, Ø4.2 x 2.5 mm ear counterbores on wrist_hand_mount).
+UNTOUCHED = ("palm/palm.stl", "palm/palm_cover.stl")
 
 
 def _locked(names) -> list[str]:
@@ -239,8 +240,10 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
 # ALL 54 STLs + manifest.csv against fresh cad/build_all.py with zero exclusions, and the staleness
 # guard below fails if any REDRAWN entry matches main after merge).
 # Clear to () after merge to main:
-# - NEON-R2-1/2/3 + OPUS-R2-2/3 + NEON-R3-1/2 + CARBON-R3-1/2: wrist_pitch_spool, wrist_yaw_spool
-#   (1.85 mm grooves + tapered stepped anchor cap + chordal bores), servo_spool (recessed open-top
+# - NEON-R2-1/2/3 + OPUS-R2-2/3 + NEON-R3-1/2 + CARBON-R3-1/2 + OPUS-R3-1: wrist_pitch_spool,
+#   wrist_yaw_spool (1.85 mm grooves + tapered stepped anchor cap + chordal bores + 4.2 mm drop-in
+#   backing-washer U-pockets), wrist_ring (flat tangent-normal backing-washer lug faces),
+#   wrist_hand_mount (Ø4.2 x 2.5 mm backing-washer ear counterbores), servo_spool (recessed open-top
 #   crimp deck + 0.90 mm chordal bores), thumb_pinion (open-bottom chordal crimp pockets), and the
 #   wrist bay brackets/forks/spine/wrist_base driven by the widened wrist spool groove planes; manifest.csv
 REDRAWN: tuple[str, ...] = (
@@ -254,6 +257,8 @@ REDRAWN: tuple[str, ...] = (
     "forearm/wrist_yaw_spool.stl",
     "thumb/thumb_pinion.stl",
     "wrist/wrist_base.stl",
+    "wrist/wrist_hand_mount.stl",
+    "wrist/wrist_ring.stl",
     "manifest.csv",
 )
 

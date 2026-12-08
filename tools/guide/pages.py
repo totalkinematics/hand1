@@ -184,6 +184,8 @@ def hw_thumb(key: str) -> Fig | None:
         mesh = (solids.insert(key[-2:]), lay)
     elif key == "nut_m3":
         mesh = (solids.nut(), lay)
+    elif key == "washer_wrist":
+        mesh = (solids.washer(), lay)
     elif key.startswith("screw_"):
         s = D.SCREWS[key[6:]]
         mesh = (solids.screw(s.thread, float(s.length)), lay)

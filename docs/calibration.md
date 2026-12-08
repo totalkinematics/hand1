@@ -88,7 +88,7 @@ For the joint the loop names, while it holds:
 1. Check the joint's witness mark. If its halves no longer line up, the spool has turned on its shaft or the servo is not holding: press Ctrl-C, which turns the outputs off, find out why, and do not crimp that pair until the mark lines up again.
 2. Set the joint to its mid-range angle from the table in section 2, using the angle gauge.
 3. Pull both halves of the pair taut by hand. The joint must not move, and the witness mark must stay lined up, while you do this.
-4. Close the second #1 crimp tube straight down through the shell window flush against `servo_spool`'s recessed open-top crimp deck (`z = 6.47 mm`, positive radial and axial retention with zero slack release), then trim the excess tail flush (~0.3 mm past the crimp so it stays inside the 7.0 mm top-flange envelope clear of overhead liners). The wrist pairs are set the same way with #2 tubes: the pitch pair through the dorsal shell's last window and the yaw pair through the palmar shell's window, each against its spool's open-top crimp bay on the stepped anchor cap (crimp straight down from above with the wire taut, then trim the excess tail 2 mm past the crimp).
+4. Close the second #1 crimp tube straight down through the shell window flush against `servo_spool`'s recessed open-top crimp deck (`z = 6.47 mm`, positive radial and axial retention with zero slack release), then trim the excess tail flush (~0.3 mm past the crimp so it stays inside the 7.0 mm top-flange envelope clear of overhead liners). The wrist pairs are set the same way with #2 tubes: the pitch pair through the dorsal shell's last window and the yaw pair through the palmar shell's window, each seated flush against its 1.3 × 4.0 × 0.8 mm 304 stainless backing washer dropped into the spool's open-top crimp bay U-pocket on the stepped anchor cap (crimp straight down from above with the wire taut, then trim the excess tail 1–2 mm past the crimp).
 5. Check that the finger's backlash spring (fitted in `docs/assembly.md` section 9, step 6, before crimping the spool) sits clear inside the palm cavity with ~1–2 mm of preload and is not overstretched.
 6. Rock the joint gently by hand. It should hold its mid-range angle with less than 2° of play.
 
@@ -229,5 +229,6 @@ If a servo hums at a limit without moving, the joint is at a hard stop. Press Ct
 ## 6. Finish
 
 1. Run each gesture in the app (`fist`, `point`, `pinch`, `wrist_wave` and the rest). The presets are checked for clashes on the CAD meshes (`tests/test_app.py`). On the real hand, look for any rubbing.
-2. Fit the palm cover with its four M2 screws.
-3. Write down the trims from `hc.trims()` with the date. If a servo is ever replaced, follow `docs/assembly.md` section 12: its old trim is zeroed first, and only that joint is trimmed again.
+2. Before closing the palm cover, inspect all four hand-end wrist anchor seats (both `wrist_hand_mount` ear Ø4.2 × 2.5 mm counterbores and both `wrist_ring` pitch lug flat faces) and their 1.3 × 4.0 × 0.8 mm stainless backing washers after the full-range sweep: confirm every washer sits flat with zero tilt, PETG indentation, cracking, or anchor creep, and that both yaw crimps sit flush inside the ear counterbores clear of the palm cover.
+3. Fit the palm cover with its four M2 screws.
+4. Write down the trims from `hc.trims()` with the date. If a servo is ever replaced, follow `docs/assembly.md` section 12: its old trim is zeroed first, and only that joint is trimmed again.

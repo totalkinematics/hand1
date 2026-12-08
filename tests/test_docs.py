@@ -252,18 +252,20 @@ def test_decisions_l4_records_the_tendon_safety_factors():
         assert f"{d_in} in {lb:.0f} lb ({lb * L.LB_TO_N:.0f} N)" in row
     need = P.TENDON_MIN_SAFETY_FACTOR * loads["wrist_yaw"].tension_n
     assert f"{need:.0f} N" in row
-    wide, thick = P.WRIST_FERRULE_SEAT
-    assert f"crimp slots of {wide} x {thick} mm" in row and f"{P.WRIST_PTFE_BORE} mm holes" in row
+    w_cb = P.WRIST_WASHER_OD + P.WRIST_WASHER_CLEAR
+    assert f"{P.WRIST_WASHER_ID} mm ID x {P.WRIST_WASHER_OD} mm OD x {P.WRIST_WASHER_T} mm" in row and f"{P.WRIST_PTFE_BORE} mm holes" in row
+    assert f"Ø{w_cb:.1f} × {P.WRIST_FERRULE_SEAT_DEPTH:.1f} mm" in row
     assert f"bores of {P.WRIST_TENDON_BORE} mm" in row and "**Unchecked:**" in row
 
 
 def test_assembly_guide_fits_the_wrist_rope_crimp_and_liner():
-    """Decisions L4: the builder is told the wrist's own rope, slot, liner hole and pull test."""
+    """Decisions L4 / OPUS-R3-1: the builder is told the wrist's own rope, backing-washer seats, liner hole and pull test."""
     from tools import loads as L
 
     text = (DOCS / "assembly.md").read_text()
-    wide, thick = P.WRIST_FERRULE_SEAT
-    assert f"| {wide} × {thick} mm | Seat | Beadalon #2 crimp tube" in text
+    w_cb = P.WRIST_WASHER_OD + P.WRIST_WASHER_CLEAR
+    assert f"| {w_cb:.1f} × {P.WRIST_FERRULE_SEAT_DEPTH:.1f} mm counterbore, {P.WRIST_TENDON_BORE} mm bore | Seat |" in text
+    assert f"{P.WRIST_WASHER_ID} × {P.WRIST_WASHER_OD} × {P.WRIST_WASHER_T} mm 304 stainless backing washer under Beadalon #2 crimp tube" in text
     assert f"| {P.WRIST_PTFE_BORE} mm | Seat | {P.WRIST_PTFE_TUBE_ID:.0f} × {P.WRIST_PTFE_TUBE_OD:.0f} mm PTFE liner |" in text
     assert f"{P.WRIST_TENDON_WIRE_DIAMETER} mm rope" in text
     yaw = next(t for t in L.tendon_loads() if t.joint == "wrist_yaw")

@@ -284,6 +284,7 @@ def hardware_totals() -> dict[str, int]:
         "dowel2": pin_joints * chains + chains,  # the last joint's pin and the coupler's dowel (decisions M5)
         "crimp1": 2 * N_FINGER_TENDONS,
         "crimp2": 2 * N_WRIST_TENDONS + 2 * fingers,  # and the two rope loops of each backlash spring (M19)
+        "washer_wrist": 2 * N_WRIST_TENDONS,  # one 1.3 x 4.0 x 0.8 mm stainless backing washer under each wrist #2 crimp (OPUS-R3-1)
         "nut_m4": len(P.BASE_MOUNT_ANGLES),
         "spring": fingers,
         "insert_m3": n_m3,
@@ -304,7 +305,7 @@ def hardware_totals() -> dict[str, int]:
 # BOM line that supplies each hardware key (a regular expression on the Part column).
 BOM_FOR = {
     "mg90s": r"MG90S", "mg996r": r"MG996R", "bearing": r"MF63ZZ", "dowel3": r"dowel pin 3 x", "dowel2": r"dowel pin 2 x",
-    "crimp1": r"#1 crimp", "crimp2": r"#2 crimp", "spring": r"extension spring", "insert_m3": r"insert M3 ",
+    "crimp1": r"#1 crimp", "crimp2": r"#2 crimp", "washer_wrist": r"backing washer", "spring": r"extension spring", "insert_m3": r"insert M3 ",
     "insert_m2": r"insert M2 ", "nut_m3": r"screw kit", "pico": r"^Raspberry Pi Pico", "pca9685": r"PCA9685", "psu": r"LRS-",
     "fuse": r"fuse holder", "xt60": r"^XT60 connector", "ribbon": r"Ribbon cable", "nut_m4": r"^M4 x",
 }  # fmt: skip

@@ -203,6 +203,7 @@ def test_step_hardware_matches_what_the_bom_and_joint_map_say(steps):
     assert total["dowel3"] == needed(r"dowel pin 3 x") and total["insert_m3"] == needed(r"insert M3 ")
     assert total["screw_fork"] == len(wrist_bay.cross_bolts()) == 2 and total["screw_yaw_bracket"] == 4
     assert total["crimp1"] == needed(r"#1 crimp") and total["crimp2"] == needed(r"#2 crimp")
+    assert total["washer_wrist"] == needed(r"backing washer") == 2 * data.N_WRIST_TENDONS
     tendon_joints = [j for j in P.JOINTS if j.name != "forearm_roll"]
     # two tendons a joint, two ends each, and the two rope loops of each finger's backlash spring (decisions M19)
     assert total["crimp1"] + total["crimp2"] == 2 * 2 * len(tendon_joints) + 2 * len(P.FINGER_NAMES)
@@ -253,7 +254,7 @@ def test_tight_spots_are_measured_and_agree_with_decisions_l4(committed):
     spots = data.tight_spots()
     row = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| L4 |"))
     assert f"at {spots['ring_mount']:.2f} mm at full yaw" in row and f"is {spots['liner_wall']:.2f} mm" in row
-    assert (f"{spots['ring_mount']:.2f}", f"{spots['base_mount']:.2f}", f"{spots['liner_wall']:.2f}") == ("0.74", "0.52", "1.02")  # decisions M13 opened the second from 0.11; M22 leaned the liner holes, which thickened the third from 0.40
+    assert (f"{spots['ring_mount']:.2f}", f"{spots['base_mount']:.2f}", f"{spots['liner_wall']:.2f}") == ("1.00", "0.52", "1.02")  # OPUS-R3-1 flat backing-washer lug face opened the first from 0.74; M13 opened the second from 0.11; M22 leaned the liner holes, which thickened the third from 0.40
     assert "one nozzle width. Check both walls" not in plain and f"is {spots['liner_wall']:.2f} mm at its thinnest" in plain
     assert f"at {spots['ring_mount']:.2f} mm at full yaw" in plain
     assert f"at {spots['base_mount']:.2f} mm with both joints at their limits" in plain

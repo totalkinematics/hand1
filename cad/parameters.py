@@ -209,12 +209,17 @@ WRIST_MOUNT_T, WRIST_MOUNT_HALF_X = 4.0, 24.0  # hand-mount plate under the palm
 WRIST_BASE_T, WRIST_BASE_BORE = 4.0, 40.0  # forearm-base flange at FOREARM_START_Z, central bore
 WRIST_BASE_BOLT_R, WRIST_BASE_BOLT_N = 33.0, 4  # M3 bolts into the forearm at 45 deg + k * 90 deg
 WRIST_TENDON_R, WRIST_PITCH_ANCHOR_X = 22.0, 7.0  # pitch tendons meet the ring at (7, +/-20.9)
-# Wrist tendons (decisions L4): 0.8 mm rope, because a wrist MG996R pulls 86 N (pitch) and 98 N (yaw)
-# at stall, which 0.5 mm rope does not carry with a safety factor of 3. The bare-wire bore and the
-# grooves keep the finger tendon's clearance over the rope. The liner is the next PTFE size up. The
-# seat is a slot for a #2 crimp tube (2.0 mm OD) squeezed flat: (width, thickness). The seats on the
-# ring's lugs and the spools are open-ended and SPOOL_SEAT_DEPTH deep. The blind one in the hand
-# mount is WRIST_FERRULE_SEAT_DEPTH deep, which leaves 1.5 mm of the 4 mm plate under the crimp.
+# Wrist tendons (decisions L4; audit 2026-12-07 OPUS-R3-1): 0.8 mm rope, because a wrist MG996R pulls
+# 86 N (pitch) and 98 N (yaw) at stall, which 0.5 mm rope does not carry with a safety factor of 3. The
+# bare-wire bore and single-pass grooves keep the finger tendon's clearance over the rope. The liner is
+# the next PTFE size up. Every wrist #2 crimp (1.3 mm hole, 2.0 mm OD, squeezed flat to ~2.3 x 1.5 mm;
+# WRIST_FERRULE_SEAT = (3.0, 2.2) is the conservative flattened insertion envelope) bears on PETG through
+# a 1.3 mm ID x 4.0 mm OD x 0.8 mm 304 stainless flat backing washer (WRIST_WASHER_*), spreading the
+# 295 N (3x yaw stall) proof load over >= 10.38 mm^2 of PETG (<= 28.4 MPa vs PETG_COMPRESSIVE_MPA = 45 MPa).
+# Hand-mount ears use circular Ø(WRIST_WASHER_OD + WRIST_WASHER_CLEAR) = 4.2 mm x 2.5 mm counterbores
+# (leaving 1.5 mm of the 4 mm plate under the washer); wrist_ring pitch lugs present a flat tangent-normal
+# bearing face at end - SPOOL_SEAT_DEPTH; both wrist spools carry 4.2 mm drop-in washer U-pockets behind
+# their open-top crimp bays.
 WRIST_TENDON_WIRE_DIAMETER = 0.8
 WRIST_TENDON_BORE = TENDON_BORE + WRIST_TENDON_WIRE_DIAMETER - TENDON_WIRE_DIAMETER  # 1.5
 WRIST_SINGLE_GROOVE_W = SERVO_SPOOL_GROOVE_W + WRIST_TENDON_WIRE_DIAMETER - TENDON_WIRE_DIAMETER  # 1.5 (single-pass ring sector & idler sheaves)
@@ -223,6 +228,8 @@ WRIST_SPOOL_EXTRA_TURNS = 1  # one full extra turn past bore entry -> 1.18..1.89
 WRIST_PTFE_TUBE_OD, WRIST_PTFE_TUBE_ID = 3.0, 2.0
 WRIST_PTFE_BORE = WRIST_PTFE_TUBE_OD + 0.2  # printed hole for the wrist liner
 WRIST_FERRULE_SEAT, WRIST_FERRULE_SEAT_DEPTH = (3.0, 2.2), 2.5
+PETG_COMPRESSIVE_MPA = 45.0  # conservative FDM PETG ASTM D695 compressive strength floor (bulk PETG 50-60 MPa, printed 44-55 MPa; OPUS-R3-1)
+WRIST_WASHER_ID, WRIST_WASHER_OD, WRIST_WASHER_T, WRIST_WASHER_CLEAR = 1.3, 4.0, 0.8, 0.2  # 304 SS flat backing washer under all 8 wrist #2 crimps (OPUS-R3-1)
 # Pitch sectors (decisions L2): arcs about the pitch axis on the ring, so each pitch tendon wraps at a
 # constant 20.9 mm arm. Angles run from +/-Y towards +Z: arc start, anchor bore start, arc end.
 WRIST_SECTOR_W, WRIST_SECTOR_T, WRIST_SECTOR_RIM = 5.0, 3.5, 0.8  # width in X, depth under the tendon, groove wall
@@ -334,7 +341,6 @@ WRIST_SPOOL_CAP_H = 3.55  # height of tapered stepped open-top crimp anchor cap 
 WRIST_SPOOL_CAP_PROFILE = {"wrist_pitch": (11.75, 8.70, 0.95), "wrist_yaw": (10.80, 9.60, 1.20)}
 WRIST_SPOOL_FLANGE_BEVEL = 0.60  # 45 deg top outer flange bevel
 WRIST_PITCH_ROOF_MIN = 1.50  # minimum 3D B-Rep roof PETG above every wrist spool chordal bore exit (actual >= 1.59 mm)
-WRIST_RING_SEAT_INSET = 0.35  # radial inset of pitch sector lug crimp seat toward ring interior, raising outer wall from 0.69 to 1.04 mm (audit 2026-12-07)
 WRIST_SERVO_END_MARGIN_DEG = 10.0  # servo travel each wrist servo keeps unused at both ends
 FOREARM_BASE_LENGTH = 70.0  # MG996R roll housing below the forearm envelope: 60 mm, plus ROLL_HUB_SPIGOT for the clock spring (decisions E10)
 FOREARM_BASE_DIAMETER = 86.0

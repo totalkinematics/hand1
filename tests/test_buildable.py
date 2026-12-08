@@ -448,7 +448,7 @@ def test_wrist_base_clears_the_hand_mount_by_half_a_millimetre(wrist_cad):
         lugs.append(W.pose_ring(ring, pitch).val().distance(posed))
     assert min(gaps) >= 0.5, f"wrist base to hand mount: {min(gaps):.2f} mm"
     assert min(gaps) == pytest.approx(0.52, abs=0.01)  # the figure the docs quote
-    assert min(lugs) == pytest.approx(0.74, abs=0.01) and min(lugs) >= P.NOZZLE  # the ring's lug, unchanged since L4
+    assert min(lugs) == pytest.approx(1.00, abs=0.01) and min(lugs) >= P.NOZZLE  # OPUS-R3-1 flat backing-washer lug face opened gap from 0.74 to 1.00 mm
     # The wall between each pitch liner hole and the base's bore. The holes lean along the ropes since M22, so the
     # wall is measured where it is thinnest and probed on the solid: a ball that fills it is all plastic, a larger one is not.
     from cad import wrist_bay

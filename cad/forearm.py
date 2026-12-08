@@ -540,17 +540,21 @@ def wrist_spool_height(joint: str) -> float:
 
 
 def wrist_spool_anchors(joint: str) -> tuple[dict, dict]:
-    """Chordal through-bore and open-top crimp-bay geometry on the stepped anchor cap of both
-    wrist spools (audit 2026-12-07, NEON-R2-1/2/3, OPUS-R2-2/3).
+    """Chordal through-bore, drop-in backing-washer U-pocket, and open-top crimp-bay geometry on
+    the stepped anchor cap of both wrist spools (audit 2026-12-07, NEON-R2-1/2/3, OPUS-R2-2/3, OPUS-R3-1).
 
     Every groove enters a straight 1.5 mm chordal bore at the groove root (groove 0 via a 45 deg
     diagonal corridor between the M3 shaft and the four horn-screw pilots; groove 1 along the
     opposite outer sector) and exits cleanly onto an open-top crimp bay resting directly on the
     intact top flange (z_floor = z_fl_top) in the stepped, tapered WRIST_SPOOL_CAP_PROFILE anchor cap.
-    Every 3D B-Rep wall (bore roof, horn pocket, pilots, M3 shaft/head, opposite groove, and
-    bay walls) stays >= WRIST_SPOOL_WEB (1.20 mm), all three flanges stay intact 360 deg,
-    there is zero top-face overshoot trench, and #2 crimps (uncrimped 2.0 mm OD or flattened
-    3.0 x 2.2 / 2.2 x 3.0 mm) plus wide crimper jaws drop straight down from +Z to z_fl_top."""
+    A 4.2 mm drop-in vertical U-pocket (_wrist_anchor_washer_pocket) directly on the bearing wall
+    captures a 1.3 mm ID x 4.0 mm OD x 0.8 mm 304 stainless backing washer concentric with the bore,
+    spreading the 295 N proof load over >= 10.38 mm^2 of PETG (<= 28.4 MPa vs 45 MPa floor). Every
+    3D B-Rep wall (bore roof, washer pocket, horn pocket, pilots, M3 shaft/head, opposite groove,
+    and bay walls) stays >= WRIST_SPOOL_WEB (1.20 mm), all three flanges stay intact 360 deg, there
+    is zero top-face overshoot trench, and both the backing washer and #2 crimps (uncrimped 1.8-2.0 mm
+    OD or flattened ~2.3 x 1.5 mm, checked against conservative 3.0 x 2.2 / 2.2 x 3.0 mm insertion
+    envelopes) plus wide crimper jaws drop straight down from +Z to z_fl_top."""
     gw, web = P.WRIST_SPOOL_GROOVE_W, P.WRIST_SPOOL_WEB
     z_drum = _wrist_drum_z(joint)
     z_fl_top = z_drum + 2 * (gw + web)
@@ -559,26 +563,26 @@ def wrist_spool_anchors(joint: str) -> tuple[dict, dict]:
     s2 = math.sqrt(2.0)
 
     if joint == "wrist_pitch":
-        # Groove 0 (P-, wraps CW from tan=0 deg): 135 deg diagonal corridor (r_min=4.12, sb=6.60) -> wrap0=156.3 deg
-        rm0, sb0 = 4.12, 6.60
-        si0 = -math.sqrt(r_groove**2 - rm0**2)
-        a0 = ((-rm0 + si0) / s2, (rm0 + si0) / s2, z_drum + 0.85)
-        b0 = ((-rm0 + sb0) / s2, (rm0 + sb0) / s2, z_fl_top + 1.00)
-        # Groove 1 (P+, wraps CCW from tan=356.3 deg): -Y chordal bore -> wrap0=228.5 deg
+        # Groove 0 (P-, wraps CW from tan=0 deg): 135 deg diagonal corridor -> wrap0=154.8 deg
+        rm_a, rm_b, sb0 = 3.85, 4.28, 6.08
+        si0 = -math.sqrt(r_groove**2 - rm_a**2)
+        a0 = ((-rm_a + si0) / s2, (rm_a + si0) / s2, z_drum + 0.85)
+        b0 = ((-rm_b + sb0) / s2, (rm_b + sb0) / s2, z_fl_top + 0.85)
+        # Groove 1 (P+, wraps CCW from tan=356.3 deg): -Y chordal bore -> wrap0=229.2 deg
         y1_in = -8.10
         a1 = (-math.sqrt(r_groove**2 - y1_in**2), y1_in, grooves_z[1])
-        b1 = (-1.10, -7.55, z_fl_top + 1.00)
+        b1 = (-1.75, -7.65, z_fl_top + 1.00)
         specs = ((a0, b0, 1.85), (a1, b1, 1.75))
     elif joint == "wrist_yaw":
-        # Groove 0 (Y+, wraps CW from tan=327.5 deg): 45 deg diagonal corridor (r_min=3.97, sb=7.00) -> wrap0=216.2 deg
-        rm0, sb0 = 3.97, 7.00
-        si0 = -math.sqrt(r_groove**2 - rm0**2)
-        a0 = ((rm0 + si0) / s2, (rm0 - si0) / s2, z_drum + 0.70)
-        b0 = ((rm0 + sb0) / s2, (rm0 - sb0) / s2, z_fl_top + 1.00)
+        # Groove 0 (Y+, wraps CW from tan=327.5 deg): 45 deg diagonal corridor -> wrap0=214.0 deg
+        rm_a, rm_b, sb0 = 3.62, 4.35, 5.75
+        si0 = -math.sqrt(r_groove**2 - rm_a**2)
+        a0 = ((rm_a + si0) / s2, (rm_a - si0) / s2, z_drum + 0.70)
+        b0 = ((rm_b + sb0) / s2, (rm_b - sb0) / s2, z_fl_top + 1.00)
         # Groove 1 (Y-, wraps CCW from tan=203.2 deg): +Y chordal bore -> wrap0=211.2 deg (never unwinds!)
         y1_in = 8.05
         a1 = (math.sqrt(r_groove**2 - y1_in**2), y1_in, grooves_z[1] - 0.05)
-        b1 = (1.10, 7.55, z_fl_top + 1.00)
+        b1 = (1.50, 7.25, z_fl_top + 1.00)
         specs = ((a0, b0, 1.75), (a1, b1, 1.75))
     else:
         raise ValueError(f"unknown wrist joint {joint!r}")
@@ -634,12 +638,37 @@ def _wrist_anchor_bay(joint: str, k: int) -> cq.Workplane:
     b = anc["seat"]
     ux, uy = anc["u_xy"]
     out_sign, y_in_w = anc["out_sign"], anc["y_in_w"]
+    w_t = P.WRIST_WASHER_T
     plane = cq.Plane(origin=(b[0], b[1], anc["z_floor"]), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
     yi, yo = -out_sign * y_in_w, out_sign * 7.0
-    pts = [(0.0, yi), (2.9, yi), (7.5, yi + out_sign * 3.5), (7.5, yo), (0.0, yo)]
+    pts = [(0.0, yi), (2.85 + w_t, yi), (5.3 + w_t, yi + out_sign * 5.0), (8.0 + w_t, yo), (0.0, yo)]
     if out_sign < 0:
         pts = list(reversed(pts))
     return cq.Workplane(plane).polyline(pts).close().extrude(P.WRIST_SPOOL_CAP_H + 2.0)
+
+
+def _wrist_anchor_washer_pocket(joint: str, k: int) -> cq.Workplane:
+    """Drop-in vertical U-pocket in the open-top crimp bay bearing wall capturing the 1.3 mm ID x
+    4.0 mm OD x 0.8 mm 304 stainless backing washer concentric with the chordal bore (OPUS-R3-1)."""
+    anc = wrist_spool_anchors(joint)[k]
+    b = anc["seat"]
+    ux, uy = anc["u_xy"]
+    z_fl = anc["z_floor"]
+    zb = b[2] - z_fl
+    cb_d = P.WRIST_WASHER_OD + P.WRIST_WASHER_CLEAR
+    w_slot_d = P.WRIST_WASHER_T + 0.15
+    wpl = cq.Plane(origin=(b[0], b[1], z_fl), xDir=(-uy, ux, 0.0), normal=(ux, uy, 0.0))
+    circ = cq.Workplane(wpl).center(0.0, zb).circle(cb_d / 2).extrude(w_slot_d)
+    slot = (
+        cq.Workplane(wpl)
+        .moveTo(-cb_d / 2, zb)
+        .lineTo(cb_d / 2, zb)
+        .lineTo(cb_d / 2, P.WRIST_SPOOL_CAP_H + 2.0)
+        .lineTo(-cb_d / 2, P.WRIST_SPOOL_CAP_H + 2.0)
+        .close()
+        .extrude(w_slot_d)
+    )
+    return circ.union(slot)
 
 
 def _wrist_spool_cap(joint: str) -> cq.Workplane:
@@ -656,7 +685,8 @@ def _wrist_spool_cap(joint: str) -> cq.Workplane:
 def wrist_spool(joint: str) -> cq.Workplane:
     """Two-groove antagonistic spool for a wrist MG996R: the stock round horn sits in a pocket
     in the base disc, the drum carries two 1.85 mm grooves (two side-by-side 0.8 mm turns each),
-    and the tapered stepped top anchor cap provides chordal through-bores and open-top crimp/jaw bays."""
+    and the tapered stepped top anchor cap provides chordal through-bores, drop-in backing-washer
+    U-pockets, and open-top crimp/jaw bays."""
     r = P.WRIST_SPOOL_PCD[joint] / 2
     web, gw, hc = P.WRIST_SPOOL_WEB, P.WRIST_SPOOL_GROOVE_W, P.HORN_CLEAR
     pocket = P.MG996R_HORN_T + hc
@@ -674,7 +704,7 @@ def wrist_spool(joint: str) -> cq.Workplane:
     part = drum.union(_wrist_spool_cap(joint))
     for k, zc in enumerate(wrist_spool_groove_z(joint)):
         part = part.cut(_zcyl(r_base + 1.0, zc - gw / 2, zc + gw / 2).cut(_zcyl(r_groove, zc - gw, zc + gw)))
-        part = part.cut(_wrist_anchor_bore(joint, k)).cut(_wrist_anchor_bay(joint, k))
+        part = part.cut(_wrist_anchor_bore(joint, k)).cut(_wrist_anchor_bay(joint, k)).cut(_wrist_anchor_washer_pocket(joint, k))
     part = part.cut(_zcyl(P.MG996R_HORN_D / 2 + hc, -1.0, pocket))
     part = part.cut(_zcyl(P.M3_CLEAR / 2, -1.0, h + 1.0)).cut(_zcyl(P.M3_HEAD_D / 2, h - P.M3_HEAD_H, h + 1.0))
     for k in range(4):  # horn screws, turned 45 degrees away from the cardinal sectors

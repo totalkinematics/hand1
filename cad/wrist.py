@@ -152,9 +152,10 @@ def _sector_cuts(s: int) -> cq.Workplane:
         return cq.Workplane(cq.Plane(origin=origin, xDir=(1, 0, 0), normal=tangent))
 
     bore = plane(-0.5).circle(P.WRIST_TENDON_BORE / 2).extrude(end + 1.5)
-    # plane's yDir points radially outward for s=+1 and radially inward for s=-1; shift inward by WRIST_RING_SEAT_INSET
-    # so the outer lug wall stays >= 1.04 mm while keeping the 1.5 mm bore fully enclosed and the 0.74 mm mount gap intact.
-    seat = plane(end - P.SPOOL_SEAT_DEPTH).center(0.0, -s * P.WRIST_RING_SEAT_INSET).rect(*P.WRIST_FERRULE_SEAT).extrude(P.SPOOL_SEAT_DEPTH + 1.0)
+    # Trim the lug cleanly square to the tangent at end - SPOOL_SEAT_DEPTH so the full 5.0 mm lug width
+    # forms a flat tangent-normal bearing face for the 1.3 x 4.0 x 0.8 mm 304 SS backing washer
+    # (10.80 mm^2 PETG area -> 27.3 MPa at 295 N, zero thin slot lips, and ring-to-mount gap widens to 1.00 mm; OPUS-R3-1).
+    seat = plane(end - P.SPOOL_SEAT_DEPTH).rect(P.WRIST_SECTOR_W + 2.0, 14.0).extrude(P.SPOOL_SEAT_DEPTH + 2.0)
     return groove.union(bore).union(seat)
 
 
@@ -261,9 +262,11 @@ def wrist_hand_mount() -> cq.Workplane:
         part = part.cut(_zcyl(P.M3_CLEAR / 2, MOUNT_Z0 - 1, P.WRIST_TO_PALM + 1, x, y))
     for x, y in yaw_anchor_xy():
         part = part.cut(_zcyl(P.WRIST_TENDON_BORE / 2, MOUNT_Z0 - 1, P.WRIST_TO_PALM + 1, x, y))
-        thick, wide = P.WRIST_FERRULE_SEAT[1] / 2, P.WRIST_FERRULE_SEAT[0] / 2  # the slot runs along Y, across the ear
+        # Circular 4.2 mm x 2.5 mm counterbore seating the 1.3 x 4.0 x 0.8 mm 304 SS backing washer
+        # under the flat #2 crimp (10.80 mm^2 PETG floor -> 27.3 MPa at 295 N, >= 1.40 mm outer X wall; OPUS-R3-1).
+        cb_r = (P.WRIST_WASHER_OD + P.WRIST_WASHER_CLEAR) / 2
         z0 = P.WRIST_TO_PALM - P.WRIST_FERRULE_SEAT_DEPTH
-        part = part.cut(_box(x - thick, x + thick, y - wide, y + wide, z0, P.WRIST_TO_PALM + 1))
+        part = part.cut(_zcyl(cb_r, z0, P.WRIST_TO_PALM + 1, x, y))
     return part
 
 

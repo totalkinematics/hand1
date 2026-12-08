@@ -75,6 +75,12 @@ def nut() -> trimesh.Trimesh:
 
 
 @lru_cache(maxsize=None)
+def washer() -> trimesh.Trimesh:
+    """304 stainless flat backing washer for wrist #2 crimps, on Z from 0 to WRIST_WASHER_T."""
+    return _tube(P.WRIST_WASHER_ID, P.WRIST_WASHER_OD, P.WRIST_WASHER_T)
+
+
+@lru_cache(maxsize=None)
 def mg90s(side: int, col: int, z: float) -> trimesh.Trimesh:
     return from_cq(F.mg90s_envelope(side, col, z))
 
