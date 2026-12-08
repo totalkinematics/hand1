@@ -23,6 +23,17 @@ PRESETS_FILE = APP_DIR / "presets" / "gestures.json"
 USER_POSES_FILE = APP_DIR / "poses" / "user_poses.json"
 
 
+class PoseFileError(ValueError):
+    """Raised when a preset or user pose file cannot be read, parsed, or validated."""
+
+
+def _is_directory(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 def full_pose(pose: Mapping[str, float]) -> dict[str, float]:
     """All joints in live cad.parameters.JOINTS: home values overridden by `pose`.
     Raises ValueError on a non-mapping, an unknown joint, a non-numeric/non-finite angle,
@@ -45,23 +56,34 @@ def _validate_pose_name(name: object, *, strip: bool = False, prefix: str = "", 
 
 def load_presets(path: Path | None = None) -> dict[str, dict[str, float]]:
     path = PRESETS_FILE if path is None else Path(path)
-    if path.is_dir():
-        raise ValueError(f"{path}: expected a JSON file, got directory")
     try:
-        data = json.loads(path.read_text())
-    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
-        raise ValueError(f"{path}: not valid JSON ({exc})") from exc
+        text = path.read_text(encoding="utf-8")
+    except IsADirectoryError as exc:
+        raise PoseFileError(f"{path}: expected a JSON file, got directory") from exc
+    except OSError as exc:
+        if _is_directory(path):
+            raise PoseFileError(f"{path}: expected a JSON file, got directory") from exc
+        raise PoseFileError(f"{path}: cannot read ({exc})") from exc
+    except UnicodeDecodeError as exc:
+        raise PoseFileError(f"{path}: not valid JSON ({exc})") from exc
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise PoseFileError(f"{path}: not valid JSON ({exc})") from exc
     if not isinstance(data, dict) or not data:
-        raise ValueError(f"{path}: expected a non-empty object of named poses")
+        raise PoseFileError(f"{path}: expected a non-empty object of named poses")
     out = {}
     for name, pose in data.items():
-        clean = _validate_pose_name(name, strip=False, prefix=f"{path}: preset ")
+        try:
+            clean = _validate_pose_name(name, strip=False, prefix=f"{path}: preset ")
+        except ValueError as exc:
+            raise PoseFileError(str(exc)) from exc
         if not isinstance(pose, dict):
-            raise ValueError(f"{path}: preset {clean!r}: expected an object of joint angles")
+            raise PoseFileError(f"{path}: preset {clean!r}: expected an object of joint angles")
         try:
             out[clean] = full_pose(pose)
         except (ValueError, TypeError) as exc:
-            raise ValueError(f"{path}: preset {clean!r}: {exc}") from exc
+            raise PoseFileError(f"{path}: preset {clean!r}: {exc}") from exc
     return out
 
 
@@ -79,23 +101,35 @@ class PoseStore:
     def __init__(self, path: Path = USER_POSES_FILE) -> None:
         self.path = Path(path)
         self.poses: dict[str, dict[str, float]] = {}
-        if self.path.exists():
-            if self.path.is_dir():
-                raise ValueError(f"{self.path}: expected a JSON file, got directory; fix or delete it")
+        try:
+            text = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        except IsADirectoryError as exc:
+            raise PoseFileError(f"{self.path}: expected a JSON file, got directory; fix or delete it") from exc
+        except OSError as exc:
+            if _is_directory(self.path):
+                raise PoseFileError(f"{self.path}: expected a JSON file, got directory; fix or delete it") from exc
+            raise PoseFileError(f"{self.path}: cannot read ({exc}); fix or delete the file") from exc
+        except UnicodeDecodeError as exc:
+            raise PoseFileError(f"{self.path}: not valid JSON ({exc}); fix or delete the file") from exc
+        try:
+            raw = json.loads(text)
+        except (ValueError, RecursionError) as exc:
+            raise PoseFileError(f"{self.path}: not valid JSON ({exc}); fix or delete the file") from exc
+        if not isinstance(raw, dict):
+            raise PoseFileError(f"{self.path}: expected an object of named poses; fix or delete the file")
+        for k, v in raw.items():
             try:
-                raw = json.loads(self.path.read_text())
-            except (ValueError, UnicodeDecodeError, RecursionError) as exc:
-                raise ValueError(f"{self.path}: not valid JSON ({exc}); fix or delete the file") from exc
-            if not isinstance(raw, dict):
-                raise ValueError(f"{self.path}: expected an object of named poses; fix or delete the file")
-            for k, v in raw.items():
                 key = _validate_pose_name(k, strip=False, prefix=f"{self.path}: ", suffix="; fix or delete the file")
-                if not isinstance(v, dict):  # null, [] or 0 loaded as the open pose (hand1-code-5 F3)
-                    raise ValueError(f"{self.path}: pose {key!r}: expected an object of joint angles; fix or delete it")
-                try:
-                    self.poses[key] = full_pose(v)
-                except (ValueError, TypeError, AttributeError) as exc:
-                    raise ValueError(f"{self.path}: pose {key!r}: {exc}; fix or delete it") from exc
+            except ValueError as exc:
+                raise PoseFileError(str(exc)) from exc
+            if not isinstance(v, dict):  # null, [] or 0 loaded as the open pose (hand1-code-5 F3)
+                raise PoseFileError(f"{self.path}: pose {key!r}: expected an object of joint angles; fix or delete it")
+            try:
+                self.poses[key] = full_pose(v)
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise PoseFileError(f"{self.path}: pose {key!r}: {exc}; fix or delete it") from exc
 
     def names(self) -> list[str]:
         return sorted(self.poses)

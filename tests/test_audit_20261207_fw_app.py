@@ -9038,3 +9038,241 @@ def test_r22_opus_r21_1_cli_startup_errors_and_sync_timeout_message(
     with pytest.raises(client.LinkError, match=bad_port):
         app_main.main(["--port", bad_port])
 
+
+def test_r23_opus_r22_1_cli_startup_pose_and_tk_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """OPUS-R22-1: PoseStore load OSError must raise a path-tagged ValueError with a 'fix or delete'
+    hint (preserving FileNotFoundError -> empty dict), and app/main.py __main__ must format startup
+    pose/display/OS/runtime errors as a single 'hand1: error: ...' stderr line with rc=1 and zero
+    Python traceback while direct calls to app.main.main() keep raising."""
+    import os
+    import sys
+    import tkinter as tk
+
+    from app import main as app_main
+    from app import poses
+
+    # 1. PoseStore unit contract: missing file & broken symlink -> empty dict; corrupt/dir/OSError -> PoseFileError(ValueError)
+    assert issubclass(poses.PoseFileError, ValueError)
+    assert poses.PoseStore(tmp_path / "does_not_exist" / "user_poses.json").names() == []
+    broken_link = tmp_path / "broken_poses.json"
+    broken_link.symlink_to(tmp_path / "nonexistent_target.json")
+    assert poses.PoseStore(broken_link).names() == []
+
+    missing_presets = tmp_path / "missing_presets.json"
+    with pytest.raises(poses.PoseFileError) as ei_missing_presets:
+        poses.load_presets(missing_presets)
+    assert str(missing_presets) in str(ei_missing_presets.value)
+
+    corrupt_unit = tmp_path / "unit_corrupt.json"
+    corrupt_unit.write_text('{"wave": [1, ')
+    with pytest.raises(poses.PoseFileError, match="fix or delete") as ei_corrupt:
+        poses.PoseStore(corrupt_unit)
+    assert str(corrupt_unit) in str(ei_corrupt.value)
+
+    dir_unit = tmp_path / "unit_dir_poses.json"
+    dir_unit.mkdir()
+    with pytest.raises(poses.PoseFileError, match="fix or delete") as ei_dir:
+        poses.PoseStore(dir_unit)
+    assert str(dir_unit) in str(ei_dir.value)
+    assert "directory" in str(ei_dir.value)
+
+    # Synthetic OSError on read_text works even when running as root
+    fake_unreadable = tmp_path / "unit_io_err.json"
+    fake_unreadable.write_text("{}")
+    with monkeypatch.context() as mp:
+        orig_read_text = Path.read_text
+
+        def _fail_read_text(self: Path, *args, **kwargs) -> str:
+            if self == fake_unreadable:
+                raise PermissionError(13, "Permission denied", str(self))
+            return orig_read_text(self, *args, **kwargs)
+
+        mp.setattr(Path, "read_text", _fail_read_text)
+        with pytest.raises(poses.PoseFileError, match="fix or delete") as ei_io:
+            poses.PoseStore(fake_unreadable)
+    assert str(fake_unreadable) in str(ei_io.value)
+
+    can_test_chmod = hasattr(os, "geteuid") and os.geteuid() != 0
+    if can_test_chmod:
+        chmod_unit = tmp_path / "unit_chmod000.json"
+        chmod_unit.write_text("{}")
+        chmod_unit.chmod(0o000)
+        try:
+            with pytest.raises(poses.PoseFileError, match="fix or delete") as ei_perm:
+                poses.PoseStore(chmod_unit)
+            assert str(chmod_unit) in str(ei_perm.value)
+        finally:
+            chmod_unit.chmod(0o600)
+
+        locked_parent = tmp_path / "locked_parent"
+        locked_parent.mkdir()
+        locked_child = locked_parent / "user_poses.json"
+        locked_child.write_text("{}")
+        locked_parent.chmod(0o000)
+        try:
+            with pytest.raises(poses.PoseFileError, match="fix or delete") as ei_parent:
+                poses.PoseStore(locked_child)
+            assert str(locked_child) in str(ei_parent.value)
+        finally:
+            locked_parent.chmod(0o700)
+
+    # Detect whether real Tk display is available on this host; use real tk.Tk() when available
+    # so pose-file subprocess tests hit the real run_gui -> tk.Tk() -> App() -> PoseStore() path.
+    has_display = False
+    try:
+        probe_root = tk.Tk()
+        probe_root.destroy()
+        has_display = True
+    except tk.TclError:
+        has_display = False
+
+    def _run_cli_subprocess(setup_code: str, *extra_args: str) -> subprocess.CompletedProcess[str]:
+        wrapper = (
+            "import runpy, sys\n"
+            "root, main_path = sys.argv[1], sys.argv[2]\n"
+            "sys.path.insert(0, root)\n"
+            f"{setup_code}\n"
+            "sys.argv = [main_path, *sys.argv[3:]]\n"
+            "runpy.run_path(main_path, run_name='__main__')\n"
+        )
+        return subprocess.run(
+            [sys.executable, "-c", wrapper, str(ROOT), str(ROOT / "app" / "main.py"), *extra_args],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def _assert_single_cli_error(res: subprocess.CompletedProcess[str]) -> str:
+        assert res.returncode == 1, (res.returncode, res.stdout, res.stderr)
+        assert "Traceback" not in res.stderr, res.stderr
+        lines = [ln for ln in res.stderr.splitlines() if ln.strip()]
+        assert len(lines) == 1, res.stderr
+        assert lines[0].startswith(f"{P.FIRMWARE_NAME}: error:"), lines[0]
+        return lines[0]
+
+    fake_tk_fallback = (
+        ""
+        if has_display
+        else (
+            "import types\n"
+            "class _StubRoot:\n"
+            "    def title(self, _t): pass\n"
+            "    def protocol(self, *_a): pass\n"
+            "    def mainloop(self): pass\n"
+            "    def destroy(self): pass\n"
+            "import tkinter as _tk\n"
+            "_tk.Tk = _StubRoot\n"
+        )
+    )
+
+    # 2a. Subprocess case 1: corrupt user_poses.json
+    corrupt_path = tmp_path / "sub_corrupt" / "user_poses.json"
+    corrupt_path.parent.mkdir(parents=True)
+    corrupt_path.write_text('{"bad": [1, ')
+    res_corrupt = _run_cli_subprocess(
+        f"{fake_tk_fallback}"
+        "from pathlib import Path\n"
+        "import app.poses as _poses\n"
+        f"_poses.PoseStore.__init__.__defaults__ = (Path({str(corrupt_path)!r}),)\n"
+    )
+    line_corrupt = _assert_single_cli_error(res_corrupt)
+    assert str(corrupt_path) in line_corrupt, line_corrupt
+    assert "fix or delete" in line_corrupt, line_corrupt
+
+    # 2b. Subprocess case 2: unreadable chmod 000 user_poses.json
+    if can_test_chmod:
+        unreadable_path = tmp_path / "sub_chmod000" / "user_poses.json"
+        unreadable_path.parent.mkdir(parents=True)
+        unreadable_path.write_text("{}")
+        unreadable_path.chmod(0o000)
+        try:
+            res_unreadable = _run_cli_subprocess(
+                f"{fake_tk_fallback}"
+                "from pathlib import Path\n"
+                "import app.poses as _poses\n"
+                f"_poses.PoseStore.__init__.__defaults__ = (Path({str(unreadable_path)!r}),)\n"
+            )
+        finally:
+            unreadable_path.chmod(0o600)
+        line_unreadable = _assert_single_cli_error(res_unreadable)
+        assert str(unreadable_path) in line_unreadable, line_unreadable
+        assert "fix or delete" in line_unreadable, line_unreadable
+
+    # 2c. Subprocess case 3: directory at user_poses.json path
+    dir_path = tmp_path / "sub_dir" / "user_poses.json"
+    dir_path.mkdir(parents=True)
+    res_dir = _run_cli_subprocess(
+        f"{fake_tk_fallback}"
+        "from pathlib import Path\n"
+        "import app.poses as _poses\n"
+        f"_poses.PoseStore.__init__.__defaults__ = (Path({str(dir_path)!r}),)\n"
+    )
+    line_dir = _assert_single_cli_error(res_dir)
+    assert str(dir_path) in line_dir, line_dir
+    assert "directory" in line_dir, line_dir
+    assert "fix or delete" in line_dir, line_dir
+
+    # 2d. Subprocess case 4: tk.TclError from tk.Tk() (both single-line and multi-line TclError)
+    res_tk = _run_cli_subprocess(
+        "import tkinter as _tk\n"
+        "def _no_display(*_a, **_kw):\n"
+        "    raise _tk.TclError('no display name and no $DISPLAY environment variable')\n"
+        "_tk.Tk = _no_display\n"
+    )
+    line_tk = _assert_single_cli_error(res_tk)
+    assert "no display name" in line_tk, line_tk
+    assert "--test-mode" in line_tk, line_tk
+
+    res_tk_multi = _run_cli_subprocess(
+        "import tkinter as _tk\n"
+        "def _no_display_multi(*_a, **_kw):\n"
+        "    raise _tk.TclError('couldn\\'t connect to display :0\\ncheck $DISPLAY')\n"
+        "_tk.Tk = _no_display_multi\n"
+    )
+    line_tk_multi = _assert_single_cli_error(res_tk_multi)
+    assert "couldn't connect to display :0" in line_tk_multi, line_tk_multi
+    assert "--test-mode" in line_tk_multi, line_tk_multi
+
+    # 3. Subprocess __main__ still catches OSError/RuntimeError cleanly even when tkinter is unavailable
+    res_no_tk = _run_cli_subprocess(
+        "sys.modules['tkinter'] = None\n"
+        "sys.modules['_tkinter'] = None\n"
+        "import app.poses as _poses\n"
+        "def _boom(*_a, **_kw):\n"
+        "    raise RuntimeError('startup boom without tk')\n"
+        "_poses.load_presets = _boom\n",
+        "--test-mode",
+        "--frames",
+        "1",
+    )
+    line_no_tk = _assert_single_cli_error(res_no_tk)
+    assert "startup boom without tk" in line_no_tk, line_no_tk
+
+    # 4. Direct programmatic calls to app.main.main() still raise (never sys.exit)
+    with monkeypatch.context() as mp:
+        mp.setattr(tk, "Tk", lambda *_a, **_kw: (_ for _ in ()).throw(tk.TclError("no display")))
+        with pytest.raises(tk.TclError, match="no display"):
+            app_main.main([])
+
+    with monkeypatch.context() as mp:
+        if not has_display:
+            class _DirectStubRoot:
+                def title(self, _t: str) -> None:
+                    pass
+
+                def protocol(self, *_a) -> None:
+                    pass
+
+                def mainloop(self) -> None:
+                    pass
+
+                def destroy(self) -> None:
+                    pass
+
+            mp.setattr(tk, "Tk", _DirectStubRoot)
+        mp.setattr(poses.PoseStore.__init__, "__defaults__", (corrupt_path,))
+        with pytest.raises(ValueError, match="fix or delete"):
+            app_main.main([])
+
+

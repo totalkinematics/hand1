@@ -798,9 +798,31 @@ def main(argv: list[str] | None = None) -> int:
             pass
 
 
+def _cli_tcl_errors() -> tuple[type[BaseException], ...]:
+    errs: list[type[BaseException]] = []
+    for mod_name in ("tkinter", "_tkinter"):
+        mod = sys.modules.get(mod_name)
+        err = getattr(mod, "TclError", None)
+        if isinstance(err, type) and issubclass(err, Exception) and err not in errs:
+            errs.append(err)
+    return tuple(errs)
+
+
+def _format_cli_error(exc: BaseException) -> str:
+    detail = " ".join(part.strip() for part in str(exc).splitlines() if part.strip())
+    return detail or type(exc).__name__
+
+
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (LinkError, HandError) as exc:
-        print(f"{P.FIRMWARE_NAME}: error: {exc}", file=sys.stderr, flush=True)
+    except _cli_tcl_errors() as exc:
+        detail = _format_cli_error(exc)
+        hint = "use --test-mode for a headless self-test"
+        if "display" not in detail.lower():
+            hint = f"GUI/Tk unavailable; {hint}"
+        print(f"{P.FIRMWARE_NAME}: error: {detail} ({hint})", file=sys.stderr, flush=True)
+        raise SystemExit(1) from None
+    except (LinkError, HandError, ValueError, RuntimeError, OSError) as exc:
+        print(f"{P.FIRMWARE_NAME}: error: {_format_cli_error(exc)}", file=sys.stderr, flush=True)
         raise SystemExit(1) from None
