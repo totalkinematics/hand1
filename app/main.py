@@ -169,92 +169,108 @@ class App:
 
         from app import visualizer
 
-        self.root, self.tk, self.simpledialog, self.vis = root, tk, simpledialog, visualizer
+        self.root = None
+        self.tk = tk
+        self.simpledialog = simpledialog
+        self.vis = visualizer
         self.hc, self.link = hc, link
-        self.store = store or PoseStore()
-        home = K.home_pose()
-        self.presets = load_presets()
-        self.pose = dict(home)
-        self.shown = dict(home)
-        self.dirty = True
-        self.closing = False
-        self._teleop_lock = threading.Lock()
-        self._teleop_pose: dict[str, float] | None = None
-        self._teleop_gen = 0
-        self._camera_error: str | None = None
+        self._tick_after_id: str | None = None
+        self.vars: dict[str, tk.DoubleVar] = {}
+        self.view: tk.StringVar | None = None
+        self.status: tk.StringVar | None = None
+        self.canvas: tk.Canvas | None = None
+        self.estimate_label: ttk.Label | None = None
+        self.listbox: tk.Listbox | None = None
         self._camera_stop = threading.Event()
         self._camera_thread: threading.Thread | None = None
-        self._hand_base = {n: home[n] for n in teleop.hand_joints()}
-        self.teleop_filter = teleop.TeleopFilter()
-        self.teleop_filter.reset(self._hand_base)
-        self.last_query = 0
-        self.view = tk.StringVar(value="iso")
-        self.status = tk.StringVar(value="outputs off: press Enable")
-        self.note = ""  # shown with the status
-        self.action_error = ""  # persistent error from Enable / Save / Delete / Load (hand1-firmware-app-3)
-        self.tick_error = ""  # transient error from background P / H / Q ticks
-        self.camera_error = ""  # persistent error from camera thread
-        self.was_enabled = False  # the outputs are on, as far as the app knows: set by Enable and by each status query
-        self.stop_pending = False  # STOP pressed and X not yet taken: nothing that keeps the hand on goes out
-        self.vars: dict[str, tk.DoubleVar] = {}
+        try:
+            self.store = store or PoseStore()
+            home = K.home_pose()
+            self.presets = load_presets()
+            self.root = root
+            self.pose = dict(home)
+            self.shown = dict(home)
+            self.dirty = True
+            self.closing = False
+            self._teleop_lock = threading.Lock()
+            self._teleop_pose: dict[str, float] | None = None
+            self._teleop_gen = 0
+            self._camera_error: str | None = None
+            self._hand_base = {n: home[n] for n in teleop.hand_joints()}
+            self.teleop_filter = teleop.TeleopFilter()
+            self.teleop_filter.reset(self._hand_base)
+            self.last_query = 0
+            self.view = tk.StringVar(master=root, value="iso")
+            self.status = tk.StringVar(master=root, value="outputs off: press Enable")
+            self.note = ""  # shown with the status
+            self.action_error = ""  # persistent error from Enable / Save / Delete / Load (hand1-firmware-app-3)
+            self.tick_error = ""  # transient error from background P / H / Q ticks
+            self.camera_error = ""  # persistent error from camera thread
+            self.was_enabled = False  # the outputs are on, as far as the app knows: set by Enable and by each status query
+            self.stop_pending = False  # STOP pressed and X not yet taken: nothing that keeps the hand on goes out
 
-        left = ttk.Frame(root, padding=6)
-        left.grid(row=0, column=0, sticky="ns")
-        for i, j in enumerate(P.JOINTS):
-            ttk.Label(left, text=f"{j.code} {j.name}").grid(row=i, column=0, sticky="w")
-            var = tk.DoubleVar(value=j.home)
-            tk.Scale(
-                left,
-                from_=j.lo,
-                to=j.hi,
-                orient="horizontal",
-                resolution=0.5,
-                length=220,
-                variable=var,
-                command=lambda v, n=j.name: self.on_slider(n, float(v)),
-            ).grid(row=i, column=1)
-            self.vars[j.name] = var
+            left = ttk.Frame(root, padding=6)
+            left.grid(row=0, column=0, sticky="ns")
+            for i, j in enumerate(P.JOINTS):
+                ttk.Label(left, text=f"{j.code} {j.name}").grid(row=i, column=0, sticky="w")
+                var = tk.DoubleVar(master=root, value=j.home)
+                tk.Scale(
+                    left,
+                    from_=j.lo,
+                    to=j.hi,
+                    orient="horizontal",
+                    resolution=0.5,
+                    length=220,
+                    variable=var,
+                    command=lambda v, n=j.name: self.on_slider(n, float(v)),
+                ).grid(row=i, column=1)
+                self.vars[j.name] = var
 
-        mid = ttk.Frame(root, padding=6)
-        mid.grid(row=0, column=1, sticky="nsew")
-        self.canvas = tk.Canvas(mid, width=420, height=640, background="white", highlightthickness=0)
-        self.canvas.pack(fill="both", expand=True)
-        self.estimate_label = ttk.Label(
-            mid,
-            text="Estimate, not measured: each joint moving towards its target at its servo's no-load speed. "
-            "Nothing senses where the hand is, so a blocked joint is drawn where it was sent.",
-            wraplength=420,
-        )
-        self.estimate_label.pack()
-        views = ttk.Frame(mid)
-        views.pack()
-        for v in visualizer.VIEWS:
-            ttk.Radiobutton(views, text=v, value=v, variable=self.view, command=self.redraw).pack(side="left")
+            mid = ttk.Frame(root, padding=6)
+            mid.grid(row=0, column=1, sticky="nsew")
+            self.canvas = tk.Canvas(mid, width=420, height=640, background="white", highlightthickness=0)
+            self.canvas.pack(fill="both", expand=True)
+            self.estimate_label = ttk.Label(
+                mid,
+                text="Estimate, not measured: each joint moving towards its target at its servo's no-load speed. "
+                "Nothing senses where the hand is, so a blocked joint is drawn where it was sent.",
+                wraplength=420,
+            )
+            self.estimate_label.pack()
+            views = ttk.Frame(mid)
+            views.pack()
+            for v in visualizer.VIEWS:
+                ttk.Radiobutton(views, text=v, value=v, variable=self.view, command=self.redraw).pack(side="left")
 
-        right = ttk.Frame(root, padding=6)
-        right.grid(row=0, column=2, sticky="ns")
-        ttk.Button(right, text="Enable", command=self.enable).pack(fill="x")
-        ttk.Button(right, text="STOP", command=self.stop).pack(fill="x", pady=(0, 8))
-        ttk.Label(right, text="Gestures").pack(anchor="w")
-        for name in self.presets:
-            ttk.Button(right, text=name, command=lambda n=name: self.apply(self.presets[n])).pack(fill="x")
-        ttk.Label(right, text="Saved poses").pack(anchor="w", pady=(8, 0))
-        self.listbox = tk.Listbox(right, height=8)
-        self.listbox.pack(fill="x")
-        row = ttk.Frame(right)
-        row.pack(fill="x")
-        for text, cmd in (("Save", self.save_pose), ("Load", self.load_pose), ("Delete", self.delete_pose)):
-            ttk.Button(row, text=text, command=cmd).pack(side="left", expand=True, fill="x")
-        ttk.Label(right, textvariable=self.status, wraplength=200, justify="left").pack(anchor="w", pady=(8, 0))
-        root.columnconfigure(1, weight=1)
-        root.rowconfigure(0, weight=1)
+            right = ttk.Frame(root, padding=6)
+            right.grid(row=0, column=2, sticky="ns")
+            ttk.Button(right, text="Enable", command=self.enable).pack(fill="x")
+            ttk.Button(right, text="STOP", command=self.stop).pack(fill="x", pady=(0, 8))
+            ttk.Label(right, text="Gestures").pack(anchor="w")
+            for name in self.presets:
+                ttk.Button(right, text=name, command=lambda n=name: self.apply(self.presets[n])).pack(fill="x")
+            ttk.Label(right, text="Saved poses").pack(anchor="w", pady=(8, 0))
+            self.listbox = tk.Listbox(right, height=8)
+            self.listbox.pack(fill="x")
+            row = ttk.Frame(right)
+            row.pack(fill="x")
+            for text, cmd in (("Save", self.save_pose), ("Load", self.load_pose), ("Delete", self.delete_pose)):
+                ttk.Button(row, text=text, command=cmd).pack(side="left", expand=True, fill="x")
+            ttk.Label(right, textvariable=self.status, wraplength=200, justify="left").pack(anchor="w", pady=(8, 0))
+            root.columnconfigure(1, weight=1)
+            root.rowconfigure(0, weight=1)
 
-        self.refresh_list()
-        self.redraw()
-        if camera is not None:
-            self._camera_thread = threading.Thread(target=self.camera_loop, args=(camera,), daemon=True)
-            self._camera_thread.start()
-        root.after(HEARTBEAT_MS, self.tick)
+            self.refresh_list()
+            self.redraw()
+            self._tick_after_id = root.after(HEARTBEAT_MS, self.tick)
+            if camera is not None:
+                self._camera_thread = threading.Thread(target=self.camera_loop, args=(camera,), daemon=True)
+                self._camera_thread.start()
+        except BaseException:
+            self._cancel_tick()
+            self._clear_tk_refs()
+            root = None
+            raise
 
     @property
     def teleop_pose(self) -> dict[str, float] | None:
@@ -276,6 +292,36 @@ class App:
         parts = [p for p in (base, self.note, self.action_error, self.tick_error, self.camera_error) if p]
         return ". ".join(parts)
 
+    def _set_status(self, text: str) -> None:
+        status = getattr(self, "status", None)
+        if status is not None:
+            status.set(text)
+
+    def _cancel_tick(self) -> None:
+        after_id = getattr(self, "_tick_after_id", None)
+        self._tick_after_id = None
+        root = getattr(self, "root", None)
+        if after_id is not None and root is not None:
+            try:
+                root.after_cancel(after_id)
+            except Exception:  # noqa: BLE001, S110 - tkinter.TclError: timer already fired or window gone
+                pass
+
+    def _clear_tk_refs(self) -> None:
+        """Break all App -> Tkapp/widget/variable references on the Tk creator thread so a slow
+        _camera_thread outliving join(timeout=0.5) can never deallocate TkappObject off-thread
+        (CARBON-R23-1)."""
+        self._tick_after_id = None
+        vars_dict = getattr(self, "vars", None)
+        if isinstance(vars_dict, dict):
+            vars_dict.clear()
+        self.view = None
+        self.status = None
+        self.canvas = None
+        self.listbox = None
+        self.estimate_label = None
+        self.root = None
+
     def call(self, fn, ok_msg: str | None = None, *, action: bool = False):
         try:
             result = fn()
@@ -285,14 +331,14 @@ class App:
                 self.action_error = msg
             else:
                 self.tick_error = msg
-            self.status.set(self._compose_status(""))
+            self._set_status(self._compose_status(""))
             return None
         if action:
             self.action_error = ""
         else:
             self.tick_error = ""
         if ok_msg:
-            self.status.set(self._compose_status(ok_msg))
+            self._set_status(self._compose_status(ok_msg))
         return result
 
     def on_slider(self, name: str, value: float) -> None:
@@ -310,7 +356,9 @@ class App:
         q = K.clamp(pose)
         self.pose = dict(q)
         for n, v in q.items():
-            self.vars[n].set(v)
+            var = self.vars.get(n)
+            if var is not None:
+                var.set(v)
         with self._teleop_lock:
             for n in teleop.hand_joints():
                 self._hand_base[n] = q[n]
@@ -330,7 +378,9 @@ class App:
         q = K.clamp(merged)
         for n in hand_names:
             self.pose[n] = q[n]
-            self.vars[n].set(q[n])
+            var = self.vars.get(n)
+            if var is not None:
+                var.set(q[n])
         with self._teleop_lock:
             for n in hand_names:
                 self._hand_base[n] = q[n]
@@ -344,7 +394,7 @@ class App:
 
     def enable(self) -> None:
         if self.stop_pending:  # P would feed the hand's timeout while a STOP has not got through (hand1-code-3 F2)
-            self.status.set(self._compose_status("STOP not confirmed: Enable waits until the hand takes the stop"))
+            self._set_status(self._compose_status("STOP not confirmed: Enable waits until the hand takes the stop"))
             return
 
         def go() -> None:
@@ -411,7 +461,7 @@ class App:
         try:
             self.hc.stop()
         except (HandError, LinkError) as exc:
-            self.status.set(
+            self._set_status(
                 self._compose_status(
                     f"STOP not confirmed ({exc}): sending only X, so the hand turns its outputs off by itself within "
                     f"{P.COMMAND_TIMEOUT_MS} ms"
@@ -423,7 +473,7 @@ class App:
         # before the stop must not replace the open pose (Neon re-check 2026-12-02, hand1-code-3 F1).
         self.was_enabled = False
         self._clear_teleop()
-        self.status.set(self._compose_status("stopped: outputs off"))
+        self._set_status(self._compose_status("stopped: outputs off"))
 
     def release(self) -> None:
         # after any stop the next Enable must open the hand, never jump back into the grasp it was stopped in
@@ -433,13 +483,14 @@ class App:
         self.note = STOP_NOTE
 
     def tick(self) -> None:
+        self._cancel_tick()
         if self.closing:
             return
         try:
             self.step()
         finally:  # an error in one tick must not end the heartbeat, the status or the STOP retries
-            if not self.closing:
-                self.root.after(HEARTBEAT_MS, self.tick)
+            if not self.closing and self.root is not None:
+                self._tick_after_id = self.root.after(HEARTBEAT_MS, self.tick)
 
     def step(self) -> None:
         with self._teleop_lock:
@@ -455,7 +506,7 @@ class App:
                 self.stop_pending = True
                 self.release()
             else:
-                self.status.set(self._compose_status(""))
+                self._set_status(self._compose_status(""))
         if pose is not None and self.was_enabled and not self.stop_pending:
             # Hand tracking moves only the 15 hand sliders while outputs are on, so Enable always sends the sliders,
             # tracked poses slew cleanly, and wrist/roll sliders are never stomped (review 2026-12-02, C18; hand1-firmware-app-4).
@@ -493,22 +544,29 @@ class App:
                 state = "on" if st.enabled else f"off ({st.reason})"
                 if self.stop_pending:
                     state += ", STOP not confirmed: sending only X"
-                self.status.set(self._compose_status(f"outputs {state}; comm drops {self.hc.drops}"))
+                self._set_status(self._compose_status(f"outputs {state}; comm drops {self.hc.drops}"))
                 self.redraw()
 
     def redraw(self) -> None:
-        self.vis.draw(self.canvas, self.shown, self.view.get())
+        if self.canvas is not None and self.view is not None:
+            self.vis.draw(self.canvas, self.shown, self.view.get())
 
     def refresh_list(self) -> None:
+        if self.listbox is None:
+            return
         self.listbox.delete(0, "end")
         for name in self.store.names():
             self.listbox.insert("end", name)
 
     def selected(self) -> str | None:
+        if self.listbox is None:
+            return None
         sel = self.listbox.curselection()
         return self.listbox.get(sel[0]) if sel else None
 
     def save_pose(self) -> None:
+        if self.root is None:
+            return
         pose = dict(self.pose)  # the pose when Save was pressed: tracking may move the sliders while the dialog is open
         tcl_error = getattr(getattr(self, "tk", None), "TclError", ())
         try:
@@ -523,7 +581,7 @@ class App:
             self.store.save(name, pose)
         except (ValueError, OSError) as exc:
             self.action_error = f"pose not saved: {exc}"
-            self.status.set(self._compose_status(""))
+            self._set_status(self._compose_status(""))
             return
         self.action_error = ""
         self.refresh_list()
@@ -535,7 +593,7 @@ class App:
                 pose = self.store.get(name)
             except KeyError:
                 self.action_error = f"pose not found: {name}"
-                self.status.set(self._compose_status(""))
+                self._set_status(self._compose_status(""))
                 return
             self.action_error = ""
             self.apply(pose)
@@ -547,7 +605,7 @@ class App:
                 self.store.delete(name)
             except (KeyError, OSError) as exc:
                 self.action_error = f"pose not deleted: {exc}"
-                self.status.set(self._compose_status(""))
+                self._set_status(self._compose_status(""))
                 return
             self.action_error = ""
             self.refresh_list()
@@ -598,20 +656,28 @@ class App:
             except (LinkError, *_SERIAL_ERRORS):
                 pass
             finally:
-                if self._camera_thread is not None and self._camera_thread is not threading.current_thread():
-                    self._camera_thread.join(timeout=0.5)
                 try:
-                    self.root.destroy()
-                except Exception:  # noqa: BLE001, S110 - tkinter.TclError: the window is already gone
-                    pass
+                    if self._camera_thread is not None and self._camera_thread is not threading.current_thread():
+                        self._camera_thread.join(timeout=0.5)
+                finally:
+                    try:
+                        self._cancel_tick()
+                        if self.root is not None:
+                            try:
+                                self.root.destroy()
+                            except Exception:  # noqa: BLE001, S110 - tkinter.TclError: the window is already gone
+                                pass
+                    finally:
+                        self._clear_tk_refs()
 
 
 def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
     try:
         import tkinter as tk
     except ImportError as exc:
+        detail = _format_cli_error(exc)
         raise RuntimeError(
-            "GUI/Tk unavailable (install Tk support, e.g. python-tk / python3-tk, "
+            f"GUI/Tk unavailable ({detail}; install Tk support, e.g. python-tk / python3-tk, "
             "or use a uv-managed Python); use --test-mode for a headless self-test"
         ) from exc
 
@@ -619,6 +685,10 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
     prev_sigint = signal.getsignal(signal.SIGINT) if is_main else None
     root = None
     app: App | None = None
+    orig_report = None
+    tk_interp = None
+    _unwind_toplevels = None
+    _report_callback_exception = None
     fallback_closed = False
 
     def _teardown() -> None:
@@ -726,10 +796,20 @@ interp bgerror {} _hand1_bgerror
         root.mainloop()
         if interrupted:
             raise KeyboardInterrupt
-    finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, and restores SIGINT (CARBON-R13-3, DEEP-H1FW-M7, NEON-R19-4, CARBON-R19-1)
+    finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, breaks Tk closure cycles, and restores SIGINT (CARBON-R13-3, DEEP-H1FW-M7, NEON-R19-4, CARBON-R19-1, CARBON-R23-1)
         try:
             _teardown()
         finally:
+            root_dict = getattr(root, "__dict__", None)
+            if isinstance(root_dict, dict):
+                root_dict.pop("report_callback_exception", None)
+            orig_report = None
+            tk_interp = None
+            _unwind_toplevels = None
+            _report_callback_exception = None
+            _teardown = None
+            app = None
+            root = None
             if is_main and prev_sigint is not None:
                 signal.signal(signal.SIGINT, prev_sigint)
     return 0

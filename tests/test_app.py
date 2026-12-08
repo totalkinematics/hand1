@@ -784,32 +784,35 @@ def test_gui_builds_and_drives_the_simulated_hand(tmp_path: Path):
     link = SimLink()
     hc = HandClient(link)
     app = App(root, hc, link, store=PoseStore(tmp_path / "p.json"))
-    app.apply(app.presets["point"])
-    app.enable()  # sends the sliders, then E: the hand goes straight there (H1E-05)
-    assert link.sim.enabled and link.sim.target == link.sim.goal
-    assert "Enable moved the hand at full servo speed to the slider pose" in app.status.get()
-    assert "Estimate, not measured" in str(app.estimate_label.cget("text"))
-    for _ in range(5):
-        root.update()
+    try:
+        app.apply(app.presets["point"])
+        app.enable()  # sends the sliders, then E: the hand goes straight there (H1E-05)
+        assert link.sim.enabled and link.sim.target == link.sim.goal
+        assert "Enable moved the hand at full servo speed to the slider pose" in app.status.get()
+        assert "Estimate, not measured" in str(app.estimate_label.cget("text"))
+        for _ in range(5):
+            root.update()
+            app.tick()
+        assert root.title().startswith("hand1")
+        assert len(app.vars) == N
+        assert app.canvas.find_withtag("hand")
+        assert link.sim.enabled and link.sim.goal[K.JOINT_NAMES.index("middle_mcp_flex")] == 85.0
+        assert hc.drops == 0
+        # CH-1: after a stop the sliders are back at the open pose, so the next Enable opens the hand, never re-grasps
+        app.stop()
+        assert app.pose == K.HOME and "open pose" in app.status.get()
         app.tick()
-    assert root.title().startswith("hand1")
-    assert len(app.vars) == N
-    assert app.canvas.find_withtag("hand")
-    assert link.sim.enabled and link.sim.goal[K.JOINT_NAMES.index("middle_mcp_flex")] == 85.0
-    assert hc.drops == 0
-    # CH-1: after a stop the sliders are back at the open pose, so the next Enable opens the hand, never re-grasps
-    app.stop()
-    assert app.pose == K.HOME and "open pose" in app.status.get()
-    app.tick()
-    app.enable()
-    assert link.sim.enabled and link.sim.goal[K.JOINT_NAMES.index("middle_mcp_flex")] == K.HOME["middle_mcp_flex"]
-    # the same when the hand stops itself: the app sees enabled go false in a status query
-    app.apply(app.presets["fist"])
-    app.was_enabled, app.last_query = True, 0
-    hc.stop()
-    app.tick()
-    assert app.pose == K.HOME and "open pose" in app.status.get()
-    app.close()
+        app.enable()
+        assert link.sim.enabled and link.sim.goal[K.JOINT_NAMES.index("middle_mcp_flex")] == K.HOME["middle_mcp_flex"]
+        # the same when the hand stops itself: the app sees enabled go false in a status query
+        app.apply(app.presets["fist"])
+        app.was_enabled, app.last_query = True, 0
+        hc.stop()
+        app.tick()
+        assert app.pose == K.HOME and "open pose" in app.status.get()
+    finally:
+        app.close()
+        del root
 
 
 # --- Review 2026-12-02, C18: the app's stop paths ----------------------------------------------
@@ -996,6 +999,7 @@ def test_ctrl_c_out_of_the_window_sends_the_stop(monkeypatch):
     except tk.TclError as exc:
         pytest.skip(f"no display for Tk: {exc}")
     probe.destroy()
+    del probe
 
     import app.main as M
 
@@ -1016,16 +1020,19 @@ def test_ctrl_c_out_of_the_window_sends_the_stop(monkeypatch):
 def test_a_failed_tick_is_rescheduled(tmp_path: Path):
     """C18: an error inside one tick must not end the heartbeat, the status queries or the STOP retries."""
     root, _hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
-    root.tk.call("after", "cancel", *root.tk.splitlist(root.tk.call("after", "info")))
+    try:
+        root.tk.call("after", "cancel", *root.tk.splitlist(root.tk.call("after", "info")))
 
-    def boom() -> None:
-        raise RuntimeError("bad frame")
+        def boom() -> None:
+            raise RuntimeError("bad frame")
 
-    app.step = boom
-    with pytest.raises(RuntimeError):
-        app.tick()
-    assert root.tk.splitlist(root.tk.call("after", "info")), "tick did not reschedule itself"
-    app.close()
+        app.step = boom
+        with pytest.raises(RuntimeError):
+            app.tick()
+        assert root.tk.splitlist(root.tk.call("after", "info")), "tick did not reschedule itself"
+    finally:
+        app.close()
+        del root
 
 
 def test_serial_and_parse_errors_are_link_and_hand_errors():

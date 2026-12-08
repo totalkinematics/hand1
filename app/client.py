@@ -197,7 +197,10 @@ class SerialLink:
         baud_rate = _validate_baud(baud)
         timeout_val = _validate_timeout_s(timeout_s)
 
-        import serial  # pyserial, imported here so the simulator needs no serial port
+        try:
+            import serial  # pyserial, imported here so the simulator needs no serial port
+        except ImportError as exc:
+            raise LinkError("serial port support needs pyserial (uv sync)") from exc
 
         # A reply takes a few milliseconds. 50 ms for the read and for the write, and no query on a tick whose command
         # was lost, keep two ticks' waits and a lost command well inside the firmware's 300 ms timeout, and a Pico that
