@@ -7952,5 +7952,300 @@ def test_r19_opus_r18_2_gen_config_i2c_hz_hardware_bounds(monkeypatch: pytest.Mo
         gc._validate()
 
 
+def test_r20_neon_r19_1_app_enable_q_to_e_toctou_cannot_snap_stopped_grasp(tmp_path: Path) -> None:
+    """NEON-R19-1: When App.was_enabled is True and Q reports enabled, App.enable() must send E
+    before any P so a timeout, rail, or board stop occurring between Q and E leaves firmware
+    need_pose_ intact, gets atomically refused by E, and releases sliders back to home instead of
+    clearing need_pose_ with stale P <grasp> and snapping servos unslewed into the old grasp."""
+    from app.client import ManualClock, SimLink
+    from app.main import STOP_NOTE
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    class RaceSimLink(SimLink):
+        def __init__(self, clock: ManualClock) -> None:
+            super().__init__(clock=clock)
+            self.sent: list[str] = []
+            self.after_q = None
+
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            cmd = line.split()[0] if line.split() else ""
+            self.sent.append(cmd)
+            reply = super().request(line, timeout_s)
+            if cmd == "Q" and self.after_q is not None:
+                hook = self.after_q
+                self.after_q = None
+                hook()
+            return reply
+
+    fist = K.clamp(load_presets()["fist"])
+    home = K.home_pose()
+    home_vec = [home[n] for n in K.joint_names()]
+
+    # 1. Timeout expires across Q -> E RTT (Neon Probe 1A)
+    clock = ManualClock()
+    link = RaceSimLink(clock=clock)
+    _root, _hc, app = _make_gui(tmp_path / "timeout", link)
+    try:
+        app.enable()  # enabled at home (t=0, target=0.0)
+        app.apply(fist)  # sliders moved to fist while enabled, not yet sent
+        assert link.sim.enabled and link.sim.target[1] == 0.0
+        clock.advance(P.COMMAND_TIMEOUT_MS - 5)  # 295 ms since E (still enabled when Q lands, target still 0.0)
+        link.sent.clear()
+        link.after_q = lambda: clock.advance(6)  # 301 ms (> 300 ms timeout) when next command lands
+        app.enable()
+        assert link.sent == ["Q", "E"], f"expected E immediately after Q, got {link.sent}"
+        assert not link.sim.enabled and link.sim.reason == "timeout"
+        assert not app.was_enabled
+        assert app.pose == home
+        assert app.note == STOP_NOTE
+        assert link.sim.target[1] == 0.0, f"servos snapped unslewed to {link.sim.target[1]}"
+        # Next Enable cleanly sends P <home> then E and opens to home
+        link.sent.clear()
+        app.enable()
+        assert link.sent == ["P", "E"]
+        assert link.sim.enabled and link.sim.target == home_vec
+    finally:
+        app.close()
+
+    # 2. Transient rail stop fires and recovers between Q and E (Neon Probe 1B)
+    clock2 = ManualClock()
+    link2 = RaceSimLink(clock=clock2)
+    _root2, _hc2, app2 = _make_gui(tmp_path / "rail", link2)
+    try:
+        app2.enable()
+        app2.apply(fist)
+        app2.hc.set_pose(fist)
+        clock2.advance(20)
+        link2.poll()
+        assert link2.sim.enabled and link2.sim.target[1] < 15.0
+
+        def trip_rail_and_recover() -> None:
+            link2.sim.rail_v = 0.0
+            clock2.advance(P.CONTROL_PERIOD_MS * P.RAIL_LOW_PERIODS)
+            link2.poll()
+            assert not link2.sim.enabled and link2.sim.reason == "rail"
+            link2.sim.rail_v = 5.5
+
+        link2.sent.clear()
+        link2.after_q = trip_rail_and_recover
+        app2.enable()
+        assert link2.sent == ["Q", "E"], f"expected E immediately after Q, got {link2.sent}"
+        assert not link2.sim.enabled and link2.sim.reason == "rail"
+        assert not app2.was_enabled
+        assert app2.pose == home
+        assert app2.note == STOP_NOTE
+        assert link2.sim.target[1] < 15.0, f"servos snapped unslewed to {link2.sim.target[1]}"
+    finally:
+        app2.close()
+
+    # 3. Transient board fault fires and recovers between Q and E
+    clock3 = ManualClock()
+    link3 = RaceSimLink(clock=clock3)
+    _root3, _hc3, app3 = _make_gui(tmp_path / "board", link3)
+    try:
+        app3.enable()
+        app3.apply(fist)
+        app3.hc.set_pose(fist)
+        clock3.advance(20)
+        link3.poll()
+        assert link3.sim.enabled and link3.sim.target[1] < 15.0
+
+        def trip_board_and_recover() -> None:
+            link3.sim.boards_reset[1] = True
+            clock3.advance(P.CONTROL_PERIOD_MS)
+            link3.poll()
+            assert not link3.sim.enabled and link3.sim.reason == "board"
+            link3.sim.boards_reset[1] = False
+
+        link3.sent.clear()
+        link3.after_q = trip_board_and_recover
+        app3.enable()
+        assert link3.sent == ["Q", "E"], f"expected E immediately after Q, got {link3.sent}"
+        assert not link3.sim.enabled and link3.sim.reason == "board"
+        assert not app3.was_enabled
+        assert app3.pose == home
+        assert app3.note == STOP_NOTE
+        assert link3.sim.target[1] < 15.0, f"servos snapped unslewed to {link3.sim.target[1]}"
+
+        # 4. Genuine redundant Enable while still enabled: sends Q -> E (and P only after E if dirty)
+        app3.enable()  # re-enables cleanly at home
+        assert link3.sim.enabled and not app3.dirty
+        link3.sent.clear()
+        app3.enable()  # clean sliders -> no redundant P
+        assert link3.sent == ["Q", "E"]
+        assert link3.sim.enabled and not app3.dirty
+
+        app3.apply(fist)  # sliders dirty while enabled
+        assert app3.dirty
+        link3.sent.clear()
+        app3.enable()  # E succeeds first, then P updates goal and clears dirty
+        assert link3.sent == ["Q", "E", "P"]
+        assert link3.sim.enabled and not app3.dirty
+        assert link3.sim.goal[1] == 85.0
+        assert link3.sim.target[1] == 0.0  # slews smoothly from home instead of snapping
+    finally:
+        app3.close()
+
+
+def test_r20_neon_r19_3_opus_r19_1_gen_config_min_pulse_ticks_and_baud_parity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NEON-R19-3 & OPUS-R19-1:
+    1. gen_config._MAX_BAUD and app.client._MAX_BAUD must agree (0x7FFFFFFF), accepting 0x7FFFFFFF
+       and rejecting 0x80000000 / 0xFFFFFFFF from gen_config.render().
+    2. gen_config must enforce 1 <= min_pulse_ticks < max_pulse_ticks < 4095 so SERVO_PULSE_MIN_US
+       cannot round down to 0 ticks (PCA9685 Full-OFF) or collapse [min, max] to a single tick."""
+    from app import client
+    from firmware import gen_config
+
+    # 1. SERIAL_BAUD parity with app/client.py:_MAX_BAUD
+    assert gen_config._MAX_BAUD == client._MAX_BAUD == 0x7FFFFFFF
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "SERIAL_BAUD", 0x7FFFFFFF)
+        rendered = gen_config.render()
+        assert f"#define SERIAL_BAUD {0x7FFFFFFF}" in rendered
+    for bad_baud in (0x80000000, 0xFFFFFFFF, 0x1_0000_0000):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "SERIAL_BAUD", bad_baud)
+            with pytest.raises(ValueError, match="SERIAL_BAUD"):
+                gen_config.render()
+
+    # 2. PCA9685 lower pulse-tick bound (>= 1) and resolution bound (min_ticks < max_ticks)
+    for bad_hz, bad_min, bad_max in (
+        (50, 2, 2500),   # prescale=121 -> ticks_for(2) == 0 (Full-OFF)
+        (50, 3, 5),      # prescale=121 -> ticks_for(3) == ticks_for(5) == 1 (zero resolution)
+        (24, 5, 2500),   # prescale=253 -> ticks_for(5) == 0 (Full-OFF)
+        (24, 10, 11),    # prescale=253 -> ticks_for(10) == ticks_for(11) == 1 (zero resolution)
+    ):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "PWM_FREQUENCY_HZ", bad_hz)
+            mp.setattr(P, "SERVO_PULSE_MIN_US", bad_min)
+            mp.setattr(P, "SERVO_PULSE_MAX_US", bad_max)
+            with pytest.raises(ValueError, match="SERVO_PULSE_MIN_US"):
+                gen_config.render()
+
+    for ok_hz, ok_min, ok_max in (
+        (50, 3, 2500),   # min_ticks=1, max_ticks=512
+        (24, 6, 2500),   # min_ticks=1, max_ticks=246
+        (24, 10, 16),    # min_ticks=1, max_ticks=2
+    ):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "PWM_FREQUENCY_HZ", ok_hz)
+            mp.setattr(P, "SERVO_PULSE_MIN_US", ok_min)
+            mp.setattr(P, "SERVO_PULSE_MAX_US", ok_max)
+            gen_config._validate()
+
+
+def test_r20_neon_r19_4_run_gui_restores_sigint_and_check_limits_epsilon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NEON-R19-4:
+    1. run_gui() must save and restore the caller's SIGINT handler in finally (on both normal exit
+       and KeyboardInterrupt), and preserve SIG_IGN instead of overwriting it.
+    2. HandClient.check_limits() must tolerate binary64 rounding error on half-cent limits like
+       0.015 and 0.125 (<= 0.005 + 1e-9) while still rejecting real limit mismatches."""
+    import signal
+    import sys
+    import types
+    from dataclasses import replace
+
+    from app import main as app_main
+    from app.client import HandClient, HandError, ManualClock, SimLink
+
+    # 1. run_gui() SIGINT save/restore (custom handler on normal & KeyboardInterrupt exit, plus SIG_IGN)
+    observed_in_mainloop: list[object] = []
+
+    class FakeRoot:
+        def __init__(self, raise_kb: bool = False) -> None:
+            self._raise_kb = raise_kb
+            # Simulate macOS Tk 9 TkpInit overwriting SIGINT with a non-Python handler
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+        def title(self, _t: str) -> None:
+            pass
+
+        def protocol(self, _name: str, _fn) -> None:
+            pass
+
+        def mainloop(self) -> None:
+            observed_in_mainloop.append(signal.getsignal(signal.SIGINT))
+            if self._raise_kb:
+                raise KeyboardInterrupt
+
+        def destroy(self) -> None:
+            pass
+
+    class FakeApp:
+        def __init__(self, _root, _hc, _link, _camera) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class FakeHc:
+        def stop(self) -> None:
+            pass
+
+    def custom_handler(_signum, _frame) -> None:
+        pass
+
+    orig_sigint = signal.getsignal(signal.SIGINT)
+    try:
+        for raise_kb in (False, True):
+            observed_in_mainloop.clear()
+            fake_tk = types.ModuleType("tkinter")
+            fake_tk.Tk = lambda _rk=raise_kb: FakeRoot(_rk)  # type: ignore[attr-defined]
+            with monkeypatch.context() as mp:
+                mp.setitem(sys.modules, "tkinter", fake_tk)
+                mp.setattr(app_main, "App", FakeApp)
+                signal.signal(signal.SIGINT, custom_handler)
+                if raise_kb:
+                    with pytest.raises(KeyboardInterrupt):
+                        app_main.run_gui(FakeHc(), None, "sigint-restore")  # type: ignore[arg-type]
+                else:
+                    assert app_main.run_gui(FakeHc(), None, "sigint-restore") == 0  # type: ignore[arg-type]
+                assert observed_in_mainloop == [signal.default_int_handler]
+                assert signal.getsignal(signal.SIGINT) is custom_handler
+
+        # SIG_IGN stays ignored during and after run_gui()
+        observed_in_mainloop.clear()
+        fake_tk_ign = types.ModuleType("tkinter")
+        fake_tk_ign.Tk = lambda: FakeRoot(False)  # type: ignore[attr-defined]
+        with monkeypatch.context() as mp:
+            mp.setitem(sys.modules, "tkinter", fake_tk_ign)
+            mp.setattr(app_main, "App", FakeApp)
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            assert app_main.run_gui(FakeHc(), None, "sigint-ign") == 0  # type: ignore[arg-type]
+            assert observed_in_mainloop == [signal.SIG_IGN]
+            assert signal.getsignal(signal.SIGINT) == signal.SIG_IGN
+    finally:
+        if orig_sigint is not None:
+            signal.signal(signal.SIGINT, orig_sigint)
+
+    # 2. HandClient.check_limits() float epsilon on half-cent limits (0.015, 0.125, -0.015, 10.005)
+    half_cent_joints = list(P.JOINTS)
+    half_cent_joints[0] = replace(half_cent_joints[0], lo=-0.015, hi=0.125, home=0.015)
+    half_cent_joints[1] = replace(half_cent_joints[1], lo=-10.005, hi=10.005, home=0.0)
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", tuple(half_cent_joints))
+        hc = HandClient(SimLink(clock=ManualClock()))
+        hc.check_limits()  # must NOT false-mismatch due to binary64 0.005000000000000001 > 0.005
+
+        # Genuine 0.006 deg mismatch must still be rejected (hand reports "0.02" vs param 0.014)
+        l_reply = hc.request("L")
+
+        class _StaticReply:
+            def request(self, _line: str, _timeout_s: float | None = None) -> str:
+                return l_reply
+
+        bad_joints = list(half_cent_joints)
+        bad_joints[0] = replace(bad_joints[0], home=0.014)  # |0.02 - 0.014| = 0.006 > 0.005 + 1e-9
+        mp.setattr(P, "JOINTS", tuple(bad_joints))
+        with pytest.raises(HandError, match=bad_joints[0].name):
+            HandClient(_StaticReply()).check_limits()
+
+
+
 
 

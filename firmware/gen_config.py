@@ -43,6 +43,7 @@ _PCA9685_OSC_HZ = 25_000_000  # mirrors hand1::pca::OSC_HZ in firmware/src/pca96
 _PCA9685_PWM_HZ_MIN = 24  # PCA9685 datasheet §7.3.5 minimum frequency (PRE_SCALE <= 255)
 _PCA9685_PWM_HZ_MAX = 1526  # PCA9685 datasheet §7.3.5 maximum frequency (PRE_SCALE >= 3)
 _UINT32_MAX = 0xFFFFFFFF
+_MAX_BAUD = 0x7FFFFFFF  # matches app/client.py:_MAX_BAUD (C signed 32-bit int max for macOS IOSSIOSPEED; NEON-R19-3, OPUS-R19-1)
 _RP2040_I2C0_SDA_PINS = frozenset(range(0, 29, 4))  # RP2040 Wire (I2C0) SDA: {0, 4, 8, 12, 16, 20, 24, 28}
 _RP2040_I2C0_SCL_PINS = frozenset(range(1, 30, 4))  # RP2040 Wire (I2C0) SCL: {1, 5, 9, 13, 17, 21, 25, 29}
 _RP2040_ADC_PINS = frozenset(range(26, 30))  # RP2040 ADC0..ADC3: {26, 27, 28, 29}
@@ -179,7 +180,7 @@ def _validate() -> None:
         raise ValueError(f"duplicate GPIO pin assignments: {pins}")
 
     _int_in_range("I2C_HZ", P.I2C_HZ, 10_000, 1_000_000)
-    _int_in_range("SERIAL_BAUD", P.SERIAL_BAUD, 1, _UINT32_MAX)
+    _int_in_range("SERIAL_BAUD", P.SERIAL_BAUD, 1, _MAX_BAUD)
 
     pwm_hz = _int_in_range("PWM_FREQUENCY_HZ", P.PWM_FREQUENCY_HZ, _PCA9685_PWM_HZ_MIN, _PCA9685_PWM_HZ_MAX)
     prescale_p = (_PCA9685_OSC_HZ + 2048 * pwm_hz) // (4096 * pwm_hz)
@@ -188,12 +189,18 @@ def _validate() -> None:
     quantized_period_us = (4096 * prescale_div) / (_PCA9685_OSC_HZ / 1_000_000.0)
     pulse_min_us = _positive_int("SERVO_PULSE_MIN_US", P.SERVO_PULSE_MIN_US)
     pulse_max_us = _positive_int("SERVO_PULSE_MAX_US", P.SERVO_PULSE_MAX_US)
+    min_pulse_ticks = (pulse_min_us * (_PCA9685_OSC_HZ // 1_000_000) + prescale_div // 2) // prescale_div
     max_pulse_ticks = (pulse_max_us * (_PCA9685_OSC_HZ // 1_000_000) + prescale_div // 2) // prescale_div
-    if not (pulse_min_us < pulse_max_us <= 65535 and pulse_max_us < quantized_period_us and max_pulse_ticks < 4095):
+    if not (
+        pulse_min_us < pulse_max_us <= 65535
+        and pulse_max_us < quantized_period_us
+        and 1 <= min_pulse_ticks < max_pulse_ticks < 4095
+    ):
         raise ValueError(
             f"SERVO_PULSE_MIN_US ({pulse_min_us}) and SERVO_PULSE_MAX_US ({pulse_max_us}) "
             f"must satisfy 0 < min < max < quantized PCA9685 period ({quantized_period_us:.2f} us) "
-            f"with ticks_for(max, prescale={prescale}) < 4095 (got {max_pulse_ticks})"
+            f"with 1 <= ticks_for(min, prescale={prescale}) < ticks_for(max, prescale={prescale}) < 4095 "
+            f"(got {min_pulse_ticks}..{max_pulse_ticks})"
         )
     servo_range_deg = _positive_real("SERVO_RANGE_DEG", P.SERVO_RANGE_DEG)
 

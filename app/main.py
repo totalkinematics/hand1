@@ -348,13 +348,20 @@ class App:
             self._clear_teleop()  # discard any pre-enable or in-flight camera frame before going live (hand1-firmware-app-4)
             try:
                 if self.was_enabled:
-                    # Query real hardware state before sending P: an unpolled (<200 ms) rail/board/timeout stop must
-                    # release sliders back to open pose instead of clearing need_pose_ with the stopped grasp
+                    # Query real hardware state before sending anything else: an unpolled (<200 ms) rail/board/timeout
+                    # stop must release sliders back to open pose instead of clearing need_pose_ with the stopped grasp
                     # (CARBON-R18-1).
                     st = self.hc.query()
                     if not st.enabled:
                         self.release()
-                self.hc.set_pose(self.pose)  # E goes to the last pose sent: the sliders, never the pose at the last stop
+                already_on = self.was_enabled
+                if not already_on:
+                    # E from off goes to the last pose sent: the sliders, never the pose at the last stop.
+                    # Never send P before E when Q confirmed enabled (already_on=True): if a timeout, rail, or board
+                    # stop fires between Q and E, need_pose_ stays true on the firmware so E is atomically refused and
+                    # releases sliders to home instead of snapping unslewed into the stopped grasp (NEON-R19-1).
+                    self.hc.set_pose(self.pose)
+                    self.dirty = False
                 try:
                     self.hc.enable()
                 except LinkError:
@@ -366,8 +373,9 @@ class App:
                     if exc.refused:
                         if self.was_enabled:
                             # An explicit firmware E refusal while outputs were thought on (e.g. rail/board fault
-                            # detected inside E) guarantees outputs are now off: release sliders to open pose
-                            # immediately (CARBON-R18-1). Pre-enable refusals (was_enabled=False) keep sliders intact.
+                            # detected inside E, or a stop between Q and E leaving need_pose_ set) guarantees outputs
+                            # are now off: release sliders to open pose immediately (CARBON-R18-1, NEON-R19-1).
+                            # Pre-enable refusals (was_enabled=False) keep sliders intact.
                             self.release()
                     else:
                         # A truncated/NUL-poisoned/garbled reply to E happens after the Pico may already have energized
@@ -380,6 +388,9 @@ class App:
                 # sliders back at the open pose (review 2026-12-02, C18).
                 self.was_enabled = True
                 self.stop_pending = False
+                if already_on and self.dirty:
+                    self.hc.set_pose(self.pose)
+                    self.dirty = False
             finally:
                 self._clear_teleop()  # discard any frame delivered during set_pose()/enable() even on LinkError (NEON-6)
 
@@ -589,14 +600,20 @@ class App:
 def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
     import tkinter as tk
 
-    root = tk.Tk()
+    is_main = threading.current_thread() is threading.main_thread()
+    prev_sigint = signal.getsignal(signal.SIGINT) if is_main else None
+    root = None
     app: App | None = None
     try:
-        if threading.current_thread() is threading.main_thread():
+        root = tk.Tk()
+        if is_main:
             # Tk 9 on macOS installs a C-level SIGINT handler (Tcl_Exit(1)) in TkpInit that bypasses Python's
-            # KeyboardInterrupt / finally teardown; restore default_int_handler so Ctrl-C sends X and closes the port
-            # cleanly (DEEP-H1FW-M7).
-            signal.signal(signal.SIGINT, signal.default_int_handler)
+            # KeyboardInterrupt / finally teardown; restore default_int_handler (or keep SIG_IGN if ignored)
+            # so Ctrl-C sends X and closes the port cleanly, then restore prev_sigint in finally (DEEP-H1FW-M7, NEON-R19-4).
+            signal.signal(
+                signal.SIGINT,
+                signal.SIG_IGN if prev_sigint == signal.SIG_IGN else signal.default_int_handler,
+            )
         orig_report = getattr(root, "report_callback_exception", None)
         interrupted = False
 
@@ -616,18 +633,23 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
         root.mainloop()
         if interrupted:
             raise KeyboardInterrupt
-    finally:  # Ctrl-C or an error during App() or Tk still sends X and destroys root (CARBON-R13-3, DEEP-H1FW-M7)
-        if app is not None:
-            app.close()
-        else:
-            try:
-                hc.stop()
-            except Exception:  # noqa: BLE001, S110
-                pass
-            try:
-                root.destroy()
-            except Exception:  # noqa: BLE001, S110
-                pass
+    finally:  # Ctrl-C or an error during App() or Tk still sends X, destroys root, and restores SIGINT (CARBON-R13-3, DEEP-H1FW-M7, NEON-R19-4)
+        try:
+            if app is not None:
+                app.close()
+            else:
+                try:
+                    hc.stop()
+                except Exception:  # noqa: BLE001, S110
+                    pass
+                if root is not None:
+                    try:
+                        root.destroy()
+                    except Exception:  # noqa: BLE001, S110
+                        pass
+        finally:
+            if is_main and prev_sigint is not None:
+                signal.signal(signal.SIGINT, prev_sigint)
     return 0
 
 

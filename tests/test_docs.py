@@ -1011,5 +1011,36 @@ def test_calibration_save_trims_snippet_closes_and_reopens_port_across_usb_replu
     )
 
 
+def test_calibration_save_trims_switches_servo_power_off_before_usb_unplug():
+    """NEON-R19-2: docs/calibration.md section 4 must instruct switching servo power off before
+    unplugging Pico USB, and plugging USB back in before switching servo power back on, matching
+    the RP2040 Table 643 protection-diode rule in docs/wiring.md and docs/safety.md."""
+    cal = (DOCS / "calibration.md").read_text()
+    sec4 = cal[cal.index("## 4. Trim each joint") : cal.index("## 5. Check the range and the scale")]
+    blocks = re.findall(r"```python\n(.*?)```", sec4, re.S)
+    assert len(blocks) >= 2
+    save_block = blocks[1]
+    prose = sec4[: sec4.index(save_block)].lower()
+    assert "switch servo power off before you unplug usb" in prose
+    assert "plug usb back in before you switch servo power on" in prose
+    sb = save_block.lower()
+    for phrase in (
+        "switch servo power off",
+        "unplug usb",
+        "plug usb back in",
+        "switch servo power back on",
+    ):
+        assert phrase in sb, f"missing {phrase!r} in calibration.md §4 save_trims block"
+    assert (
+        save_block.index("hc.link.close()")
+        < sb.index("switch servo power off")
+        < sb.index("unplug usb")
+        < sb.index("plug usb back in")
+        < sb.index("switch servo power back on")
+        < save_block.index("HandClient(SerialLink(")
+    )
+
+
+
 
 

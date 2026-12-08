@@ -513,7 +513,7 @@ class HandClient:
         lim = self.limits()
         for j in P.JOINTS:
             got = lim.get(j.name)
-            if got is None or any(abs(a - b) > 0.005 for a, b in zip(got, (j.lo, j.hi, j.home))):
+            if got is None or any(abs(a - b) > 0.005 + 1e-9 for a, b in zip(got, (j.lo, j.hi, j.home))):
                 raise self._hand_error(f"{j.name}: hand reports {got}, parameters say {(j.lo, j.hi, j.home)}")
 
     def enable(self) -> None:
