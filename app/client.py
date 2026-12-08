@@ -137,6 +137,7 @@ class SerialLink:
 
     _dirty_tx: bool = False
     _sync_seq: int = 0
+    _serial_errors: tuple[type[BaseException], ...] = _SERIAL_ERRORS
 
     def __init__(self, port: str, baud: int | None = None, timeout_s: float = 0.05) -> None:
         import serial  # pyserial, imported here so the simulator needs no serial port
@@ -176,6 +177,9 @@ class SerialLink:
             except serial_errors:
                 pass
             raise
+
+    def _errors(self) -> tuple[type[BaseException], ...]:
+        return getattr(self, "_serial_errors", _SERIAL_ERRORS)
 
     def poll(self) -> None:
         pass
@@ -220,7 +224,7 @@ class SerialLink:
             if timeout_changed:
                 try:
                     self.ser.timeout = prev
-                except _SERIAL_ERRORS:
+                except self._errors():
                     pass
 
     def _flush_dirty_tx(self, timeout_s: float | None = None) -> None:
@@ -268,17 +272,18 @@ class SerialLink:
             if timeout_changed:
                 try:
                     self.ser.timeout = prev
-                except _SERIAL_ERRORS:
+                except self._errors():
                     pass
         try:
             self.ser.reset_output_buffer()
-        except _SERIAL_ERRORS:
+        except self._errors():
             pass
         raise LinkError("no reply to dirty-TX flush")
 
     def request(self, line: str, timeout_s: float | None = None) -> str:
         _validate_command_line(line, allow_empty=True)
         payload = (line + "\n").encode("ascii")
+        serial_errors = self._errors()
         try:
             if self._dirty_tx:
                 self._flush_dirty_tx(timeout_s)
@@ -286,18 +291,18 @@ class SerialLink:
             self._dirty_tx = True
             self._write_all(payload)
             raw = self._readline_nonempty(timeout_s)
-        except _SERIAL_ERRORS as exc:  # serial.SerialException / termios.error on cable pull or write timeout
+        except serial_errors as exc:  # serial.SerialException / termios.error on cable pull or write timeout
             self._dirty_tx = True
             try:
                 self.ser.reset_output_buffer()
-            except _SERIAL_ERRORS:
+            except serial_errors:
                 pass
             raise LinkError(f"{line!r}: {exc}") from exc
         except BaseException:  # KeyboardInterrupt / SystemExit mid-write or mid-read must arm resync (NEON-R12-1)
             self._dirty_tx = True
             try:
                 self.ser.reset_output_buffer()
-            except _SERIAL_ERRORS:
+            except serial_errors:
                 pass
             raise
         if not raw.endswith(b"\n"):  # nothing, or a line the timeout cut short (reply may still be in flight)
@@ -318,7 +323,7 @@ class SerialLink:
         return reply
 
     def close(self) -> None:
-        errors = getattr(self, "_serial_errors", _SERIAL_ERRORS)
+        errors = self._errors()
         try:
             self.ser.close()
         except errors as exc:
@@ -536,7 +541,7 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
         if not (isinstance(exc, HandError) and exc.refused):
             try:
                 hc.stop()
-            except (HandError, LinkError, OSError):
+            except (HandError, LinkError, *_SERIAL_ERRORS):
                 pass
         raise
     done = threading.Event()
@@ -567,7 +572,7 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
                 failed.append(exc)
                 try:
                     hc.stop()
-                except (HandError, LinkError, OSError):
+                except (HandError, LinkError, *_SERIAL_ERRORS):
                     print(
                         f"\nheartbeat failed ({exc}): stop not confirmed — wait {P.COMMAND_TIMEOUT_MS} ms "
                         f"before touching until outputs time out and the joint is limp",
@@ -580,7 +585,7 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
                 failed.append(exc)
                 try:
                     hc.stop()
-                except (HandError, LinkError, OSError):
+                except (HandError, LinkError, *_SERIAL_ERRORS):
                     print(
                         f"\nheartbeat failed ({exc}): stop not confirmed — wait {P.COMMAND_TIMEOUT_MS} ms "
                         f"before touching until outputs time out and the joint is limp",
@@ -605,7 +610,7 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
         if not answered:  # Ctrl-C or an error: the outputs off now, not 300 ms later
             try:
                 hc.stop()
-            except (HandError, LinkError, OSError):
+            except (HandError, LinkError, *_SERIAL_ERRORS):
                 pass
     if failed:
         raise failed[0]
@@ -616,7 +621,7 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
     except BaseException:
         try:
             hc.stop()
-        except (HandError, LinkError, OSError):
+        except (HandError, LinkError, *_SERIAL_ERRORS):
             pass
         raise
     if not st.enabled:

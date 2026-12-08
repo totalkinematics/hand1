@@ -6226,6 +6226,391 @@ def test_r16_carbon_r15_1_to_4_gen_config_teleop_close_cli_and_poses(tmp_path: P
         assert reloaded.get("edge")[j0_tight.name] <= 15.126
 
 
+def test_r17_neon_r16_1_and_carbon_r16_3_gen_config_strict_validation(monkeypatch) -> None:
+    """NEON-R16-1 & CARBON-R16-3: gen_config strictly validates SERVO_PULSE_TURN, j.sign,
+    ASCII joint identifiers (no backslash/comma/non-ASCII/numeric shadowing), SERVO_RANGE_DEG > 0,
+    PCA9685_ADDRESSES uniqueness/bounds, and all scalar firmware config constants."""
+    from dataclasses import replace
+
+    from cad import parameters as P
+    from firmware import gen_config
+
+    # 1. SERVO_PULSE_TURN and j.sign must be strict ints in (+1, -1)
+    for bad_turn in (1.0, -1.0, True, False, 2, 0, "1"):
+        with monkeypatch.context() as mp:
+            mp.setitem(P.SERVO_PULSE_TURN, "MG90S", bad_turn)
+            with pytest.raises(ValueError):
+                gen_config._validate()
+            with pytest.raises(ValueError):
+                gen_config.render()
+
+    class FloatSignJoint:
+        def __init__(self, base):
+            self._base = base
+
+        def __getattr__(self, item):
+            return getattr(self._base, item)
+
+        @property
+        def sign(self):
+            return 1.0
+
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", (FloatSignJoint(P.JOINTS[0]), *P.JOINTS[1:]))
+        with pytest.raises(ValueError):
+            gen_config._validate()
+
+    # 2. Strict ASCII identifier allowlist (rejects \, comma, non-ASCII, numeric/J<n> shadowing)
+    for bad_code in ("J01\\", "J01,x", "J01é", "J01;bad", "18", "", "J01 2"):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "JOINTS", (replace(P.JOINTS[0], code=bad_code), *P.JOINTS[1:]))
+            with pytest.raises(ValueError):
+                gen_config.render()
+    for bad_name in ("index,é", "index\\mcp", "18", "+1", "-1", "J01", "j18", "index mcp", ""):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "JOINTS", (replace(P.JOINTS[0], name=bad_name), *P.JOINTS[1:]))
+            with pytest.raises(ValueError):
+                gen_config.render()
+
+    # 3. SERVO_RANGE_DEG > 0 always checked (even with empty JOINTS), and empty JOINTS rejected
+    for bad_range in (0.0, -10.0, True, "180", float("nan"), float("inf")):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "JOINTS", ())
+            mp.setattr(P, "SERVO_RANGE_DEG", bad_range)
+            with pytest.raises(ValueError):
+                gen_config.render()
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", ())
+        with pytest.raises(ValueError):
+            gen_config.render()
+
+    # Non-numeric string on joint float raises ValueError (not TypeError)
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", (replace(P.JOINTS[0], lo="bad"), *P.JOINTS[1:]))  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            gen_config.render()
+
+    # 4. PCA9685_ADDRESSES: 2 unique strict 7-bit non-reserved I2C addresses (0x08..0x77)
+    for bad_addrs in ((0x40, 0x40), (0x40,), (0x40, 0x41, 0x42), (0x00, 0x41), (0x40, 0x78), (True, 0x41), (0x40, 65.0)):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "PCA9685_ADDRESSES", bad_addrs)
+            with pytest.raises(ValueError):
+                gen_config.render()
+
+    # 5. Scalar pulse, timing, safety, pin, and identity constants
+    bad_scalars = [
+        ("SERVO_PULSE_MIN_US", 3000),
+        ("SERVO_PULSE_MIN_US", 2500),
+        ("SERVO_PULSE_MIN_US", 0),
+        ("SERVO_PULSE_MIN_US", True),
+        ("SERVO_PULSE_MAX_US", 25000),
+        ("PWM_FREQUENCY_HZ", 0),
+        ("PWM_FREQUENCY_HZ", True),
+        ("CONTROL_PERIOD_MS", 0),
+        ("COMMAND_TIMEOUT_MS", -1),
+        ("WATCHDOG_MS", 0),
+        ("RAIL_LOW_PERIODS", 0),
+        ("LINE_MAX_LEN", 0),
+        ("REPLY_MAX_LEN", 0),
+        ("I2C_HZ", 0),
+        ("SERIAL_BAUD", 0),
+        ("I2C_SDA_PIN", -1),
+        ("I2C_SDA_PIN", P.I2C_SCL_PIN),
+        ("SLEW_DEG_PER_S", 0.0),
+        ("TRIM_SLEW_DEG_PER_S", -5.0),
+        ("RAIL_DIVIDER", 0.0),
+        ("RAIL_MIN_V", -1.0),
+        ("CAL_TRIM_LIMIT_DEG", -0.5),
+        ("PIP_DIP_RATIO", 0.0),
+        ("THUMB_IP_RATIO", float("nan")),
+        ("FIRMWARE_NAME", 'hand1"bad'),
+        ("FIRMWARE_NAME", "hand 1"),
+        ("FIRMWARE_VERSION", "0.1"),
+        ("FIRMWARE_VERSION", "0.1.0-bad"),
+    ]
+    for attr, bad_val in bad_scalars:
+        with monkeypatch.context() as mp:
+            mp.setattr(P, attr, bad_val)
+            with pytest.raises(ValueError, match="."):
+                gen_config.render()
+
+
+def test_r17_neon_r16_2_and_carbon_r16_4_teleop_and_poses_hardening(tmp_path: Path, monkeypatch) -> None:
+    """NEON-R16-2 & CARBON-R16-4:
+    1. teleop.similarity coerces list inputs and validates (N, 3) finite shapes (N >= 3) without warnings.
+    2. _finger_angles / _fit_thumb bone subtractions never raise FloatingPointError under np.errstate(over='raise').
+    3. retarget() rejects falsy non-mapping base (e.g. base=[]), hand_from_result() handles empty lists,
+       and camera_landmarks() eagerly rejects bool/negative camera indices.
+    4. PoseStore._write() never overwrites .tmp targets in place and cleans up temp files on failure;
+       _validate_pose_name() rejects non-printable Unicode separators (NEL, LS, PS, ZWSP)."""
+    import os
+    import warnings
+    from types import SimpleNamespace as NS
+
+    import numpy as np
+
+    from app import poses, teleop
+
+    # 1. NEON-R16-2: similarity coercion & shape validation without RuntimeWarning
+    tri = [[0, 0, 0], [1, 0, 0], [0, 1, 0]]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        s, R, t = teleop.similarity(tri, tri)
+        assert s == pytest.approx(1.0)
+        assert np.allclose(R, np.eye(3))
+        assert np.allclose(t, np.zeros(3))
+        for bad_src, bad_dst in (
+            (np.zeros((0, 3)), np.zeros((0, 3))),
+            (np.ones((1, 3)), np.ones((1, 3))),
+            (np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]), np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])),
+            (np.ones((5, 2)), np.ones((5, 2))),
+            (np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 3.0])),
+            (np.ones((3, 3)), np.ones((4, 3))),
+            ("not-points", tri),
+            ([[10**400, 0, 0], [1, 0, 0], [0, 1, 0]], tri),
+        ):
+            with pytest.raises(ValueError):
+                teleop.similarity(bad_src, bad_dst)
+
+    # 2. CARBON-R16-4: overflow in bone subtractions raises ValueError even with over='raise'
+    lm_thumb = teleop.landmarks_from_pose({}, scale=0.5)
+    lm_thumb[1], lm_thumb[2] = [5e307, 0.0, 0.0], [-5e307, 0.0, 0.0]
+    lm_finger = teleop.landmarks_from_pose({}, scale=0.5)
+    lm_finger[6], lm_finger[7] = [5e307, 0.0, 0.0], [-5e307, 0.0, 0.0]
+    with warnings.catch_warnings(), np.errstate(over="raise", invalid="raise"):
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError):
+            teleop.retarget(lm_thumb)
+        with pytest.raises(ValueError):
+            teleop.retarget(lm_finger)
+
+    # 3. CARBON-R16-4: falsy non-mapping base, empty MediaPipe lists, invalid camera index
+    lm_ok = teleop.landmarks_from_pose({}, scale=0.004)
+    for bad_base in ([], "", 0, False, ()):
+        with pytest.raises(ValueError, match="mapping"):
+            teleop.retarget(lm_ok, base=bad_base)  # type: ignore[arg-type]
+
+    assert (
+        teleop.hand_from_result(
+            NS(multi_hand_world_landmarks=[NS(landmark=[])], multi_handedness=[NS(classification=[NS(label="Right")])])
+        )
+        is None
+    )
+    partial_hand = NS(landmark=[NS(x=float(i), y=0.0, z=0.0) for i in range(5)])
+    assert teleop.hand_from_result(NS(multi_hand_world_landmarks=[partial_hand], multi_handedness=[])) is None
+    full_hand = NS(landmark=[NS(x=float(p[0]), y=float(p[1]), z=float(p[2])) for p in lm_ok])
+    pts_empty_cls = teleop.hand_from_result(
+        NS(multi_hand_world_landmarks=[full_hand], multi_handedness=[NS(classification=[])])
+    )
+    assert pts_empty_cls is not None and pts_empty_cls.shape == (21, 3)
+
+    for bad_cam in (True, False, -1, 1.5, "0"):
+        with pytest.raises(ValueError, match="camera"):
+            teleop.camera_landmarks(bad_cam)  # type: ignore[arg-type]
+
+    # 4. CARBON-R16-4: PoseStore._write atomic on .tmp path & non-printable Unicode pose names
+    tmp_store_path = tmp_path / "poses.tmp"
+    ps = poses.PoseStore(tmp_store_path)
+    ps.save("initial", {"index_mcp_flex": 10.0})
+    original_bytes = tmp_store_path.read_text()
+
+    seen_replace: list[tuple[Path, Path]] = []
+    real_replace = os.replace
+
+    def fail_replace(src, dst):
+        seen_replace.append((Path(src), Path(dst)))
+        raise OSError("simulated replace failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "replace", fail_replace)
+        with pytest.raises(OSError, match="simulated replace failure"):
+            ps.save("second", {"index_mcp_flex": 25.0})
+    assert len(seen_replace) == 1
+    assert seen_replace[0][0] != seen_replace[0][1]
+    assert seen_replace[0][1] == tmp_store_path
+    assert tmp_store_path.read_text() == original_bytes
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["poses.tmp"]
+    assert real_replace is os.replace
+
+    ps_u = poses.PoseStore(tmp_path / "unicode.json")
+    for bad_name in ("a\x85b", "a\u2028b", "a\u2029b", "a\u200bb"):
+        with pytest.raises(ValueError, match="control"):
+            ps_u.save(bad_name, {})
+        bad_file = tmp_path / f"bad_{ord(bad_name[1]):x}.json"
+        bad_file.write_text('{"' + bad_name + '": {}}')
+        with pytest.raises(ValueError, match="control"):
+            poses.load_presets(bad_file)
+        with pytest.raises(ValueError, match="control"):
+            poses.PoseStore(bad_file)
+    ps_u.save("open hand", {})
+    assert ps_u.names() == ["open hand"]
+
+
+def test_r17_carbon_r16_1_empty_port_fails_without_sim_fallback(monkeypatch) -> None:
+    """CARBON-R16-1: app/main.py --port '' or whitespace/control-char port exits with code 2
+    instead of falling back to SimLink."""
+    import subprocess
+    import sys
+
+    from app import main as app_main
+
+    launched: list[str] = []
+    monkeypatch.setattr(app_main, "SimLink", lambda: (_ for _ in ()).throw(AssertionError("SimLink must not run")))
+    monkeypatch.setattr(app_main, "SerialLink", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("SerialLink must not run")))
+    monkeypatch.setattr(app_main, "run_gui", lambda *_a, **_kw: (launched.append("gui"), 0)[1])
+
+    for bad_port in ("", "   ", "\t", "/dev/tty\n0", "/dev/tty\x00"):
+        with pytest.raises(SystemExit) as ei:
+            app_main.main(["--port", bad_port])
+        assert ei.value.code == 2
+    assert launched == []
+
+    r = subprocess.run(
+        [sys.executable, str(ROOT / "app" / "main.py"), "--port", ""],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert r.returncode == 2
+    assert "port" in r.stderr.lower()
+
+
+def test_r17_carbon_r16_2_serial_errors_and_termios_cleanup(monkeypatch, capsys) -> None:
+    """CARBON-R16-2: SerialLink catches non-OSError serial.SerialException consistently across
+    request/_flush_dirty_tx/_readline_nonempty/close, and hold_until_enter + App.close catch
+    termios.error in hc.stop() cleanup paths."""
+    import builtins
+    import sys
+    import termios
+    import types
+
+    from app import client
+    from app import main as app_main
+
+    # 1. Non-OSError serial.SerialException is wrapped into LinkError everywhere in SerialLink
+    fake_serial = types.ModuleType("serial")
+
+    class CustomSerialException(Exception):
+        pass
+
+    class FakeSer:
+        def __init__(self, *a, **kw):
+            self._timeout = 0.05
+            self.mode = "write_fail"
+
+        @property
+        def timeout(self):
+            return self._timeout
+
+        @timeout.setter
+        def timeout(self, value):
+            if self.mode == "timeout_restore_fail" and value == 0.05:
+                raise CustomSerialException("timeout restore boom")
+            self._timeout = value
+
+        def reset_input_buffer(self):
+            pass
+
+        def reset_output_buffer(self):
+            raise CustomSerialException("reset_out boom")
+
+        def write(self, data):
+            if self.mode == "write_fail":
+                raise CustomSerialException("write boom")
+            return len(data)
+
+        def readline(self):
+            if self.mode == "timeout_restore_fail":
+                return b"V hand1 0.1.0 1\r\n"
+            raise CustomSerialException("read boom")
+
+        def close(self):
+            raise CustomSerialException("close boom")
+
+    fake_serial.SerialException = CustomSerialException  # type: ignore[attr-defined]
+    fake_serial.Serial = FakeSer  # type: ignore[attr-defined]
+    with monkeypatch.context() as mp:
+        mp.setitem(sys.modules, "serial", fake_serial)
+        mp.setattr(client.time, "sleep", lambda _s: None)
+        lk = client.SerialLink("/dev/fake")
+        with pytest.raises(client.LinkError, match="write boom"):
+            lk.request("V")
+        lk.ser.mode = "read_fail"
+        with pytest.raises(client.LinkError, match="read boom"):
+            lk.request("V")
+        lk.ser.mode = "timeout_restore_fail"
+        # _readline_nonempty timeout restore swallows CustomSerialException cleanly
+        assert lk._readline_nonempty(timeout_s=0.01) == b"V hand1 0.1.0 1\r\n"
+        with pytest.raises(client.LinkError, match="close boom"):
+            lk.close()
+
+    # 2. hold_until_enter catches termios.error on hc.stop() across Ctrl-C, enable failure,
+    #    beat() heartbeat failure, and post-Enter query() failure
+    class TermiosStopLink:
+        def __init__(self, fail_on: str):
+            self.fail_on = fail_on
+
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            if line == "X":
+                raise termios.error(6, "Device not configured")
+            if line == "E":
+                if self.fail_on == "enable":
+                    raise client.LinkError("enable lost")
+                return "OK E"
+            if line == "H":
+                if self.fail_on == "beat":
+                    raise client.LinkError("hb lost")
+                return "OK H"
+            if line == "Q":
+                if self.fail_on == "query":
+                    raise client.LinkError("query lost")
+                return "Q 1 none 0 " + " ".join(["0.00"] * 18) + " | " + " ".join(["0.00"] * 18)
+            return "OK"
+
+    # 2a. Ctrl-C preserves KeyboardInterrupt instead of masking it with termios.error
+    with monkeypatch.context() as mp:
+        mp.setattr(builtins, "input", lambda _p: (_ for _ in ()).throw(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            client.hold_until_enter(client.HandClient(TermiosStopLink("ctrl_c")), "hold")
+
+    # 2b. enable() failure preserves LinkError
+    with pytest.raises(client.LinkError, match="enable lost"):
+        client.hold_until_enter(client.HandClient(TermiosStopLink("enable")), "hold")
+
+    # 2c. beat() failure prints stop-not-confirmed warning and surfaces heartbeat LinkError
+    with monkeypatch.context() as mp:
+        def wait_for_beat(_p):
+            import time as _t
+
+            _t.sleep(0.18)
+            return ""
+
+        mp.setattr(builtins, "input", wait_for_beat)
+        with pytest.raises(client.LinkError, match="hb lost"):
+            client.hold_until_enter(client.HandClient(TermiosStopLink("beat")), "hold")
+        out = capsys.readouterr().out
+        assert "stop not confirmed" in out
+
+    # 2d. post-Enter query() failure preserves LinkError
+    with monkeypatch.context() as mp:
+        mp.setattr(builtins, "input", lambda _p: "")
+        with pytest.raises(client.LinkError, match="query lost"):
+            client.hold_until_enter(client.HandClient(TermiosStopLink("query")), "hold")
+
+    # 3. App.close() catches termios.error on self.hc.stop() and still closes link & destroys root
+    app = app_main.App.__new__(app_main.App)
+    closed: list[str] = []
+    app.closing = False
+    app._camera_stop = __import__("threading").Event()
+    app._camera_thread = None
+    app.hc = types.SimpleNamespace(stop=lambda: (_ for _ in ()).throw(termios.error(6, "Device not configured")))
+    app.link = types.SimpleNamespace(close=lambda: closed.append("link"))
+    app.root = types.SimpleNamespace(destroy=lambda: closed.append("root"))
+    app.close()
+    assert closed == ["link", "root"]
+
+
+
 
 
 

@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import argparse
 import math
+import numbers
+import re
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,12 +26,33 @@ if str(ROOT) not in sys.path:
 from cad import parameters as P  # noqa: E402
 
 CONFIG_H = Path(__file__).with_name("config.h")
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$", re.ASCII)
+_JOINT_CODE_SHADOW_RE = re.compile(r"^[Jj]\d+$", re.ASCII)
+_FW_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", re.ASCII)
+_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$", re.ASCII)
+
+
+def _finite_real(name: str, v: object) -> float:
+    if isinstance(v, bool) or not isinstance(v, (numbers.Real, Decimal)):
+        raise ValueError(f"{name} must be a finite number, got {v!r}")
+    try:
+        fv = float(v)
+    except (OverflowError, ValueError, TypeError) as exc:
+        raise ValueError(f"{name} must be a finite number, got {v!r}") from exc
+    if not math.isfinite(fv):
+        raise ValueError(f"{name} must be finite, got {v!r}")
+    return fv
 
 
 def _f(v: float) -> str:
     if isinstance(v, bool):
         raise ValueError(f"config float must not be bool: {v!r}")
-    fv = float(v)
+    if not isinstance(v, (numbers.Real, Decimal)):
+        raise ValueError(f"non-finite config float: {v!r}")
+    try:
+        fv = float(v)
+    except (OverflowError, ValueError, TypeError) as exc:
+        raise ValueError(f"non-finite config float: {v!r}") from exc
     if not math.isfinite(fv):
         raise ValueError(f"non-finite config float: {v!r}")
     return f"{fv!r}f"
@@ -40,15 +64,93 @@ def _strict_int(name: str, v: object) -> int:
     return v
 
 
+def _positive_int(name: str, v: object) -> int:
+    iv = _strict_int(name, v)
+    if iv <= 0:
+        raise ValueError(f"{name} must be positive, got {v!r}")
+    return iv
+
+
+def _positive_real(name: str, v: object) -> float:
+    fv = _finite_real(name, v)
+    if not (fv > 0.0):
+        raise ValueError(f"{name} must be finite and positive, got {v!r}")
+    return fv
+
+
 def _validate_ident(kind: str, val: object) -> str:
-    if not isinstance(val, str) or not val or any(ch.isspace() or ch in ';"' or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in val):
+    if not isinstance(val, str) or not _IDENT_RE.fullmatch(val):
         raise ValueError(f"invalid joint {kind}: {val!r}")
+    if kind == "name" and _JOINT_CODE_SHADOW_RE.fullmatch(val):
+        raise ValueError(f"invalid joint name {val!r}: collides with 1-based J<n> code syntax")
     return val
 
 
 def _validate() -> None:
-    if isinstance(P.SERVO_RANGE_DEG, bool) or not math.isfinite(P.SERVO_RANGE_DEG):
-        raise ValueError(f"SERVO_RANGE_DEG must be finite, got {P.SERVO_RANGE_DEG!r}")
+    if not isinstance(P.FIRMWARE_NAME, str) or not _FW_NAME_RE.fullmatch(P.FIRMWARE_NAME):
+        raise ValueError(f"invalid FIRMWARE_NAME: {P.FIRMWARE_NAME!r}")
+    if not isinstance(P.FIRMWARE_VERSION, str) or not _SEMVER_RE.fullmatch(P.FIRMWARE_VERSION):
+        raise ValueError(f"invalid FIRMWARE_VERSION: {P.FIRMWARE_VERSION!r}")
+
+    if not isinstance(P.PCA9685_ADDRESSES, (tuple, list)) or len(P.PCA9685_ADDRESSES) != 2:
+        raise ValueError(f"PCA9685_ADDRESSES must contain exactly 2 I2C addresses, got {P.PCA9685_ADDRESSES!r}")
+    addrs: list[int] = []
+    for idx, raw_addr in enumerate(P.PCA9685_ADDRESSES):
+        addr = _strict_int(f"PCA9685_ADDRESSES[{idx}]", raw_addr)
+        if not (0x08 <= addr <= 0x77):
+            raise ValueError(f"PCA9685_ADDRESSES[{idx}] must be a 7-bit I2C address in 0x08..0x77, got {addr:#x}")
+        addrs.append(addr)
+    if len(set(addrs)) != len(addrs):
+        raise ValueError(f"duplicate PCA9685_ADDRESSES: {[hex(a) for a in addrs]}")
+
+    pins = {
+        "I2C_SDA_PIN": _strict_int("I2C_SDA_PIN", P.I2C_SDA_PIN),
+        "I2C_SCL_PIN": _strict_int("I2C_SCL_PIN", P.I2C_SCL_PIN),
+        "PCA_OE_PIN": _strict_int("PCA_OE_PIN", P.PCA_OE_PIN),
+        "RAIL_SENSE_PIN": _strict_int("RAIL_SENSE_PIN", P.RAIL_SENSE_PIN),
+    }
+    for pin_name, pin_val in pins.items():
+        if not (0 <= pin_val <= 29):
+            raise ValueError(f"{pin_name} must be an RP2040 GPIO in 0..29, got {pin_val}")
+    if len(set(pins.values())) != len(pins):
+        raise ValueError(f"duplicate GPIO pin assignments: {pins}")
+
+    _positive_int("I2C_HZ", P.I2C_HZ)
+    _positive_int("SERIAL_BAUD", P.SERIAL_BAUD)
+
+    pwm_hz = _positive_int("PWM_FREQUENCY_HZ", P.PWM_FREQUENCY_HZ)
+    if pwm_hz > 65535:
+        raise ValueError(f"PWM_FREQUENCY_HZ must fit in uint16_t, got {pwm_hz}")
+    pulse_min_us = _positive_int("SERVO_PULSE_MIN_US", P.SERVO_PULSE_MIN_US)
+    pulse_max_us = _positive_int("SERVO_PULSE_MAX_US", P.SERVO_PULSE_MAX_US)
+    period_us = 1_000_000.0 / pwm_hz
+    if not (pulse_min_us < pulse_max_us <= 65535 and pulse_max_us < period_us):
+        raise ValueError(
+            f"SERVO_PULSE_MIN_US ({pulse_min_us}) and SERVO_PULSE_MAX_US ({pulse_max_us}) "
+            f"must satisfy 0 < min < max < period ({period_us:.1f} us)"
+        )
+    servo_range_deg = _positive_real("SERVO_RANGE_DEG", P.SERVO_RANGE_DEG)
+
+    _positive_int("COMMAND_TIMEOUT_MS", P.COMMAND_TIMEOUT_MS)
+    _positive_int("WATCHDOG_MS", P.WATCHDOG_MS)
+    _positive_real("SLEW_DEG_PER_S", P.SLEW_DEG_PER_S)
+    _positive_real("TRIM_SLEW_DEG_PER_S", P.TRIM_SLEW_DEG_PER_S)
+    _positive_int("CONTROL_PERIOD_MS", P.CONTROL_PERIOD_MS)
+    trim_limit = _finite_real("CAL_TRIM_LIMIT_DEG", P.CAL_TRIM_LIMIT_DEG)
+    if trim_limit < 0.0:
+        raise ValueError(f"CAL_TRIM_LIMIT_DEG must be >= 0, got {P.CAL_TRIM_LIMIT_DEG!r}")
+    _positive_int("LINE_MAX_LEN", P.LINE_MAX_LEN)
+    _positive_int("REPLY_MAX_LEN", P.REPLY_MAX_LEN)
+    _positive_real("RAIL_DIVIDER", P.RAIL_DIVIDER)
+    _positive_real("RAIL_MIN_V", P.RAIL_MIN_V)
+    _positive_int("RAIL_LOW_PERIODS", P.RAIL_LOW_PERIODS)
+    _positive_real("PIP_DIP_RATIO", P.PIP_DIP_RATIO)
+    _positive_real("THUMB_IP_RATIO", P.THUMB_IP_RATIO)
+
+    if not isinstance(P.JOINTS, (list, tuple)) or not (1 <= len(P.JOINTS) <= 127):
+        got = len(P.JOINTS) if isinstance(P.JOINTS, (list, tuple)) else type(P.JOINTS).__name__
+        raise ValueError(f"JOINTS must be a non-empty sequence of at most 127 joints, got {got}")
+
     for attr in ("name", "code"):
         seen: set[str] = set()
         dups: set[str] = set()
@@ -62,44 +164,54 @@ def _validate() -> None:
     outputs: dict[tuple[int, int], str] = {}
     by_name = {j.name: j for j in P.JOINTS}
     for j in P.JOINTS:
-        if j.servo not in P.SERVO_PULSE_TURN or j.servo not in P.SERVO_SPEED_DEG_PER_S:
+        if not isinstance(j.servo, str) or j.servo not in P.SERVO_PULSE_TURN or j.servo not in P.SERVO_SPEED_DEG_PER_S:
             raise ValueError(f"{j.code}: unknown servo model {j.servo!r}")
-        spd = P.SERVO_SPEED_DEG_PER_S[j.servo]
-        if isinstance(spd, bool) or not (math.isfinite(spd) and spd > 0):
-            raise ValueError(f"{j.code}: servo {j.servo!r} speed must be finite and positive, got {spd!r}")
+        _positive_real(f"{j.code}: servo {j.servo!r} speed", P.SERVO_SPEED_DEG_PER_S[j.servo])
         board = _strict_int(f"{j.code}: board", j.board)
         channel = _strict_int(f"{j.code}: channel", j.channel)
         turn = _strict_int(f"{j.code}: turn", j.turn)
         if turn not in (1, -1):
             raise ValueError(f"{j.code}: turn {turn} must be +1 or -1")
-        if any(isinstance(x, bool) or not math.isfinite(x) for x in (j.lo, j.hi, j.home, j.ratio, j.cross)):
-            raise ValueError(f"{j.code}: joint limits, ratio, and cross must be finite")
+        pulse_turn = _strict_int(f"{j.code}: SERVO_PULSE_TURN[{j.servo!r}]", P.SERVO_PULSE_TURN[j.servo])
+        if pulse_turn not in (1, -1):
+            raise ValueError(f"{j.code}: SERVO_PULSE_TURN[{j.servo!r}] {pulse_turn} must be +1 or -1")
+        sign = _strict_int(f"{j.code}: sign", j.sign)
+        if sign not in (1, -1):
+            raise ValueError(f"{j.code}: sign {sign} must be +1 or -1")
+        lo = _finite_real(f"{j.code}: lo", j.lo)
+        hi = _finite_real(f"{j.code}: hi", j.hi)
+        home = _finite_real(f"{j.code}: home", j.home)
+        ratio = _finite_real(f"{j.code}: ratio", j.ratio)
+        cross = _finite_real(f"{j.code}: cross", j.cross)
         if j.cross_from:
-            if j.cross_from not in by_name:
+            if j.cross_from == j.name:
+                raise ValueError(f"{j.code}: its cross term names itself")
+            if not isinstance(j.cross_from, str) or j.cross_from not in by_name:
                 raise ValueError(f"{j.code}: cross_from names unknown joint {j.cross_from!r}")
-            if not j.cross:
+            if not cross:
                 raise ValueError(f"{j.code}: cross_from {j.cross_from!r} requires a non-zero cross ratio")
             f = by_name[j.cross_from]
-            if any(isinstance(x, bool) or not math.isfinite(x) for x in (f.lo, f.hi)):
-                raise ValueError(f"{j.code}: cross_from joint {f.code} limits must be finite")
+            f_lo = _finite_real(f"{j.code}: cross_from joint {f.code} lo", f.lo)
+            f_hi = _finite_real(f"{j.code}: cross_from joint {f.code} hi", f.hi)
+            if not (f_lo <= f_hi):
+                raise ValueError(f"{j.code}: cross_from joint {f.code} has lo > hi")
         else:
             f = None
-        if j.cross and f is None:
-            raise ValueError(f"{j.code}: cross ratio {j.cross} names no joint")
-        if j.cross_from == j.name:
-            raise ValueError(f"{j.code}: its cross term names itself")
+            f_lo = f_hi = 0.0
+        if cross and f is None:
+            raise ValueError(f"{j.code}: cross ratio {cross} names no joint")
         if (board, channel) in outputs:  # two servos on one output would both follow one joint
             raise ValueError(f"{j.code}: board {board} channel {channel} is already {outputs[(board, channel)]}'s")
         outputs[(board, channel)] = j.code
-        span = j.ratio * (j.hi - j.lo) + (abs(j.cross) * (f.hi - f.lo) if f else 0.0)  # the servo's travel over the joint box
-        if not (span <= P.SERVO_RANGE_DEG):
-            raise ValueError(f"{j.code}: servo span {span} deg exceeds {P.SERVO_RANGE_DEG}")
-        if not 0 <= board < len(P.PCA9685_ADDRESSES) or not 0 <= channel < 16:
+        if not 0 <= board < len(addrs) or not 0 <= channel < 16:
             raise ValueError(f"{j.code}: board {board} channel {channel} out of range")
-        if not j.lo <= j.home <= j.hi:
-            raise ValueError(f"{j.code}: home {j.home} outside [{j.lo}, {j.hi}]")
-        if not j.ratio > 0 or j.sign not in (1, -1):
-            raise ValueError(f"{j.code}: ratio {j.ratio} must be positive and sign {j.sign} +1 or -1")
+        if not lo <= home <= hi:
+            raise ValueError(f"{j.code}: home {home} outside [{lo}, {hi}]")
+        if not ratio > 0:
+            raise ValueError(f"{j.code}: ratio {ratio} must be positive")
+        span = ratio * (hi - lo) + (abs(cross) * (f_hi - f_lo) if f is not None else 0.0)  # the servo's travel over the joint box
+        if not (math.isfinite(span) and span <= servo_range_deg):
+            raise ValueError(f"{j.code}: servo span {span} deg exceeds {servo_range_deg}")
 
 
 def render() -> str:

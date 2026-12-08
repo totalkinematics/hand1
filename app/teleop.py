@@ -64,7 +64,7 @@ _THUMB_LINK = linkage("thumb")
 def _as_landmarks(landmarks) -> np.ndarray:
     try:
         lm = np.asarray(landmarks, dtype=float)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"invalid landmarks: {exc}") from exc
     if lm.shape != (21, 3):
         raise ValueError(f"expected (21, 3) landmarks, got {lm.shape}")
@@ -78,12 +78,20 @@ def _unit(v: np.ndarray) -> np.ndarray:
         raise ValueError("non-finite landmark vector")
     with np.errstate(over="ignore", invalid="ignore"):
         n = float(np.linalg.norm(v))
-    if not (math.isfinite(n) and n > 1e-12):
-        raise ValueError("two landmarks coincide or overflow")
-    out = v / n
+        if not (math.isfinite(n) and n > 1e-12):
+            raise ValueError("two landmarks coincide or overflow")
+        out = v / n
     if not np.all(np.isfinite(out)):
         raise ValueError("non-finite unit landmark vector")
     return out
+
+
+def _unit_diff(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
+        raise ValueError("non-finite landmark vector")
+    with np.errstate(over="ignore", invalid="ignore"):
+        diff = b - a
+    return _unit(diff)
 
 
 def _signed_angle(a: np.ndarray, b: np.ndarray, axis: np.ndarray) -> float:
@@ -116,21 +124,28 @@ def landmarks_from_pose(
     return scale * pts @ R.T + t
 
 
-def similarity(src: np.ndarray, dst: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+def similarity(src, dst) -> tuple[float, np.ndarray, np.ndarray]:
     """Scale s, rotation R and offset t with dst ~= s R src + t (Umeyama, 1991)."""
-    if not (np.all(np.isfinite(src)) and np.all(np.isfinite(dst))):
+    try:
+        src_a = np.asarray(src, dtype=float)
+        dst_a = np.asarray(dst, dtype=float)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"invalid palm landmarks: {exc}") from exc
+    if src_a.ndim != 2 or src_a.shape[1] != 3 or src_a.shape != dst_a.shape or src_a.shape[0] < 3:
+        raise ValueError(f"expected matching (N, 3) landmarks with N >= 3, got {src_a.shape} and {dst_a.shape}")
+    if not (np.all(np.isfinite(src_a)) and np.all(np.isfinite(dst_a))):
         raise ValueError("non-finite palm landmarks")
     with np.errstate(over="ignore", invalid="ignore"):
-        mu_s, mu_d = src.mean(0), dst.mean(0)
+        mu_s, mu_d = src_a.mean(0), dst_a.mean(0)
         if not (np.all(np.isfinite(mu_s)) and np.all(np.isfinite(mu_d))):
             raise ValueError("overflowing palm landmarks")
-        xs, xd = src - mu_s, dst - mu_d
+        xs, xd = src_a - mu_s, dst_a - mu_d
         if not (np.all(np.isfinite(xs)) and np.all(np.isfinite(xd))):
             raise ValueError("overflowing palm landmarks")
-        var = float((xs**2).sum()) / len(src)
+        var = float((xs**2).sum()) / len(src_a)
         if not (math.isfinite(var) and var > 1e-18):
             raise ValueError("palm landmarks are degenerate")
-        cov = xd.T @ xs / len(src)
+        cov = xd.T @ xs / len(src_a)
         if not np.all(np.isfinite(cov)):
             raise ValueError("overflowing palm covariance")
         try:
@@ -165,7 +180,7 @@ def _finger_angles(f: str, pts: np.ndarray, abd_deg: float = 0.0) -> tuple[float
     and build the flexion axis so high MCP flexion (>78 deg or past 90 deg) never suffers a
     180-degree gimbal-lock axis flip (Audit 2026-12-07, hand1-firmware-app-2)."""
     mcp, pip, dip, tip = (pts[i] for i in FINGER_IDS[f])
-    b1, b2, b3 = _unit(pip - mcp), _unit(dip - pip), _unit(tip - dip)
+    b1, b2, b3 = _unit_diff(mcp, pip), _unit_diff(pip, dip), _unit_diff(dip, tip)
     j_abd = _joint(f"{f}_mcp_abd")
     abd_clamped = min(max(float(abd_deg), j_abd.lo), j_abd.hi)
     phi = math.radians(P.FINGER_FAN_DEG[f] + abd_clamped)
@@ -239,7 +254,7 @@ def _thumb_bone_dirs(j13: float, j14: float, j15: float) -> tuple[np.ndarray, np
 
 
 def _fit_thumb(pts: np.ndarray) -> dict[str, float]:
-    t0, t1, t2 = (_unit(pts[b] - pts[a]) for a, b in zip(THUMB_IDS, THUMB_IDS[1:]))
+    t0, t1, t2 = (_unit_diff(pts[a], pts[b]) for a, b in zip(THUMB_IDS, THUMB_IDS[1:]))
     lims = [_joint(n) for n in THUMB_JOINTS]
     lo, hi = [j.lo for j in lims], [j.hi for j in lims]
 
@@ -269,7 +284,7 @@ def retarget(landmarks, base: Mapping[str, float] | None = None) -> dict[str, fl
     """18 joint angles for one frame of landmarks. Joints the landmarks cannot show
     (J16-J18) keep their value from `base`, or home."""
     lm = _as_landmarks(landmarks)
-    out = K.clamp(base or {})
+    out = K.clamp(base) if base is not None else K.clamp({})
     pts, abd = to_hand_frame(lm, out)
     out.update(abd)
     for f in P.FINGER_NAMES:
@@ -366,18 +381,24 @@ def hand_from_result(res) -> np.ndarray | None:
     (x right, y down, z away from the camera) are right-handed, so a right hand stays a right hand. MediaPipe names the
     hand as if the frame were mirrored, so on a webcam frame its "Right" is the operator's left hand: that one is
     mirrored into a right hand, which the right-hand model can fit (review 2026-12-02, M18)."""
-    if not res.multi_hand_world_landmarks:
+    world = getattr(res, "multi_hand_world_landmarks", None)
+    if not world:
         return None
-    pts = np.array([[p.x, p.y, p.z] for p in res.multi_hand_world_landmarks[0].landmark], dtype=float)
-    if res.multi_handedness and res.multi_handedness[0].classification[0].label == "Right":
-        pts[:, 0] = -pts[:, 0]
+    landmarks = getattr(world[0], "landmark", None)
+    if not landmarks or len(landmarks) != 21:
+        return None
+    pts = np.array([[p.x, p.y, p.z] for p in landmarks], dtype=float)
+    if pts.shape != (21, 3):
+        return None
+    handedness = getattr(res, "multi_handedness", None)
+    if handedness:
+        classification = getattr(handedness[0], "classification", None)
+        if classification and getattr(classification[0], "label", None) == "Right":
+            pts[:, 0] = -pts[:, 0]
     return pts
 
 
-def camera_landmarks(camera: int = 0, stop: threading.Event | None = None) -> Iterator[np.ndarray]:
-    """Yield right-hand landmarks from a webcam (hand_from_result). Needs the optional `opencv-python` and
-    `mediapipe` packages (decisions D6); they are not project dependencies. Checks `stop` on every frame so
-    VideoCapture.release() runs promptly even when no hand is detected (Audit 2026-12-07, hand1-firmware-app-4)."""
+def _camera_landmarks_iter(camera: int, stop: threading.Event | None) -> Iterator[np.ndarray]:
     try:
         import cv2
         import mediapipe as mp
@@ -406,3 +427,12 @@ def camera_landmarks(camera: int = 0, stop: threading.Event | None = None) -> It
                     yield pts
     finally:
         cap.release()
+
+
+def camera_landmarks(camera: int = 0, stop: threading.Event | None = None) -> Iterator[np.ndarray]:
+    """Yield right-hand landmarks from a webcam (hand_from_result). Needs the optional `opencv-python` and
+    `mediapipe` packages (decisions D6); they are not project dependencies. Checks `stop` on every frame so
+    VideoCapture.release() runs promptly even when no hand is detected (Audit 2026-12-07, hand1-firmware-app-4)."""
+    if isinstance(camera, bool) or not isinstance(camera, int) or camera < 0:
+        raise ValueError(f"camera must be an integer >= 0, got {K._preview(camera)}")
+    return _camera_landmarks_iter(camera, stop)

@@ -556,7 +556,7 @@ class App:
         try:
             try:
                 self.hc.stop()
-            except (HandError, LinkError, OSError):
+            except (HandError, LinkError, *_SERIAL_ERRORS):
                 pass
         finally:
             try:
@@ -597,6 +597,12 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
     return 0
 
 
+def _non_empty_port(raw: str) -> str:
+    if not raw or not raw.strip() or not raw.isprintable() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError(f"port must be a non-empty serial device path, got {K._preview(raw)}")
+    return raw
+
+
 def _non_negative_int(raw: str) -> int:
     try:
         value = int(raw)
@@ -622,7 +628,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog=fw_name, description="hand1 control app")
     src = ap.add_mutually_exclusive_group()
     src.add_argument("--sim", action="store_true", help="drive the simulated hand (default)")
-    src.add_argument("--port", help="serial port of the hand1 Pico, e.g. /dev/cu.usbmodem1101")
+    src.add_argument("--port", type=_non_empty_port, help="serial port of the hand1 Pico, e.g. /dev/cu.usbmodem1101")
     ap.add_argument("--camera", type=_non_negative_int, help="webcam index for hand tracking (needs opencv-python and mediapipe)")
     ap.add_argument("--test-mode", action="store_true", help="headless self-test against the simulated hand")
     ap.add_argument("--frames", type=_positive_int, default=25, help="hand-tracking frames in test mode (>= 1)")
@@ -632,7 +638,7 @@ def main(argv: list[str] | None = None) -> int:
         report = run_test_mode(args.seed, args.frames)
         print(json.dumps(report, indent=2))
         return 0 if report["ok"] else 1
-    if args.port:
+    if args.port is not None:
         link, title = SerialLink(args.port), f"{fw_name} - {args.port}"
     else:
         link, title = SimLink(), f"{fw_name} - simulated hand"

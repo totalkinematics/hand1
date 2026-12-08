@@ -9,7 +9,10 @@ is loaded or saved, so a bad file cannot send the hand outside its range.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 
 from cad import kinematics as K
@@ -35,8 +38,8 @@ def _validate_pose_name(name: object, *, strip: bool = False, prefix: str = "", 
     clean = name.strip() if strip else name
     if not clean or clean != clean.strip():
         raise ValueError(f"{prefix}pose name is empty or has leading/trailing whitespace: {K._preview(name)}{suffix}")
-    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in clean):
-        raise ValueError(f"{prefix}pose name contains control characters: {K._preview(name)}{suffix}")
+    if not clean.isprintable() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in clean):
+        raise ValueError(f"{prefix}pose name contains control or non-printable characters: {K._preview(name)}{suffix}")
     return clean
 
 
@@ -123,6 +126,24 @@ class PoseStore:
 
     def _write(self, data: Mapping[str, dict[str, float]]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
-        tmp.replace(self.path)
+        payload = json.dumps(data, indent=2, sort_keys=True) + "\n"
+        tmp: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=self.path.parent,
+                prefix=f".{self.path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as fh:
+                tmp = Path(fh.name)
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            if tmp is not None:
+                with suppress(OSError):
+                    tmp.unlink(missing_ok=True)
+            raise
