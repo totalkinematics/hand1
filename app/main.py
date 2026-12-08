@@ -64,6 +64,8 @@ def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
     """Drive the simulated hand through the presets and `frames` synthetic hand-tracking
     frames, then let the command timeout fire. Returns a report; report['ok'] is True only
     if every check passed."""
+    if isinstance(frames, bool) or not isinstance(frames, int) or frames < 1:
+        raise ValueError(f"frames must be an integer >= 1, got {frames!r}")
     report: dict = {"checks": {}, "frames": frames, "seed": seed, "ok": False}
     checks = report["checks"]
     clock = ManualClock()
@@ -573,6 +575,16 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
     return 0
 
 
+def _positive_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid int value: {raw!r}") from exc
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1, got {value}")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     fw_name = P.FIRMWARE_NAME
     ap = argparse.ArgumentParser(prog=fw_name, description="hand1 control app")
@@ -581,7 +593,7 @@ def main(argv: list[str] | None = None) -> int:
     src.add_argument("--port", help="serial port of the hand1 Pico, e.g. /dev/cu.usbmodem1101")
     ap.add_argument("--camera", type=int, help="webcam index for hand tracking (needs opencv-python and mediapipe)")
     ap.add_argument("--test-mode", action="store_true", help="headless self-test against the simulated hand")
-    ap.add_argument("--frames", type=int, default=25, help="hand-tracking frames in test mode")
+    ap.add_argument("--frames", type=_positive_int, default=25, help="hand-tracking frames in test mode (>= 1)")
     ap.add_argument("--seed", type=int, default=0, help="random seed for test mode")
     args = ap.parse_args(argv)
     if args.test_mode:

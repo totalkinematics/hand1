@@ -5261,3 +5261,184 @@ int main() {
     assert out.strip() == "OK"
 
 
+def test_neon_r12_1_base_exception_arms_dirty_tx_and_stops_hand_on_ctrl_c(monkeypatch) -> None:
+    """NEON-R12-1 & CARBON-R12-4:
+    1) KeyboardInterrupt (BaseException) during SerialLink.request() write, readline, or dirty-TX flush
+       must leave _dirty_tx=True and clear output buffer so immediate finally: hc.stop() poisons any
+       partial line in the Pico's LineReader, drains any in-flight reply, and stops outputs cleanly.
+    2) hold_until_enter() must catch BaseException around its post-Enter hc.query() so Ctrl-C right
+       after Enter immediately calls hc.stop() and turns outputs off before re-raising."""
+    from app.client import HandClient, ManualClock, SerialLink, SimLink, hold_until_enter
+    from cad import kinematics as K
+
+    class PicoLinePort:
+        """Simulates RP2040 LineReader + SimulatedHand with injectable KeyboardInterrupt hooks."""
+
+        def __init__(self) -> None:
+            self.sim = SimulatedHand()
+            self.sim.begin(0)
+            self.timeout = 0.05
+            self.line_buf = bytearray()
+            self.rx_ready: list[bytes] = []
+            self.in_flight: list[bytes] = []
+            self.writes: list[bytes] = []
+            self.out_resets = 0
+            self.interrupt_write_after: int | None = None
+            self.interrupt_next_readline = False
+
+        def reset_input_buffer(self) -> None:
+            self.rx_ready.clear()
+
+        def reset_output_buffer(self) -> None:
+            self.out_resets += 1
+
+        def _feed_bytes(self, chunk: bytes) -> None:
+            for b in chunk:
+                if b in (10, 13):
+                    if self.line_buf:
+                        raw = bytes(self.line_buf)
+                        self.line_buf.clear()
+                        if b"\x00" in raw:
+                            rep = "ERR bad byte in line"
+                        else:
+                            _, rep = self.sim.handle(raw.decode("ascii"), 0)
+                        if rep is not None:
+                            self.in_flight.append((rep + "\r\n").encode("ascii"))
+                else:
+                    self.line_buf.append(b)
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            if self.interrupt_write_after is not None:
+                n = self.interrupt_write_after
+                self.interrupt_write_after = None
+                self._feed_bytes(data[:n])
+                raise KeyboardInterrupt("Ctrl-C mid-write")
+            self._feed_bytes(data)
+            return len(data)
+
+        def readline(self) -> bytes:
+            if self.interrupt_next_readline:
+                self.interrupt_next_readline = False
+                raise KeyboardInterrupt("Ctrl-C mid-read")
+            if self.rx_ready:
+                return self.rx_ready.pop(0)
+            if self.in_flight:
+                return self.in_flight.pop(0)
+            return b""
+
+    def make_link(port: PicoLinePort) -> SerialLink:
+        link = SerialLink.__new__(SerialLink)
+        link.timeout_s = 0.05
+        link._dirty_tx = False
+        link._sync_seq = 0
+        link.ser = port
+        return link
+
+    # (a) Ctrl-C mid-write leaves "P 0.00 " in Pico LineReader; immediate hc.stop() must poison+resync and stop outputs.
+    p_w = PicoLinePort()
+    link_w = make_link(p_w)
+    hc_w = HandClient(link_w)
+    hc_w.enable()
+    assert p_w.sim.enabled and p_w.sim.oe
+    p_w.interrupt_write_after = 7
+    with pytest.raises(KeyboardInterrupt):
+        hc_w.set_pose(K.home_pose())
+    assert link_w._dirty_tx is True
+    assert p_w.out_resets == 1
+    assert bytes(p_w.line_buf) == b"P 0.00 "
+    hc_w.stop()
+    assert not p_w.sim.enabled and not p_w.sim.oe and p_w.sim.reason == "host"
+    assert link_w._dirty_tx is False
+    assert any(w.startswith(b"\x00\nV 1\n") for w in p_w.writes)
+
+    # (b) Ctrl-C mid-read leaves "OK H\r\n" in flight; immediate hc.stop() must drain via V-tag and confirm OK X.
+    p_r = PicoLinePort()
+    link_r = make_link(p_r)
+    hc_r = HandClient(link_r)
+    hc_r.enable()
+    p_r.interrupt_next_readline = True
+    with pytest.raises(KeyboardInterrupt):
+        hc_r.heartbeat()
+    assert link_r._dirty_tx is True
+    assert p_r.in_flight == [b"OK H\r\n"]
+    hc_r.stop()
+    assert not p_r.sim.enabled and not p_r.sim.oe and p_r.sim.reason == "host"
+    assert p_r.in_flight == []
+    assert link_r._dirty_tx is False
+
+    # (c) Ctrl-C mid-dirty-TX flush keeps _dirty_tx=True so next hc.stop() resyncs cleanly.
+    p_f = PicoLinePort()
+    link_f = make_link(p_f)
+    hc_f = HandClient(link_f)
+    hc_f.enable()
+    link_f._dirty_tx = True
+    p_f.interrupt_next_readline = True
+    with pytest.raises(KeyboardInterrupt):
+        hc_f.heartbeat()
+    assert link_f._dirty_tx is True
+    hc_f.stop()
+    assert not p_f.sim.enabled and not p_f.sim.oe and p_f.sim.reason == "host"
+    assert link_f._dirty_tx is False
+
+    # (d) Ctrl-C during post-Enter hc.query() inside hold_until_enter() stops outputs on both SimLink and SerialLink.
+    monkeypatch.setattr("builtins.input", lambda _prompt: "")
+
+    sim_link = SimLink(clock=ManualClock())
+
+    class InterruptQueryClient(HandClient):
+        def query(self):
+            raise KeyboardInterrupt("Ctrl-C in post-Enter query")
+
+    hc_sim = InterruptQueryClient(sim_link)
+    with pytest.raises(KeyboardInterrupt):
+        hold_until_enter(hc_sim, "measure")
+    assert not sim_link.sim.enabled and not sim_link.sim.oe and sim_link.sim.reason == "host"
+
+    # End-to-end SerialLink case: KeyboardInterrupt hits inside readline() of post-Enter hc.query() while Q reply is in flight.
+    p_q = PicoLinePort()
+    link_q = make_link(p_q)
+    hc_q = HandClient(link_q)
+    orig_write = p_q.write
+
+    def write_arm_interrupt_on_q(data: bytes) -> int:
+        if data == b"Q\n":
+            p_q.interrupt_next_readline = True
+        return orig_write(data)
+
+    p_q.write = write_arm_interrupt_on_q  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        hold_until_enter(hc_q, "measure")
+    assert not p_q.sim.enabled and not p_q.sim.oe and p_q.sim.reason == "host"
+    assert p_q.in_flight == []
+    assert link_q._dirty_tx is False
+
+
+def test_carbon_r12_4_test_mode_rejects_non_positive_frames() -> None:
+    """CARBON-R12-4: run_test_mode() and CLI --frames must reject frames <= 0 (and bool/non-int)
+    instead of skipping the loop and reporting ok=True."""
+    import sys
+
+    from app import main as M
+
+    for bad_frames in (0, -1, -5, False, True, 1.5):
+        with pytest.raises(ValueError, match="frames"):
+            M.run_test_mode(seed=0, frames=bad_frames)  # type: ignore[arg-type]
+
+    for cli_frames in ("0", "-5"):
+        with pytest.raises(SystemExit) as exc_info:
+            M.main(["--test-mode", "--frames", cli_frames])
+        assert exc_info.value.code != 0
+
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "app" / "main.py"), "--test-mode", "--frames", cli_frames],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert proc.returncode != 0, (cli_frames, proc.stdout, proc.stderr)
+        assert "frames" in (proc.stdout + proc.stderr).lower()
+
+
+

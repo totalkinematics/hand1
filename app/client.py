@@ -247,11 +247,13 @@ class SerialLink:
         raise LinkError("no reply to dirty-TX flush")
 
     def request(self, line: str, timeout_s: float | None = None) -> str:
+        payload = (line + "\n").encode("ascii")
         try:
             if self._dirty_tx:
                 self._flush_dirty_tx(timeout_s)
             self.ser.reset_input_buffer()  # drop already-buffered bytes; late in-flight replies arm _dirty_tx resync
-            self._write_all((line + "\n").encode("ascii"))
+            self._dirty_tx = True
+            self._write_all(payload)
             raw = self._readline_nonempty(timeout_s)
         except _SERIAL_ERRORS as exc:  # serial.SerialException / termios.error on cable pull or write timeout
             self._dirty_tx = True
@@ -260,25 +262,28 @@ class SerialLink:
             except _SERIAL_ERRORS:
                 pass
             raise LinkError(f"{line!r}: {exc}") from exc
-        if not raw.endswith(b"\n"):  # nothing, or a line the timeout cut short (reply may still be in flight)
+        except BaseException:  # KeyboardInterrupt / SystemExit mid-write or mid-read must arm resync (NEON-R12-1)
             self._dirty_tx = True
+            try:
+                self.ser.reset_output_buffer()
+            except _SERIAL_ERRORS:
+                pass
+            raise
+        if not raw.endswith(b"\n"):  # nothing, or a line the timeout cut short (reply may still be in flight)
             raise LinkError(f"no reply to {line!r}")
         if b"\x00" in raw:  # ReplyTx mid-line stall/overflow poison terminator (\x00\r\n) (CARBON-R9-1)
-            self._dirty_tx = True
             raise HandError(f"truncated reply to {line!r}: {raw!r}")
         try:
             text = raw.decode("ascii")
         except UnicodeDecodeError as exc:
-            self._dirty_tx = True
             raise HandError(f"non-ASCII reply to {line!r}: {raw!r}") from exc
-        payload = text[:-2] if text.endswith("\r\n") else text[:-1]
-        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in payload):
-            self._dirty_tx = True
+        reply_body = text[:-2] if text.endswith("\r\n") else text[:-1]
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in reply_body):
             raise HandError(f"control byte in reply to {line!r}: {raw!r}")
-        reply = payload.strip(" ")
+        reply = reply_body.strip(" ")
         if not reply:
-            self._dirty_tx = True
             raise LinkError(f"no reply to {line!r}")
+        self._dirty_tx = False
         return reply
 
     def close(self) -> None:
@@ -539,10 +544,13 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
     answered = False
     try:
         input(prompt)
+        done.set()
+        thread.join()
         answered = True
     finally:
         done.set()
-        thread.join()
+        if thread.is_alive():
+            thread.join()
         if not answered:  # Ctrl-C or an error: the outputs off now, not 300 ms later
             try:
                 hc.stop()
@@ -554,7 +562,7 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
         st = hc.query()
         if not isinstance(st, Status):
             raise HandError(f"bad status from query(): {st!r}")
-    except Exception:
+    except BaseException:
         try:
             hc.stop()
         except (HandError, LinkError, OSError):
