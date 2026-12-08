@@ -1184,8 +1184,11 @@ interp bgerror {} _hand1_bgerror
                 # which writes sys.last_exc/sys.last_value/sys.last_traceback pinning CallWrapper/Misc.mainloop/
                 # callit.__closure__ -> root -> TkappObject past run_gui() (NEON-R25-1, CARBON-R25-1, OPUS-R25-1).
                 if sys.stderr is not None:
-                    print("Exception in Tkinter callback", file=sys.stderr)
-                    traceback.print_exception(exc, val, tb, file=sys.stderr)
+                    try:
+                        print("Exception in Tkinter callback", file=sys.stderr)
+                        traceback.print_exception(exc, val, tb, file=sys.stderr)
+                    except (OSError, ValueError):
+                        pass
             finally:
                 _clear_exc_frames(val, preserve_tb=False)
                 if tb is not None:

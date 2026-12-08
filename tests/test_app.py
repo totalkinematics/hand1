@@ -773,6 +773,7 @@ def test_visualizer_frames_fit_the_canvas(view: str):
 
 def test_gui_builds_and_drives_the_simulated_hand(tmp_path: Path):
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -818,6 +819,7 @@ def test_gui_builds_and_drives_the_simulated_hand(tmp_path: Path):
 # --- Review 2026-12-02, C18: the app's stop paths ----------------------------------------------
 def _gui(tmp_path: Path, link):
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -994,6 +996,7 @@ def test_ctrl_c_out_of_the_window_sends_the_stop(monkeypatch):
     """Neon re-check 2026-12-02, hand1-code-5 F2: only the window's close button sent X; Ctrl-C in the terminal closed
     the port with the outputs on until the hand's timeout."""
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         probe = tk.Tk()
     except tk.TclError as exc:

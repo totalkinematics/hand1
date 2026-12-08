@@ -750,6 +750,7 @@ def test_teleop_filter_smooths_jitter_and_rejects_single_frame_flip():
 # --- hand1-firmware-app-3, -4, -10 (poses/App.close), -12 (App filter wiring) ---
 def _make_gui(tmp_path: Path, link, **kw):
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -3197,6 +3198,7 @@ def test_camera_mid_session_disconnect_raises_surfaces_error_and_stops_hand(tmp_
         sys.modules, "cv2", SimpleNamespace(VideoCapture=MidSessionUnplugCap, COLOR_BGR2RGB=1, cvtColor=lambda f, _c: f)
     )
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
 
     from app.client import HandClient
     from app.main import App
@@ -4500,6 +4502,7 @@ def test_carbon_r10_1_enable_and_hold_fail_safe_on_poisoned_or_garbled_e_reply(t
     release) and hold_until_enter() (sending X immediately before re-raising), while explicit
     firmware 'ERR ...' refusals keep was_enabled=False and do not send spurious X."""
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -4831,6 +4834,7 @@ def test_carbon_r10_3_opus_r10_2_live_joints_no_frozen_home_clamp_or_shims(tmp_p
     shim, and full GUI/PoseStore/teleop/client consistency under patched home/limits and subsetted
     P.JOINTS."""
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -4959,6 +4963,7 @@ def test_opus_r11_2_3_4_strict_presets_fk_type_validation_and_live_kinematics_at
     import numpy as np
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -7794,6 +7799,7 @@ def test_r19_deep_h1fw_m7_run_gui_sigint_sends_stop_and_closes_port(tmp_path: Pa
     import time
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         probe_root = tk.Tk()
         probe_root.withdraw()
@@ -8350,6 +8356,7 @@ def test_r20_carbon_r19_1_run_gui_sigint_unwinds_modal_dialog_and_closes_link_on
 
     # 2. Live Tk subprocess SIGINT while save_pose() modal dialog (tkwait window) is open
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         probe_root = tk.Tk()
         probe_root.withdraw()
@@ -8552,6 +8559,7 @@ def test_r21_opus_r20_1_save_pose_closing_and_tclerror_guards(tmp_path: Path) ->
     - widget raising tk.TclError while closing is False -> re-raised without saving;
     - normal non-closing save -> persists pose and refreshes list."""
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
 
     from app import main as app_main
     from app.poses import PoseStore
@@ -9131,6 +9139,7 @@ def test_r23_opus_r22_1_cli_startup_pose_and_tk_errors(tmp_path: Path, monkeypat
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
 
     from app import main as app_main
     from app import poses
@@ -9461,6 +9470,7 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     _tkinter = pytest.importorskip("_tkinter", exc_type=ImportError)
     try:
         probe = tk.Tk()
@@ -10014,6 +10024,7 @@ def test_r24_carbon_r23_2_tk_variables_bound_to_explicit_master_root(tmp_path: P
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     from tkinter import ttk
 
     try:
@@ -10272,6 +10283,7 @@ def test_r26_callback_exceptions_do_not_pin_tk_in_sys_last_and_survive_off_threa
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         probe = tk.Tk()
         probe.withdraw()
@@ -10488,6 +10500,7 @@ def test_r26_escaping_systemexit_and_direct_app_method_errors_detach_tb_and_surv
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         probe = tk.Tk()
         probe.withdraw()
@@ -10692,6 +10705,7 @@ def test_r26_save_pose_exception_releases_grab_and_keeps_stop_button_clickable(
     import gc
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     from tkinter import ttk
 
     try:
@@ -10909,6 +10923,7 @@ def test_r27_save_pose_nonmodal_keeps_stop_clickable_and_pauses_teleop(tmp_path:
     import gc
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     from tkinter import ttk
 
     try:
@@ -11074,6 +11089,7 @@ def test_r27_callback_traceback_preserves_app_and_helper_frames_without_pinning_
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         probe = tk.Tk()
         probe.withdraw()
@@ -11213,6 +11229,7 @@ def test_r27_all_app_methods_and_properties_clear_exc_and_survive_off_thread_gc(
 
     # 2. Subprocess off-thread GC check for teleop_pose setter/getter and helpers without app.close()
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         probe = tk.Tk()
         probe.withdraw()
@@ -11320,6 +11337,7 @@ def test_r27_scrub_sys_last_tk_catches_indirect_refs_and_preserves_unrelated() -
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         probe = tk.Tk()
         probe.withdraw()
@@ -11488,6 +11506,65 @@ t.join()
         capture_output=True,
         text=True,
         timeout=45,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
+
+
+def test_r27_callback_exception_suppresses_closed_stderr() -> None:
+    """CARBON-R26-2: _report_callback_exception must suppress (OSError, ValueError) when sys.stderr
+    is closed or broken-pipe so recoverable Tk callback errors never abort root.mainloop()."""
+    import sys
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+
+    script = f"""
+import io, sys, tkinter as tk
+sys.path.insert(0, {str(ROOT)!r})
+from app import main as app_main
+from app.client import HandClient, ManualClock, SimLink
+
+orig_tk = tk.Tk
+closed_err = io.StringIO()
+closed_err.close()
+
+class ClosedStderrTk(orig_tk):
+    def mainloop(self, n=0):
+        self.withdraw()
+        def _boom():
+            raise RuntimeError("recoverable callback error with closed stderr")
+        def _after_boom():
+            self._survived = True
+            self.quit()
+        self.after(10, _boom)
+        self.after(40, _after_boom)
+        return super().mainloop(n)
+
+tk.Tk = ClosedStderrTk
+orig_stderr = sys.stderr
+sys.stderr = closed_err
+try:
+    link = SimLink(clock=ManualClock())
+    rc = app_main.run_gui(HandClient(link), link, "r27-closed-stderr")
+finally:
+    sys.stderr = orig_stderr
+    tk.Tk = orig_tk
+
+assert rc == 0, rc
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
     assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
