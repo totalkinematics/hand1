@@ -179,7 +179,7 @@ TOOLS = {
     "rotary": ("Rotary tool, cut-off disc and file", "cutting dowels to length"),
     "press": ("Small arbor press, or a vice with soft jaws", "seating bearings and dowels"),
     "punch": (f"{fmt(P.BEARING_AXLE_D)} mm punch", "driving dowels and stubs"),
-    "drills": (f"{fmt(P.BEARING_AXLE_D)} mm, {fmt(P.PIVOT_PIN_DIAMETER)} mm and {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm hand drills", "reaming tight & 0.8 mm anchor bores"),
+    "drills": (f"{fmt(P.BEARING_AXLE_D)}, {fmt(P.PIVOT_PIN_DIAMETER)} & {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm hand drills (DIN 338 ~30 mm)", "0.8 mm bores (pin vise, no 1/8\" PCB)"),
     "iron": ("Soldering iron with M2 and M3 insert tips", "heat-set inserts and wiring"),
     "hex": (f"Hex keys for {_and([f'M{fmt(t)}' for t in HEX_THREADS])} socket screws", "kit socket screws"),
     "spanner": ("Small spanner or pliers", "holding an M3 or M4 nut that is not in a trap"),
@@ -508,7 +508,7 @@ def _fingers() -> list[Step]:
     s7 = build("s-finger-pad", S.parts([p for p in S.FINGER_PARTS[f] if not p.endswith("_pad")], "ghost", pre=pre),
                [(new([f"{f}_pad"], down, pre), down)], V(62, 14), marks, fit=HALF)  # fmt: skip
     return [
-        Step(1, "Bearings into the tongues", f"Before pressing bearings or dowels into the loose printed parts, hand-ream all six {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm anchor throats per finger — two in the knuckle block (from the proximal -Z back face, where MCP cheeks block +Z entry), two in the proximal phalanx, and two in the intermediate phalanx (from the distal +Z ferrule pocket; 24 seats across all four fingers) — with a {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm micro-drill and verify a spare {fmt(P.TENDON_WIRE_DIAMETER)} mm wire passes each throat cleanly. Then press two MF63ZZ into the proximal tongue and two into the intermediate tongue, one from "
+        Step(1, "Bearings into the tongues", f"Before pressing bearings or dowels into the loose printed parts, hand-ream all six {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm anchor throats per finger with a straight-shank {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm DIN 338 HSS wire drill (~30 mm; do not use 10 mm-flute 1/8\"-shank PCB carbide bits) in a pin vise — two in the knuckle block (from the proximal -Z back face, where MCP cheeks block +Z entry; expose ≥ {fmt(P.PINION_REAM_MIN_EXPOSURE)} mm), two in the proximal phalanx, and two in the intermediate phalanx (from the distal +Z ferrule pocket; expose ≥ {fmt(P.PHALANX_REAM_MIN_EXPOSURE)} mm so Ø5–8 mm chucks clear the distal cheeks; 24 seats across all four fingers) — and verify a spare {fmt(P.TENDON_WIRE_DIAMETER)} mm wire passes each throat cleanly. Then press two MF63ZZ into the proximal tongue and two into the intermediate tongue, one from "
              "each side, flanges out.", "assembly 4.1", printed=every("proximal") + every("intermediate") + [f"knuckle_{g}" for g in P.FINGER_NAMES],
              show=[(prox, "proximal", 1), (mid, "intermediate", 1), (f"knuckle_{f}", "knuckle block", 1)], hw=[("bearing", 4)], tools=["drills", "press"],
              fig=s1, repeat=4, table=_finger_table(),
@@ -636,12 +636,12 @@ def _thumb() -> list[Step]:
         Step(3, "Thumb base into the palm", f"Bolt the thumb base into the thenar pocket with two {_screw_label('thumb')}s from the palmar "
              f"face, tightened to {fmt(D.INSERT_TORQUE_NM, 2)} N·m. The base goes on before the gears: the rotor's hub sits in the hex key's "
              "path to both screws.", "assembly 6.2, 3", hw=[("screw_thumb", len(P.THUMB_MOUNT_Z))], tools=["hex"], fig=s2),
-        Step(3, "Pinion and rotor", f"First hand-ream both {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bores in loose <code>thumb_pinion</code> from the groove side (expose ≥ {fmt(P.PINION_REAM_MIN_EXPOSURE)} mm of the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm bit; keep the pin-vise nose outside the Ø{fmt(P.SPOOL_FLANGE_D)} drum) and verify a {fmt(P.TENDON_WIRE_DIAMETER)} mm wire passes cleanly. Then press a {fmt(P.BEARING_AXLE_D)} × {fmt(S.AXLE_LEN)} mm dowel, uncut, into each gear's blind axle bore "
+        Step(3, "Pinion and rotor", f"First hand-ream both {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bores in loose <code>thumb_pinion</code> from the groove side with a straight-shank DIN 338 HSS wire drill (~30 mm; expose ≥ {fmt(P.PINION_REAM_MIN_EXPOSURE)} mm of the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm bit; keep the pin-vise nose outside the Ø{fmt(P.SPOOL_FLANGE_D)} drum) and verify a {fmt(P.TENDON_WIRE_DIAMETER)} mm wire passes cleanly. Then press a {fmt(P.BEARING_AXLE_D)} × {fmt(S.AXLE_LEN)} mm dowel, uncut, into each gear's blind axle bore "
              "until it stops (7 mm proud), and drop each dowel through the plate's bearings: its end sits ~0.2 mm inside the lower flange "
              f"(proud means not home). The {P.THUMB_PINION_TEETH}- and {P.THUMB_DRIVEN_TEETH}-tooth gears must mesh smoothly. "
              "Nothing holds either gear axially yet: check after every session that both sit on their bearings.",
              "assembly 6.3", printed=["thumb_pinion", "thumb_rotor"], hw=[("dowel3", 2, "uncut")], tools=["drills", "press"], fig=s3),
-        Step(3, "Bearings into the thumb tongues", f"Before pressing bearings or dowels into the loose thumb phalanges, hand-ream all four {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm anchor throats from the distal +Z ferrule pocket (two in <code>thumb_metacarpal</code> for J14 and two in <code>thumb_proximal</code> for J15) with a {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm micro-drill and verify a spare {fmt(P.TENDON_WIRE_DIAMETER)} mm wire passes each throat cleanly. Then press two MF63ZZ into the metacarpal tongue and two into the proximal tongue, as for a "
+        Step(3, "Bearings into the thumb tongues", f"Before pressing bearings or dowels into the loose thumb phalanges, hand-ream all four {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm anchor throats from the distal +Z ferrule pocket (two in <code>thumb_metacarpal</code> for J14 and two in <code>thumb_proximal</code> for J15) with a straight-shank DIN 338 HSS wire drill (~30 mm; expose ≥ {fmt(P.PHALANX_REAM_MIN_EXPOSURE)} mm so Ø5–8 mm chucks clear the distal cheeks — not 10 mm-flute 1/8\"-shank PCB carbide bits) and verify a spare {fmt(P.TENDON_WIRE_DIAMETER)} mm wire passes each throat cleanly. Then press two MF63ZZ into the metacarpal tongue and two into the proximal tongue, as for a "
              "finger.", "assembly 6.4", printed=["thumb_metacarpal", "thumb_proximal"], hw=[("bearing", 4)], tools=["drills", "press"], fig=s4),
         Step(3, "Thumb joints (MCP, IP)", f"Build the thumb as a finger: coupler link on the metacarpal's ear, the proximal on a "
              f"{fmt(P.BEARING_AXLE_D)} × {fmt(w[1])} mm dowel, the distal on a {fmt(P.PIVOT_PIN_DIAMETER)} × {fmt(w[2])} mm dowel, then the "
@@ -930,6 +930,7 @@ def _forearm() -> list[Step]:
     cw_short = "J" + "/".join(code[1:] for code in cw_codes)
     ccw_short = "J" + "/".join(code[1:] for code in ccw_codes)
     mg_tb = D.mg90s_turn_bounds()
+    g0_flange_gap = P.SERVO_SPOOL_ANCHOR_Z_IN[0] - (F.SPOOL_GROOVE_Z[0] - P.SERVO_SPOOL_GROOVE_W / 2)
     return [
         Step(5, "Label the servos", f"Label each MG90S and its lead {first}–{S.MG90S_SLOTS[-1][0].code}, and the two wrist MG996R {wj[0].code} "
              f"and {wj[1].code}. The map shows which spine slot each one takes: {first} is nearest the wrist, and one slot stays empty.",
@@ -942,16 +943,16 @@ def _forearm() -> list[Step]:
         Step(5, "MG90S into the spine", "Drop each MG90S through its cutout from its own face, so its tabs rest on that face, and fix it "
              "with two M2 self-tapping screws from the servo bag.", "assembly 8.3", hw=[("mg90s", D.N_SERVO["MG90S"])],
              extra=[("tab_screw", str(2 * D.N_SERVO["MG90S"]))], tools=["driver"], fig=s3, full=True),
-        Step(5, "Spools onto the MG90S", f"Ream the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bores by hand from the open-side crimper bay (the groove side is blocked by the spool flanges) with a {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm micro-drill if strings print tight. "
+        Step(5, "Spools onto the MG90S", f"Ream the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bores by hand from the open-side crimper bay with a straight-shank DIN 338 HSS {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm micro-drill (~30 mm wire drill; expose ≥ {fmt(P.SPOOL_REAM_MIN_EXPOSURE)} mm of the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm bit so Ø5–8 mm chucks clear the spool cap and rim — do not use 10 mm-flute 1/8\"-shank PCB carbide bits, which hit Groove 1's cap; stop advancing on Groove 0 as soon as the tip breaks into the groove, only {fmt(g0_flange_gap, 2)} mm above the bottom flange; the groove side is blocked by the spool flanges) if strings print tight. "
              f"Match each joint to its mirrored spool so every tendon enters forward tangentially: <code>servo_spool_cw</code> on {cw_csv} and "
              f"<code>servo_spool_ccw</code> on {ccw_csv}. Trim each single-arm horn to {fmt(P.MG90S_HORN_ARM_LEN)} mm from its centre, fit it in the spool's "
-             "pocket (mark the horn-arm side on the rim), and clock each spool on its centred servo (wrist at 12 o'clock): on the +Y dorsal face, put "
+             "pocket (mark the horn-arm side on the rim with a paint pen), and clock each spool on its centred servo (wrist at 12 o'clock): on the +Y dorsal face, put "
              "CW horn arms at 9 o'clock (+X; bays at 1:30 G0 / 4:30 G1) and CCW horn arms at 3 o'clock (-X, rotated 180°; bays at 4:30 G0 / 1:30 G1, clear of overhead liners and P+); "
              "on the -Y palmar face, put both CW and CCW horn arms at 3 o'clock (+X; CW bays at 7:30 G0 / 10:30 G1, CCW bays at 4:30 G0 / 1:30 G1, clear of P-). Fix with the longer M2 socket-head screw from the BOM screw kit (per Stage 0).", "assembly 8.4",
              printed=["servo_spool_cw", "servo_spool_ccw"],
              show=[("servo_spool_cw", f"servo_spool_cw ({cw_short})", D.PRINTED["servo_spool_cw"].qty),
                    ("servo_spool_ccw", f"servo_spool_ccw ({ccw_short})", D.PRINTED["servo_spool_ccw"].qty)],
-             extra=[("horn", str(D.N_SERVO["MG90S"])), ("horn_screw", str(D.N_SERVO["MG90S"]))], tools=["drills", "cutters", "hex"], fig=s4, full=True,
+             extra=[("horn", str(D.N_SERVO["MG90S"])), ("horn_screw", str(D.N_SERVO["MG90S"])), ("paint_pen", "")], tools=["drills", "cutters", "hex"], fig=s4, full=True,
              checks=[Check("The horn's fit in the spool pocket has not been checked on hardware: the pocket is cut for a nominal "
                            f"{fmt(P.MG90S_HORN_HUB_D)} mm hub and a {fmt(P.MG90S_HORN_ARM_W)} mm wide arm. Try one before trimming the rest. "
                            f"Clocking absorbs ±9° inside every joint's [{mg_tb['win_lo']:+.1f}°, {mg_tb['win_hi']:+.1f}°] single-layer pass window; "
@@ -1291,11 +1292,11 @@ def _tendons() -> list[Step]:
              "assembly 9.1, decisions M21", extra=[("rope05", f"cut into {D.N_FINGER_TENDONS} lengths"), ("labels", f"for {D.N_FINGER_TENDONS} tendons")],
              tools=["cutters", "eyes"], table=_tendon_table(), full=True),
         Step(6, "Anchor and route the finger tendons", f"Thread a #1 tube onto one end of each tendon, squeeze it flat about {from_end} mm "
-             "from the end, seat it in its pre-reamed ferrule seat and run the rope back through its channel. The four flex tendons pass the knuckle "
-             "block's window.", "assembly 9.2, 9.3", hw=[("crimp1", 6)], tools=["crimper"], fig=s1, repeat=4, full=True),
+             f"from the end, trim the wire tail flush (≤ {fmt(P.FERRULE_TAIL_MAX_MM)} mm past the crimp so crimp plus tail sit recessed inside the {fmt(P.FERRULE_POCKET_DEPTH)} mm ferrule pocket and clear the intermediate phalanx at full PIP flexion), seat it in its pre-reamed ferrule seat and run the rope back through its channel. The four flex tendons pass the knuckle "
+             "block's window.", "assembly 9.2, 9.3", hw=[("crimp1", 6)], tools=["crimper", "cutters", "eyes"], fig=s1, repeat=4, full=True),
         Step(6, "Thumb tendons", f"Anchor {tj['cmc_abd'].code} in the metacarpal and {tj['mcp_flex'].code} in the proximal phalanx, as for a "
-             f"finger, and run them back through the rotor's yoke. The {tj['cmc_rot'].code} pair anchors on the pinion's drum ([[rot-liners]]).",
-             "assembly 9, decisions M12", hw=[("crimp1", 4)], tools=["crimper"], fig=s2, checks=_yoke_check()),
+             f"finger (trim each wire tail flush, ≤ {fmt(P.FERRULE_TAIL_MAX_MM)} mm past the #1 crimp inside its {fmt(P.FERRULE_POCKET_DEPTH)} mm pocket), and run them back through the rotor's yoke. The {tj['cmc_rot'].code} pair anchors on the pinion's drum ([[rot-liners]]).",
+             "assembly 9, decisions M12", hw=[("crimp1", 4)], tools=["crimper", "cutters", "eyes"], fig=s2, checks=_yoke_check()),
         Step(6, f"Thumb rotation tendons ({tj['cmc_rot'].code})", f"Turn both {tj['cmc_rot'].code} liners ([[wrist-on]], R ≥ {fmt(P.LINER_BEND_RADIUS)} mm) into the palm-floor boss. Trim each with {liner_spare} mm spare, seat {fmt(P.LINER_SEAT_DEPTH)} mm with CA glue. Because <code>thumb_rotor</code>'s {P.THUMB_DRIVEN_TEETH}T gear overhangs the drum {fmt(j13_tb['overhang'])} mm (blocking pinion at {fmt(P.THUMB_STACK_GAP)} mm), lift <code>thumb_rotor</code> + thumb first (or both gears), then lift <code>thumb_pinion</code>. Feed each {fmt(P.TENDON_WIRE_DIAMETER)} mm wire through its pre-reamed {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm bore out the underside pocket, crimp #1 flat in open air ({from_end} mm from end, trim flush) and pull home. Re-seat <code>thumb_pinion</code> and wind one full extra turn per groove (~{j13_tb['mid_turns']:.1f} turns, ≤ 2 passes) before lowering <code>thumb_rotor</code>: clock the {j13_tb['mouth_arc']}° bore-mouth pair palmar/radial (-Y/+X) and {j13_tb['blank_arc']}° blank arc dorsal/ulnar (+Y/-X; pockets +X/+Y wrist groove, -X/-Y gear groove). Lower <code>thumb_rotor</code> into mesh at {fmt(j13_tb['mid_j13'])}° ({j13_tb['t_lo']:.2f}–{j13_tb['t_hi']:.2f} with ±{fmt(P.CAL_TRIM_LIMIT_DEG)}° trim, {j13_tb['half_lo']:.2f}–{j13_tb['half_hi']:.2f} over ±{fmt(j13_tb['half_tooth'], 2)}°, inside {j13_tb['lo_floor']:.3f}–{j13_tb['hi_ceil']:.2f}), then lead free ends up: wrist groove via ulnar side to upright seat; other via dorsal side to leaning seat.",
              "assembly 9.3, 9.4, decisions M20", hw=[("crimp1", 2)], extra=[("ca", "")], tools=["crimper", "cutters", "eyes", "gloves"], fig=s_rot, key="rot-liners"),
         Step(6, "Liners into the hand", "The liners already end in the forearm ([[rowcombs]]), and their free ends already come up through "
@@ -1309,7 +1310,7 @@ def _tendons() -> list[Step]:
         Step(6, "Wrist pitch tendons (J16)", f"Cut the two pitch ropes from the {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm rope: "
              f"{_wrist_cuts('wrist_pitch')}. Cut two liners {_wrist_liner_cut('wrist_pitch')} mm long and glue one into each pitch liner hole "
              f"in the wrist base, its top flush with the flange's top face: it then ends {tail} mm below the flange. The hole leans the way "
-             f"the rope will run down the forearm. Thread {P.WRIST_WASHER_STACK} stacked {fmt(P.WRIST_WASHER_ID)} × {fmt(P.WRIST_WASHER_OD)} × {fmt(P.WRIST_WASHER_EACH_T)} mm No. 0 316 SS backing washers ({fmt(P.WRIST_WASHER_T)} mm pair) onto one end of each rope. Squeeze a #2 tube flat on one end of each rope against the washers, push the free end through the bore in "
+             f"the rope will run down the forearm. Thread {P.WRIST_WASHER_STACK} stacked {fmt(P.WRIST_WASHER_ID)} × {fmt(P.WRIST_WASHER_OD)} × {fmt(P.WRIST_WASHER_EACH_T)} mm No. 0 316 SS backing washers ({fmt(P.WRIST_WASHER_T)} mm pair) onto one end of each rope. Squeeze a #2 tube flat on one end of each rope against the washers, trim the {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm wire tail flush (≤ {P.WRIST_PITCH_STUB_MAX_MM:.1f} mm past the crimp so it clears the hand mount across full pitch and yaw), push the free end through the bore in "
              "its sector's anchor lug from the flat face so the washer pair seats squarely, lay the rope in the sector's "
              "groove and take it down through the ring's slot into its liner.", "assembly 9 (pitch), decisions M22", hw=[("crimp2", 2), ("washer_wrist", 2 * P.WRIST_WASHER_STACK)],
              extra=[("rope08", "2 more lengths"), ("liner_wrist", "2 lengths"), ("ca", "")], tools=["cutters", "crimper", "eyes", "gloves"],
@@ -1387,7 +1388,7 @@ def _roll_base() -> list[Step]:
              "lever connectors and the band's lower lead onto the boards' PWM pins as [[ribbon]] says, then do the meter checks again ([[wire-last]]).",
              "assembly 10.4, wiring 3, 3.3, 4",
              hw=[("screw_bench", len(P.BASE_MOUNT_ANGLES)), ("nut_m4", len(P.BASE_MOUNT_ANGLES))], extra=[("board", "1"), ("tape", "")],
-             tools=["hex", "spanner", "drill"], key="base-wiring"),
+             tools=["hex", "spanner", "drill", "meter"], key="base-wiring"),
         Step(7, "Hub onto the roll servo", f"Before fitting the hub onto the servo spline, set the round horn in the hub's pocket and drive four "
              f"small screws from the servo bag up from the horn's underside into the four {fmt(P.MG996R_HORN_SCREW_PILOT)} mm PETG pilots, and press "
              "an M3 insert into each post from outside. With the servo centred, feed the band's upper lead up through the "
@@ -1449,7 +1450,7 @@ def _wiring() -> list[Step]:
              "the boards' PWM pins, as the ribbon diagram gives them, when the base is bolted down ([[base-wiring]]). The band is wound in the "
              "base at [[coil]], goes up through the hub's slot ([[hub]]) and onto the junction board when the forearm goes on ([[forearm-on]]). "
              "Skip this step on the bench rig of [[rig]].", "wiring 3.2, 3.3",
-             hw=[("ribbon", 1)], extra=[("jumpers", f"{(n_fore + 1) // 2}, cut in half"), ("shrink", ""), ("solder", "")],
+             hw=[("ribbon", 1)], extra=[("jumpers", f"{(n_fore + 1) // 2}, cut in half"), ("shrink", ""), ("solder", ""), ("labels", f"for {n_fore} leads")],
              tools=["cutters", "iron", "strippers"], key="ribbon"),
         Step(7, "Junction board", "On hold: the board as drawn does not fit (a 16 AWG link cannot pass a stripboard hole, and a straight "
              "header's plug leaves its leads no room to bend under the dorsal shell). Do not build it until the owner has chosen a change; wiring "

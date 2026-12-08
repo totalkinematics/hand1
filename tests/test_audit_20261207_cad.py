@@ -3349,10 +3349,12 @@ def test_r10_carbon_r9_1_all_080_bores_rigid_drill_and_pin_vise_clearance():
         return BRepExtrema_DistShapeShape(a.val().wrapped, b.val().wrapped).Value()
 
     # 1. thumb_pinion (both G0 and G1): rigid 0.798 & 0.800 mm drill 25 mm out from groove side (-u),
-    #    symmetric >= 0.13 mm drill-to-flange margins, Ø5/6/8 mm pin-vise chucks at true PINION_REAM_MIN_EXPOSURE
-    #    (10.0 mm) exposure measured from drill tip at b + 0.25*u (and negative check: Ø8 mm at 8 mm hits drum),
-    #    all 3D walls >= 1.23 mm, committed STL FCL check, and builder exposure prose in docs & Step 20.
+    #    symmetric >= 0.13 mm drill-to-flange margins, Ø3.175/5/6/8 mm shank/pin-vise chucks at true
+    #    PINION_REAM_MIN_EXPOSURE (10.0 mm) exposure measured from drill tip at b + 0.25*u (and negative check:
+    #    Ø8 mm at 8 mm hits drum), all 3D walls >= 1.23 mm, committed STL FCL check, and builder exposure prose.
     assert P.PINION_REAM_MIN_EXPOSURE == pytest.approx(10.0)
+    assert P.SPOOL_REAM_MIN_EXPOSURE == pytest.approx(15.0)
+    assert P.PHALANX_REAM_MIN_EXPOSURE == pytest.approx(22.0)
     assert P.THUMB_PINION_ANCHOR_Z == ((2.27, 2.12), (4.60, 4.45)) and P.THUMB_PINION_POCKET_Z == (3.12, 5.45)
     pin = T.thumb_pinion()
     r_drum, r_gr, gw = P.SPOOL_FLANGE_D / 2, T.DRUM_ROOT_R, P.SERVO_SPOOL_GROOVE_W
@@ -3391,13 +3393,13 @@ def test_r10_carbon_r9_1_all_080_bores_rigid_drill_and_pin_vise_clearance():
                 f"CARBON-R9-1: thumb_pinion G{k} rigid {d_drill:.3f} mm drill blocked from groove side"
             )
         tip = b + 0.25 * u  # 118-deg drill point breaks 0.25 mm past the bearing-wall seat into the pocket
-        for d_chuck in (5.0, 6.0, 8.0):
+        for d_chuck in (3.175, 5.0, 6.0, 8.0):
             chuck_face = tip - P.PINION_REAM_MIN_EXPOSURE * u
             chuck = cq.Workplane("XY").add(
                 cq.Solid.makeCylinder(d_chuck / 2.0, 25.0, cq.Vector(*(chuck_face - 25.0 * u)), cq.Vector(*u))
             )
             assert W._overlap(pin, chuck) == pytest.approx(0.0, abs=1e-5) and bdist(pin, chuck) >= 0.9, (
-                f"OPUS-R10-1: thumb_pinion G{k} Ø{d_chuck:.1f} mm pin-vise chuck hits/crowds drum at "
+                f"OPUS-R10-1: thumb_pinion G{k} Ø{d_chuck:.3f} mm shank/chuck hits/crowds drum at "
                 f"{P.PINION_REAM_MIN_EXPOSURE:.1f} mm true exposure (bdist={bdist(pin, chuck):.3f} mm)"
             )
         short_face = tip - 8.0 * u
@@ -3434,8 +3436,14 @@ def test_r10_carbon_r9_1_all_080_bores_rigid_drill_and_pin_vise_clearance():
             f"OPUS-R10-1: {label} missing minimum bit exposure / Ø18 drum clearance instruction"
         )
 
-    # 2. servo_spool_cw and servo_spool_ccw (both grooves): rigid 0.798 mm drill 20 mm out from open-side bay (+u)
-    #    clears with ~0 overlap, while groove-side entry (-u) hits the intact spool flanges (> 0.25 mm^3; NEON-R10-2).
+    # 2. servo_spool_cw and servo_spool_ccw (both grooves = 30 installed bores): rigid 0.798 mm drill 20 mm out
+    #    from open-side bay (+u) clears with ~0 overlap, groove-side entry (-u) hits intact flanges (> 0.25 mm^3;
+    #    NEON-R10-2), Ø3.175/5/6/8 mm shank/chucks clear at SPOOL_REAM_MIN_EXPOSURE (15.0 mm) with bdist >= 0.9 mm,
+    #    1/8"-shank PCB bit (10 mm flute) & Ø5-8 mm chucks collide on G1 at 10-13 mm (NEON-R11-2/CARBON-R11-1/OPUS-R11-1),
+    #    and G0 entry sits only 0.12 mm above the bottom flange (advancing 0.50 mm deeper gouges the flange).
+    g0_flange_gap = P.SERVO_SPOOL_ANCHOR_Z_IN[0] - (F.SPOOL_GROOVE_Z[0] - P.SERVO_SPOOL_GROOVE_W / 2.0)
+    assert 0.10 < g0_flange_gap < 0.14, f"NEON-R11-2: unexpected G0 bottom-flange margin {g0_flange_gap:.4f} mm"
+    checked_sp = 0
     for parity in F.SERVO_SPOOL_PARITIES:
         sp = F.servo_spool(parity)
         for k, anc in enumerate(F.servo_spool_anchors(parity)):
@@ -3446,13 +3454,49 @@ def test_r10_carbon_r9_1_all_080_bores_rigid_drill_and_pin_vise_clearance():
             drill_grv = cq.Workplane("XY").add(cq.Solid.makeCylinder(0.798 / 2.0, seg_l + 20.0, cq.Vector(*(a - 20.0 * u)), cq.Vector(*u)))
             assert W._overlap(sp, drill_seat) < 1e-4, f"CARBON-R9-1: servo_spool_{parity} G{k} rigid drill blocked from bay side"
             assert W._overlap(sp, drill_grv) > 0.25, f"NEON-R10-2: expected servo_spool_{parity} G{k} groove-side entry blocked by flanges"
+            tip = a - 0.25 * u
+            for d_chuck in (3.175, 5.0, 6.0, 8.0):
+                chuck = cq.Workplane("XY").add(
+                    cq.Solid.makeCylinder(d_chuck / 2.0, 25.0, cq.Vector(*(tip + P.SPOOL_REAM_MIN_EXPOSURE * u)), cq.Vector(*u))
+                )
+                assert W._overlap(sp, chuck) == pytest.approx(0.0, abs=1e-5) and bdist(sp, chuck) >= 0.9, (
+                    f"OPUS-R11-1: servo_spool_{parity} G{k} Ø{d_chuck:.3f} mm chuck hits/crowds spool at "
+                    f"{P.SPOOL_REAM_MIN_EXPOSURE:.1f} mm exposure (bdist={bdist(sp, chuck):.3f} mm)"
+                )
+            if k == 1:
+                pcb_10 = cq.Workplane("XY").add(cq.Solid.makeCylinder(3.175 / 2.0, 25.0, cq.Vector(*(tip + 10.0 * u)), cq.Vector(*u)))
+                assert W._overlap(sp, pcb_10) > 0.05, f"CARBON-R11-1: expected 1/8\" PCB shank (10 mm flute) to hit servo_spool_{parity} G1"
+                for d_chuck in (5.0, 6.0, 8.0):
+                    ch10 = cq.Workplane("XY").add(cq.Solid.makeCylinder(d_chuck / 2.0, 25.0, cq.Vector(*(tip + 10.0 * u)), cq.Vector(*u)))
+                    assert W._overlap(sp, ch10) > 4.0, f"OPUS-R11-1: expected Ø{d_chuck:.0f} mm chuck at 10 mm to hit servo_spool_{parity} G1"
+                ch13 = cq.Workplane("XY").add(cq.Solid.makeCylinder(8.0 / 2.0, 25.0, cq.Vector(*(tip + 13.0 * u)), cq.Vector(*u)))
+                assert W._overlap(sp, ch13) > 1.0, f"OPUS-R11-1: expected Ø8 mm chuck at 13 mm to hit servo_spool_{parity} G1"
+            else:
+                ch10_6 = cq.Workplane("XY").add(cq.Solid.makeCylinder(6.0 / 2.0, 25.0, cq.Vector(*(tip + 10.0 * u)), cq.Vector(*u)))
+                assert W._overlap(sp, ch10_6) > 0.1, f"NEON-R11-2: expected Ø6 mm chuck at 10 mm to hit servo_spool_{parity} G0"
+                g0_over = cq.Workplane("XY").add(cq.Solid.makeCylinder(0.800 / 2.0, seg_l + 2.0, cq.Vector(*(a - 0.50 * u)), cq.Vector(*u)))
+                assert W._overlap(sp, g0_over) > 0.05, "NEON-R11-2: expected 0.50 mm G0 breakthrough to gouge bottom flange"
+            checked_sp += 1
+    assert checked_sp == 4  # 2 parities x 2 grooves covering all 15 installed MG90S spools (30 bores)
     for label, block in (("assembly.md §3", sec3_fits), ("assembly.md §8.4", sec84), ("guide Step 33", by_title["Spools onto the MG90S"].text)):
-        assert "from the open-side crimper bay" in block and "groove side is blocked by the spool flanges" in block, (
-            f"NEON-R10-2: {label} missing open-side crimper bay reaming entry face"
-        )
+        for needle in (
+            "from the open-side crimper bay",
+            "groove side is blocked by the spool flanges",
+            f"expose ≥ {P.SPOOL_REAM_MIN_EXPOSURE:g} mm",
+            "DIN 338",
+            "1/8\"",
+            "PCB",
+            "Groove 0",
+            "bottom flange",
+            f"{g0_flange_gap:.2f} mm",
+        ):
+            assert needle in block, f"NEON-R11-2/CARBON-R11-1/OPUS-R11-1: {label} missing {needle!r}"
 
-    # 3. All 10 anchored phalanges (20 seats): rigid 0.798 mm drill 20 mm out from distal +Z ferrule pocket
+    # 3. All 10 anchored phalanges (20 bores): rigid 0.798 mm drill + Ø3.175/5/6/8 mm shank/chucks clear from
+    #    distal +Z ferrule pocket at PHALANX_REAM_MIN_EXPOSURE (22.0 mm, bdist >= 1.3 mm), while Ø8 mm collides
+    #    at 10.0 mm on pinky[0]/thumb[0] and thumb_metacarpal sits > 20.5 mm below its distal cheeks (NEON-R11-2, CARBON-R11-1).
     checked_ph = 0
+    max_ph_depth = 0.0
     for chain in (*P.FINGER_NAMES, "thumb"):
         lengths = P.FINGER_LENGTHS[chain]
         for i in (0, 1):
@@ -3464,6 +3508,9 @@ def test_r10_carbon_r9_1_all_080_bores_rigid_drill_and_pin_vise_clearance():
             z_end = length - math.hypot(child.tongue_r + P.CLEARANCE, t_e / 2) - P.CLEARANCE
             _, t_z = FG.section(chain, s0 + z_end)
             z_step = z_end - P.FERRULE_POCKET_DEPTH - P.MIN_WALL
+            tip_z = z_step - 0.25
+            depth = float(part.val().BoundingBox().zmax - tip_z)
+            max_ph_depth = max(max_ph_depth, depth)
             for x, anchor in FG._channels(i):
                 if not anchor:
                     continue
@@ -3473,16 +3520,40 @@ def test_r10_carbon_r9_1_all_080_bores_rigid_drill_and_pin_vise_clearance():
                         cq.Solid.makeCylinder(0.798 / 2.0, 20.0 + (z_end - z_step) + 0.5, cq.Vector(x, y, z_step - 0.5), cq.Vector(0, 0, 1))
                     )
                     assert W._overlap(part, drill_dist) < 1e-4, f"CARBON-R9-1: {chain}[{i}] side={side} blocked from distal +Z"
+                    for d_chuck in (3.175, 5.0, 6.0, 8.0):
+                        chuck = cq.Workplane("XY").add(
+                            cq.Solid.makeCylinder(d_chuck / 2.0, 25.0, cq.Vector(x, y, tip_z + P.PHALANX_REAM_MIN_EXPOSURE), cq.Vector(0, 0, 1))
+                        )
+                        assert W._overlap(part, chuck) == pytest.approx(0.0, abs=1e-5) and bdist(part, chuck) >= 1.3, (
+                            f"CARBON-R11-1: {chain}[{i}] side={side} Ø{d_chuck:.3f} mm chuck hits/crowds cheeks at "
+                            f"{P.PHALANX_REAM_MIN_EXPOSURE:.1f} mm exposure (bdist={bdist(part, chuck):.3f} mm)"
+                        )
+                    if (chain, i) in (("pinky", 0), ("thumb", 0)):
+                        ch10 = cq.Workplane("XY").add(cq.Solid.makeCylinder(8.0 / 2.0, 25.0, cq.Vector(x, y, tip_z + 10.0), cq.Vector(0, 0, 1)))
+                        assert W._overlap(part, ch10) > 2.0, f"CARBON-R11-1: expected Ø8 mm chuck at 10 mm to hit {chain}[{i}] cheeks"
                     checked_ph += 1
-    assert checked_ph == 20
+    assert checked_ph == 20 and max_ph_depth > 20.5
+    sec4 = asm[asm.index("## 4. Fingers") : asm.index("## 5. Palm")]
+    for label, block in (
+        ("assembly.md §3", sec3_fits),
+        ("assembly.md §4", sec4),
+        ("assembly.md §6", sec6),
+        ("guide Step 7", by_title["Bearings into the tongues"].text),
+        ("guide Step 21", by_title["Bearings into the thumb tongues"].text),
+    ):
+        for needle in (f"expose ≥ {P.PHALANX_REAM_MIN_EXPOSURE:g} mm", "DIN 338", "PCB"):
+            assert needle in block, f"NEON-R11-2/CARBON-R11-1: {label} missing {needle!r}"
+    drills_desc = " ".join(book.TOOLS["drills"])
+    assert "DIN 338" in drills_desc and "PCB" in drills_desc and "~30 mm" in drills_desc
 
-    # 4. All 4 knuckle blocks (8 seats): rigid 0.798 mm drill 20 mm out from proximal -Z back face is clear,
-    #    while distal +Z entry is blocked by the MCP cheeks (proving NEON-R9-3's opposite entry faces!).
+    # 4. All 4 knuckle blocks (8 bores): rigid 0.798 mm drill + Ø3.175/5/6/8 mm shank/chucks clear from proximal -Z
+    #    at PINION_REAM_MIN_EXPOSURE (10.0 mm, bdist >= 0.65 mm), while distal +Z entry is blocked by MCP cheeks.
     checked_kn = 0
     for f in P.FINGER_NAMES:
         kn = PL.knuckle(f)
         _, _, z_end = PL.knuckle_dims(f)
         z_floor = z_end - P.FERRULE_POCKET_DEPTH
+        tip_z = z_floor + 0.25
         for s in (1, -1):
             x = s * PL.abd_anchor_x(f)
             drill_prox = cq.Workplane("XY").add(
@@ -3493,8 +3564,17 @@ def test_r10_carbon_r9_1_all_080_bores_rigid_drill_and_pin_vise_clearance():
             )
             assert W._overlap(kn, drill_prox) < 1e-4, f"CARBON-R9-1: knuckle_{f} s={s} blocked from proximal -Z"
             assert W._overlap(kn, drill_dist) > 1.0, f"NEON-R9-3: expected knuckle_{f} distal +Z to be blocked by MCP cheeks"
+            for d_chuck in (3.175, 5.0, 6.0, 8.0):
+                chuck = cq.Workplane("XY").add(
+                    cq.Solid.makeCylinder(d_chuck / 2.0, 25.0, cq.Vector(x, 0.0, tip_z - P.PINION_REAM_MIN_EXPOSURE - 25.0), cq.Vector(0, 0, 1))
+                )
+                assert W._overlap(kn, chuck) == pytest.approx(0.0, abs=1e-5) and bdist(kn, chuck) >= 0.65, (
+                    f"CARBON-R11-1: knuckle_{f} s={s} Ø{d_chuck:.3f} mm chuck hits/crowds block at "
+                    f"{P.PINION_REAM_MIN_EXPOSURE:.1f} mm exposure (bdist={bdist(kn, chuck):.3f} mm)"
+                )
             checked_kn += 1
     assert checked_kn == 8
+    assert 2 + 15 * 2 + checked_ph + checked_kn == 60  # all 60 installed 0.80 mm bores verified with chucks
 
 
 def test_r10_opus_r9_1_thumb_pinion_vertical_lift_clearance_brep_and_fcl():
@@ -3610,7 +3690,12 @@ def test_r10_neon_r9_1_thumb_pinion_clocking_at_j13_45_and_docs():
     assert (min(ok_pure), max(ok_pure)) == pytest.approx((-70.0, 145.5), abs=0.5)
     assert (min(ok_trim), max(ok_trim)) == pytest.approx((-50.0, 125.5), abs=0.5)
     center_delta = (min(ok_trim) + max(ok_trim)) / 2.0
+    half_width = (max(ok_trim) - min(ok_trim)) / 2.0
+    edge_t1 = min(tooth_step - min(ok_trim), max(ok_trim) - tooth_step)
+    edge_t2 = min(2 * tooth_step - min(ok_trim), max(ok_trim) - 2 * tooth_step)
     assert center_delta == pytest.approx(37.75, abs=0.5)
+    assert half_width == pytest.approx(87.75, abs=0.5)
+    assert edge_t1 == pytest.approx(72.5, abs=0.5) and edge_t2 == pytest.approx(80.5, abs=0.5)
 
     # Live 3D B-Rep pocket volume centroids and bore-mouth / blank-arc vectors (CARBON-R10-1)
     pkt_coms_local = []
@@ -3669,10 +3754,29 @@ def test_r10_neon_r9_1_thumb_pinion_clocking_at_j13_45_and_docs():
     root = Path(__file__).resolve().parents[1]
     asm = (root / "docs" / "assembly.md").read_text()
     j13_step = asm[asm.index("4. Anchor and wind the J13 pair") : asm.index("5. Push the wire down")]
-    for stale in ("pockets facing dorsal/ulnar", "from CAD zero", "1.14–1.69"):
-        assert stale not in j13_step, f"CARBON-R10-1/OPUS-R10-2: stale prose {stale!r} remains in docs/assembly.md §9.4"
-    for needle in ("81°", "279°", "palmar/radial", "-Y/+X", "dorsal/ulnar", "+Y/-X", "+X/+Y", "-X/-Y", "45°", "0.917–2.00", t_span, half_span, "from the CAD pose at `J13 = 45°`"):
-        assert needle in j13_step, f"CARBON-R10-1/OPUS-R10-2: docs/assembly.md §9.4 missing {needle!r}"
+    for stale in ("pockets facing dorsal/ulnar", "from CAD zero", "1.14–1.69", "with `±87.8°` margin"):
+        assert stale not in j13_step, f"CARBON-R10-1/OPUS-R10-2/OPUS-R11-2: stale prose {stale!r} remains in docs/assembly.md §9.4"
+    for needle in (
+        "81°",
+        "279°",
+        "palmar/radial",
+        "-Y/+X",
+        "dorsal/ulnar",
+        "+Y/-X",
+        "+X/+Y",
+        "-X/-Y",
+        "45°",
+        "0.917–2.00",
+        t_span,
+        half_span,
+        "from the CAD pose at `J13 = 45°`",
+        f"+{center_delta:.1f}°",
+        f"±{half_width:.1f}°",
+        f"≥ {min(edge_t1, edge_t2):.1f}°",
+        f"{edge_t1:.1f}°",
+        f"{edge_t2:.1f}°",
+    ):
+        assert needle in j13_step, f"CARBON-R10-1/OPUS-R10-2/OPUS-R11-2: docs/assembly.md §9.4 missing {needle!r}"
     assert j13_step.lower().index("wind each tendon") < j13_step.lower().index("then lower `thumb_rotor`"), (
         "NEON-R10-3: docs/assembly.md §9.4 must wind J13 tendons before lowering thumb_rotor into mesh"
     )
@@ -3686,3 +3790,122 @@ def test_r10_neon_r9_1_thumb_pinion_clocking_at_j13_45_and_docs():
         "NEON-R10-3: guide Step 50 must wind J13 tendons before lowering thumb_rotor into mesh"
     )
     assert "eyes" in s_rot.tools, f"NEON-R10-1: guide Step 50 missing 'eyes' tool: {s_rot.tools}"
+
+
+# --- R12 Blind Council Fixes (NEON-R11-1..3, CARBON-R11-1, OPUS-R11-1..2) ---
+def test_r12_neon_r11_1_ferrule_tail_trim_pip_and_j16_lug_clearance():
+    """NEON-R11-1: Exact 3D OCCT B-Rep proof that:
+    1. A trimmed #1 crimp + <= FERRULE_TAIL_MAX_MM (0.5 mm) tail (and even the full 3.0 mm flush-to-pocket bound)
+       seated in every finger's proximal phalanx palmar ferrule pocket clears its intermediate phalanx across full
+       PIP = 93..100 deg by >= CLEARANCE (0.30 mm), while an untrimmed 3.0 mm tail (4.5 mm total) collides on ALL FOUR fingers.
+    2. A wrist_ring J16 pitch sector lug stack (1.0 mm washer pair + 2.2 mm #2 crimp + <= WRIST_PITCH_STUB_MAX_MM = 1.0 mm stub)
+       clears wrist_hand_mount across full +-45 deg pitch / +-25 deg yaw by >= 1.40 mm, while a 3.0 mm untrimmed stub
+       erodes clearance below CLEARANCE (0.30 mm) and a 3.5 mm stub collides.
+    3. Both docs/assembly.md (§9.2, §9 Pitch J16) and Guide Steps 41, 48, 49 instruct trimming flush and list 'cutters' + 'eyes'."""
+    from pathlib import Path
+
+    import numpy as np
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from cad import fingers as FG
+    from cad import kinematics as K
+    from cad import wrist as W
+    from tools.guide import book
+
+    def bdist(a, b) -> float:
+        return BRepExtrema_DistShapeShape(a.val().wrapped, b.val().wrapped).Value()
+
+    assert P.FERRULE_TAIL_MAX_MM == pytest.approx(0.5)
+    assert P.WRIST_PITCH_STUB_MAX_MM == pytest.approx(1.0)
+    crimp1_len = P.SERVO_SPOOL_POCKET[2]  # 1.50 mm #1 crimp tube length
+    assert crimp1_len + P.FERRULE_TAIL_MAX_MM <= P.FERRULE_POCKET_DEPTH
+
+    # 1. All 4 fingers: proximal phalanx palmar (-Y) ferrule pocket vs intermediate phalanx at PIP = 93..100 deg
+    for f in P.FINGER_NAMES:
+        L0 = P.FINGER_LENGTHS[f][0]
+        p1 = FG.phalanx(f, 1)
+        _, t_e = FG.section(f, L0)
+        child = FG.FINGER_JOINTS[1]
+        z_end = L0 - math.hypot(child.tongue_r + P.CLEARANCE, t_e / 2) - P.CLEARANCE
+        _, t_z = FG.section(f, z_end)
+        z_floor = z_end - P.FERRULE_POCKET_DEPTH
+        x_mcp = P.TENDON_PAIR_X
+        y_flx = -(t_z / 2 - P.MIN_WALL - P.TENDON_BORE / 2)
+
+        def _stub_solid(total_len: float) -> cq.Workplane:
+            ch = min(crimp1_len, total_len)
+            s = cq.Workplane("XY", origin=(x_mcp, y_flx, z_floor)).circle(1.3 / 2).extrude(ch)
+            if total_len > ch:
+                s = s.union(
+                    cq.Workplane("XY", origin=(x_mcp, y_flx, z_floor + ch))
+                    .circle(P.TENDON_WIRE_DIAMETER / 2)
+                    .extrude(total_len - ch)
+                )
+            return s
+
+        stub_trimmed = _stub_solid(crimp1_len + P.FERRULE_TAIL_MAX_MM)  # 2.0 mm (recessed by 1.0 mm)
+        stub_flush = _stub_solid(P.FERRULE_POCKET_DEPTH)  # 3.0 mm (flush with pocket rim)
+        stub_untrimmed = _stub_solid(crimp1_len + 3.0)  # 4.5 mm (untrimmed "about 3 mm" tail)
+
+        angles = (93.0, 96.0, 100.0) if f == "middle" else (100.0,)
+        for deg in angles:
+            tf = K.instance_transforms({f"{f}_pip_flex": deg})
+            T_rel = np.linalg.inv(tf[f"{f}_proximal"]) @ tf[f"{f}_intermediate"]
+            rot_deg = math.degrees(math.atan2(T_rel[2, 1], T_rel[1, 1]))
+            p1_posed = p1.rotate((0, 0, 0), (1, 0, 0), rot_deg).translate((0, 0, L0))
+            assert W._overlap(stub_trimmed, p1_posed) == pytest.approx(0.0, abs=1e-5)
+            assert bdist(stub_trimmed, p1_posed) >= 1.70, f"NEON-R11-1: {f} trimmed stub too close at PIP={deg}"
+            assert W._overlap(stub_flush, p1_posed) == pytest.approx(0.0, abs=1e-5)
+            assert bdist(stub_flush, p1_posed) >= P.CLEARANCE, f"NEON-R11-1: {f} flush stub too close at PIP={deg}"
+            if deg == 100.0:
+                assert W._overlap(stub_untrimmed, p1_posed) > 0.05, (
+                    f"NEON-R11-1: expected untrimmed 3 mm tail (4.5 mm total) on {f}_proximal to collide at PIP=100 deg"
+                )
+
+    # 2. wrist_ring J16 pitch sector lugs vs wrist_hand_mount across full +-25 deg yaw (pitch moves ring & mount together)
+    hm = W.wrist_hand_mount()
+    xc = P.WRIST_PITCH_ANCHOR_X
+    _, a_anchor, a1 = P.WRIST_SECTOR_DEG
+    t = math.radians(a_anchor)
+    end = W.SECTOR_R * math.tan(math.radians(a1 - a_anchor))
+    start_face = end - P.SPOOL_SEAT_DEPTH
+    crimp2_len = P.WRIST_FERRULE_SEAT[1]  # 2.2 mm max #2 crimp length
+    for s in (1, -1):
+        tangent = (0.0, -s * math.sin(t), math.cos(t))
+        face_o = (xc, s * W.SECTOR_R * math.cos(t) + start_face * tangent[1], W.SECTOR_R * math.sin(t) + start_face * tangent[2])
+
+        def _lug_stack(stub_len: float) -> cq.Workplane:
+            p0 = cq.Plane(origin=face_o, xDir=(1, 0, 0), normal=tangent)
+            p1_o = tuple(face_o[i] + P.WRIST_WASHER_T * tangent[i] for i in range(3))
+            p2_o = tuple(face_o[i] + (P.WRIST_WASHER_T + crimp2_len) * tangent[i] for i in range(3))
+            sol = cq.Workplane(p0).circle(P.WRIST_WASHER_OD / 2).extrude(P.WRIST_WASHER_T)
+            sol = sol.union(cq.Workplane(cq.Plane(origin=p1_o, xDir=(1, 0, 0), normal=tangent)).circle(2.2 / 2).extrude(crimp2_len))
+            return sol.union(cq.Workplane(cq.Plane(origin=p2_o, xDir=(1, 0, 0), normal=tangent)).circle(P.WRIST_TENDON_WIRE_DIAMETER / 2).extrude(stub_len))
+
+        stack_ok = _lug_stack(P.WRIST_PITCH_STUB_MAX_MM)
+        stack_3mm = _lug_stack(3.0)
+        stack_hit = _lug_stack(3.5)
+        min_ok = min(bdist(stack_ok, hm.rotate((0, 0, 0), (0, 1, 0), yaw)) for yaw in (-25.0, 0.0, 25.0))
+        min_3mm = min(bdist(stack_3mm, hm.rotate((0, 0, 0), (0, 1, 0), yaw)) for yaw in (-25.0, 0.0, 25.0))
+        max_hit_ov = max(W._overlap(stack_hit, hm.rotate((0, 0, 0), (0, 1, 0), yaw)) for yaw in (-25.0, 25.0))
+        assert min_ok >= 1.40, f"NEON-R11-1: J16 pitch lug s={s} trimmed 1.0 mm stub gap {min_ok:.3f} mm < 1.40 mm"
+        assert min_3mm < P.CLEARANCE, f"NEON-R11-1: expected J16 pitch lug 3.0 mm stub to erode clearance < 0.30 mm (got {min_3mm:.3f})"
+        assert max_hit_ov > 0.0, "NEON-R11-1: expected J16 pitch lug 3.5 mm stub to collide with wrist_hand_mount"
+
+    # 3. Docs & Guide parity (Steps 48, 49, 41 + docs/assembly.md §9.2 & §9 Pitch J16)
+    root = Path(__file__).resolve().parents[1]
+    asm = (root / "docs" / "assembly.md").read_text()
+    sec9_step2 = asm[asm.index("2. Thread a Beadalon #1") : asm.index("3. Route the wire back")]
+    sec9_pitch = asm[asm.index("- **Pitch (J16):**") : asm.index("- **Yaw (J17):**")]
+    assert "trim the wire tail flush" in sec9_step2 and f"≤ {P.FERRULE_TAIL_MAX_MM:g} mm" in sec9_step2
+    assert "trim the `0.8 mm` wire tail flush" in sec9_pitch and f"≤ {P.WRIST_PITCH_STUB_MAX_MM:.1f} mm" in sec9_pitch
+
+    by_title = {s.title: s for s in book.steps()}
+    for title in ("Anchor and route the finger tendons", "Thumb tendons"):
+        s = by_title[title]
+        assert "trim" in s.text.lower() and "flush" in s.text.lower() and f"≤ {P.FERRULE_TAIL_MAX_MM:g} mm" in s.text, (
+            f"NEON-R11-1: guide step {title!r} missing flush-trim instruction"
+        )
+        assert {"crimper", "cutters", "eyes"} <= set(s.tools), f"NEON-R11-1: guide step {title!r} missing cutters/eyes: {s.tools}"
+    s_pitch = by_title["Wrist pitch tendons (J16)"]
+    assert f"≤ {P.WRIST_PITCH_STUB_MAX_MM:.1f} mm" in s_pitch.text and {"crimper", "cutters", "eyes"} <= set(s_pitch.tools)

@@ -266,6 +266,8 @@ import json
 from cad import parameters as P
 P.SUPPLY_FUSE_A, P.SERVO_BUS_V, P.TENDON_MIN_SAFETY_FACTOR, P.MG90S_HORN_ARM_LEN = 30.0, 5.2, 4.0, 5.5
 P.CAL_TRIM_LIMIT_DEG, P.PINION_REAM_MIN_EXPOSURE = 15.0, 12.0
+P.SPOOL_REAM_MIN_EXPOSURE, P.PHALANX_REAM_MIN_EXPOSURE = 17.0, 24.0
+P.FERRULE_TAIL_MAX_MM, P.WRIST_PITCH_STUB_MAX_MM = 0.4, 0.8
 from tools import loads as L
 from tools.guide import book, data, pages
 import re, html
@@ -294,6 +296,10 @@ def test_numbers_are_read_when_the_guide_is_built():
     assert got["j13_t"] in plain and "1.12–1.69" not in plain
     assert got["j13_half"] in plain and "1.09–1.72" not in plain
     assert "expose ≥ 12 mm" in plain and "expose ≥ 10 mm" not in plain
+    assert "expose ≥ 17 mm" in plain and "expose ≥ 15 mm" not in plain
+    assert "expose ≥ 24 mm" in plain and "expose ≥ 22 mm" not in plain
+    assert "≤ 0.4 mm" in plain and "≤ 0.5 mm" not in plain
+    assert "≤ 0.8 mm" in plain and "≤ 1.0 mm" not in plain
 
 
 def test_guide_source_has_no_typed_results():
@@ -827,12 +833,28 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
             assert "eyes" in s.tools, f"NEON-R10-1: step {s.n} ({s.title}) cuts/trims steel wire rope without 'eyes'"
     assert "eyes" in by_title["Fingertip pad, then clear the channels"].tools
     assert "eyes" in by_title["Thumb rotation tendons (J13)"].tools
+    for title in ("Anchor and route the finger tendons", "Thumb tendons"):
+        assert {"crimper", "cutters", "eyes"} <= set(by_title[title].tools), f"NEON-R11-1: {title} missing cutters/eyes"
+    # NEON-R11-3: every step instructing spool-rim paint-pen marking / witness lines declares paint_pen,
+    # every step instructing meter checks declares meter, and every step instructing labeling declares labels.
+    for s in steps:
+        low = s.text.lower()
+        extras = {k for k, _ in s.extra}
+        if "paint-pen" in low or "paint pen" in low or "mark the horn-arm side on the rim" in low:
+            assert "paint_pen" in extras, f"NEON-R11-3: step {s.n} ({s.title}) omits paint_pen in extra"
+        if "meter checks" in low or "read above 1 kω" in low:
+            assert "meter" in s.tools, f"NEON-R11-3: step {s.n} ({s.title}) omits meter in tools"
+        if "label each" in low or "label it" in low:
+            assert "labels" in extras, f"NEON-R11-3: step {s.n} ({s.title}) omits labels in extra"
+    assert any(k == "paint_pen" for k, _ in by_title["Spools onto the MG90S"].extra)
+    assert any(k == "paint_pen" for k, _ in by_title["Centre the servos"].extra)
+    assert any(k == "labels" for k, _ in by_title["Ribbon clock spring"].extra)
     sheaves = by_title["Sheaves into their forks"]
     assert "cut to" in sheaves.text and {"rotary", "eyes"} <= set(sheaves.tools)
     threads = sorted({s.thread for s in data.SCREWS.values()})
     assert threads == [2, 3, 4] and book.TOOLS["hex"][0] == "Hex keys for M2, M3 and M4 socket screws"
     base = by_title["Bolt the base down and wire it"]
-    assert {"hex", "spanner", "drill"} <= set(base.tools) and ("board", "1") in base.extra and "drill them to clear an M4 screw" in base.text
+    assert {"hex", "spanner", "drill", "meter"} <= set(base.tools) and ("board", "1") in base.extra and "drill them to clear an M4 screw" in base.text
     assert data.SCREWS["bench"].thread == 4 and "clears an M4 screw" in book.TOOLS["drill"][0]
     for s in steps:  # the shell ears' nuts sit in traps; the others are held
         if any(k in ("nut_m3", "nut_m4") for k, *_ in s.hw) and "nut traps" not in s.text:

@@ -116,6 +116,8 @@ TONGUE_R_PIN = PIN_BORE / 2 + 2.0  # tongue radius at the DIP (2 mm dowel)
 AXLE_CLEAR_BORE = BEARING_AXLE_D + 2 * CLEARANCE  # 3 mm axle clears the tongue web
 TENDON_PAIR_X = 1.6  # tendon channels sit at x = +/- this in each phalanx
 FERRULE_POCKET_D, FERRULE_POCKET_DEPTH = 2.0, 3.0  # crimp ferrule seat at a tendon anchor
+FERRULE_TAIL_MAX_MM = 0.5  # max trimmed wire tail past #1 crimp in 3.0 mm pockets (recessed so proximal palmar stubs clear intermediate phalanges at PIP 100 deg; NEON-R11-1)
+PHALANX_REAM_MIN_EXPOSURE = 22.0  # minimum exposed 0.80 mm DIN 338 (~30 mm) straight-shank bit past pin-vise nose so Ø5-8 mm chucks clear all 10 phalanx cheeks (deepest thumb_metacarpal 20.78 mm; NEON-R11-2, CARBON-R11-1)
 
 # Knuckle blocks and abduction pivots (decisions M11)
 ABD_PIN_PRESS = BEARING_AXLE_D  # 3 mm dowel stub pressed into the palm plates
@@ -186,7 +188,7 @@ THUMB_PINION_POCKET_Y = (-4.40, 4.40)  # chord y-offset for groove 0 (wrist) and
 THUMB_PINION_POCKET_X0 = -1.10  # x of vertical bearing wall (pocket spans [X0, X0 + len])
 THUMB_PINION_POCKET_Z = (3.12, 5.45)  # axial roof of open-bottom pocket (z = 0..top) for grooves 0 and 1
 THUMB_PINION_ANCHOR_Z = ((2.27, 2.12), (4.60, 4.45))  # (entry z at r_groove, exit z at bearing wall) per groove
-PINION_REAM_MIN_EXPOSURE = 10.0  # minimum exposed 0.80 mm bit length past pin-vise nose so Ø5-8 mm chucks clear Ø18 drum
+PINION_REAM_MIN_EXPOSURE = 10.0  # minimum exposed 0.80 mm DIN 338 straight-shank bit past pin-vise nose so Ø5-8 mm chucks clear Ø18 pinion drum (also clears all 4 knuckle blocks from -Z)
 THUMB_GEAR_FACE_W = 5.0
 THUMB_GEAR_PRESSURE_DEG, THUMB_GEAR_BACKLASH = 20.0, 0.15  # backlash in mm at the pitch circle
 THUMB_GEAR_RATIO = THUMB_DRIVEN_TEETH / THUMB_PINION_TEETH  # 1.5
@@ -249,6 +251,7 @@ WRIST_WASHER_ID, WRIST_WASHER_OD, WRIST_WASHER_T, WRIST_WASHER_CLEAR = 1.6, 4.0,
 WRIST_SECTOR_W, WRIST_SECTOR_T, WRIST_SECTOR_RIM = 5.0, 3.5, 0.8  # width in X, depth under the tendon, groove wall
 WRIST_SECTOR_DEG = (-48.0, 46.0, 56.0)
 WRIST_SECTOR_LUG = 1.8  # anchor lug stands this far above the groove wall (>= 0.50 mm radial margin past 4.0 mm washer; NEON-R4-6)
+WRIST_PITCH_STUB_MAX_MM = 1.0  # max trimmed 0.8 mm wire stub past #2 crimp on pitch sector lug (keeps >= 1.43 mm clearance to wrist_hand_mount across ±45/±25 deg; NEON-R11-1)
 # Yaw crank (decisions L2): each yaw tendon leaves an eyelet lug on the base's pitch cheek, on the pitch
 # axis, and anchors under an ear of the hand mount. The anchor sits inboard of the eyelet so the
 # pair never tightens over the yaw range.
@@ -439,6 +442,7 @@ SERVO_SPOOL_ANCHOR_R = 4.50  # bore exit radius on the bore-normal bearing wall 
 SERVO_SPOOL_ANCHOR_ANG = ((270.0, 225.0), (90.0, 135.0))  # (groove entry deg, bore-normal seat deg) for parity="cw" (G0=CW, G1=CCW, bays at -X, exact 1:30/4:30 clock); parity="ccw" mirrors across YZ (x -> -x, bays at +X; dorsal -X slots clock 180 deg) to clear P+, P-, and all liners by >= CLEARANCE across +/-9 deg spline step (OPUS-R6-1, NEON-R7-2, OPUS-R7-4)
 SERVO_SPOOL_ANCHOR_Z_IN = (1.85, 4.78)  # groove root entry z for grooves 0 and 1
 SERVO_SPOOL_ANCHOR_Z_OUT = (5.98, 6.28)  # bore exit center z on the bore-normal bearing walls for grooves 0 and 1 (NEON-R5-1, OPUS-R5-1, OPUS-R6-2)
+SPOOL_REAM_MIN_EXPOSURE = 15.0  # minimum exposed 0.80 mm DIN 338 straight-shank bit past pin-vise nose so Ø5-8 mm chucks clear servo_spool_cw/ccw cap and rim on both G0 and G1 (NEON-R11-2, CARBON-R11-1, OPUS-R11-1)
 SHELL_EAR_Z = (-32.0, -115.0, -180.0, -262.0)  # clamshell ears: M3 bolt through shell, spine, shell. Two rows on each printed length of a shell, none on a joint
 SHELL_EAR_REACH, SHELL_EAR_T, SHELL_EAR_LEN, SHELL_EAR_BOLT_X = 8.0, 4.0, 10.0, 42.0
 M3_NUT_AF, M3_NUT_T = 5.5, 2.4
