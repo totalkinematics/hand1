@@ -66,6 +66,8 @@ def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
     if every check passed."""
     if isinstance(frames, bool) or not isinstance(frames, int) or frames < 1:
         raise ValueError(f"frames must be an integer >= 1, got {frames!r}")
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError(f"seed must be an integer >= 0, got {seed!r}")
     report: dict = {"checks": {}, "frames": frames, "seed": seed, "ok": False}
     checks = report["checks"]
     clock = ManualClock()
@@ -565,14 +567,35 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
     import tkinter as tk
 
     root = tk.Tk()
-    root.title(title)
-    app = App(root, hc, link, camera)
-    root.protocol("WM_DELETE_WINDOW", app.close)
+    app: App | None = None
     try:
+        root.title(title)
+        app = App(root, hc, link, camera)
+        root.protocol("WM_DELETE_WINDOW", app.close)
         root.mainloop()
-    finally:  # Ctrl-C in the terminal or an error out of Tk still sends X (Neon re-check 2026-12-02, hand1-code-5 F2)
-        app.close()
+    finally:  # Ctrl-C or an error during App() or Tk still sends X and destroys root (CARBON-R13-3)
+        if app is not None:
+            app.close()
+        else:
+            try:
+                hc.stop()
+            except Exception:  # noqa: BLE001, S110
+                pass
+            try:
+                root.destroy()
+            except Exception:  # noqa: BLE001, S110
+                pass
     return 0
+
+
+def _non_negative_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid int value: {raw!r}") from exc
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"must be >= 0, got {value}")
+    return value
 
 
 def _positive_int(raw: str) -> int:
@@ -594,7 +617,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--camera", type=int, help="webcam index for hand tracking (needs opencv-python and mediapipe)")
     ap.add_argument("--test-mode", action="store_true", help="headless self-test against the simulated hand")
     ap.add_argument("--frames", type=_positive_int, default=25, help="hand-tracking frames in test mode (>= 1)")
-    ap.add_argument("--seed", type=int, default=0, help="random seed for test mode")
+    ap.add_argument("--seed", type=_non_negative_int, default=0, help="random seed for test mode (>= 0)")
     args = ap.parse_args(argv)
     if args.test_mode:
         report = run_test_mode(args.seed, args.frames)

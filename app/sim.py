@@ -141,7 +141,10 @@ def parse_joint(s: str) -> int:
     joints = P.JOINTS
     p = s[1:] if s[:1] in ("J", "j") else s
     if p and _INT.fullmatch(p):
-        n = int(p)
+        try:
+            n = int(p)
+        except ValueError:
+            return -1
         return n - 1 if 1 <= n <= len(joints) else -1
     for j, c in enumerate(joints):
         if s == c.name:

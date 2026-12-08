@@ -154,7 +154,8 @@ def _finger_angles(f: str, pts: np.ndarray, abd_deg: float = 0.0) -> tuple[float
 def to_hand_frame(landmarks: np.ndarray, start: Mapping[str, float] | None = None) -> tuple[np.ndarray, dict[str, float]]:
     """Landmarks in the hand frame, and the MCP abductions used for the palm fit. An abduction the landmarks cannot show
     (its finger flexed past about 78 degrees) keeps its value from `start`, or 0 (review 2026-12-02, M18)."""
-    abd = {f"{f}_mcp_abd": float((start or {}).get(f"{f}_mcp_abd", 0.0)) for f in P.FINGER_NAMES}
+    base = K.clamp(start) if start is not None else K.clamp({})
+    abd = {f"{f}_mcp_abd": base[f"{f}_mcp_abd"] for f in P.FINGER_NAMES}
     pts = landmarks
     for _ in range(PALM_ITERS):
         s, R, t = similarity(landmarks[list(PALM_IDS)], _palm_model(abd))

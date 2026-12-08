@@ -5852,6 +5852,103 @@ def test_opus_r12_1_2_shared_real_degrees_handles_overflow_and_decimal(tmp_path,
     assert report["ok"] is False and "p401.json" in report["error"], report
 
 
+def test_r13_neon_and_carbon_guards_huge_repr_simlink_parse_joint_run_gui_teleop_and_seed(monkeypatch):
+    """NEON-R13-1..3 & CARBON-R13-1..4:
+    (1) K.real_degrees never crashes with int_max_str_digits on 10**5000 / Fraction / list and bounds Decimal repr.
+    (2) SimLink.request validates single-line ASCII before calling poll().
+    (3) parse_joint returns -1 (no ValueError) on >4300-digit joint strings.
+    (4) run_gui destroys root and calls hc.stop() when App(...) construction raises.
+    (5) teleop.to_hand_frame clamps start via K.clamp() and run_test_mode/CLI reject bad seeds."""
+    import sys
+    import types
+    from decimal import Decimal
+    from fractions import Fraction
+
+    import pytest
+
+    from app import main as app_main
+    from app import poses, sim, teleop
+    from app.client import HandClient, ManualClock, SimLink
+    from cad import kinematics as K
+
+    # (1) NEON-R13-1 / CARBON-R13-1: 5000-digit int/Fraction/list & 5000-char Decimal stay bounded ValueError.
+    huge_int = 10**5000
+    for bad in (huge_int, Fraction(huge_int, 1), [huge_int], Decimal("9" * 5000)):
+        with pytest.raises(ValueError, match="index_mcp_flex must be a finite number") as ei:
+            K.resolve({"index_mcp_flex": bad})  # type: ignore[dict-item]
+        assert len(str(ei.value)) < 120, len(str(ei.value))
+    with pytest.raises(ValueError, match="interpolation factor must be a finite number") as ei2:
+        poses.interpolate({}, {}, huge_int)  # type: ignore[arg-type]
+    assert len(str(ei2.value)) < 120
+
+    # (2) NEON-R13-2 / CARBON-R13-2: SimLink.request validates single-line ASCII before poll().
+    clock = ManualClock()
+    link = SimLink(clock=clock)
+    clock.advance(500)
+    last_before = link._last
+    for bad_line in ("H\n", "E\n", "H\r", "S\nJ02\n45", "H\x00", "H\u00e9", 123, None, [huge_int]):
+        with pytest.raises(ValueError, match="not a single ASCII command line"):
+            link.request(bad_line)  # type: ignore[arg-type]
+    assert link._last == last_before, "SimLink.request must not advance poll() on invalid command lines"
+    assert not link.sim.enabled
+
+    # (3) NEON-R13-3: parse_joint returns -1 on >4300-digit integer strings instead of leaking ValueError.
+    long_digits = "9" * 5000
+    assert sim.parse_joint(long_digits) == -1
+    assert sim.parse_joint("J" + long_digits) == -1
+    hc = HandClient(link)
+    with pytest.raises(ValueError, match="unknown joint"):
+        hc.set_joint("J" + long_digits, 10.0)
+
+    # (4) CARBON-R13-3: run_gui stops the hand and destroys root if App() fails during startup.
+    events: list[str] = []
+
+    class FakeRoot:
+        def title(self, _t: str) -> None:
+            pass
+
+        def protocol(self, *_a) -> None:
+            pass
+
+        def mainloop(self) -> None:
+            events.append("mainloop")
+
+        def destroy(self) -> None:
+            events.append("destroy")
+
+    class FakeHc:
+        def stop(self) -> None:
+            events.append("stop")
+
+    fake_tk = types.ModuleType("tkinter")
+    fake_tk.Tk = FakeRoot  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "tkinter", fake_tk)
+
+    def boom(*_a, **_kw):
+        raise ValueError("corrupt user_poses.json")
+
+    monkeypatch.setattr(app_main, "App", boom)
+    with pytest.raises(ValueError, match="corrupt user_poses.json"):
+        app_main.run_gui(FakeHc(), None, "hand1")  # type: ignore[arg-type]
+    assert events == ["stop", "destroy"], events
+
+    # (5) CARBON-R13-4: teleop.to_hand_frame clamps out-of-range start via K.clamp() and rejects non-finite start.
+    lm = teleop.landmarks_from_pose(K.clamp({"index_mcp_flex": 85.0}))
+    _, abd_clamped = teleop.to_hand_frame(lm, {"index_mcp_abd": 999.0})
+    idx_abd = [j for j in K.P.JOINTS if j.name == "index_mcp_abd"][0]
+    assert idx_abd.lo <= abd_clamped["index_mcp_abd"] <= idx_abd.hi, abd_clamped
+    with pytest.raises(ValueError, match="must be a finite number"):
+        teleop.to_hand_frame(lm, {"index_mcp_abd": float("nan")})
+
+    for bad_seed in (True, False, -1, 1.5, "0"):
+        with pytest.raises(ValueError, match="seed must be an integer >= 0"):
+            app_main.run_test_mode(seed=bad_seed, frames=1)  # type: ignore[arg-type]
+    with pytest.raises(SystemExit) as se:
+        app_main.main(["--test-mode", "--frames", "1", "--seed", "-1"])
+    assert se.value.code != 0
+
+
+
 
 
 

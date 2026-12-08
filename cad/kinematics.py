@@ -146,19 +146,24 @@ INSTANCES = _instances()
 
 
 # --- Joint values ------------------------------------------------------------------
+def _preview(v: object, limit: int = 48) -> str:
+    try:
+        text = repr(v)
+    except ValueError:
+        return f"<{type(v).__name__}>"
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
 def real_degrees(name: str, v: object) -> float:
     """Convert a single angle/scalar to a finite float, rejecting bools, non-reals, and overflows."""
     if isinstance(v, (bool, np.bool_)) or not isinstance(v, (numbers.Real, Decimal)):
-        raise ValueError(f"{name} must be a finite number, got {v!r}")
+        raise ValueError(f"{name} must be a finite number, got {_preview(v)}")
     try:
         num = float(v)
     except (OverflowError, ValueError) as exc:
-        preview = repr(v)
-        if len(preview) > 48:
-            preview = preview[:45] + "..."
-        raise ValueError(f"{name} must be a finite number, got {preview}") from exc
+        raise ValueError(f"{name} must be a finite number, got {_preview(v)}") from exc
     if not math.isfinite(num):
-        raise ValueError(f"{name} must be a finite number, got {v!r}")
+        raise ValueError(f"{name} must be a finite number, got {_preview(v)}")
     return num
 
 

@@ -54,7 +54,7 @@ def _validate_command_line(line: object, *, allow_empty: bool) -> str:
         or not line.isascii()
         or any(ord(c) < 0x20 or ord(c) == 0x7F for c in line)
     ):
-        raise ValueError(f"not a single ASCII command line: {line!r}")
+        raise ValueError(f"not a single ASCII command line: {K._preview(line)}")
     return line
 
 
@@ -118,6 +118,7 @@ class SimLink:
             self.sim.tick(self._last)
 
     def request(self, line: str, timeout_s: float | None = None) -> str:
+        line = _validate_command_line(line, allow_empty=True)
         self.poll()
         _, reply = self.sim.handle(line, self.clock())
         if reply is None:
