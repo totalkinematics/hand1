@@ -88,7 +88,7 @@
 | **Sensing** | Open-loop servo pots | Open-loop servo pots | Open-loop servo pots | TMR magnets (tested) / open-loop | **Open-loop Jacobian estimator + TMR/Hall sensor pockets** |
 | **Controller** | Arduino Pro Micro + PWM board | Raspberry Pi RP2040 | Arduino Uno | Proprietary DSP/FPGA | **RP2040 Pico + 2x PCA9685 I2C PWM drivers** |
 | **Power System** | Split-finger ribbon clock spring | 6 V bench PSU + common ground | Standard USB/battery | 48/72 V bus (hand UNKNOWN) | **LRS-200-5 trimmed to 5.5 V + signal-only ribbon clock spring + star ground** (decisions E6, E10) |
-| **Cost** | ~$300 USD | UNKNOWN | UNKNOWN | UNKNOWN (industrial) | **$537.98 USD total BOM** (real prices checked 2026-11-18, 2026-11-21 and 2026-12-01; ceiling $600, docs/decisions.md D9) |
+| **Cost** | ~$300 USD | UNKNOWN | UNKNOWN | UNKNOWN (industrial) | **$541.48 USD total BOM** (real prices checked 2026-11-18, 2026-11-21 and 2026-12-01; ceiling $600, docs/decisions.md D9) |
 | **Licensing** | Proprietary / Patent pending | Proprietary / Unreleased | Proprietary / Unreleased | Proprietary | **100% Original Geometry (All prior designs inspiration only)** |
 
 ### Subsystem Choices, Reasons, and Costs
@@ -108,7 +108,7 @@
 - **Degrees of Freedom**: 18 independently actuated DOF (12 fingers + 3 thumb + 2 wrist + 1 forearm roll).
 - **Scale**: 1:1 human hand (190 mm wrist-to-fingertip, 85 mm palm breadth).
 - **Manufacturing**: 100% printable on 220x220x250 mm hobby FDM printer (0.4 mm nozzle, PETG chassis, 95A TPU pads).
-- **Parts Budget**: Ceiling **$600 USD**, raised from $300–$400 on 2026-11-18 because supply prices rose (docs/decisions.md D9). The confirmed real-price total is **$537.98 USD** (`bom/bom.csv`, totalled by `bom/total.py`). The $226.00 USD table in section 6 is the original estimate.
+- **Parts Budget**: Ceiling **$600 USD**, raised from $300–$400 on 2026-11-18 because supply prices rose (docs/decisions.md D9). The confirmed real-price total is **$541.48 USD** (`bom/bom.csv`, totalled by `bom/total.py`). The $226.00 USD table in section 6 is the original estimate.
 
 ### 4.2 Joint and Actuator Map
 - **J01–J03 (Index)**: MCP Ab/Adduct (MG90S, -15°..+15°), MCP Flex (MG90S, 0°..90°), PIP/DIP Flex (MG90S, 0°..100° PIP / 70° DIP).
@@ -175,8 +175,8 @@ Computed by `tools/loads.py` from `cad/parameters.py` and the STL meshes (docs/d
 
 | Wrist axis | Hand-side mass (g) | CoM lever (mm) | Fingertip lever (mm) | Torque needed with 200 g at the fingertips (N·m) | Spool radius (mm) | Tendon arm, travel / smallest (mm) | Tendon tension at stall (N) | Delivered, stall / continuous (N·m) | Safety factor, stall / continuous | Servo degrees per joint degree | Servo travel for the full range (°) | Margin at each end (°) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| wrist_pitch | 289 | 87.2 | 216.0 | 0.671 | 11.75 | 20.9 / 20.9 | 86 | 1.623 / 0.812 | 2.42 / 1.21 | 1.775 | 159.8 | 10.1 |
-| wrist_yaw | 278 | 90.9 | 216.3 | 0.672 | 10.30 | 32.9 / 30.5 | 98 | 2.847 / 1.423 | 4.23 / 2.12 | 3.197 | 159.9 | 10.1 |
+| wrist_pitch | 289 | 87.1 | 216.0 | 0.671 | 11.75 | 20.9 / 20.9 | 86 | 1.623 / 0.812 | 2.42 / 1.21 | 1.775 | 159.8 | 10.1 |
+| wrist_yaw | 279 | 90.7 | 216.3 | 0.672 | 10.30 | 32.9 / 30.5 | 98 | 2.847 / 1.423 | 4.23 / 2.12 | 3.197 | 159.9 | 10.1 |
 
 - **Tendon rope** (decisions L4): a tendon's rated breaking strength must be at least 3 times its tension at servo stall. Ratings are Loos & Co's minimum breaking strength for 7x7 302/304 stainless cable, taken at the table row not thicker than the rope.
 
@@ -227,7 +227,7 @@ hand1/
 | 16 AWG Silicone Wire, XT60, Ribbon Cable | 1 | Electronics Dist. | $16.00 | $16.00 |
 | **Total Hardware Budget** | | | | **$226.00 USD** |
 
-This table is the original estimate. The confirmed BOM, with stocked parts at prices checked on 2026-11-18, 2026-11-21 and 2026-12-01, is `bom/bom.csv`: **$537.98 USD**, within the $600 ceiling (docs/decisions.md D9). It uses an LRS-200-5 trimmed to 5.5 V, because Mean Well makes no LRS-100-6 and the supply must cover every servo stalled at once (E6). Sourcing follows docs/decisions.md D10: bare 0.5 mm 7x7 stainless rope (not nylon-coated bead wire), Beadalon #1 crimp tubes (0.8 mm hole, 1.3 mm OD), heat-set inserts sized for the 4.2 mm (M3) and 3.2 mm (M2) CAD holes, a bare Pico, 20 MG90S for spares, a second MG996R 2-pack for the wrist (L2), 0.8 mm rope with #2 crimp tubes, 1.3 × 4.0 × 0.8 mm 304 stainless backing washers and 2 x 3 mm liners for the four wrist tendons (L4), and a bench test of every servo on arrival.
+This table is the original estimate. The confirmed BOM, with stocked parts at prices checked on 2026-11-18, 2026-11-21 and 2026-12-01, is `bom/bom.csv`: **$541.48 USD**, within the $600 ceiling (docs/decisions.md D9). It uses an LRS-200-5 trimmed to 5.5 V, because Mean Well makes no LRS-100-6 and the supply must cover every servo stalled at once (E6). Sourcing follows docs/decisions.md D10: bare 0.5 mm 7x7 stainless rope (not nylon-coated bead wire), Beadalon #1 crimp tubes (0.8 mm hole, 1.3 mm OD), heat-set inserts sized for the 4.2 mm (M3) and 3.2 mm (M2) CAD holes, a bare Pico, 20 MG90S for spares, a second MG996R 2-pack for the wrist (L2), 0.8 mm rope with #2 crimp tubes, stocked No. 0 Type 316 stainless flat backing washers (McMaster-Carr 90107A001, 1.6 × 4.0 × 0.5 mm each, stacked 2-deep per seat) and 2 x 3 mm liners for the four wrist tendons (L4), and a bench test of every servo on arrival.
 
 ---
 
@@ -235,7 +235,7 @@ This table is the original estimate. The confirmed BOM, with stocked parts at pr
 
 1. **CAD Parameterized Generation & Export**: `python cad/build_all.py` runs headless via CadQuery; exports watertight STLs without Boolean kernel errors to `stl/`.
 2. **Watertight Mesh Verification**: Automated script loads every generated `.stl`; asserts `mesh.is_watertight == True`, zero non-manifold edges, bounding box matches `cad/parameters.py`.
-3. **BOM Verification & Budget Enforcement**: Automated parser verifies `bom/items.csv` has valid URLs, non-empty quantities, and `sum(Total) <= 600.00 USD` (raised from 400.00 on 2026-11-18, docs/decisions.md D9). Confirmed total: $537.98 USD.
+3. **BOM Verification & Budget Enforcement**: Automated parser verifies `bom/items.csv` has valid URLs, non-empty quantities, and `sum(Total) <= 600.00 USD` (raised from 400.00 on 2026-11-18, docs/decisions.md D9). Confirmed total: $541.48 USD.
 4. **Firmware Compilation**: Headless GCC ARM toolchain compiles firmware (`cmake -B build firmware/ && cmake --build build`), generating `firmware.uf2` without errors.
 5. **Simulated Kinematics & Collision Checks**: PyBullet / URDF simulation sweeps all 18 joints through min/max range of motion; asserts zero internal self-collisions between phalanges and guide tubes.
 6. **Host App & Teleoperation Pipeline**: Test script runs `app/main.py --test-mode` against PyBullet simulation; asserts MediaPipe landmarks map to 18-DOF servo angles without NaN exceptions or comm drops.

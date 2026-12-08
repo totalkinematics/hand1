@@ -576,7 +576,7 @@ ORIENT = {  # the docs' row for a part group: (CAD axis that points up, which pa
     "Roll base": (2, lambda p: p.part == "roll_base"),
     "Roll hub": (2, lambda p: p.part == "roll_hub"),
     "Roll coil floor": (2, lambda p: p.part == "roll_coil_floor"),
-    "Servo spools": (2, lambda p: p.part.endswith("spool")),
+    "Servo spools": (2, lambda p: "spool" in p.part),
     "Wrist forks and yaw brackets": (1, lambda p: p.part.startswith(("wrist_fork", "wrist_yaw_bracket"))),
     "Wrist sheaves": (2, lambda p: p.part.startswith("wrist_sheave")),
 }
@@ -703,11 +703,20 @@ def print_plan(doc: Doc) -> None:
             )
         doc.page("0", B.STAGES[0], f"<h1>{title}</h1>{intro}<div class=grid5>{''.join(cells[i : i + per_page])}</div>", anchor="print" if i == 0 else "")
     # The batches take a page of their own: with the wrist's sheaves and the shells in two lengths they no longer fit under the last parts.
+    reprint_notice = (
+        "<div class=check style='margin-top:4mm'><b class=k>Reprint notice (upgrading from an earlier print run)</b>"
+        "If you already printed parts from an earlier revision of this repo, reprint these 13 updated STLs before assembly: "
+        "<code>forearm_spine</code>, <code>servo_spool_cw</code> (7×) and <code>servo_spool_ccw</code> (8×, replacing the single legacy <code>servo_spool</code>), "
+        "<code>wrist_fork_dorsal</code>, <code>wrist_fork_palmar</code>, <code>wrist_pitch_spool</code>, "
+        "<code>wrist_yaw_bracket_radial</code>, <code>wrist_yaw_bracket_ulnar</code>, <code>wrist_yaw_spool</code>, "
+        "<code>thumb_pinion</code>, <code>wrist_base</code>, <code>wrist_hand_mount</code>, and <code>wrist_ring</code>. "
+        "All other 42 STLs (fingers, thumb base/rotor/phalanges, couplers, pads, palm, palm cover, forearm shells, roll parts, and wrist sheaves) are unchanged.</div>"
+    )
     batches_html = (
         f"<h1>Print plan: batches on a {fmt(bx)} × {fmt(by)} mm bed</h1><p class=lead>Footprints in the orientation the parts pages give, {fmt(5)} mm "
         "apart, drawn at 1:5. A plate holds one material, and the batches keep each subassembly together; your slicer may fit more per plate. "
         + _long_prints_note() + "</p>"
-        f"<div style='display:flex;gap:4mm;flex-wrap:wrap'>{''.join(svgs)}</div>"
+        f"<div style='display:flex;gap:4mm;flex-wrap:wrap'>{''.join(svgs)}</div>{reprint_notice}"
     )
     doc.page("0", B.STAGES[0], batches_html)
 

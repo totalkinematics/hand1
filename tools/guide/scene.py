@@ -409,7 +409,7 @@ def yaw_tendons() -> list[np.ndarray]:
     the eyelet lug on the pitch axis, then down the liner through the wrist base."""
     top = P.WRIST_TO_PALM - P.WRIST_FERRULE_SEAT_DEPTH
     return [
-        np.array([(ax, 0, top), (ax, 0, W.MOUNT_Z0), (ex, 0, P.WRIST_YAW_LUG_R), (ex, 0, 0), np.array((ex, 0, 0.0)) + _lean(rope) * ((W.BASE_Z0 - 14.0) / _lean(rope)[2])])
+        np.array([(ax, 0, top), (ax, 0, W.EAR_Z0), (ex, 0, P.WRIST_YAW_LUG_R), (ex, 0, 0), np.array((ex, 0, 0.0)) + _lean(rope) * ((W.BASE_Z0 - 14.0) / _lean(rope)[2])])
         for (ax, _), (ex, _), rope in zip(W.yaw_anchor_xy(), W.yaw_eyelet_xy(), ("Y+", "Y-"))
     ]
 
@@ -476,7 +476,8 @@ def spool_grooves(joint: str) -> tuple[np.ndarray, list[np.ndarray], list[np.nda
         anchors = F.wrist_spool_anchors(joint)
         seats = [trimesh.transform_points(np.array([anc["seat"]]), M)[0] for anc in anchors]
     else:
-        anchors = F.servo_spool_anchors()
+        _, side, col, _ = next(slot for j, slot in MG90S_SLOTS if j.name == joint)
+        anchors = F.servo_spool_anchors(F.servo_spool_parity(side, col))
         seats = [trimesh.transform_points(np.array([anc["seat"]]), M)[0] for anc in anchors]
     return M, circles, seats
 

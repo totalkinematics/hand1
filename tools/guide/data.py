@@ -284,7 +284,7 @@ def hardware_totals() -> dict[str, int]:
         "dowel2": pin_joints * chains + chains,  # the last joint's pin and the coupler's dowel (decisions M5)
         "crimp1": 2 * N_FINGER_TENDONS,
         "crimp2": 2 * N_WRIST_TENDONS + 2 * fingers,  # and the two rope loops of each backlash spring (M19)
-        "washer_wrist": 2 * N_WRIST_TENDONS,  # one 1.3 x 4.0 x 0.8 mm stainless backing washer under each wrist #2 crimp (OPUS-R3-1)
+        "washer_wrist": P.WRIST_WASHER_STACK * 2 * N_WRIST_TENDONS,  # two stacked No. 0 316 SS backing washers (McMaster 90107A001) under each wrist #2 crimp (decisions L4)
         "nut_m4": len(P.BASE_MOUNT_ANGLES),
         "spring": fingers,
         "insert_m3": n_m3,
