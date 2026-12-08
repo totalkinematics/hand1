@@ -154,8 +154,9 @@ class SimLink:
         self._last = clock()
         self.sim.begin(self._last)
 
-    def poll(self) -> None:
-        now = self.clock()
+    def poll(self, now: int | None = None) -> None:
+        if now is None:
+            now = self.clock()
         while self._last + P.CONTROL_PERIOD_MS <= now:
             if not self.sim.enabled:  # off, a tick only moves the tick clock: skip the rest of the gap at once
                 self._last += (now - self._last) // P.CONTROL_PERIOD_MS * P.CONTROL_PERIOD_MS
@@ -168,8 +169,9 @@ class SimLink:
         line = _validate_command_line(line, allow_empty=True)
         if timeout_s is not None:
             _validate_timeout_s(timeout_s)
-        self.poll()
-        _, reply = self.sim.handle(line, self.clock())
+        now = self.clock()
+        self.poll(now)
+        _, reply = self.sim.handle(line, now)
         if reply is None:
             raise LinkError(f"no reply to {line!r}")
         return reply

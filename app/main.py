@@ -38,7 +38,7 @@ from app.client import (  # noqa: E402
     SimLink,
     monotonic_ms,
 )
-from app.poses import PoseStore, load_presets  # noqa: E402
+from app.poses import PRESETS_FILE, PoseFileError, PoseStore, load_presets  # noqa: E402
 from cad import kinematics as K  # noqa: E402
 from cad import parameters as P  # noqa: E402
 
@@ -91,8 +91,11 @@ def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
         checks["starts_with_outputs_off"] = not st.enabled and st.reason == "boot" and not link.sim.oe
         hc.enable()
 
+        presets = load_presets()
+        if "fist" not in presets:
+            raise PoseFileError(f"{PRESETS_FILE}: missing required 'fist' preset")
         preset_err, pulses_ok = 0.0, True
-        for q in load_presets().values():
+        for q in presets.values():
             hc.set_pose(q)
             _settle(hc, clock, SETTLE_MS)
             st = hc.query()
@@ -123,7 +126,7 @@ def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
             finite &= all(math.isfinite(v) for v in (*st.targets.values(), *st.estimates.values()))
             pulses_ok &= _pulses_ok(link)
         # Also verify high-flexion fist retargeting (hand1-firmware-app-2)
-        fist = load_presets()["fist"]
+        fist = presets["fist"]
         q_fist = teleop.retarget(teleop.landmarks_from_pose(fist, scale=0.004), base=fist)
         checks["teleop_high_flex"] = all(abs(q_fist[f"{f}_pip_flex"] - fist[f"{f}_pip_flex"]) < 0.05 for f in P.FINGER_NAMES)
         checks["teleop_angles_finite"] = finite

@@ -9319,4 +9319,56 @@ def test_r24_opus_r23_1_cli_no_tkinter_gui_path(monkeypatch: pytest.MonkeyPatch)
                 app_main.main([])
 
 
+def test_r24_neon_r23_1_and_3_simlink_single_clock_read_and_test_mode_presets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NEON-R23-1 & NEON-R23-3: SimLink.request() must sample clock() once across poll() and handle() so
+    synthetic ticks never land behind sim.last_cmd and underflow uint32 timeout math; run_test_mode() must
+    load presets once and return ok=False with an error instead of uncaught KeyError when 'fist' is absent."""
+    from app import main as app_main
+    from app.client import HandClient, SimLink
+    from cad import kinematics as K
+
+    # 1. Deterministic stepping-clock probe (NEON-R23-1): clock advances across the 10 ms tick boundary
+    # between successive reads. With a single clock read in request(), poll(now) catches up to now before
+    # handle(line, now) stamps last_cmd, so the next poll() never ticks behind last_cmd.
+    for seq in ([0, 9, 11, 20, 20, 20, 20], [0, 11, 20, 20, 20]):
+        times = iter(seq)
+        link = SimLink(clock=lambda it=times: next(it))
+        hc = HandClient(link)
+        hc.enable()
+        assert link.sim.enabled and link.sim.reason == "none"
+        hc.heartbeat()
+        assert link.sim.enabled and link.sim.reason == "none" and link.sim.oe
+
+    # App.step()-style pattern: poll -> request -> poll across boundary
+    times2 = iter([0, 9, 11, 60, 60])
+    link2 = SimLink(clock=lambda: next(times2))
+    hc2 = HandClient(link2)
+    link2.poll()
+    hc2.enable()
+    link2.poll()
+    assert link2.sim.enabled and link2.sim.reason == "none" and link2.sim.oe
+
+    # 2. run_test_mode() loads presets once and reports missing 'fist' cleanly in report["error"] (NEON-R23-3).
+    calls = 0
+    orig_load = app_main.load_presets
+
+    def _counting_load():
+        nonlocal calls
+        calls += 1
+        return orig_load()
+
+    monkeypatch.setattr(app_main, "load_presets", _counting_load)
+    ok_report = app_main.run_test_mode(frames=1, seed=0)
+    assert ok_report["ok"] is True
+    assert calls == 1, f"expected single load_presets() call, got {calls}"
+
+    monkeypatch.setattr(app_main, "load_presets", lambda: {"open": dict(K.HOME)})
+    bad_report = app_main.run_test_mode(frames=1, seed=0)
+    assert bad_report["ok"] is False
+    assert "fist" in bad_report.get("error", "")
+
+
+
 
