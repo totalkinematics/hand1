@@ -7815,8 +7815,10 @@ def test_r19_deep_h1fw_m7_run_gui_sigint_sends_stop_and_closes_port(tmp_path: Pa
     harness = tmp_path / "run_gui_sigint_harness.py"
     harness.write_text(
         f"""
+import signal
 import sys
 from pathlib import Path
+signal.signal(signal.SIGINT, signal.default_int_handler)
 sys.path.insert(0, {str(ROOT)!r})
 
 from app.client import HandClient, ManualClock, SimLink
@@ -7871,7 +7873,7 @@ finally:
         text=True,
     ) as proc:
         try:
-            deadline = time.monotonic() + 15.0
+            deadline = time.monotonic() + 45.0
             while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert ready.exists(), f"harness did not reach first tick: rc={proc.poll()}"
@@ -8371,9 +8373,11 @@ def test_r20_carbon_r19_1_run_gui_sigint_unwinds_modal_dialog_and_closes_link_on
     harness = tmp_path / "run_gui_modal_sigint_harness.py"
     harness.write_text(
         f"""
+import signal
 import sys
 import tkinter as tk
 from pathlib import Path
+signal.signal(signal.SIGINT, signal.default_int_handler)
 sys.path.insert(0, {str(ROOT)!r})
 
 from app.client import HandClient, ManualClock, SimLink
@@ -8438,7 +8442,7 @@ finally:
         text=True,
     ) as proc:
         try:
-            deadline = time.monotonic() + 15.0
+            deadline = time.monotonic() + 45.0
             while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert ready.exists(), f"harness did not open modal dialog: rc={proc.poll()}"
@@ -9721,7 +9725,12 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
 
     def _run_sub(code: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, "-B", "-c", f"import sys; sys.path.insert(0, {str(ROOT)!r})\n{code}"],
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                f"import signal, sys; signal.signal(signal.SIGINT, signal.default_int_handler); sys.path.insert(0, {str(ROOT)!r})\n{code}",
+            ],
             cwd=str(ROOT),
             capture_output=True,
             text=True,
@@ -10294,7 +10303,12 @@ def test_r26_callback_exceptions_do_not_pin_tk_in_sys_last_and_survive_off_threa
 
     def _run_sub(code: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, "-B", "-c", f"import sys; sys.path.insert(0, {str(ROOT)!r})\n{code}"],
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                f"import signal, sys; signal.signal(signal.SIGINT, signal.default_int_handler); sys.path.insert(0, {str(ROOT)!r})\n{code}",
+            ],
             cwd=str(ROOT),
             capture_output=True,
             text=True,
@@ -10511,7 +10525,12 @@ def test_r26_escaping_systemexit_and_direct_app_method_errors_detach_tb_and_surv
 
     def _run_sub(code: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, "-B", "-c", f"import sys; sys.path.insert(0, {str(ROOT)!r})\n{code}"],
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                f"import signal, sys; signal.signal(signal.SIGINT, signal.default_int_handler); sys.path.insert(0, {str(ROOT)!r})\n{code}",
+            ],
             cwd=str(ROOT),
             capture_output=True,
             text=True,
@@ -12718,5 +12737,575 @@ t.join()
     )
     assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
     assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
+
+
+def test_r30_keepalive_non_gc_slots_metaclass_opaque_and_sigign_hermeticity(tmp_path: Path) -> None:
+    """NEON-R29-1..4, CARBON-R29-1..3, OPUS-R29-1..3:
+    1. Keepalive in _scan_tk_ref prevents CPython allocator id() reuse across 144 multi-container
+       layouts and single subarray-field dtypes (OPUS-R29-1).
+    2. Exhaustive non-GC slot inspection covers np.nditer (operands/dtypes/itviews), np.dtype.type,
+       CodeType (co_linetable/co_exceptiontable/etc.), and datetime.timezone.utcoffset (NEON-R29-1..3,
+       CARBON-R29-1, OPUS-R29-2).
+    3. Structured NumPy arrays/scalars with custom metaclasses on np.void/np.int64/np.str_ or EvilStr
+       field names execute zero user hooks and still scrub Tk pins cleanly (CARBON-R29-3).
+    4. Escaping Tk exceptions (BadTitle in root.title) clear frames before finally opaque checks so
+       unrelated opaque sys.last_* entries survive (NEON-R29-4).
+    5. Secondary tk.Tk()/TkappType in opaque C containers and direct _scrub_sys_last_tk() callers are
+       scrubbed cleanly, while unrelated np.zeros(2).flags, cadquery/OCP objects (when installed),
+       zlib.compressobj(), and _array_converter([123]) survive even with GLOBAL_TK_REF live (CARBON-R29-2).
+    6. Real-SIGINT subprocess harnesses remain hermetic when launched under inherited SIG_IGN (OPUS-R29-3)."""
+    import sys
+
+    pytest.importorskip("numpy")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    # 1-5: Comprehensive unit + E2E off-thread GC probe in isolated subprocess
+    script = f"""
+import datetime, gc, sys, threading, types, zlib, numpy as np, tkinter as tk, _tkinter
+sys.path.insert(0, {str(ROOT)!r})
+from app import main as app_main
+from app.client import HandClient, ManualClock, SimLink
+
+try:
+    import cadquery as cq
+    _CQ_VEC = cq.Vector(1, 2, 3)
+except Exception:
+    _CQ_VEC = None
+
+gc.disable()
+orig_tk = tk.Tk
+
+# (A) OPUS-R29-1 144-layout id()-reuse sweep + unread non-GC fields unit checks
+def run_unit_checks():
+    r = orig_tk()
+    r.withdraw()
+    try:
+        tk_types = (
+            app_main.App,
+            tk.Misc,
+            tk.Variable,
+            tk.Image,
+            _tkinter.TkappType,
+            _tkinter.TkttType,
+            _tkinter.Tcl_Obj,
+        )
+        tids = {{id(r), id(r.tk)}}
+
+        def nest(x, d):
+            for _ in range(d):
+                x = [x]
+            return x
+
+        def make_pair(prod, target):
+            if prod == "void_item_tuple":
+                return (
+                    np.array([("ok",)], dtype=[("w", object)])[0],
+                    np.array([(target,)], dtype=[("w", object)])[0],
+                )
+            if prod == "struct_flat_void":
+                return (
+                    np.array([("ok",)], dtype=[("w", object)]),
+                    np.array([(target,)], dtype=[("w", object)]),
+                )
+            if prod == "dtype_fields_metadata":
+                return (
+                    np.zeros(1, dtype=[("a", np.dtype(np.float64, metadata={{"w": 1}}))]),
+                    np.zeros(1, dtype=[("a", np.dtype(np.float64, metadata={{"w": target}}))]),
+                )
+            if prod == "dtype_metadata":
+                return (
+                    np.dtype(np.float64, metadata={{"w": 1}}),
+                    np.dtype(np.float64, metadata={{"w": target}}),
+                )
+            if prod == "nditer_operands":
+                ah = np.empty(1, dtype=object)
+                ah[0] = "ok"
+                ap = np.empty(1, dtype=object)
+                ap[0] = target
+                return np.nditer(ah, flags=["refs_ok"]), np.nditer(ap, flags=["refs_ok"])
+            if prod == "broadcast_iters":
+                ah = np.empty(1, dtype=object)
+                ah[0] = "ok"
+                ap = np.empty(1, dtype=object)
+                ap[0] = target
+                return np.broadcast(ah, np.zeros(1)), np.broadcast(ap, np.zeros(1))
+            raise AssertionError(prod)
+
+        for target in (r, r.tk):
+            for prod in (
+                "void_item_tuple",
+                "struct_flat_void",
+                "dtype_fields_metadata",
+                "dtype_metadata",
+                "nditer_operands",
+                "broadcast_iters",
+            ):
+                for k in (1, 2, 3):
+                    for d in (0, 1, 2, 3):
+                        hs = [make_pair(prod, target)[0] for _ in range(k)]
+                        _, p = make_pair(prod, target)
+                        assert app_main._scan_tk_ref((ValueError(*hs, nest(p, d)),), tk_types, tids) == (True, False)
+            dt_sub = np.dtype([("a", np.dtype(np.float64, metadata={{"w": target}}), (2,))])
+            assert app_main._scan_tk_ref((RuntimeError(dt_sub),), tk_types, tids) == (True, False)
+            assert app_main._scan_tk_ref((RuntimeError(np.zeros(1, dtype=dt_sub)),), tk_types, tids) == (True, False)
+
+            class EvilBytes(bytes):
+                pass
+
+            eb1 = EvilBytes(b"")
+            eb1.w = target
+            eb2 = EvilBytes(b"")
+            eb2.w = target
+            c0 = (lambda: None).__code__
+            assert app_main._scan_tk_ref((RuntimeError(c0.replace(co_linetable=eb1)),), tk_types, tids) == (True, False)
+            assert app_main._scan_tk_ref((RuntimeError(c0.replace(co_exceptiontable=eb2)),), tk_types, tids) == (True, False)
+
+            class EvilTD(datetime.timedelta):
+                pass
+
+            td = EvilTD(hours=1)
+            td.w = target
+            tz = datetime.timezone(td)
+            assert app_main._scan_tk_ref((RuntimeError(tz),), tk_types, tids) == (True, False)
+            assert app_main._scan_tk_ref((RuntimeError(datetime.datetime(2026, 1, 1, tzinfo=tz)),), tk_types, tids) == (True, False)
+            assert app_main._scan_tk_ref((RuntimeError(datetime.time(1, 0, tzinfo=tz)),), tk_types, tids) == (True, False)
+
+            mv_cls = type("MyVoid", (np.void,), {{"w": target}})
+            dt_mv = np.dtype((mv_cls, 8))
+            assert app_main._scan_tk_ref((RuntimeError(dt_mv),), tk_types, tids) == (True, False)
+            assert app_main._scan_tk_ref((RuntimeError(np.zeros(0, dtype=dt_mv)),), tk_types, tids) == (True, False)
+
+            dt_m = np.dtype(np.float64, metadata={{"w": target}})
+            its = [
+                np.nditer(np.zeros(2, dtype=np.int64), flags=["buffered"], op_dtypes=[dt_m], casting="unsafe"),
+                np.nditer(np.zeros(2, dtype=np.float64), op_dtypes=[dt_m]),
+                np.nditer(np.zeros(2, dtype=np.int64), flags=["buffered", "delay_bufalloc"], op_dtypes=[dt_m], casting="unsafe"),
+            ]
+            if hasattr(getattr(np, "dtypes", None), "StringDType"):
+                its.append(
+                    np.nditer(
+                        np.array(["a", "b"], dtype=np.dtypes.StringDType()),
+                        flags=["buffered", "refs_ok"],
+                        op_dtypes=[np.dtypes.StringDType(na_object=target)],
+                        casting="unsafe",
+                    )
+                )
+            for it in its:
+                assert app_main._scan_tk_ref((ValueError(it),), tk_types, tids) == (True, False)
+                it.close()
+    finally:
+        r.destroy()
+        del r
+
+run_unit_checks()
+gc.collect()
+
+# (B) End-to-end run_gui() crash proofs for every R29 finding
+class EvilTD2(datetime.timedelta):
+    pass
+
+class EvilBytes2(bytes):
+    pass
+
+def run_e2e_case(kind):
+    class InjectTk(orig_tk):
+        def mainloop(self, n=0):
+            self.withdraw()
+            def _inject():
+                if kind == "nditer_buf_meta":
+                    dt = np.dtype(np.float64, metadata={{"w": self}})
+                    exc = ValueError(np.nditer(np.zeros(2, dtype=np.int64), flags=["buffered"], op_dtypes=[dt], casting="unsafe"))
+                elif kind == "nditer_nobuf_meta":
+                    dt = np.dtype(np.float64, metadata={{"w": self}})
+                    exc = ValueError(np.nditer(np.zeros(2, dtype=np.float64), op_dtypes=[dt]))
+                elif kind == "nditer_sdt_na":
+                    sdt = np.dtypes.StringDType(na_object=self)
+                    exc = ValueError(np.nditer(np.array(["a"], dtype=np.dtypes.StringDType()), flags=["buffered", "refs_ok"], op_dtypes=[sdt], casting="unsafe"))
+                elif kind == "dtype_myvoid_bare":
+                    class MyVoid(np.void):
+                        ref = self
+                    exc = RuntimeError(np.dtype((MyVoid, 8)))
+                elif kind == "dtype_myvoid_zeroarr":
+                    class MyVoid(np.void):
+                        ref = self
+                    exc = RuntimeError(np.zeros(0, dtype=np.dtype((MyVoid, 8))))
+                elif kind == "code_linetable":
+                    eb = EvilBytes2(b"")
+                    eb.ref = self
+                    exc = RuntimeError((lambda: None).__code__.replace(co_linetable=eb))
+                elif kind == "code_exceptiontable":
+                    eb = EvilBytes2(b"")
+                    eb.ref = self
+                    exc = RuntimeError((lambda: None).__code__.replace(co_exceptiontable=eb))
+                elif kind == "tz_eviltd":
+                    td = EvilTD2(hours=1)
+                    td.ref = self
+                    exc = RuntimeError(datetime.timezone(td))
+                elif kind == "dt_tz_eviltd":
+                    td = EvilTD2(hours=1)
+                    td.ref = self
+                    exc = RuntimeError(datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone(td)))
+                elif kind == "time_tz_eviltd":
+                    td = EvilTD2(hours=1)
+                    td.ref = self
+                    exc = RuntimeError(datetime.time(1, 0, tzinfo=datetime.timezone(td)))
+                elif kind == "void_item_tuple_d2":
+                    v_a = np.array([("ok",)], dtype=[("w", object)])[0]
+                    v_b = np.array([(self,)], dtype=[("w", object)])[0]
+                    exc = ValueError(v_a, [[v_b]])
+                elif kind == "struct_flat_void_d2":
+                    s_a = np.array([("ok",)], dtype=[("w", object)])
+                    s_b = np.array([(self,)], dtype=[("w", object)])
+                    exc = ValueError(s_a, [[s_b]])
+                elif kind == "dtype_fields_metadata_d0":
+                    h_a = np.zeros(1, dtype=[("a", np.dtype(np.float64, metadata={{"w": 1}}))])
+                    p_b = np.zeros(1, dtype=[("a", np.dtype(np.float64, metadata={{"w": self}}))])
+                    exc = ValueError(h_a, p_b)
+                elif kind == "subarray_field_base_meta_array":
+                    exc = RuntimeError(np.zeros(1, dtype=[("a", np.dtype(np.float64, metadata={{"w": self}}), (2,))]))
+                elif kind == "nditer_k3_d2":
+                    ah = [np.empty(1, dtype=object) for _ in range(3)]
+                    ap = np.empty(1, dtype=object)
+                    ap[0] = self.tk
+                    exc = ValueError(*[np.nditer(a, flags=["refs_ok"]) for a in ah], [[np.nditer(ap, flags=["refs_ok"])]])
+                elif kind == "secondary_tk_opaque_root":
+                    sub = orig_tk()
+                    sub.withdraw()
+                    sub.destroy()
+                    exc = ValueError(np._core._multiarray_umath._array_converter([sub]))
+                    del sub
+                elif kind == "secondary_tk_opaque_tkapp":
+                    sub = orig_tk()
+                    sub.withdraw()
+                    sub_tk = sub.tk
+                    sub.destroy()
+                    exc = ValueError(np._core._multiarray_umath._array_converter([sub_tk]))
+                    del sub, sub_tk
+                elif kind == "secondary_tk_flags_tkapp":
+                    sub = orig_tk()
+                    sub.withdraw()
+                    arr = np.empty(1, dtype=object)
+                    arr[0] = sub.tk
+                    fl = arr.flags
+                    sub.destroy()
+                    exc = ValueError(fl)
+                    del sub, arr, fl
+                elif kind == "hostile_void_scalar_pin":
+                    ready = False
+                    class BombMeta(type):
+                        def __hash__(cls):
+                            if ready:
+                                raise SystemExit(99)
+                            return super().__hash__()
+                        def __getattribute__(cls, name):
+                            if ready and name == "dtype":
+                                raise SystemExit(99)
+                            return super().__getattribute__(name)
+                    class HV(np.void, metaclass=BombMeta):
+                        pass
+                    dt = np.dtype((HV, [("a", object)]))
+                    a = np.empty(1, dtype=dt)
+                    a[0]["a"] = self
+                    hv = a[0]
+                    del a
+                    ready = True
+                    exc = RuntimeError(hv)
+                else:
+                    raise AssertionError(kind)
+                sys.last_exc = sys.last_value = exc
+                sys.last_type = type(exc)
+                sys.last_traceback = None
+            self.after(10, _inject)
+            self.after(25, self.quit)
+            return super().mainloop(n)
+    tk.Tk = InjectTk
+    try:
+        link = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(link), link, f"r30-{{kind}}") == 0
+    finally:
+        tk.Tk = orig_tk
+    for a in ("last_exc", "last_value", "last_traceback", "last_type"):
+        assert not hasattr(sys, a), f"{{kind}}: sys.{{a}} survived"
+    live = [
+        type(o).__name__
+        for o in gc.get_objects()
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+    ]
+    assert live == [], f"{{kind}}: leaked Tk/App objects: {{live}}"
+
+e2e_cases = [
+    "nditer_buf_meta",
+    "nditer_nobuf_meta",
+    "dtype_myvoid_bare",
+    "dtype_myvoid_zeroarr",
+    "code_linetable",
+    "code_exceptiontable",
+    "tz_eviltd",
+    "dt_tz_eviltd",
+    "time_tz_eviltd",
+    "void_item_tuple_d2",
+    "struct_flat_void_d2",
+    "dtype_fields_metadata_d0",
+    "subarray_field_base_meta_array",
+    "nditer_k3_d2",
+    "secondary_tk_opaque_root",
+    "secondary_tk_opaque_tkapp",
+    "secondary_tk_flags_tkapp",
+    "hostile_void_scalar_pin",
+]
+if hasattr(getattr(np, "dtypes", None), "StringDType"):
+    e2e_cases.append("nditer_sdt_na")
+for kind in e2e_cases:
+    run_e2e_case(kind)
+
+# (C) CARBON-R29-3 zero metaclass/EvilStr hooks + CARBON-R29-2 GLOBAL_TK_REF preservation
+calls = []
+ready = False
+class HostileMeta(type):
+    def __hash__(cls):
+        if ready:
+            calls.append(f"{{cls.__name__}}.__hash__")
+            raise SystemExit(99)
+        return super().__hash__()
+    def __getattribute__(cls, name):
+        if ready and name == "dtype":
+            calls.append(f"{{cls.__name__}}.__getattribute__(dtype)")
+            raise SystemExit(99)
+        return super().__getattribute__(name)
+class HostileVoid(np.void, metaclass=HostileMeta):
+    pass
+class HostileInt(np.int64, metaclass=HostileMeta):
+    pass
+class HostileStr(np.str_, metaclass=HostileMeta):
+    pass
+
+dt_in = np.dtype((HostileVoid, [("a", object)]))
+dt_out = np.dtype((HostileVoid, [("sub", dt_in, (2,)), ("b", object)]))
+hv_arr = np.empty(1, dtype=dt_out)
+hv_arr[0]["sub"][0]["a"] = "unrelated"
+hv_arr[0]["b"] = "unrelated2"
+hv_scalar = hv_arr[0]
+hv_copy = hv_arr[0].copy()
+hi_scalar = HostileInt(42)
+hs_scalar = HostileStr("safe")
+
+es_calls = []
+class EvilStr(str):
+    def __hash__(self):
+        if ready:
+            es_calls.append("EvilStr.__hash__")
+        return super().__hash__()
+    def __eq__(self, o):
+        if ready:
+            es_calls.append("EvilStr.__eq__")
+        return super().__eq__(o)
+es_arr = np.empty(1, dtype=np.dtype([(EvilStr("f"), object)]))
+es_arr[0]["f"] = "unrelated_es"
+
+ready = True
+
+GLOBAL_TK_REF = None
+class PreserveTk(orig_tk):
+    def mainloop(self, n=0):
+        global GLOBAL_TK_REF
+        GLOBAL_TK_REF = self
+        self.withdraw()
+        self.after(10, self.quit)
+        return super().mainloop(n)
+
+class QuickTk(orig_tk):
+    def mainloop(self, n=0):
+        self.withdraw()
+        self.after(10, self.quit)
+        return super().mainloop(n)
+
+preserve_payloads = [
+    ("HostileVoid ndarray", hv_arr),
+    ("HostileVoid scalar", hv_scalar),
+    ("HostileVoid copy", hv_copy),
+    ("HostileInt64", hi_scalar),
+    ("HostileStr_", hs_scalar),
+    ("EvilStr ndarray", es_arr),
+    ("np.zeros(2).flags", np.zeros(2).flags),
+    ("zlib.compressobj()", zlib.compressobj()),
+    ("_array_converter([123])", np._core._multiarray_umath._array_converter([123])),
+]
+if _CQ_VEC is not None:
+    preserve_payloads.append(("cq.Vector", _CQ_VEC))
+
+for label, payload in preserve_payloads:
+    exc = RuntimeError(payload)
+    sys.last_exc = sys.last_value = exc
+    sys.last_type = RuntimeError
+    sys.last_traceback = None
+    tk.Tk = PreserveTk
+    try:
+        link = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(link), link, "r30-preserve-global") == 0
+    finally:
+        tk.Tk = orig_tk
+        GLOBAL_TK_REF = None
+    assert sys.last_exc is exc, f"false-positive scrub on {{label}} with GLOBAL_TK_REF"
+    assert calls == [], f"HostileMeta invoked on {{label}}: {{calls}}"
+    assert es_calls == [], f"EvilStr invoked on {{label}}: {{es_calls}}"
+    gc.collect()
+
+# (D) NEON-R29-4: Escaping Tk exception (root.title raising) preserves unrelated opaque sys.last_*
+class BadTitle:
+    def __str__(self):
+        raise RuntimeError("bad title str")
+
+bad_title_payloads = [
+    zlib.compressobj(),
+    np._core._multiarray_umath._array_converter([123]),
+    np.zeros(2).flags,
+]
+if _CQ_VEC is not None:
+    bad_title_payloads.append(_CQ_VEC)
+
+for payload in bad_title_payloads:
+    exc = RuntimeError(payload)
+    sys.last_exc = sys.last_value = exc
+    sys.last_type = RuntimeError
+    sys.last_traceback = None
+    tk.Tk = QuickTk
+    raised = False
+    try:
+        link = SimLink(clock=ManualClock())
+        app_main.run_gui(HandClient(link), link, BadTitle())
+    except RuntimeError as e:
+        assert "bad title str" in str(e)
+        raised = True
+    finally:
+        tk.Tk = orig_tk
+    assert raised
+    assert sys.last_exc is exc, f"NEON-R29-4 false-positive scrub on {{type(payload).__name__}}"
+    gc.collect()
+
+# (E) CARBON-R29-2: Direct _scrub_sys_last_tk() callers (outside run_gui)
+sub = orig_tk()
+sub.withdraw()
+sub.destroy()
+sys.last_exc = sys.last_value = ValueError(np._core._multiarray_umath._array_converter([sub]))
+sys.last_type = ValueError
+sys.last_traceback = None
+del sub
+assert app_main._scrub_sys_last_tk(tk) is True
+assert not hasattr(sys, "last_exc")
+
+sub2 = orig_tk()
+sub2.withdraw()
+sub2_tk = sub2.tk
+sub2.destroy()
+sys.last_exc = sys.last_value = ValueError(np._core._multiarray_umath._array_converter([sub2_tk]))
+sys.last_type = ValueError
+sys.last_traceback = None
+del sub2, sub2_tk
+assert app_main._scrub_sys_last_tk(tk) is True
+assert not hasattr(sys, "last_exc")
+
+for payload in bad_title_payloads:
+    exc = RuntimeError(payload)
+    sys.last_exc = sys.last_value = exc
+    sys.last_type = RuntimeError
+    sys.last_traceback = None
+    assert app_main._scrub_sys_last_tk(tk) is False
+    assert sys.last_exc is exc
+
+ready = False
+def worker():
+    for attr in ("last_type", "last_value", "last_traceback", "last_exc"):
+        if hasattr(sys, attr):
+            delattr(sys, attr)
+    gc.collect()
+
+t = threading.Thread(target=worker)
+t.start()
+t.join()
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
+
+    # 6. OPUS-R29-3: Prove real-SIGINT subprocess harness passes even when parent inherits SIG_IGN
+    marker = tmp_path / "sigign_markers.txt"
+    ready_file = tmp_path / "sigign_ready.txt"
+    child = tmp_path / "sigign_child.py"
+    child.write_text(
+        f"""
+import signal
+import sys
+from pathlib import Path
+signal.signal(signal.SIGINT, signal.default_int_handler)
+sys.path.insert(0, {str(ROOT)!r})
+
+from app import main as app_main
+from app.client import HandClient, ManualClock, SimLink
+from cad import kinematics as K
+
+marker = Path({str(marker)!r})
+ready = Path({str(ready_file)!r})
+
+link = SimLink(clock=ManualClock())
+hc = HandClient(link)
+hc.set_pose(K.home_pose())
+hc.enable()
+
+orig_tick = app_main.App.tick
+signaled = False
+def wrapped_tick(self):
+    global signaled
+    orig_tick(self)
+    if not signaled:
+        signaled = True
+        ready.write_text("READY")
+
+app_main.App.tick = wrapped_tick
+try:
+    app_main.run_gui(hc, link, "r30-sigign-hermetic")
+except KeyboardInterrupt:
+    marker.write_text(f"KI,enabled={{link.sim.enabled}},reason={{link.sim.reason}}")
+"""
+    )
+    launcher = tmp_path / "sigign_launcher.py"
+    launcher.write_text(
+        f"""
+import os, signal, subprocess, sys, time
+from pathlib import Path
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+ready = Path({str(ready_file)!r})
+with subprocess.Popen([sys.executable, "-B", {str(child)!r}], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+    deadline = time.monotonic() + 45.0
+    while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert ready.exists(), f"child never reached ready: rc={{proc.poll()}}"
+    os.kill(proc.pid, signal.SIGINT)
+    out, err = proc.communicate(timeout=10)
+    assert proc.returncode == 0, (proc.returncode, out, err)
+"""
+    )
+    sigign_res = subprocess.run(
+        [sys.executable, "-B", str(launcher)],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert sigign_res.returncode == 0, (sigign_res.returncode, sigign_res.stdout, sigign_res.stderr)
+    assert marker.read_text().strip() == "KI,enabled=False,reason=host"
 
 

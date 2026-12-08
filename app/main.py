@@ -194,16 +194,38 @@ _EXC_ARGS_GET = BaseException.args.__get__
 _EXC_DICT_GET = BaseException.__dict__["__dict__"].__get__
 _EXC_GROUP_EXCS_GET = BaseExceptionGroup.exceptions.__get__
 _MV_OBJ_GET = memoryview.obj.__get__
+_CODE_ATTR_GETTERS = tuple(
+    types.CodeType.__dict__[name].__get__
+    for name in (
+        "co_consts",
+        "co_names",
+        "co_varnames",
+        "co_freevars",
+        "co_cellvars",
+        "co_code",
+        "co_linetable",
+        "co_exceptiontable",
+        "co_filename",
+        "co_name",
+        "co_qualname",
+    )
+    if name in types.CodeType.__dict__
+)
 _NP_NDARRAY_BASE_GET = np.ndarray.base.__get__
 _NP_NDARRAY_DTYPE_GET = np.ndarray.dtype.__get__
 _NP_NDARRAY_FLAT_GET = np.ndarray.flat.__get__
-_NP_GENERIC_BASE_GET = np.generic.base.__get__
-_NP_GENERIC_DTYPE_GET = np.generic.dtype.__get__
+_NP_NDARRAY_VIEW = np.ndarray.__dict__["view"]
+_NP_NDARRAY_GETITEM = np.ndarray.__getitem__
+_NP_VOID_BASE_GET = np.void.__dict__["base"].__get__
+_NP_VOID_DTYPE_GET = np.void.__dict__["dtype"].__get__
 _NP_GENERIC_ITEM = np.generic.__dict__["item"]
-_NP_DTYPE_HASOBJECT_GET = np.dtype.hasobject.__get__
-_NP_DTYPE_METADATA_GET = np.dtype.metadata.__get__
-_NP_DTYPE_FIELDS_GET = np.dtype.fields.__get__
-_NP_DTYPE_BASE_GET = np.dtype.base.__get__
+_NP_DTYPE_TYPE_GET = np.dtype.__dict__["type"].__get__
+_NP_DTYPE_HASOBJECT_GET = np.dtype.__dict__["hasobject"].__get__
+_NP_DTYPE_METADATA_GET = np.dtype.__dict__["metadata"].__get__
+_NP_DTYPE_FIELDS_GET = np.dtype.__dict__["fields"].__get__
+_NP_DTYPE_SUBDTYPE_GET = np.dtype.__dict__["subdtype"].__get__
+_NP_DTYPE_BASE_GET = np.dtype.__dict__["base"].__get__
+_NP_DTYPE_NAMES_GET = np.dtype.__dict__["names"].__get__
 _NP_DTYPE_META = type(np.dtype)
 _NP_STRING_DTYPE = getattr(getattr(np, "dtypes", None), "StringDType", None)
 _NP_STRING_DTYPE_NA_GET = (
@@ -214,10 +236,44 @@ _NP_STRING_DTYPE_NA_GET = (
 _NP_FLATITER_BASE_GET = np.flatiter.base.__get__
 _NP_BROADCAST_ITERS_GET = np.broadcast.iters.__get__
 _NP_NDITER_OPERANDS_GET = np.nditer.operands.__get__
-_NP_FLAGSOBJ_TYPE = type(np.empty(0).flags)
+_NP_NDITER_DTYPES_GET = np.nditer.dtypes.__get__
+_NP_NDITER_ITVIEWS_GET = np.nditer.itviews.__get__
 _DT_DATETIME_TZINFO_GET = datetime.datetime.tzinfo.__get__
 _DT_TIME_TZINFO_GET = datetime.time.tzinfo.__get__
+_DT_TIMEZONE_UTCOFFSET = datetime.timezone.utcoffset
 _DT_TIMEZONE_TZNAME = datetime.timezone.tzname
+
+
+def _collect_builtin_non_heap_subclasses(root_cls: type) -> tuple[type, ...]:
+    out: list[type] = []
+    stack = [root_cls]
+    seen: set[int] = set()
+    while stack:
+        cls = stack.pop()
+        cid = id(cls)
+        if cid in seen:
+            continue
+        seen.add(cid)
+        if not (_TYPE_FLAGS_GET(cls, type) & _TPFLAGS_HEAPTYPE):
+            out.append(cls)
+            stack.extend(cls.__subclasses__())
+    return tuple(out)
+
+
+def _collect_builtin_dtype_types() -> tuple[type, ...]:
+    out: list[type] = []
+    seen: set[int] = set()
+    for cls in vars(getattr(np, "dtypes", None) or types.SimpleNamespace()).values():
+        if isinstance(cls, type) and issubclass(cls, np.dtype):
+            for base in _TYPE_MRO_GET(cls, type):
+                bid = id(base)
+                if bid not in seen and not (_TYPE_FLAGS_GET(base, type) & _TPFLAGS_HEAPTYPE):
+                    seen.add(bid)
+                    out.append(base)
+    return tuple(out)
+
+
+_TK_SCAN_KNOWN_NP_DTYPE_TYPES = _collect_builtin_dtype_types()
 _TK_SCAN_KNOWN_NON_GC_TYPES = (
     object,
     *_TK_SCAN_SKIP_EXACT_TYPES,
@@ -230,13 +286,40 @@ _TK_SCAN_KNOWN_NON_GC_TYPES = (
     datetime.tzinfo,
     decimal.Decimal,
     np.ndarray,
-    np.generic,
     np.dtype,
+    *_TK_SCAN_KNOWN_NP_DTYPE_TYPES,
+    *_collect_builtin_non_heap_subclasses(np.generic),
     np.flatiter,
     np.broadcast,
     np.nditer,
 )
 _TK_SCAN_KNOWN_NON_GC_IDS = frozenset(map(id, _TK_SCAN_KNOWN_NON_GC_TYPES))
+
+
+def _dtype_has_only_exact_str_keys(dt: np.dtype, *, _depth: int = 0) -> bool:
+    """Return True iff every field/title key in *dt* (recursively) is an exact str so
+    NumPy C field lookup / void.item() can never invoke user str-subclass __hash__/__eq__."""
+    if _depth > 32:
+        return False
+    fields = _NP_DTYPE_FIELDS_GET(dt)
+    if fields is not None:
+        names = _NP_DTYPE_NAMES_GET(dt)
+        if type(names) is not tuple:
+            return False
+        for name in names:
+            if type(name) is not str:
+                return False
+        for key, spec in fields.items():
+            if type(key) is not str:
+                return False
+            if type(spec) is tuple and spec:
+                if not _dtype_has_only_exact_str_keys(spec[0], _depth=_depth + 1):
+                    return False
+    sub = _NP_DTYPE_SUBDTYPE_GET(dt)
+    if type(sub) is tuple and sub:
+        if not _dtype_has_only_exact_str_keys(sub[0], _depth=_depth + 1):
+            return False
+    return True
 
 
 def _record_detached_tb_note(exc: BaseException, tb) -> None:
@@ -409,17 +492,24 @@ def _scan_tk_ref(
 
     - *found* is True if any object transitively pins a Tk/App instance (or one of *target_ids*)
       via tracebacks, frames (including non-module f_globals/f_builtins), functions (including
-      non-module __globals__/__builtins__), code constants, closures, annotations, type params,
-      bound methods, functools.partial, heap classes, memoryviews, NumPy arrays/scalars/dtypes/
-      iterators/flags, datetime/time tzinfo, containers, object __dict__/__slots__, or chained
-      exceptions, or if a traversal cap or unexpected error occurs (fail-closed).
+      non-module __globals__/__builtins__), all CodeType PyObject* slots, closures, annotations,
+      type params, bound methods, functools.partial, heap classes, memoryviews, NumPy arrays/
+      scalars/dtypes/iterators, datetime/time/timezone tzinfo & offset/name, containers, object
+      __dict__/__slots__, or chained exceptions, or if a traversal cap or unexpected error occurs
+      (fail-closed).
     - *saw_opaque* is True if the scan visited any non-GC C type outside the explicitly
-      inspected/safe-leaf set, signaling callers with a live Tk handle to verify refcount/
-      weakref liveness after GC and fail closed if Tk is still alive (OPUS-R28-2).
+      audited/allowlisted set (or a custom np.void/str-subclass structured scalar whose C object
+      slots cannot be read without invoking user hooks), signaling callers to run the reverse-BFS
+      unaccounted-refcount liveness check after GC (OPUS-R28-2, CARBON-R29-2, CARBON-R29-3).
+    - Every object added to *seen* is held in *keepalive* for the scan's duration and cleared in
+      ``finally:`` so CPython allocator address reuse on scan-created temporaries can never skip
+      subgraphs (OPUS-R29-1).
     - Type checks use pure pointer/id identity and pure-C descriptors so zero user properties,
       descriptors, __getattr__, or metaclass __hash__/__eq__/__getattribute__ can ever run
-      (OPUS-R28-1, CARBON-R28-1, CARBON-R28-2)."""
+      (OPUS-R28-1, CARBON-R28-1, CARBON-R28-2, CARBON-R29-3)."""
     saw_opaque = False
+    queue: collections.deque[tuple[object, int]] = collections.deque()
+    keepalive: list[object] = []
     try:
         live_module_skip_ids: set[int] = {id(builtins.__dict__)}
         for mod in tuple(sys.modules.values()):
@@ -429,7 +519,6 @@ def _scan_tk_ref(
                 if mod_dict is not None:
                     live_module_skip_ids.add(id(mod_dict))
 
-        queue: collections.deque[tuple[object, int]] = collections.deque()
         seen: set[int] = set()
         type_opaque_cache: dict[int, bool] = {}
         flat_steps = 0
@@ -451,6 +540,7 @@ def _scan_tk_ref(
             if (max_depth is not None and depth > max_depth) or len(seen) + flat_steps >= max_nodes:
                 return True
             seen.add(cand_id)
+            keepalive.append(candidate)
             queue.append((candidate, depth))
             return False
 
@@ -469,11 +559,7 @@ def _scan_tk_ref(
                 is_opaque = False
                 for base in _TYPE_MRO_GET(obj_type, type):
                     if not (_TYPE_FLAGS_GET(base, type) & _TPFLAGS_HAVE_GC):
-                        if (
-                            id(base) not in _TK_SCAN_KNOWN_NON_GC_IDS
-                            and type(base) is not _NP_DTYPE_META
-                            and not issubclass(base, np.generic)
-                        ):
+                        if id(base) not in _TK_SCAN_KNOWN_NON_GC_IDS:
                             is_opaque = True
                             break
                 type_opaque_cache[obj_type_id] = is_opaque
@@ -523,13 +609,11 @@ def _scan_tk_ref(
                 continue
 
             if obj_type is types.CodeType:
-                for child in (obj.co_consts, obj.co_filename, obj.co_name, obj.co_qualname):
-                    if _enqueue(child, next_depth):
+                for getter in _CODE_ATTR_GETTERS:
+                    child = getter(obj)
+                    if child is not None and _enqueue(child, next_depth):
                         return True, saw_opaque
                 continue
-
-            if obj_type is _NP_FLAGSOBJ_TYPE:
-                return True, True
 
             if obj_type is np.flatiter:
                 flat_base = _NP_FLATITER_BASE_GET(obj)
@@ -544,15 +628,19 @@ def _scan_tk_ref(
                 continue
 
             if obj_type is np.nditer:
-                try:
-                    operands = _NP_NDITER_OPERANDS_GET(obj)
-                except ValueError:
-                    operands = None
-                if operands is not None and _enqueue(operands, next_depth):
-                    return True, saw_opaque
+                for getter in (_NP_NDITER_OPERANDS_GET, _NP_NDITER_DTYPES_GET, _NP_NDITER_ITVIEWS_GET):
+                    try:
+                        part = getter(obj)
+                    except ValueError:
+                        part = None
+                    if part is not None and _enqueue(part, next_depth):
+                        return True, saw_opaque
                 continue
 
             if obj_type is datetime.timezone:
+                tz_offset = _DT_TIMEZONE_UTCOFFSET(obj, None)
+                if tz_offset is not None and _enqueue(tz_offset, next_depth):
+                    return True, saw_opaque
                 tz_name = _DT_TIMEZONE_TZNAME(obj, None)
                 if tz_name is not None and _enqueue(tz_name, next_depth):
                     return True, saw_opaque
@@ -576,33 +664,63 @@ def _scan_tk_ref(
                 if arr_dtype is not None:
                     if _enqueue(arr_dtype, next_depth):
                         return True, saw_opaque
-                    if _NP_DTYPE_HASOBJECT_GET(arr_dtype):
-                        for item in _NP_NDARRAY_FLAT_GET(obj):
-                            if item is not None and _enqueue(item, next_depth):
-                                return True, saw_opaque
-                            flat_steps += 1
-                            if len(seen) + flat_steps >= max_nodes:
-                                return True, saw_opaque
-            elif issubclass(obj_type, np.generic):
-                gen_base = _NP_GENERIC_BASE_GET(obj)
-                if gen_base is not None and _enqueue(gen_base, next_depth):
+                    if _NP_DTYPE_HASOBJECT_GET(arr_dtype) and type(arr_dtype) is not _NP_STRING_DTYPE:
+                        base_arr = _NP_NDARRAY_VIEW(obj, np.ndarray)
+                        arr_fields = _NP_DTYPE_FIELDS_GET(arr_dtype)
+                        if arr_fields is not None:
+                            if _dtype_has_only_exact_str_keys(arr_dtype):
+                                arr_names = _NP_DTYPE_NAMES_GET(arr_dtype)
+                                for fname in arr_names:
+                                    spec = arr_fields[fname]
+                                    if _NP_DTYPE_HASOBJECT_GET(spec[0]):
+                                        field_arr = _NP_NDARRAY_GETITEM(base_arr, fname)
+                                        if _enqueue(field_arr, next_depth):
+                                            return True, saw_opaque
+                            else:
+                                saw_opaque = True
+                        elif _NP_DTYPE_SUBDTYPE_GET(arr_dtype) is None:
+                            for item in _NP_NDARRAY_FLAT_GET(base_arr):
+                                if item is not None and _enqueue(item, next_depth):
+                                    return True, saw_opaque
+                                flat_steps += 1
+                                if len(seen) + flat_steps >= max_nodes:
+                                    return True, saw_opaque
+                        else:
+                            saw_opaque = True
+            elif issubclass(obj_type, np.void):
+                void_base = _NP_VOID_BASE_GET(obj)
+                if void_base is not None and _enqueue(void_base, next_depth):
                     return True, saw_opaque
-                gen_dtype = _NP_GENERIC_DTYPE_GET(obj)
-                if gen_dtype is not None:
-                    if _enqueue(gen_dtype, next_depth):
+                void_dtype = _NP_VOID_DTYPE_GET(obj)
+                if void_dtype is not None:
+                    if _enqueue(void_dtype, next_depth):
                         return True, saw_opaque
-                    if _NP_DTYPE_HASOBJECT_GET(gen_dtype):
-                        if _enqueue(_NP_GENERIC_ITEM(obj), next_depth):
-                            return True, saw_opaque
+                    if _NP_DTYPE_HASOBJECT_GET(void_dtype):
+                        if (
+                            obj_type is np.void or obj_type is np.record
+                        ) and _dtype_has_only_exact_str_keys(void_dtype):
+                            if _enqueue(_NP_GENERIC_ITEM(obj), next_depth):
+                                return True, saw_opaque
+                        else:
+                            saw_opaque = True
             elif type(obj_type) is _NP_DTYPE_META or obj_type is np.dtype:
+                dt_type = _NP_DTYPE_TYPE_GET(obj)
+                if dt_type is not None and _enqueue(dt_type, next_depth):
+                    return True, saw_opaque
                 dt_meta = _NP_DTYPE_METADATA_GET(obj)
                 if dt_meta is not None and _enqueue(dt_meta, next_depth):
                     return True, saw_opaque
                 dt_fields = _NP_DTYPE_FIELDS_GET(obj)
                 if dt_fields is not None and _enqueue(dt_fields, next_depth):
                     return True, saw_opaque
+                dt_sub = _NP_DTYPE_SUBDTYPE_GET(obj)
+                if dt_sub is not None and _enqueue(dt_sub, next_depth):
+                    return True, saw_opaque
                 dt_base = _NP_DTYPE_BASE_GET(obj)
                 if dt_base is not None and dt_base is not obj and _enqueue(dt_base, next_depth):
+                    return True, saw_opaque
+                dt_names = _NP_DTYPE_NAMES_GET(obj)
+                if dt_names is not None and _enqueue(dt_names, next_depth):
                     return True, saw_opaque
                 if _NP_STRING_DTYPE_NA_GET is not None and obj_type is _NP_STRING_DTYPE:
                     na_obj = _NP_STRING_DTYPE_NA_GET(obj)
@@ -640,6 +758,127 @@ def _scan_tk_ref(
         return False, saw_opaque
     except Exception:  # noqa: BLE001
         return True, True
+    finally:
+        keepalive.clear()
+        queue.clear()
+
+
+def _unaccounted_refcount_and_referrers(node: object) -> tuple[int, list[object]]:
+    """Return ``(unaccounted_refs, gc_referrers)`` for *node*.
+
+    Caller must pass *node* directly from a GC container (e.g. ``queue[0]``) without holding an
+    extra unmaterialized fast-local reference to *node* so the exact overhead is 2 (parameter
+    ``node`` + temporary arg to ``sys.getrefcount``)."""
+    rc = sys.getrefcount(node)
+    refs = gc.get_referrers(node)
+    gc_edges = 0
+    for rr in refs:
+        for it in gc.get_referents(rr):
+            if it is node:
+                gc_edges += 1
+    return rc - 2 - gc_edges, refs
+
+
+def _has_unaccounted_opaque_tk_pin(
+    tk_types: tuple[type, ...],
+    *,
+    target_ids: set[int] | None = None,
+    tracked_interps: list[object] | tuple[object, ...] = (),
+    extra_own_ids: set[int] | None = None,
+    max_nodes: int = 50_000,
+) -> bool:
+    """Return True iff any live Tk/App object (primary, secondary, or tracked TkappType) or any
+    transitive GC holder of one has a strong reference unaccounted for by GC-tracked referrers.
+
+    Distinguishes genuine opaque non-GC C pins (e.g. ``_array_converter([sub])``, ``arr.flags``,
+    custom ``np.void`` scalars) from pure-Python module globals (e.g. ``GLOBAL_TK_REF = root``),
+    so unrelated opaque objects in ``sys.last_*`` (``np.zeros(2).flags``, ``cq.Vector``,
+    ``zlib.compressobj()``) are preserved even while ``GLOBAL_TK_REF`` is live (CARBON-R29-2)."""
+    queue: collections.deque[object] = collections.deque()
+    keepalive: list[object] = []
+    try:
+        gc.collect()
+
+        live_module_dict_ids: set[int] = {id(builtins.__dict__)}
+        for mod in tuple(sys.modules.values()):
+            if mod is not None and issubclass(type(mod), types.ModuleType):
+                d = _MODULE_DICT_GET(mod)
+                if d is not None:
+                    live_module_dict_ids.add(id(d))
+
+        _tk = sys.modules.get("_tkinter")
+        tkapp_type_ids = frozenset(
+            id(cls)
+            for name in ("TkappType", "TkttType", "Tcl_Obj")
+            if type(cls := getattr(_tk, name, None)) is type
+        )
+
+        visited_ids: set[int] = set()
+
+        for interp in tracked_interps:
+            if interp is not None:
+                iid = id(interp)
+                if iid not in visited_ids:
+                    visited_ids.add(iid)
+                    keepalive.append(interp)
+                    queue.append(interp)
+        interp = None
+
+        all_gc = gc.get_objects()
+        for o in all_gc:
+            oid = id(o)
+            if issubclass(type(o), tk_types) or (target_ids and oid in target_ids):
+                if oid not in visited_ids:
+                    visited_ids.add(oid)
+                    keepalive.append(o)
+                    queue.append(o)
+            if tkapp_type_ids or target_ids:
+                for el in gc.get_referents(o):
+                    eid = id(el)
+                    if id(type(el)) in tkapp_type_ids or (target_ids and eid in target_ids):
+                        if eid not in visited_ids:
+                            visited_ids.add(eid)
+                            keepalive.append(el)
+                            queue.append(el)
+                el = None
+        all_gc = None
+        o = None
+
+        if not queue:
+            return False
+
+        own_container_ids: set[int] = {id(queue), id(keepalive)}
+        if type(tracked_interps) is list or type(tracked_interps) is tuple:
+            own_container_ids.add(id(tracked_interps))
+        if extra_own_ids:
+            own_container_ids.update(extra_own_ids)
+
+        while queue:
+            unacc, refs = _unaccounted_refcount_and_referrers(queue[0])
+            if unacc > 0:
+                refs = None
+                return True
+            queue.popleft()
+            for rr in refs:
+                rr_id = id(rr)
+                if rr_id in own_container_ids or rr_id in visited_ids or rr_id in live_module_dict_ids:
+                    continue
+                if len(visited_ids) >= max_nodes:
+                    refs = None
+                    rr = None
+                    return True
+                visited_ids.add(rr_id)
+                keepalive.append(rr)
+                queue.append(rr)
+            refs = None
+            rr = None
+
+        return False
+    except Exception:  # noqa: BLE001
+        return True
+    finally:
+        queue.clear()
+        keepalive.clear()
 
 
 def _obj_has_tk_ref(
@@ -653,18 +892,24 @@ def _obj_has_tk_ref(
     """Return True if any object in *roots* transitively pins a Tk/App instance (or one of
     *target_ids*) via pure-C FIFO BFS with zero user descriptor/property/__getattr__/
     metaclass execution (NEON-R26-3, NEON-R27-1, NEON-R27-3, CARBON-R27-1, CARBON-R27-2,
-    OPUS-R27-1, OPUS-R27-2, CARBON-R28-1, CARBON-R28-2, OPUS-R28-1, OPUS-R28-2).
+    OPUS-R27-1, OPUS-R27-2, CARBON-R28-1, CARBON-R28-2, OPUS-R28-1, OPUS-R28-2, CARBON-R29-2).
 
     Linear chain hops (tb_next, f_back, __cause__, __context__) do not count toward
-    *max_depth*. Fails closed (returns True) if a traversal cap is exceeded or an unexpected
-    error occurs so Tk references can never survive run_gui() teardown."""
-    return _scan_tk_ref(
+    *max_depth*. Fails closed (returns True) if a traversal cap is exceeded, an unexpected
+    error occurs, or an opaque non-GC C object is encountered while a live Tk object has an
+    unaccounted non-GC C reference."""
+    found, saw_opaque = _scan_tk_ref(
         roots,
         tk_types,
         target_ids,
         max_depth=max_depth,
         max_nodes=max_nodes,
-    )[0]
+    )
+    if found:
+        return True
+    if saw_opaque:
+        return _has_unaccounted_opaque_tk_pin(tk_types, target_ids=target_ids)
+    return False
 
 
 def _clear_sys_last_attrs() -> None:
@@ -682,14 +927,15 @@ def _clear_sys_last_attrs() -> None:
                 delattr(sys, attr)
 
 
-def _scrub_sys_last_tk(tk_mod, *targets) -> bool:
-    """Ensure no Tk/TkappObject/App references linger in sys.last_* after run_gui() teardown
-    while leaving unrelated pre-existing sys.last_* entries intact (NEON-R25-1, CARBON-R25-1,
-    OPUS-R25-1, NEON-R26-3, CARBON-R27-2, CARBON-R28-1, OPUS-R28-1, OPUS-R28-2).
+def _scrub_sys_last_tk(tk_mod, *targets, _tracked_interps=()) -> bool:
+    """Ensure no Tk/TkappObject/App references linger in sys.last_* after teardown while leaving
+    unrelated pre-existing sys.last_* entries intact (NEON-R25-1, CARBON-R25-1, OPUS-R25-1,
+    NEON-R26-3, CARBON-R27-2, CARBON-R28-1, OPUS-R28-1, OPUS-R28-2, CARBON-R29-2).
 
-    Returns True iff sys.last_* was not scrubbed on direct reachability and the scan visited
-    an opaque non-GC object, signaling callers holding a live Tk root/interp to verify
-    post-GC liveness and fail closed if Tk is still alive."""
+    When ``_scan_tk_ref`` encounters an opaque non-GC C object without direct reachability,
+    performs a post-GC reverse-BFS unaccounted-refcount check across all live Tk/App objects
+    (including secondary ``tk.Tk()`` instances and ``_tracked_interps``) and scrubs ``sys.last_*``
+    iff an unaccounted non-GC C pin exists. Returns True iff ``sys.last_*`` was scrubbed."""
     tk_type_list: list[type] = [App]
     for name in ("Misc", "Variable", "Image"):
         cls = getattr(tk_mod, name, None)
@@ -701,29 +947,60 @@ def _scrub_sys_last_tk(tk_mod, *targets) -> bool:
         if type(cls) is type:
             tk_type_list.append(cls)
     tk_types = tuple(tk_type_list)
-    target_ids = {t if type(t) is int else id(t) for t in targets if t is not None}
+
+    target_ids: set[int] = set()
+    tracked_list: list[object] = []
+    extra_own_ids: set[int] = set()
+    if type(_tracked_interps) is list or type(_tracked_interps) is tuple:
+        extra_own_ids.add(id(_tracked_interps))
+    for ti in _tracked_interps:
+        if ti is not None:
+            target_ids.add(id(ti))
+            tracked_list.append(ti)
+    ti = None
+    for t in targets:
+        if t is None:
+            continue
+        if type(t) is int:
+            target_ids.add(t)
+        else:
+            target_ids.add(id(t))
+            tracked_list.append(t)
+    t = None
     targets = ()
+    _tracked_interps = ()
 
-    roots = tuple(
-        val
-        for val in (
-            getattr(sys, "last_traceback", None),
-            getattr(sys, "last_exc", None),
-            getattr(sys, "last_value", None),
-            getattr(sys, "last_type", None),
+    try:
+        roots = tuple(
+            val
+            for val in (
+                getattr(sys, "last_traceback", None),
+                getattr(sys, "last_exc", None),
+                getattr(sys, "last_value", None),
+                getattr(sys, "last_type", None),
+            )
+            if val is not None
         )
-        if val is not None
-    )
-    if not roots:
-        return False
-    scrub_all, saw_opaque = _scan_tk_ref(roots, tk_types, target_ids)
-    roots = ()
+        if not roots:
+            return False
+        scrub_all, saw_opaque = _scan_tk_ref(roots, tk_types, target_ids)
+        roots = ()
 
-    if scrub_all:
-        _clear_sys_last_attrs()
-        gc.collect()
+        if not scrub_all and saw_opaque:
+            scrub_all = _has_unaccounted_opaque_tk_pin(
+                tk_types,
+                target_ids=target_ids,
+                tracked_interps=tracked_list,
+                extra_own_ids=extra_own_ids,
+            )
+
+        if scrub_all:
+            _clear_sys_last_attrs()
+            gc.collect()
+            return True
         return False
-    return saw_opaque
+    finally:
+        tracked_list.clear()
 
 
 class App:
@@ -1435,6 +1712,10 @@ def _run_gui_body(hc: HandClient, link, title: str, camera: int | None = None) -
     _unwind_toplevels = None
     _report_callback_exception = None
     fallback_closed = False
+    _tk_c_mod = sys.modules.get("_tkinter")
+    orig_tk_create = getattr(_tk_c_mod, "create", None) if _tk_c_mod is not None else None
+    tracked_interps: list[object] = []
+    _track_tk_create = None
 
     def _teardown() -> None:
         nonlocal fallback_closed
@@ -1463,31 +1744,44 @@ def _run_gui_body(hc: HandClient, link, title: str, camera: int | None = None) -
                         pass
 
     try:
-        root = tk.Tk()
         try:
-            root_wr = weakref.ref(root)
-        except TypeError:
-            root_wr = None
-        if is_main:
-            # Tk 9 on macOS installs a C-level SIGINT handler (Tcl_Exit(1)) in TkpInit that bypasses Python's
-            # KeyboardInterrupt / finally teardown; restore default_int_handler (or keep SIG_IGN if ignored)
-            # so Ctrl-C sends X and closes the port cleanly, then restore prev_sigint in finally (DEEP-H1FW-M7, NEON-R19-4).
-            signal.signal(
-                signal.SIGINT,
-                signal.SIG_IGN if prev_sigint == signal.SIG_IGN else signal.default_int_handler,
-            )
-        interrupted = False
-        tk_interp = getattr(root, "tk", None)
-        if tk_interp is not None and hasattr(tk_interp, "eval"):
-            # On Python 3.12 + macOS Tk 9, SIGINT delivered on entry to tkinter.CallWrapper.__call__ raises
-            # KeyboardInterrupt before CallWrapper's try/except, bypassing report_callback_exception: _tkinter
-            # records errorInCmd=1 and returns TCL_ERROR with an empty message to Tcl, which invokes interp
-            # bgerror while a nested `tkwait window` on any child Toplevel otherwise
-            # stays blocked forever. Unwinding child Toplevels (never root itself inside a callback, which
-            # frees Tcl_Interp under active AfterProc on Tk 9) exits tkwait immediately so mainloop raises
-            # KeyboardInterrupt and finally sends X, closes link, and destroys root (CARBON-R19-1).
-            tk_interp.eval(
-                """
+            if callable(orig_tk_create):
+
+                def _track_tk_create(*c_args, **c_kwargs):
+                    interp = orig_tk_create(*c_args, **c_kwargs)
+                    tracked_interps.append(interp)
+                    return interp
+
+                try:
+                    _tk_c_mod.create = _track_tk_create
+                except (AttributeError, TypeError):
+                    orig_tk_create = None
+                    _track_tk_create = None
+            root = tk.Tk()
+            try:
+                root_wr = weakref.ref(root)
+            except TypeError:
+                root_wr = None
+            if is_main:
+                # Tk 9 on macOS installs a C-level SIGINT handler (Tcl_Exit(1)) in TkpInit that bypasses Python's
+                # KeyboardInterrupt / finally teardown; restore default_int_handler (or keep SIG_IGN if ignored)
+                # so Ctrl-C sends X and closes the port cleanly, then restore prev_sigint in finally (DEEP-H1FW-M7, NEON-R19-4).
+                signal.signal(
+                    signal.SIGINT,
+                    signal.SIG_IGN if prev_sigint == signal.SIG_IGN else signal.default_int_handler,
+                )
+            interrupted = False
+            tk_interp = getattr(root, "tk", None)
+            if tk_interp is not None and hasattr(tk_interp, "eval"):
+                # On Python 3.12 + macOS Tk 9, SIGINT delivered on entry to tkinter.CallWrapper.__call__ raises
+                # KeyboardInterrupt before CallWrapper's try/except, bypassing report_callback_exception: _tkinter
+                # records errorInCmd=1 and returns TCL_ERROR with an empty message to Tcl, which invokes interp
+                # bgerror while a nested `tkwait window` on any child Toplevel otherwise
+                # stays blocked forever. Unwinding child Toplevels (never root itself inside a callback, which
+                # frees Tcl_Interp under active AfterProc on Tk 9) exits tkwait immediately so mainloop raises
+                # KeyboardInterrupt and finally sends X, closes link, and destroys root (CARBON-R19-1).
+                tk_interp.eval(
+                    """
 set _hand1_orig_bgerror [interp bgerror {}]
 proc _hand1_unwind_toplevels {parent} {
     foreach w [winfo children $parent] {
@@ -1511,79 +1805,101 @@ proc _hand1_bgerror {msg opts} {
 }
 interp bgerror {} _hand1_bgerror
 """
-            )
+                )
 
-        def _unwind_toplevels() -> None:
-            if tk_interp is not None and hasattr(tk_interp, "eval"):
-                try:
-                    tk_interp.eval("_hand1_unwind_toplevels .")
-                except Exception:  # noqa: BLE001, S110
-                    pass
-
-        def _report_callback_exception(exc, val, tb) -> None:
-            nonlocal interrupted
-            try:
-                if isinstance(exc, type) and issubclass(exc, KeyboardInterrupt):
-                    interrupted = True
-                    # Destroy child modal Toplevels (unblocking tkwait window without destroying root mid-callback)
-                    # and quit mainloop so finally below sends X, closes link, and destroys root safely (DEEP-H1FW-M7, CARBON-R19-1).
-                    _unwind_toplevels()
+            def _unwind_toplevels() -> None:
+                if tk_interp is not None and hasattr(tk_interp, "eval"):
                     try:
-                        root.quit()
+                        tk_interp.eval("_hand1_unwind_toplevels .")
                     except Exception:  # noqa: BLE001, S110
                         pass
-                    return
-                if interrupted:
-                    return
-                # Format and print directly to sys.stderr instead of calling tk.Tk.report_callback_exception,
-                # which writes sys.last_exc/sys.last_value/sys.last_traceback pinning CallWrapper/Misc.mainloop/
-                # callit.__closure__ -> root -> TkappObject past run_gui() (NEON-R25-1, CARBON-R25-1, OPUS-R25-1).
-                if sys.stderr is not None:
-                    try:
-                        print("Exception in Tkinter callback", file=sys.stderr)
-                        traceback.print_exception(exc, val, tb, file=sys.stderr)
-                    except (OSError, ValueError):
-                        pass
-            finally:
+
+            def _report_callback_exception(exc, val, tb) -> None:
+                nonlocal interrupted
                 try:
-                    _clear_exc_frames(val, preserve_tb=False)
+                    if isinstance(exc, type) and issubclass(exc, KeyboardInterrupt):
+                        interrupted = True
+                        # Destroy child modal Toplevels (unblocking tkwait window without destroying root mid-callback)
+                        # and quit mainloop so finally below sends X, closes link, and destroys root safely (DEEP-H1FW-M7, CARBON-R19-1).
+                        _unwind_toplevels()
+                        try:
+                            root.quit()
+                        except Exception:  # noqa: BLE001, S110
+                            pass
+                        return
+                    if interrupted:
+                        return
+                    # Format and print directly to sys.stderr instead of calling tk.Tk.report_callback_exception,
+                    # which writes sys.last_exc/sys.last_value/sys.last_traceback pinning CallWrapper/Misc.mainloop/
+                    # callit.__closure__ -> root -> TkappObject past run_gui() (NEON-R25-1, CARBON-R25-1, OPUS-R25-1).
+                    if sys.stderr is not None:
+                        try:
+                            print("Exception in Tkinter callback", file=sys.stderr)
+                            traceback.print_exception(exc, val, tb, file=sys.stderr)
+                        except (OSError, ValueError):
+                            pass
                 finally:
                     try:
-                        if type(tb) is types.TracebackType:
-                            traceback.clear_frames(tb)
+                        _clear_exc_frames(val, preserve_tb=False)
                     finally:
-                        exc = None
-                        val = None
-                        tb = None
+                        try:
+                            if type(tb) is types.TracebackType:
+                                traceback.clear_frames(tb)
+                        finally:
+                            exc = None
+                            val = None
+                            tb = None
 
-        root.report_callback_exception = _report_callback_exception
-        root.title(title)
-        app = App(root, hc, link, camera)
-        root.protocol("WM_DELETE_WINDOW", app.close)
-        try:
-            root.mainloop()
-        except KeyboardInterrupt as kb_exc:
-            _clear_exc_frames(kb_exc)
-            interrupted = True
-        if interrupted:
-            raise KeyboardInterrupt
-    finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, breaks Tk closure cycles, scrubs sys.last_* (with post-GC liveness check for opaque C containers), drops tk_interp on the Tk thread, and restores SIGINT (CARBON-R13-3, DEEP-H1FW-M7, NEON-R19-4, CARBON-R19-1, CARBON-R23-1, CARBON-R24-1, NEON-R25-1, CARBON-R25-1, OPUS-R25-1, OPUS-R28-2)
+            root.report_callback_exception = _report_callback_exception
+            root.title(title)
+            app = App(root, hc, link, camera)
+            root.protocol("WM_DELETE_WINDOW", app.close)
+            try:
+                root.mainloop()
+            except KeyboardInterrupt as kb_exc:
+                _clear_exc_frames(kb_exc)
+                interrupted = True
+            if interrupted:
+                raise KeyboardInterrupt
+        except BaseException as body_exc:
+            # Clear frames on any escaping Tk/App exception BEFORE finally runs _scrub_sys_last_tk
+            # so active traceback frames holding self=root cannot falsely trigger opaque scrubbing
+            # of unrelated sys.last_* entries (NEON-R29-4).
+            _clear_exc_frames(body_exc)
+            raise
+    finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, breaks Tk closure cycles, scrubs sys.last_* (with post-GC reverse-BFS refcount check for opaque C containers across primary & secondary Tk instances), drops all tracked interps on the Tk thread, and restores SIGINT (CARBON-R13-3, DEEP-H1FW-M7, NEON-R19-4, CARBON-R19-1, CARBON-R23-1, CARBON-R24-1, NEON-R25-1, CARBON-R25-1, OPUS-R25-1, OPUS-R28-2, NEON-R29-4, CARBON-R29-2)
         try:
             _teardown()
         finally:
             try:
+                if orig_tk_create is not None and _tk_c_mod is not None:
+                    if getattr(_tk_c_mod, "create", None) is _track_tk_create:
+                        _tk_c_mod.create = orig_tk_create
+                _track_tk_create = None
+                orig_tk_create = None
                 if isinstance(getattr(root, "__dict__", None), dict):
                     root.__dict__.pop("report_callback_exception", None)
                 app_wr = weakref.ref(app) if app is not None else None
                 fallback_root_id = id(root) if (root is not None and root_wr is None) else None
+                if tk_interp is not None:
+                    already_tracked = False
+                    for ti in tracked_interps:
+                        if ti is tk_interp:
+                            already_tracked = True
+                            break
+                    ti = None
+                    if not already_tracked:
+                        tracked_interps.append(tk_interp)
                 _unwind_toplevels = None
                 _report_callback_exception = None
                 _teardown = None
                 app = None
                 root = None
+                tk_interp = None
                 live_targets: list[int] = []
-                if tk_interp is not None:
-                    live_targets.append(id(tk_interp))
+                for ti in tracked_interps:
+                    live_targets.append(id(ti))
+                ti = None
                 if root_wr is not None:
                     live_root = root_wr()
                     if live_root is not None:
@@ -1596,20 +1912,15 @@ interp bgerror {} _hand1_bgerror
                     if live_app is not None:
                         live_targets.append(id(live_app))
                         live_app = None
-                saw_opaque = _scrub_sys_last_tk(tk, *live_targets)
-                if saw_opaque:
-                    gc.collect()
-                    tkapp_type = getattr(sys.modules.get("_tkinter"), "TkappType", None)
-                    tk_alive = (root_wr is not None and root_wr() is not None) or (
-                        tkapp_type is not None
-                        and type(tk_interp) is tkapp_type
-                        and sys.getrefcount(tk_interp) > 2
-                    )
-                    if tk_alive:
-                        _clear_sys_last_attrs()
-                        gc.collect()
+                _scrub_sys_last_tk(tk, *live_targets, _tracked_interps=tracked_interps)
             finally:
                 try:
+                    if orig_tk_create is not None and _tk_c_mod is not None:
+                        if getattr(_tk_c_mod, "create", None) is _track_tk_create:
+                            _tk_c_mod.create = orig_tk_create
+                    _track_tk_create = None
+                    orig_tk_create = None
+                    tracked_interps.clear()
                     tk_interp = None
                     root_wr = None
                     app_wr = None
