@@ -18,8 +18,6 @@ import struct
 
 from cad import parameters as P
 
-JOINTS = P.JOINTS
-N = len(JOINTS)
 _FLOAT = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
 _INT = re.compile(r"[+-]?\d+", re.ASCII)
 _SEP = re.compile(r"[ \t\r\n,]+", re.ASCII)
@@ -41,7 +39,7 @@ def _f32(v: float) -> float:
 
 # --- kinematics.cpp ------------------------------------------------------------------
 def clamp_joint(j: int, deg: float) -> float:
-    c = JOINTS[j]
+    c = P.JOINTS[j]
     lo, hi, home = _f32(c.lo), _f32(c.hi), _f32(c.home)
     if math.isnan(deg):
         return home
@@ -54,21 +52,29 @@ def clamp_joint(j: int, deg: float) -> float:
 
 
 def _mid(j: int) -> float:
-    c = JOINTS[j]
+    c = P.JOINTS[j]
     return _f32(0.5 * _f32(_f32(c.lo) + _f32(c.hi)))
 
 
-CROSS_FROM = [JOINTS.index(P.JOINT_BY_NAME[c.cross_from]) if c.cross_from else -1 for c in JOINTS]
+def _cross_from(joints, j: int) -> int:
+    name = joints[j].cross_from
+    if not name:
+        return -1
+    for idx, other in enumerate(joints):
+        if other.name == name:
+            return idx
+    return -1
 
 
 def servo_deg(j: int, q, trim: float) -> float:
-    c = JOINTS[j]
+    joints = P.JOINTS
+    c = joints[j]
     ratio = _f32(c.ratio)
     cross = _f32(c.cross)
     sign = _f32(float(c.sign))
     servo_range = _f32(P.SERVO_RANGE_DEG)
     half_range = _f32(0.5 * servo_range)
-    k = CROSS_FROM[j]
+    k = _cross_from(joints, j)
     d = _f32(ratio * _f32(clamp_joint(j, q[j]) - _mid(j)))
     if k >= 0:
         d = _f32(d + _f32(cross * _f32(clamp_joint(k, q[k]) - _mid(k))))
@@ -127,11 +133,12 @@ def parse_float(s: str) -> float | None:
 
 def parse_joint(s: str) -> int:
     """J01..J18, 1..18 or the joint name. Returns the index, or -1."""
+    joints = P.JOINTS
     p = s[1:] if s[:1] in ("J", "j") else s
     if p and _INT.fullmatch(p):
         n = int(p)
-        return n - 1 if 1 <= n <= N else -1
-    for j, c in enumerate(JOINTS):
+        return n - 1 if 1 <= n <= len(joints) else -1
+    for j, c in enumerate(joints):
         if s == c.name:
             return j
     return -1
@@ -139,17 +146,19 @@ def parse_joint(s: str) -> int:
 
 def trims_ok(trims) -> bool:
     lim = _f32(P.CAL_TRIM_LIMIT_DEG)
-    return len(trims) == N and all(-lim <= t <= lim for t in trims)
+    return len(trims) == len(P.JOINTS) and all(-lim <= t <= lim for t in trims)
 
 
 class SimulatedHand:
     """In-process stand-in for the Pico, both PCA9685 boards and the 18 servos."""
 
     def __init__(self) -> None:
-        self.trims = [0.0] * N
-        self.trim_now = [0.0] * N  # the trims the pulses use: while on they slew to self.trims (review 2026-12-02, M16)
+        joints = P.JOINTS
+        n = len(joints)
+        self.trims = [0.0] * n
+        self.trim_now = [0.0] * n  # the trims the pulses use: while on they slew to self.trims (review 2026-12-02, M16)
         self.saved_trims: list[float] | None = None
-        self.goal = [_f32(c.home) for c in JOINTS]
+        self.goal = [_f32(c.home) for c in joints]
         self.target = list(self.goal)
         self.estimate = list(self.goal)
         self.enabled = False
@@ -165,9 +174,11 @@ class SimulatedHand:
         self.need_pose = False  # a stop since the last P: E waits for a new pose
 
     def begin(self, now_ms: int, trims=None) -> None:
-        self.trims = [_f32(float(t)) for t in trims] if trims is not None and trims_ok(trims) else [0.0] * N
+        joints = P.JOINTS
+        n = len(joints)
+        self.trims = [_f32(float(t)) for t in trims] if trims is not None and trims_ok(trims) else [0.0] * n
         self.trim_now = list(self.trims)
-        self.goal = [_f32(c.home) for c in JOINTS]
+        self.goal = [_f32(c.home) for c in joints]
         self.target = list(self.goal)
         self.estimate = list(self.goal)
         self.last_cmd = self.last_tick = now_ms
@@ -188,7 +199,7 @@ class SimulatedHand:
             q = self.target
         if trims is None:
             trims = self.trim_now
-        for j, c in enumerate(JOINTS):
+        for j, c in enumerate(P.JOINTS):
             if not self.boards_answer[c.board]:
                 return c.board
             self.pulses[(c.board, c.channel)] = pulse_us(servo_deg(j, q, trims[j]))
@@ -220,8 +231,7 @@ class SimulatedHand:
         dt = _f32(_f32(float(dt_ms)) / 1000.0)
         trim_step = _f32(_f32(P.TRIM_SLEW_DEG_PER_S) * dt)
         slew_step = _f32(_f32(P.SLEW_DEG_PER_S) * dt)
-        for j in range(N):
-            c = JOINTS[j]
+        for j, c in enumerate(P.JOINTS):
             ratio = _f32(c.ratio)
             speed = _f32(P.SERVO_SPEED_DEG_PER_S[c.servo])
             if self.target[j] == self.goal[j]:  # a trim slews only once the pose has arrived (hand1-code-4 F1)
@@ -249,7 +259,7 @@ class SimulatedHand:
         if self.enabled and now_ms - self.last_cmd > P.COMMAND_TIMEOUT_MS:
             self._stop("timeout")
         tok = [t for t in _SEP.split(line) if t]
-        if len(tok) > N + 2:
+        if len(tok) > len(P.JOINTS) + 2:
             return False, "ERR too many fields"
         if not tok:
             return False, "ERR empty command"
@@ -301,12 +311,13 @@ class SimulatedHand:
                 return False, "ERR bad angle"
             c = clamp_joint(j, v)
             self.goal[j] = c
-            return True, f"OK S {JOINTS[j].code} {fixed2(c)}{' clamped' if c != v else ''}"
-        if cmd == "P" and nt == N + 1:
+            return True, f"OK S {P.JOINTS[j].code} {fixed2(c)}{' clamped' if c != v else ''}"
+        if cmd == "P" and nt == len(P.JOINTS) + 1:
+            joints = P.JOINTS
             vals = [parse_float(t) for t in tok[1:]]
             for j, v in enumerate(vals):
                 if v is None:
-                    return False, f"ERR bad angle for {JOINTS[j].code}"
+                    return False, f"ERR bad angle for {joints[j].code}"
             clamped = 0
             for j, v in enumerate(vals):
                 c = clamp_joint(j, v)
@@ -319,12 +330,12 @@ class SimulatedHand:
             e = "".join(" " + fixed2(v) for v in self.estimate)
             return True, f"Q {int(self.enabled)} {self.reason} {since}{t} |{e}"
         if cmd == "L" and nt == 1:
-            rows = [f" {c.code} {c.name} {fixed2(c.lo)} {fixed2(c.hi)} {fixed2(c.home)}" for c in JOINTS]
+            rows = [f" {c.code} {c.name} {fixed2(c.lo)} {fixed2(c.hi)} {fixed2(c.home)}" for c in P.JOINTS]
             return True, "L" + ";".join(rows)
         if cmd == "C" and nt == 2 and tok[1] == "?":
             return True, "C" + "".join(" " + fixed2(t) for t in self.trims)
         if cmd == "C" and nt == 2 and _ascii_upper(tok[1]) == "R":
-            self.trims = [0.0] * N  # while on, tick() slews the pulses to it
+            self.trims = [0.0] * len(P.JOINTS)  # while on, tick() slews the pulses to it
             return True, "OK C R"
         if cmd == "C" and nt == 2 and _ascii_upper(tok[1]) == "S":
             if self.enabled:
@@ -341,5 +352,5 @@ class SimulatedHand:
             if not -trim_limit <= v <= trim_limit:
                 return False, f"ERR trim outside +/-{fixed2(trim_limit)}"
             self.trims[j] = v  # while on, tick() slews the pulse to it
-            return True, f"OK C {JOINTS[j].code} {fixed2(v)}"
+            return True, f"OK C {P.JOINTS[j].code} {fixed2(v)}"
         return False, "ERR unknown command or wrong arguments"

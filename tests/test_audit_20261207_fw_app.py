@@ -3918,3 +3918,45 @@ def test_r7_sim_float32_overflow_rail_monkeypatch_and_zero_fma_parity(tmp_path: 
         s.handle("S J02 90", 0)
         s.tick(10)
         assert abs(s.target[1] - (P.JOINTS[1].home + 1.0)) < 1e-4
+
+        # OPUS-R8-1: monkeypatching P.JOINTS itself (e.g. lowering J02 hi from 90 to 80) takes effect live.
+        from dataclasses import replace
+
+        patched_joints = list(P.JOINTS)
+        patched_joints[1] = replace(patched_joints[1], hi=80.0)
+        mp.setattr(P, "JOINTS", tuple(patched_joints))
+        assert sim_mod.clamp_joint(1, 85.0) == 80.0
+        s2 = sim_mod.SimulatedHand()
+        s2.begin(0)
+        ok, reply_s = s2.handle("S J02 85", 0)
+        assert ok and reply_s == "OK S J02 80.00 clamped", reply_s
+        ok_l, reply_l = s2.handle("L", 0)
+        assert ok_l and "J02 index_mcp_flex 0.00 80.00 0.00" in reply_l, reply_l
+
+
+def test_opus_r8_2_ruff_config_checks_firmware_app_files_from_any_cwd() -> None:
+    """OPUS-R8-2: `ruff check --config <ROOT>/pyproject.toml <ROOT>` must lint the firmware/app Python files
+    even when invoked from an external working directory (/tmp), never silently linting 0 files."""
+    ruff = shutil.which("ruff")
+    if not ruff:
+        pytest.skip("ruff not installed in PATH")
+    files_res = subprocess.run(
+        [ruff, "check", "--no-cache", "--config", str(ROOT / "pyproject.toml"), "--show-files", str(ROOT)],
+        cwd="/tmp",
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert files_res.returncode == 0, files_res.stderr
+    checked = [line.strip() for line in files_res.stdout.splitlines() if line.strip().endswith(".py")]
+    basenames = {Path(p).name for p in checked}
+    assert len(checked) >= 10, f"expected >=10 linted files from /tmp, got {len(checked)}: {checked}"
+    assert {"sim.py", "client.py", "main.py", "test_app.py", "test_firmware.py"} <= basenames, basenames
+    lint_res = subprocess.run(
+        [ruff, "check", "--no-cache", "--config", str(ROOT / "pyproject.toml"), str(ROOT)],
+        cwd="/tmp",
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert lint_res.returncode == 0, lint_res.stdout + lint_res.stderr

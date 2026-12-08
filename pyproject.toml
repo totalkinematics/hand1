@@ -28,16 +28,29 @@ addopts = "-ra"
 
 [tool.ruff]
 line-length = 140
-include = [
-    "app/**/*.py",
-    "firmware/**/*.py",
-    "tests/test_app.py",
-    "tests/test_firmware.py",
-    "tests/test_audit_20261207_fw_app.py",
+force-exclude = true
+# Basename-only extend-exclude entries match identically from any cwd, including
+# `ruff check --config <root>/pyproject.toml <root>` run from /tmp (OPUS-R8-2).
+extend-exclude = [
+    "cad",
+    "tools",
+    "bom",
+    "test_audit_20261207_cad.py",
+    "test_bom.py",
+    "test_buildable.py",
+    "test_cad.py",
+    "test_clash.py",
+    "test_coupler.py",
+    "test_docs.py",
+    "test_guide.py",
+    "test_loads.py",
+    "test_routes.py",
+    "test_turns.py",
+    "test_wrist_gate.py",
 ]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "B023", "I001", "BLE001", "S102", "S110", "RUF059", "RUF100"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "cad", "firmware", "tools"]
+known-first-party = ["app", "bom", "cad", "firmware", "tests", "tools"]
