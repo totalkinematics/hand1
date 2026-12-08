@@ -7042,3 +7042,294 @@ int main() {
     pyproject_text = (ROOT / "pyproject.toml").read_text()
     assert "/tmp" not in pyproject_text
 
+
+def test_r18_carbon_r17_1_teleop_rejects_collinear_and_duplicate_palm() -> None:
+    """CARBON-R17-1: teleop.similarity() and retarget() must reject collinear, duplicate-point,
+    near-collinear, or rank-1 covariance palm landmarks with ValueError instead of fabricating
+    an arbitrary nullspace 3D rotation."""
+    import numpy as np
+
+    from app import teleop
+
+    tri = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+
+    # Duplicate point leaving only 2 distinct positions (rank 1)
+    with pytest.raises(ValueError, match="collinear|degenerate"):
+        teleop.similarity([[0, 0, 0], [0, 0, 0], [1, 0, 0]], tri)
+
+    # Strictly collinear 3 points (src and dst)
+    with pytest.raises(ValueError, match="collinear|degenerate"):
+        teleop.similarity([[0, 0, 0], [1, 0, 0], [2, 0, 0]], tri)
+    with pytest.raises(ValueError, match="collinear|degenerate"):
+        teleop.similarity(tri, [[0, 0, 0], [1, 0, 0], [2, 0, 0]])
+
+    # Nearly collinear src (singular value ratio << 1e-6)
+    with pytest.raises(ValueError, match="collinear|degenerate"):
+        teleop.similarity([[0, 0, 0], [1, 0, 0], [2, 1e-8, 0]], tri)
+
+    # Rank-2 src and rank-2 dst whose cross-covariance collapses to rank 1
+    with pytest.raises(ValueError, match="collinear|degenerate"):
+        teleop.similarity(
+            [[-1, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0]],
+            [[-1, 0, 0], [1, 0, 0], [0, 1, 0], [0, 1, 0]],
+        )
+
+    # Near-collinear perpendicular src and dst (cov looks well-conditioned, but src/dst are rank ~1)
+    with pytest.raises(ValueError, match="collinear|degenerate"):
+        teleop.similarity(
+            [[-1, 0, 0], [1, 0, 0], [0, 1e-8, 0], [0, -1e-8, 0]],
+            [[-1e-8, 0, 0], [1e-8, 0, 0], [0, 1, 0], [0, -1, 0]],
+        )
+
+    # retarget() with collinear 5-point PALM_IDS raises ValueError
+    lm_collinear = teleop.landmarks_from_pose({}, scale=0.004)
+    for k, pid in enumerate(teleop.PALM_IDS):
+        lm_collinear[pid] = [float(k) * 0.02, 0.0, 0.0]
+    with pytest.raises(ValueError, match="collinear|degenerate"):
+        teleop.retarget(lm_collinear)
+
+    # retarget() with duplicate PALM_IDS collapsing to 2 points raises ValueError
+    lm_dup = teleop.landmarks_from_pose({}, scale=0.004)
+    for pid in teleop.PALM_IDS[1:]:
+        lm_dup[pid] = lm_dup[teleop.PALM_IDS[1]]
+    with pytest.raises(ValueError, match="collinear|degenerate"):
+        teleop.retarget(lm_dup)
+
+    # Valid palms across wide scales and valid small triangles continue to succeed cleanly
+    for scale in (1e-4, 0.004, 1e4):
+        lm_ok = teleop.landmarks_from_pose({"index_mcp_flex": 35.0, "thumb_cmc_rot": 40.0}, scale=scale)
+        q = teleop.retarget(lm_ok)
+        assert q["index_mcp_flex"] == pytest.approx(35.0, abs=0.05)
+        assert q["thumb_cmc_rot"] == pytest.approx(40.0, abs=0.05)
+    tri_small = np.asarray(tri) * 1e-5
+    s, R, t = teleop.similarity(tri_small, tri_small)
+    assert s == pytest.approx(1.0)
+    assert np.allclose(R, np.eye(3))
+    assert np.allclose(t, np.zeros(3))
+
+
+def test_r18_carbon_r17_2_cli_test_mode_exclusivity_and_camera_bounds(monkeypatch) -> None:
+    """CARBON-R17-2: app/main.py must reject --port or --camera combined with --test-mode with
+    exit code 2, reject explicit --frames/--seed without --test-mode, and bound --camera and
+    teleop.camera_landmarks() to 0 <= idx <= 2**31 - 1."""
+    import sys
+
+    from app import main as app_main
+    from app import teleop
+
+    monkeypatch.setattr(app_main, "SimLink", lambda: (_ for _ in ()).throw(AssertionError("SimLink must not run")))
+    monkeypatch.setattr(app_main, "SerialLink", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("SerialLink must not run")))
+    monkeypatch.setattr(app_main, "run_test_mode", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("run_test_mode must not run")))
+    monkeypatch.setattr(app_main, "run_gui", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("run_gui must not run")))
+
+    for bad_argv in (
+        ["--port", "/dev/ttyFake", "--test-mode"],
+        ["--camera", "0", "--test-mode"],
+        ["--port", "/dev/ttyFake", "--camera", "0", "--test-mode"],
+        ["--frames", "5"],
+        ["--seed", "1"],
+        ["--sim", "--frames", "5"],
+        ["--camera", str(2**31)],
+        ["--camera", str(2**100)],
+    ):
+        with pytest.raises(SystemExit) as ei:
+            app_main.main(bad_argv)
+        assert ei.value.code == 2, bad_argv
+
+    # Upper boundary 2**31 - 1 is accepted by CLI
+    seen_cam: list[int | None] = []
+
+    class DummyLink:
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            return SimulatedHand().handle("L", 0)[1] if line == "L" else "OK X"
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(app_main, "SimLink", lambda: DummyLink())
+    monkeypatch.setattr(app_main, "run_gui", lambda _hc, _lk, _t, cam: (seen_cam.append(cam), 0)[1])
+    assert app_main.main(["--camera", str(2**31 - 1)]) == 0
+    assert seen_cam == [2**31 - 1]
+
+    # teleop.camera_landmarks() eagerly rejects camera > 2**31 - 1
+    for bad_cam in (2**31, 2**100):
+        with pytest.raises(ValueError, match="camera"):
+            teleop.camera_landmarks(bad_cam)
+
+    # Subprocess verification for real CLI invocation
+    for bad_argv in (
+        ["--port", "/dev/nonexistent_pico_9999", "--test-mode", "--frames", "1"],
+        ["--camera", "0", "--test-mode"],
+        ["--camera", "2147483648"],
+    ):
+        r = subprocess.run(
+            [sys.executable, str(ROOT / "app" / "main.py"), *bad_argv],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert r.returncode == 2, (bad_argv, r.returncode, r.stdout, r.stderr)
+
+
+def test_r18_carbon_r17_3_serial_link_eager_arg_validation(monkeypatch) -> None:
+    """CARBON-R17-3: SerialLink.__init__() eagerly validates port, baud, and timeout_s BEFORE
+    opening the serial port, and request() validates timeout_s BEFORE writing bytes to the wire."""
+    import os
+    import select
+
+    import serial
+
+    from app import client
+
+    # 1. Mock serial spy: ZERO serial.Serial() calls for invalid port, baud, or timeout_s
+    open_calls: list[tuple] = []
+
+    def fail_open(*args, **kwargs):
+        open_calls.append((args, kwargs))
+        raise AssertionError("serial.Serial must not be called for invalid arguments")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(serial, "Serial", fail_open)
+        for bad_port in ("", "   ", "\t", "/dev/tty\n0", "/dev/tty\x00", "/dev/tty\u2028", 123, None):
+            with pytest.raises(ValueError, match="port"):
+                client.SerialLink(bad_port)  # type: ignore[arg-type]
+        for bad_baud in (0, -1, True, False, 115200.0, "115200", 2**32):
+            with pytest.raises(ValueError, match="baud"):
+                client.SerialLink("/dev/cu.usbmodem_fake", baud=bad_baud)  # type: ignore[arg-type]
+        for bad_timeout in (None, True, False, 0.0, -0.05, float("nan"), float("inf"), float("-inf"), 3600.1, "0.05"):
+            with pytest.raises(ValueError, match="timeout_s"):
+                client.SerialLink("/dev/cu.usbmodem_fake", timeout_s=bad_timeout)  # type: ignore[arg-type]
+    assert open_calls == []
+
+    # 2. Real POSIX PTY: invalid __init__ args raise ValueError, and invalid request(timeout_s=...)
+    #    raises ValueError with zero wire writes to the PTY.
+    master_fd, slave_fd = os.openpty()
+    try:
+        tty_name = os.ttyname(slave_fd)
+        for kw in (
+            {"baud": 0},
+            {"baud": True},
+            {"timeout_s": None},
+            {"timeout_s": float("inf")},
+            {"timeout_s": float("nan")},
+            {"timeout_s": True},
+            {"timeout_s": 0.0},
+        ):
+            with pytest.raises(ValueError):
+                client.SerialLink(tty_name, **kw)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp:
+            mp.setattr(client.time, "sleep", lambda _s: None)
+            lk = client.SerialLink(tty_name, timeout_s=0.05)
+        try:
+            for bad_timeout in (-1.0, 0.0, float("inf"), float("nan"), True, 3600.1, "0.1"):
+                with pytest.raises(ValueError, match="timeout_s"):
+                    lk.request("V", timeout_s=bad_timeout)  # type: ignore[arg-type]
+            # Confirm zero bytes were written to the wire
+            readable, _, _ = select.select([master_fd], [], [], 0.02)
+            assert readable == [], f"unexpected wire write: {os.read(master_fd, 256)!r}"
+        finally:
+            lk.close()
+    finally:
+        os.close(master_fd)
+        os.close(slave_fd)
+
+    # 3. SimLink and HandClient also reject invalid timeout_s eagerly without counting drops
+    sim_link = client.SimLink(clock=client.ManualClock())
+    hc = client.HandClient(sim_link)
+    for bad_timeout in (-1.0, 0.0, float("inf"), float("nan"), True):
+        with pytest.raises(ValueError, match="timeout_s"):
+            sim_link.request("V", timeout_s=bad_timeout)
+        with pytest.raises(ValueError, match="timeout_s"):
+            hc.request("V", timeout_s=bad_timeout)
+    assert hc.drops == 0
+
+
+def test_r18_carbon_r17_4_gen_config_sign_i2c0_bounds_and_parse_float(monkeypatch) -> None:
+    """CARBON-R17-4: firmware/gen_config.py must enforce j.sign == j.turn * pulse_turn, valid
+    RP2040 I2C0 SDA/SCL pin mux assignments, LINE_MAX_LEN and REPLY_MAX_LEN lower bounds, and
+    firmware parse_float / Writer::fixed2 numeric ranges."""
+    from dataclasses import replace
+
+    from cad import parameters as P
+    from firmware import gen_config
+
+    # 1. j.sign == j.turn * SERVO_PULSE_TURN[j.servo]
+    class WrongSignJoint:
+        def __init__(self, base):
+            self._base = base
+
+        def __getattr__(self, item):
+            return getattr(self._base, item)
+
+        @property
+        def sign(self):
+            return -self._base.sign
+
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", (WrongSignJoint(P.JOINTS[0]), *P.JOINTS[1:]))
+        with pytest.raises(ValueError, match="sign"):
+            gen_config.render()
+
+    # 2. RP2040 I2C0 pin mux constraints (SDA in {0,4,8,12,16,20,24,28}, SCL in {1,5,9,13,17,21,25,29})
+    for ok_sda in (0, 4, 8, 12, 16, 20, 24, 28):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "I2C_SDA_PIN", ok_sda)
+            gen_config._validate()
+    for bad_sda in (1, 2, 3, 7, 10, 14, 18, 22, 26, 29):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "I2C_SDA_PIN", bad_sda)
+            with pytest.raises(ValueError, match="I2C_SDA_PIN"):
+                gen_config.render()
+
+    for ok_scl in (1, 5, 9, 13, 17, 21, 25, 29):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "I2C_SCL_PIN", ok_scl)
+            gen_config._validate()
+    for bad_scl in (0, 2, 3, 4, 7, 8, 11, 15, 27, 28):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "I2C_SCL_PIN", bad_scl)
+            with pytest.raises(ValueError, match="I2C_SCL_PIN"):
+                gen_config.render()
+
+    # 3. LINE_MAX_LEN lower bound (>= worst-case P command for all joints)
+    for bad_line in (1, 20, 100, 217):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "LINE_MAX_LEN", bad_line)
+            with pytest.raises(ValueError, match="LINE_MAX_LEN"):
+                gen_config.render()
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "LINE_MAX_LEN", 218)
+        gen_config._validate()
+
+    # 4. REPLY_MAX_LEN lower bound (>= longest L / Q reply + 1 NUL byte; shipped L is 650 B -> needs >= 651)
+    for bad_reply in (1, 50, 280, 650):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "REPLY_MAX_LEN", bad_reply)
+            with pytest.raises(ValueError, match="REPLY_MAX_LEN"):
+                gen_config.render()
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "REPLY_MAX_LEN", 651)
+        gen_config._validate()
+
+    # 5. parse_float (-1e6, 1e6) / Writer::fixed2 range on joint bounds, CAL_TRIM_LIMIT_DEG, RAIL_MIN_V
+    for bad_trim in (1.0e6, 999999.96875, 2.0e7):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "CAL_TRIM_LIMIT_DEG", bad_trim)
+            with pytest.raises(ValueError, match="CAL_TRIM_LIMIT_DEG"):
+                gen_config.render()
+    for bad_j in (
+        replace(P.JOINTS[0], lo=-1.0e6, hi=15.0, home=0.0, ratio=1e-5),
+        replace(P.JOINTS[0], lo=-15.0, hi=1.0e6, home=0.0, ratio=1e-5),
+        replace(P.JOINTS[0], lo=-15.0, hi=999999.96875, home=0.0, ratio=1e-5),
+    ):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "JOINTS", (bad_j, *P.JOINTS[1:]))
+            with pytest.raises(ValueError, match="J01"):
+                gen_config.render()
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "RAIL_MIN_V", 2.0e7)
+        with pytest.raises(ValueError, match="RAIL_MIN_V"):
+            gen_config.render()
+
+

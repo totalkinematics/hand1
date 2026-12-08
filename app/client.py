@@ -59,6 +59,35 @@ def _validate_command_line(line: object, *, allow_empty: bool) -> str:
     return line
 
 
+_MAX_TIMEOUT_S = 3600.0
+
+
+def _validate_port(port: object) -> str:
+    if (
+        not isinstance(port, str)
+        or not port
+        or not port.strip()
+        or not port.isprintable()
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in port)
+    ):
+        raise ValueError(f"port must be a non-empty printable serial device path, got {K._preview(port)}")
+    return port
+
+
+def _validate_baud(baud: object) -> int:
+    baud_val = P.SERIAL_BAUD if baud is None else baud
+    if isinstance(baud_val, bool) or not isinstance(baud_val, int) or not (1 <= baud_val <= 0xFFFFFFFF):
+        raise ValueError(f"baud must be an integer in 1..{0xFFFFFFFF}, got {K._preview(baud_val)}")
+    return baud_val
+
+
+def _validate_timeout_s(timeout_s: object) -> float:
+    val = K.real_degrees("timeout_s", timeout_s)
+    if not (0.0 < val <= _MAX_TIMEOUT_S):
+        raise ValueError(f"timeout_s must be in (0, {_MAX_TIMEOUT_S:g}], got {K._preview(timeout_s)}")
+    return val
+
+
 def _finite_real(val: object, label: str) -> float:
     return K.real_degrees(label, val)
 
@@ -134,6 +163,8 @@ class SimLink:
 
     def request(self, line: str, timeout_s: float | None = None) -> str:
         line = _validate_command_line(line, allow_empty=True)
+        if timeout_s is not None:
+            _validate_timeout_s(timeout_s)
         self.poll()
         _, reply = self.sim.handle(line, self.clock())
         if reply is None:
@@ -156,19 +187,22 @@ class SerialLink:
     _serial_errors: tuple[type[BaseException], ...] = _SERIAL_ERRORS
 
     def __init__(self, port: str, baud: int | None = None, timeout_s: float = 0.05) -> None:
+        port = _validate_port(port)
+        baud_rate = _validate_baud(baud)
+        timeout_val = _validate_timeout_s(timeout_s)
+
         import serial  # pyserial, imported here so the simulator needs no serial port
 
         # A reply takes a few milliseconds. 50 ms for the read and for the write, and no query on a tick whose command
         # was lost, keep two ticks' waits and a lost command well inside the firmware's 300 ms timeout, and a Pico that
         # stops reading cannot hold the app's window (review 2026-12-02, M18; Neon re-check, hand1-code-5 F1).
-        self.timeout_s = timeout_s
+        self.timeout_s = timeout_val
         # Arm V <seq> resync with a fresh non-repeating starting token on every session so any
         # surviving TinyUSB CDC TX FIFO bytes (including a prior session's V reply) are drained
         # deterministically (NEON-R15-1 / OPUS-1 / NEON-R17-1).
         self._dirty_tx = True
         self._sync_seq = _fresh_sync_seq()
         self._closed = False
-        baud_rate = P.SERIAL_BAUD if baud is None else baud
         serial_exc = getattr(serial, "SerialException", None)
         serial_errors = (
             (*_SERIAL_ERRORS, serial_exc)
@@ -177,7 +211,7 @@ class SerialLink:
         )
         self._serial_errors = serial_errors
         try:
-            self.ser = serial.Serial(port, baud_rate, timeout=timeout_s, write_timeout=timeout_s)
+            self.ser = serial.Serial(port, baud_rate, timeout=timeout_val, write_timeout=timeout_val)
         except serial_errors as exc:
             self._closed = True
             self.ser = None
@@ -226,14 +260,14 @@ class SerialLink:
         partial payload followed by NUL+CR/LF are returned so request() rejects them with HandError.
         Only mutates ser.timeout when a different timeout is needed so normal 20 Hz requests do
         zero port reconfigurations (NEON-R2-2, CARBON-R2-1)."""
-        budget = self.timeout_s if timeout_s is None else timeout_s
+        budget = _validate_timeout_s(self.timeout_s if timeout_s is None else timeout_s)
         deadline = time.monotonic() + budget
         prev = self.ser.timeout
         timeout_changed = False
         try:
-            if timeout_s is not None and timeout_s != prev:
+            if timeout_s is not None and budget != prev:
                 timeout_changed = True
-                self.ser.timeout = timeout_s
+                self.ser.timeout = budget
             for _ in range(64):
                 raw = self.ser.readline()
                 if not raw.endswith(b"\n"):
@@ -259,19 +293,19 @@ class SerialLink:
         S J02 9, or truncated P), then send a monotonic read-only sync tag 'V <seq>\\n' and drain
         replies within timeout_s until the exact 'V hand1 ... <seq>' reply arrives (NEON-1,
         CARBON-R1-2, NEON-R2-1, CARBON-R2-1, OPUS-3, OPUS-R4-1, NEON-R5-1, CARBON-R11-1)."""
+        budget = _validate_timeout_s(self.timeout_s if timeout_s is None else timeout_s)
         self.ser.reset_input_buffer()
         self._sync_seq += 1
         seq_bytes = str(self._sync_seq).encode("ascii")
         v_name = P.FIRMWARE_NAME.encode("ascii")
         self._write_all(b"\x00\nV " + seq_bytes + b"\n")
-        budget = self.timeout_s if timeout_s is None else timeout_s
         deadline = time.monotonic() + budget
         prev = self.ser.timeout
         timeout_changed = False
         try:
-            if timeout_s is not None and timeout_s != prev:
+            if timeout_s is not None and budget != prev:
                 timeout_changed = True
-                self.ser.timeout = timeout_s
+                self.ser.timeout = budget
             for _ in range(1024):
                 raw = self.ser.readline()
                 if not raw.endswith(b"\n"):
@@ -308,17 +342,19 @@ class SerialLink:
 
     def request(self, line: str, timeout_s: float | None = None) -> str:
         _validate_command_line(line, allow_empty=True)
+        effective_timeout = _validate_timeout_s(self.timeout_s if timeout_s is None else timeout_s)
+        req_timeout = None if timeout_s is None else effective_timeout
         if self._closed or getattr(self, "ser", None) is None:
             raise LinkError("serial link is closed")
         payload = (line + "\n").encode("ascii")
         serial_errors = self._errors()
         try:
             if self._dirty_tx:
-                self._flush_dirty_tx(timeout_s)
+                self._flush_dirty_tx(req_timeout)
             self.ser.reset_input_buffer()  # drop already-buffered bytes; late in-flight replies arm _dirty_tx resync
             self._dirty_tx = True
             self._write_all(payload)
-            raw = self._readline_nonempty(timeout_s)
+            raw = self._readline_nonempty(req_timeout)
         except serial_errors as exc:  # serial.SerialException / termios.error on cable pull or write timeout
             self._dirty_tx = True
             try:
@@ -409,6 +445,8 @@ class HandClient:
 
     def request(self, line: str, timeout_s: float | None = None) -> str:
         _validate_command_line(line, allow_empty=False)  # one non-empty command, one line (M18; hand1-firmware-app-6; OPUS-R5-2; CARBON-R12-3)
+        if timeout_s is not None:
+            timeout_s = _validate_timeout_s(timeout_s)
         try:
             reply = self.link.request(line) if timeout_s is None else self.link.request(line, timeout_s)
         except LinkError:

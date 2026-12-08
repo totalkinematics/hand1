@@ -53,6 +53,8 @@ def _joint(name: str):
             return j
     raise KeyError(name)
 PALM_ITERS, PALM_TOL_DEG = 8, 1e-4
+_PALM_RANK_RATIO = 1e-6  # minimum S[1]/S[0] ratio for non-collinear 3D palm alignment (CARBON-R17-1)
+_MAX_CAMERA_INDEX = 0x7FFFFFFF  # C signed 32-bit int passed to cv2.VideoCapture (CARBON-R17-2)
 MIN_COS_FLEX = 0.2  # above about 78 deg of MCP flexion, abduction is not observable
 THUMB_START_FRACS = (1.0 / 6.0, 0.5, 5.0 / 6.0)  # J13 start fractions across live [lo, hi] (15, 45, 75 deg for [0, 90])
 _ABD_POINTS = {f: np.asarray(abd_point(f), dtype=float) for f in P.FINGER_NAMES}
@@ -143,15 +145,24 @@ def similarity(src, dst) -> tuple[float, np.ndarray, np.ndarray]:
         if not (np.all(np.isfinite(xs)) and np.all(np.isfinite(xd))):
             raise ValueError("overflowing palm landmarks")
         var = float((xs**2).sum()) / len(src_a)
-        if not (math.isfinite(var) and var > 1e-18):
+        var_d = float((xd**2).sum()) / len(dst_a)
+        if not (math.isfinite(var) and var > 1e-18 and math.isfinite(var_d) and var_d > 1e-18):
             raise ValueError("palm landmarks are degenerate")
         cov = xd.T @ xs / len(src_a)
         if not np.all(np.isfinite(cov)):
             raise ValueError("overflowing palm covariance")
         try:
+            s_xs = np.linalg.svd(xs, compute_uv=False)
+            s_xd = np.linalg.svd(xd, compute_uv=False)
             U, S, Vt = np.linalg.svd(cov)
         except np.linalg.LinAlgError as exc:
             raise ValueError("palm SVD failed to converge") from exc
+        if (
+            not (np.all(np.isfinite(s_xs)) and s_xs[0] > 0.0 and s_xs[1] > _PALM_RANK_RATIO * s_xs[0])
+            or not (np.all(np.isfinite(s_xd)) and s_xd[0] > 0.0 and s_xd[1] > _PALM_RANK_RATIO * s_xd[0])
+            or not (np.all(np.isfinite(S)) and S[0] > 0.0 and S[1] > _PALM_RANK_RATIO * S[0])
+        ):
+            raise ValueError("palm landmarks are collinear or degenerate")
         D = np.eye(3)
         if np.linalg.det(U) * np.linalg.det(Vt) < 0:
             D[2, 2] = -1.0
@@ -433,6 +444,6 @@ def camera_landmarks(camera: int = 0, stop: threading.Event | None = None) -> It
     """Yield right-hand landmarks from a webcam (hand_from_result). Needs the optional `opencv-python` and
     `mediapipe` packages (decisions D6); they are not project dependencies. Checks `stop` on every frame so
     VideoCapture.release() runs promptly even when no hand is detected (Audit 2026-12-07, hand1-firmware-app-4)."""
-    if isinstance(camera, bool) or not isinstance(camera, int) or camera < 0:
-        raise ValueError(f"camera must be an integer >= 0, got {K._preview(camera)}")
+    if isinstance(camera, bool) or not isinstance(camera, int) or not (0 <= camera <= _MAX_CAMERA_INDEX):
+        raise ValueError(f"camera must be an integer in 0..{_MAX_CAMERA_INDEX}, got {K._preview(camera)}")
     return _camera_landmarks_iter(camera, stop)

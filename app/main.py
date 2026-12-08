@@ -623,21 +623,37 @@ def _positive_int(raw: str) -> int:
     return value
 
 
+_MAX_CAMERA_INDEX = 0x7FFFFFFF  # C signed 32-bit int passed to cv2.VideoCapture (CARBON-R17-2)
+
+
+def _camera_index(raw: str) -> int:
+    value = _non_negative_int(raw)
+    if value > _MAX_CAMERA_INDEX:
+        raise argparse.ArgumentTypeError(f"must be <= {_MAX_CAMERA_INDEX}, got {K._preview(raw)}")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     fw_name = P.FIRMWARE_NAME
     ap = argparse.ArgumentParser(prog=fw_name, description="hand1 control app")
     src = ap.add_mutually_exclusive_group()
     src.add_argument("--sim", action="store_true", help="drive the simulated hand (default)")
     src.add_argument("--port", type=_non_empty_port, help="serial port of the hand1 Pico, e.g. /dev/cu.usbmodem1101")
-    ap.add_argument("--camera", type=_non_negative_int, help="webcam index for hand tracking (needs opencv-python and mediapipe)")
+    ap.add_argument("--camera", type=_camera_index, help="webcam index for hand tracking (needs opencv-python and mediapipe)")
     ap.add_argument("--test-mode", action="store_true", help="headless self-test against the simulated hand")
-    ap.add_argument("--frames", type=_positive_int, default=25, help="hand-tracking frames in test mode (>= 1)")
-    ap.add_argument("--seed", type=_non_negative_int, default=0, help="random seed for test mode (>= 0)")
+    ap.add_argument("--frames", type=_positive_int, default=None, help="hand-tracking frames in test mode (>= 1, default: 25)")
+    ap.add_argument("--seed", type=_non_negative_int, default=None, help="random seed for test mode (>= 0, default: 0)")
     args = ap.parse_args(argv)
     if args.test_mode:
-        report = run_test_mode(args.seed, args.frames)
+        if args.port is not None or args.camera is not None:
+            ap.error("--test-mode runs against the simulated hand only and cannot be combined with --port or --camera")
+        frames = 25 if args.frames is None else args.frames
+        seed = 0 if args.seed is None else args.seed
+        report = run_test_mode(seed, frames)
         print(json.dumps(report, indent=2))
         return 0 if report["ok"] else 1
+    if args.frames is not None or args.seed is not None:
+        ap.error("--frames and --seed require --test-mode")
     if args.port is not None:
         link, title = SerialLink(args.port), f"{fw_name} - {args.port}"
     else:

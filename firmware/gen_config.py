@@ -15,6 +15,7 @@ import argparse
 import math
 import numbers
 import re
+import struct
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -32,9 +33,34 @@ _FW_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", re.ASCII)
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$", re.ASCII)
 _FLOAT32_MAX = 3.4e38  # strictly below FLT_MAX (3.40282347e+38) so C++ float literals never overflow
 _FLOAT32_NORMAL_MIN = 1e-30  # strictly above FLT_MIN and RP2040 subnormal-flush threshold
+_PARSE_FLOAT_LIMIT = 1.0e6  # controller.cpp parse_float() rejects |v| >= 1.0e6f
+_FIXED2_LIMIT = 2.0e7  # controller.cpp Writer::fixed2() prints "nan" for |v| >= 2.0e7f
 _REPLY_TX_CAPACITY = 4096  # mirrors hand1::ReplyTx::CAPACITY in firmware/src/serial_tx.hpp
 _REPLY_MAX_LEN_MAX = (_REPLY_TX_CAPACITY - 3) // 2 - 2  # 2044: CAPACITY >= 2 * (REPLY_MAX_LEN + 2) + 3
 _UINT32_MAX = 0xFFFFFFFF
+_RP2040_I2C0_SDA_PINS = frozenset(range(0, 29, 4))  # RP2040 Wire (I2C0) SDA: {0, 4, 8, 12, 16, 20, 24, 28}
+_RP2040_I2C0_SCL_PINS = frozenset(range(1, 30, 4))  # RP2040 Wire (I2C0) SCL: {1, 5, 9, 13, 17, 21, 25, 29}
+_RP2040_ADC_PINS = frozenset(range(26, 30))  # RP2040 ADC0..ADC3: {26, 27, 28, 29}
+
+
+def _f32(fv: float) -> float:
+    """Pack and unpack as IEEE-754 binary32, verifying C++ float finiteness."""
+    try:
+        v32 = struct.unpack("<f", struct.pack("<f", fv))[0]
+    except (OverflowError, struct.error) as exc:
+        raise ValueError(f"float out of binary32 range: {fv!r}") from exc
+    if not math.isfinite(v32):
+        raise ValueError(f"float out of binary32 range: {fv!r}")
+    return v32
+
+
+def _fixed2_str(fv: float) -> str:
+    """Exact formatting length matching firmware Writer::fixed2(float)."""
+    v32 = _f32(fv)
+    c = int(v32 * 100.0 + (0.5 if v32 >= 0.0 else -0.5))
+    sign = "-" if c < 0 else ""
+    a = abs(c)
+    return f"{sign}{a // 100}.{a % 100:02d}"
 
 
 def _finite_real(name: str, v: object) -> float:
@@ -50,6 +76,7 @@ def _finite_real(name: str, v: object) -> float:
         raise ValueError(f"{name} exceeds float32 range (+/-{_FLOAT32_MAX:g}), got {v!r}")
     if fv != 0.0 and abs(fv) < _FLOAT32_NORMAL_MIN:
         raise ValueError(f"{name} magnitude is below float32 normal floor ({_FLOAT32_NORMAL_MIN:g}), got {v!r}")
+    _f32(fv)
     return fv
 
 
@@ -66,6 +93,7 @@ def _f(v: float) -> str:
         raise ValueError(f"non-finite config float: {v!r}")
     if abs(fv) > _FLOAT32_MAX or (fv != 0.0 and abs(fv) < _FLOAT32_NORMAL_MIN):
         raise ValueError(f"config float out of binary32 range: {v!r}")
+    _f32(fv)
     return f"{fv!r}f"
 
 
@@ -130,7 +158,15 @@ def _validate() -> None:
     for pin_name, pin_val in pins.items():
         if not (0 <= pin_val <= 29):
             raise ValueError(f"{pin_name} must be an RP2040 GPIO in 0..29, got {pin_val}")
-    if not (26 <= pins["RAIL_SENSE_PIN"] <= 29):
+    if pins["I2C_SDA_PIN"] not in _RP2040_I2C0_SDA_PINS:
+        raise ValueError(
+            f"I2C_SDA_PIN must be an RP2040 I2C0 SDA GPIO in {sorted(_RP2040_I2C0_SDA_PINS)}, got {pins['I2C_SDA_PIN']}"
+        )
+    if pins["I2C_SCL_PIN"] not in _RP2040_I2C0_SCL_PINS:
+        raise ValueError(
+            f"I2C_SCL_PIN must be an RP2040 I2C0 SCL GPIO in {sorted(_RP2040_I2C0_SCL_PINS)}, got {pins['I2C_SCL_PIN']}"
+        )
+    if pins["RAIL_SENSE_PIN"] not in _RP2040_ADC_PINS:
         raise ValueError(f"RAIL_SENSE_PIN must be an RP2040 ADC GPIO in 26..29, got {pins['RAIL_SENSE_PIN']}")
     if len(set(pins.values())) != len(pins):
         raise ValueError(f"duplicate GPIO pin assignments: {pins}")
@@ -157,12 +193,14 @@ def _validate() -> None:
     _positive_real("TRIM_SLEW_DEG_PER_S", P.TRIM_SLEW_DEG_PER_S)
     _int_in_range("CONTROL_PERIOD_MS", P.CONTROL_PERIOD_MS, 1, _UINT32_MAX)
     trim_limit = _finite_real("CAL_TRIM_LIMIT_DEG", P.CAL_TRIM_LIMIT_DEG)
-    if trim_limit < 0.0:
-        raise ValueError(f"CAL_TRIM_LIMIT_DEG must be >= 0, got {P.CAL_TRIM_LIMIT_DEG!r}")
-    _int_in_range("LINE_MAX_LEN", P.LINE_MAX_LEN, 1, 65535)
-    _int_in_range("REPLY_MAX_LEN", P.REPLY_MAX_LEN, 1, _REPLY_MAX_LEN_MAX)
+    if trim_limit < 0.0 or not (abs(_f32(trim_limit)) < _PARSE_FLOAT_LIMIT):
+        raise ValueError(f"CAL_TRIM_LIMIT_DEG must be in [0, {_PARSE_FLOAT_LIMIT:g}), got {P.CAL_TRIM_LIMIT_DEG!r}")
+    line_max_len = _int_in_range("LINE_MAX_LEN", P.LINE_MAX_LEN, 1, 65535)
+    reply_max_len = _int_in_range("REPLY_MAX_LEN", P.REPLY_MAX_LEN, 1, _REPLY_MAX_LEN_MAX)
     _positive_real("RAIL_DIVIDER", P.RAIL_DIVIDER)
-    _positive_real("RAIL_MIN_V", P.RAIL_MIN_V)
+    rail_min_v = _positive_real("RAIL_MIN_V", P.RAIL_MIN_V)
+    if not (abs(_f32(rail_min_v)) < _FIXED2_LIMIT):
+        raise ValueError(f"RAIL_MIN_V must be < {_FIXED2_LIMIT:g} for Writer::fixed2, got {P.RAIL_MIN_V!r}")
     _int_in_range("RAIL_LOW_PERIODS", P.RAIL_LOW_PERIODS, 1, 255)
     _positive_real("PIP_DIP_RATIO", P.PIP_DIP_RATIO)
     _positive_real("THUMB_IP_RATIO", P.THUMB_IP_RATIO)
@@ -205,9 +243,19 @@ def _validate() -> None:
         sign = _strict_int(f"{j.code}: sign", j.sign)
         if sign not in (1, -1):
             raise ValueError(f"{j.code}: sign {sign} must be +1 or -1")
+        if sign != turn * pulse_turn:
+            raise ValueError(
+                f"{j.code}: sign {sign} disagrees with turn * SERVO_PULSE_TURN[{j.servo!r}] ({turn * pulse_turn})"
+            )
         lo = _finite_real(f"{j.code}: lo", j.lo)
         hi = _finite_real(f"{j.code}: hi", j.hi)
         home = _finite_real(f"{j.code}: home", j.home)
+        for bound_name, bound_val in (("lo", lo), ("hi", hi), ("home", home)):
+            if not (abs(_f32(bound_val)) < _PARSE_FLOAT_LIMIT):
+                raise ValueError(
+                    f"{j.code}: {bound_name} {bound_val!r} outside firmware parse_float range "
+                    f"(-{_PARSE_FLOAT_LIMIT:g}, {_PARSE_FLOAT_LIMIT:g})"
+                )
         ratio = _positive_real(f"{j.code}: ratio", j.ratio)
         cross = _finite_real(f"{j.code}: cross", j.cross)
         if j.cross_from:
@@ -239,6 +287,33 @@ def _validate() -> None:
         span = ratio * (hi - lo) + (abs(cross) * (f_hi - f_lo) if f is not None else 0.0)  # the servo's travel over the joint box
         if not (math.isfinite(span) and span <= servo_range_deg):
             raise ValueError(f"{j.code}: servo span {span} deg exceeds {servo_range_deg}")
+
+    # Structural buffer lower bounds matching firmware/src/controller.cpp (CARBON-R17-4).
+    max_name_len = max(len(j.name) for j in P.JOINTS)
+    joint_val_widths = [max(len(_fixed2_str(j.lo)), len(_fixed2_str(j.hi))) for j in P.JOINTS]
+    p_limits_len = 1 + sum(1 + w for w in joint_val_widths)
+    min_line_len = max(2 + 12 * len(P.JOINTS), 2 + max_name_len + 12, p_limits_len)
+    if line_max_len < min_line_len:
+        raise ValueError(
+            f"LINE_MAX_LEN ({line_max_len}) is too small for {len(P.JOINTS)} joints (needs >= {min_line_len})"
+        )
+    l_reply_len = 1 + sum(
+        (1 if idx else 0) + len(f" {j.code} {j.name} {_fixed2_str(j.lo)} {_fixed2_str(j.hi)} {_fixed2_str(j.home)}")
+        for idx, j in enumerate(P.JOINTS)
+    )
+    q_vals_len = sum(1 + w for w in joint_val_widths)
+    q_reply_len = len("Q 0 timeout 4294967295") + q_vals_len + len(" |") + q_vals_len
+    c_reply_len = 1 + len(P.JOINTS) * (1 + len(_fixed2_str(-trim_limit)))
+    v_reply_len = len(f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION}") + 1 + 20
+    err_reply_len = max(
+        len("ERR send P first: after a stop E needs a new pose"),
+        len(f"ERR no servo power: rail -1000000.00 V, needs {_fixed2_str(rail_min_v)} V"),
+    )
+    min_reply_len = max(l_reply_len, q_reply_len, c_reply_len, v_reply_len, err_reply_len) + 1
+    if reply_max_len < min_reply_len:
+        raise ValueError(
+            f"REPLY_MAX_LEN ({reply_max_len}) is too small for firmware replies (needs >= {min_reply_len})"
+        )
 
 
 def render() -> str:
