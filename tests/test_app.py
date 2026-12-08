@@ -990,7 +990,12 @@ def test_a_lost_enable_counts_as_on_and_a_lost_command_skips_the_query(tmp_path:
 def test_ctrl_c_out_of_the_window_sends_the_stop(monkeypatch):
     """Neon re-check 2026-12-02, hand1-code-5 F2: only the window's close button sent X; Ctrl-C in the terminal closed
     the port with the outputs on until the hand's timeout."""
-    import tkinter as tk
+    tk = pytest.importorskip("tkinter")
+    try:
+        probe = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+    probe.destroy()
 
     import app.main as M
 

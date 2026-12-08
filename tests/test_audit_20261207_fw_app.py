@@ -3189,7 +3189,7 @@ def test_camera_mid_session_disconnect_raises_surfaces_error_and_stops_hand(tmp_
     monkeypatch.setitem(
         sys.modules, "cv2", SimpleNamespace(VideoCapture=MidSessionUnplugCap, COLOR_BGR2RGB=1, cvtColor=lambda f, _c: f)
     )
-    import tkinter as tk
+    tk = pytest.importorskip("tkinter")
 
     from app.client import HandClient
     from app.main import App
@@ -3197,7 +3197,10 @@ def test_camera_mid_session_disconnect_raises_surfaces_error_and_stops_hand(tmp_
 
     clock = ManualClock()
     link = SimLink(clock=clock)
-    root = tk.Tk()
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
     root.withdraw()
     hc = HandClient(link)
     app = App(root, hc, link, camera=0, store=PoseStore(tmp_path / "poses_r5_cam.json"))
@@ -8514,7 +8517,7 @@ def test_r21_opus_r20_1_save_pose_closing_and_tclerror_guards(tmp_path: Path) ->
     - askstring raising tk.TclError while closing is True (or flips True during teardown) -> caught without saving;
     - askstring raising tk.TclError while closing is False -> re-raised without saving;
     - normal non-closing save -> persists pose and refreshes list."""
-    import tkinter as tk
+    tk = pytest.importorskip("tkinter")
     from types import SimpleNamespace
 
     from app import main as app_main
@@ -9046,7 +9049,8 @@ def test_r23_opus_r22_1_cli_startup_pose_and_tk_errors(tmp_path: Path, monkeypat
     Python traceback while direct calls to app.main.main() keep raising."""
     import os
     import sys
-    import tkinter as tk
+
+    tk = pytest.importorskip("tkinter")
 
     from app import main as app_main
     from app import poses
@@ -9274,5 +9278,45 @@ def test_r23_opus_r22_1_cli_startup_pose_and_tk_errors(tmp_path: Path, monkeypat
         mp.setattr(poses.PoseStore.__init__, "__defaults__", (corrupt_path,))
         with pytest.raises(ValueError, match="fix or delete"):
             app_main.main([])
+
+
+def test_r24_opus_r23_1_cli_no_tkinter_gui_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OPUS-R23-1: on a Python without tkinter/_tkinter, launching the GUI path via __main__ must print a single
+    'hand1: error: ...' stderr line mentioning --test-mode with rc=1 and zero traceback, while direct main([])
+    calls raise RuntimeError with the same hint."""
+    import sys
+
+    from app import main as app_main
+
+    for blocked in ("_tkinter", "tkinter"):
+        wrapper = (
+            "import runpy, sys\n"
+            "root, main_path, mod = sys.argv[1], sys.argv[2], sys.argv[3]\n"
+            "sys.path.insert(0, root)\n"
+            "sys.modules[mod] = None\n"
+            "sys.argv = [main_path]\n"
+            "runpy.run_path(main_path, run_name='__main__')\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", wrapper, str(ROOT), str(ROOT / "app" / "main.py"), blocked],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res.returncode == 1, (blocked, res.returncode, res.stdout, res.stderr)
+        assert "Traceback" not in res.stderr, (blocked, res.stderr)
+        lines = [ln for ln in res.stderr.splitlines() if ln.strip()]
+        assert len(lines) == 1, (blocked, res.stderr)
+        assert lines[0].startswith(f"{P.FIRMWARE_NAME}: error:"), lines[0]
+        assert "--test-mode" in lines[0], lines[0]
+
+        with monkeypatch.context() as mp:
+            mp.setitem(sys.modules, blocked, None)
+            if blocked == "_tkinter":
+                mp.delitem(sys.modules, "tkinter", raising=False)
+            with pytest.raises(RuntimeError, match="--test-mode"):
+                app_main.main([])
+
 
 

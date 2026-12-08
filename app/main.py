@@ -604,7 +604,13 @@ class App:
 
 
 def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
-    import tkinter as tk
+    try:
+        import tkinter as tk
+    except ImportError as exc:
+        raise RuntimeError(
+            "GUI/Tk unavailable (install Tk support, e.g. python-tk / python3-tk, "
+            "or use a uv-managed Python); use --test-mode for a headless self-test"
+        ) from exc
 
     is_main = threading.current_thread() is threading.main_thread()
     prev_sigint = signal.getsignal(signal.SIGINT) if is_main else None
