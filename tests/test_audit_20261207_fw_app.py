@@ -3364,7 +3364,9 @@ def test_stale_owed_poison_errs_does_not_swallow_immediate_err_line_too_long():
     with pytest.raises(HandError, match="line too long"):
         hc1.set_joint("index_pip_flex", 1e300)
     assert hc1.drops == 1, f"genuine ERR line too long was swallowed as a drop: drops={hc1.drops}"
-    assert link1._dirty_tx is False
+    assert p1.poison_writes == 2 and p1.writes[-1].startswith(b"S index_pip_flex ")
+    # Under CARBON-R12-1 / NEON-R12-2, any non-refusal HandError (including ERR line too long) re-arms resync.
+    assert link1._dirty_tx is True
 
     # (b) Flush #1 terminated a >256-byte partial line (so reply(P_1) == 'ERR line too long'), timed out;
     #     Flush #2 drains reply(P_1), stale V ... 1, and reply(P_2) until V ... 2 arrives, leaving
