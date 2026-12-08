@@ -53,7 +53,7 @@ def _joint(name: str):
             return j
     raise KeyError(name)
 PALM_ITERS, PALM_TOL_DEG = 8, 1e-4
-_PALM_RANK_RATIO = 1e-6  # minimum S[1]/S[0] ratio for non-collinear 3D palm alignment (CARBON-R17-1)
+_PALM_RANK_RATIO = 0.02  # minimum S[1]/S[0] ratio for non-collinear 3D palm alignment (CARBON-R17-1, OPUS-R18-1)
 _MAX_CAMERA_INDEX = 0x7FFFFFFF  # C signed 32-bit int passed to cv2.VideoCapture (CARBON-R17-2)
 MIN_COS_FLEX = 0.2  # above about 78 deg of MCP flexion, abduction is not observable
 THUMB_START_FRACS = (1.0 / 6.0, 0.5, 5.0 / 6.0)  # J13 start fractions across live [lo, hi] (15, 45, 75 deg for [0, 90])

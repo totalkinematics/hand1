@@ -178,7 +178,7 @@ def _validate() -> None:
     if len(set(pins.values())) != len(pins):
         raise ValueError(f"duplicate GPIO pin assignments: {pins}")
 
-    _int_in_range("I2C_HZ", P.I2C_HZ, 1, _UINT32_MAX)
+    _int_in_range("I2C_HZ", P.I2C_HZ, 10_000, 1_000_000)
     _int_in_range("SERIAL_BAUD", P.SERIAL_BAUD, 1, _UINT32_MAX)
 
     pwm_hz = _int_in_range("PWM_FREQUENCY_HZ", P.PWM_FREQUENCY_HZ, _PCA9685_PWM_HZ_MIN, _PCA9685_PWM_HZ_MAX)

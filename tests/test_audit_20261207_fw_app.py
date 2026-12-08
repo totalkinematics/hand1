@@ -7905,4 +7905,52 @@ finally:
     assert not link2.sim.enabled and link2.sim.reason == "host"
 
 
+def test_r19_opus_r18_1_noisy_collinear_palm_rejected_and_valid_palms_pass() -> None:
+    """OPUS-R18-1: _PALM_RANK_RATIO = 0.02 rejects collinear palms perturbed by realistic sensor
+    noise (5 um..1 mm) while accepting valid non-collinear hand poses."""
+    import numpy as np
+
+    from app import teleop
+
+    assert teleop._PALM_RANK_RATIO >= 0.02
+    rng = np.random.default_rng(42)
+    base_lm = teleop.landmarks_from_pose()
+    palm_src = base_lm[list(teleop.PALM_IDS)]
+
+    # Collinear destination palm with 5 um..0.5 mm isotropic noise must be rejected
+    line_t = np.linspace(-0.08, 0.08, len(teleop.PALM_IDS))[:, None]
+    line_pts = line_t * np.array([[1.0, 0.0, 0.0]])
+    for noise_m in (5e-6, 5e-5, 5e-4):
+        noisy_dst = line_pts + rng.normal(0.0, noise_m, size=line_pts.shape)
+        with pytest.raises(ValueError, match="collinear|degenerate"):
+            teleop.similarity(palm_src, noisy_dst)
+
+    # Valid randomly posed and slightly noisy palms must still pass
+    for _ in range(50):
+        q = {
+            j.name: float(rng.uniform(j.lo, j.hi))
+            for j in P.JOINTS
+            if j.name not in teleop.ARM_JOINTS
+        }
+        lm = teleop.landmarks_from_pose(q) + rng.normal(0.0, 5e-4, size=(21, 3))
+        s, R, _t = teleop.similarity(palm_src, lm[list(teleop.PALM_IDS)])
+        assert np.isfinite(s) and s > 0.0 and np.all(np.isfinite(R))
+
+
+def test_r19_opus_r18_2_gen_config_i2c_hz_hardware_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OPUS-R18-2: gen_config must enforce 10 kHz <= I2C_HZ <= 1 MHz (RP2040 SCL divisor floor
+    and PCA9685 Fast-mode Plus ceiling)."""
+    import firmware.gen_config as gc
+
+    for bad in (0, 1, 1144, 9999, 1_000_001, 4_000_000):
+        monkeypatch.setattr(P, "I2C_HZ", bad)
+        with pytest.raises(ValueError, match="I2C_HZ"):
+            gc._validate()
+
+    for ok in (10_000, 100_000, 400_000, 1_000_000):
+        monkeypatch.setattr(P, "I2C_HZ", ok)
+        gc._validate()
+
+
+
 

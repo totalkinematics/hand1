@@ -192,6 +192,6 @@ Any error starts with `ERR`. The rules the firmware enforces:
 - **Slew (E5):** targets move towards goals at 360°/s at most.
 - **Watchdog (E3):** a hung firmware loop resets the Pico after 1 s, and the outputs come back off.
 - **Rail (E11):** with the servo bus below 4.5 V for three control periods while enabled, the outputs go off, stop reason `rail`. Its return does not re-enable the hand.
-- **Boards (E11):** while enabled, both PCA9685 are read back every control period. A write a board does not acknowledge, or a board that reads back asleep or at the wrong clock (what a dip in its supply leaves), turns the outputs off, stop reason `board`. An `E` sent while enabled reads the boards and the rail back and stops the hand if either fails.
+- **Boards (E11):** while enabled, both PCA9685 are read back every control period (`MODE1`, `MODE2` and `PRE_SCALE`). A write a board does not acknowledge, or a board that reads back asleep, with the wrong output mode or at the wrong clock (what a dip in its supply leaves), turns the outputs off, stop reason `board`. An `E` sent while enabled reads the boards and the rail back and stops the hand if either fails.
 
 Because of the timeout, a hand-typed terminal session only keeps the servos on for 300 ms after each `H`, `S`, `P` or `E`. Use the app, or `app/client.py` from Python, which sends the heartbeat.
