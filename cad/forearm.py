@@ -542,7 +542,7 @@ def wrist_spool_height(joint: str) -> float:
 def _wrist_horn_pilot_top(joint: str) -> float:
     """Blind top height of the four 1.8 mm MG996R horn-screw pilots: ends 3.00 mm below the top
     flange (4.30 mm solid PETG thread engagement on pitch, 5.70 mm on yaw) so every pilot keeps
-    >= 4.6 mm wall to the tapered cap exterior and >= 1.25 mm to every chordal bore and crimp bay
+    >= 4.46 mm wall to the tapered cap exterior and >= 1.25 mm to every chordal bore and crimp bay
     (NEON-R4-5)."""
     gw, web = P.WRIST_SPOOL_GROOVE_W, P.WRIST_SPOOL_WEB
     return _wrist_drum_z(joint) + 2 * (gw + web) - 3.00
