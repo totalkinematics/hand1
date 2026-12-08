@@ -54,6 +54,7 @@ void setup() {
   digitalWrite(OE_PIN, HIGH);  // level first, so the pin never drives low: outputs disabled until an explicit E
   pinMode(OE_PIN, OUTPUT);
   analogReadResolution(12);
+  (void)analogRead(RAIL_SENSE_PIN);  // prime RP2040 ADC mux & pin before first rail_volts() check
   Serial.begin(SERIAL_BAUD);
   Wire.setSDA(I2C_SDA_PIN);
   Wire.setSCL(I2C_SCL_PIN);
@@ -82,7 +83,7 @@ void loop() {
   // Reset LineReader and drop unsent dead-session replies on USB CDC disconnect so partial bytes
   // from a crashed host cannot prefix the next session's first command (CARBON-R12-2).
   if (!hand1::poll_serial_session(Serial, reader, reply_tx, serial_connected, SERIAL_BYTES_PER_PASS)) return;
-  reply_tx.pump(Serial, now);  // drain any pending reply bytes without blocking (hand1-firmware-app-1)
+  reply_tx.pump(Serial, millis());  // fresh timestamp after tick() so a slow I2C tick does not shrink STALL_TIMEOUT_MS
   // At most one line per pass, so a stream of bytes cannot starve the tick above or the watchdog reset (review
   // 2026-12-02, M16).
   switch (reader.pump(Serial, SERIAL_BYTES_PER_PASS)) {

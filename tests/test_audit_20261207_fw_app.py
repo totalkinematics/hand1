@@ -2197,6 +2197,7 @@ class TwoWire {
   uint8_t last_addr = 0;
   std::vector<uint8_t> last_tx;
   uint8_t reg_mode1 = 0x20;
+  uint8_t reg_mode2 = 0x04;
   uint8_t reg_prescale = 121;
   uint8_t pending_reg = 0;
 
@@ -2213,7 +2214,7 @@ class TwoWire {
     return 0;
   }
   size_t requestFrom(uint8_t, size_t n) { return n; }
-  int read() { return pending_reg == 0x00 ? reg_mode1 : reg_prescale; }
+  int read() { return pending_reg == 0x00 ? reg_mode1 : pending_reg == 0x01 ? reg_mode2 : reg_prescale; }
 };
 """
     )
@@ -4349,14 +4350,15 @@ def test_opus_r9_2_cross_from_dangling_keyerror_and_reordered_replay_parity(tmp_
         with pytest.raises(ValueError, match="unknown joint"):
             gen_config.render()
 
-    # (b) Patch J03 (index_pip_flex) cross -> 0.5 and move it ahead of J02 (index_mcp_flex),
-    # render config.h into a tmp_path copy of firmware/, compile C++ replay, and assert 0-us parity.
+    # (b) Patch index_pip_flex cross -> 0.5 and move it ahead of index_mcp_flex (with matching
+    # positional codes J02/J03), render config.h into a tmp_path copy of firmware/, compile C++
+    # replay, and assert 0-us parity.
     fw_copy = tmp_path / "fw_reordered" / "firmware"
     shutil.copytree(FW, fw_copy)
     with monkeypatch.context() as mp:
         reordered = list(P.JOINTS)
-        pip = replace(reordered[2], cross=0.5)
-        mcp = reordered[1]
+        pip = replace(reordered[2], cross=0.5, code="J02")
+        mcp = replace(reordered[1], code="J03")
         reordered[1], reordered[2] = pip, mcp
         mp.setattr(P, "JOINTS", tuple(reordered))
 
@@ -6097,7 +6099,8 @@ def test_r16_startup_resync_teleop_overflow_gen_config_isfinite_and_docs(monkeyp
     hc = client.HandClient(lk)
     with pytest.raises(client.HandError, match="ERR send P first"):
         hc.enable()
-    assert lk.ser.writes[:2] == [b"\x00\nV 1\n", b"E\n"], lk.ser.writes
+    assert lk._sync_seq > 1
+    assert lk.ser.writes[:2] == [f"\x00\nV {lk._sync_seq}\n".encode("ascii"), b"E\n"], lk.ser.writes
 
     # 2. NEON-R15-2: Overflowing finite landmarks raise ValueError (never LinAlgError or bogus angle).
     lm = teleop.landmarks_from_pose({"index_mcp_flex": 45.0, "index_pip_flex": 80.0}, scale=0.004)
@@ -6310,6 +6313,7 @@ def test_r17_neon_r16_1_and_carbon_r16_3_gen_config_strict_validation(monkeypatc
         ("COMMAND_TIMEOUT_MS", -1),
         ("WATCHDOG_MS", 0),
         ("RAIL_LOW_PERIODS", 0),
+        ("RAIL_LOW_PERIODS", 256),
         ("LINE_MAX_LEN", 0),
         ("REPLY_MAX_LEN", 0),
         ("I2C_HZ", 0),
@@ -6610,13 +6614,431 @@ def test_r17_carbon_r16_2_serial_errors_and_termios_cleanup(monkeypatch, capsys)
     assert closed == ["link", "root"]
 
 
+def test_r18_opus_r17_1_2_neon_r17_2_gen_config_bounds_and_positional_codes(monkeypatch) -> None:
+    """OPUS-R17-1, OPUS-R17-2 & NEON-R17-2: gen_config enforces 1-based positional j.code (J01..Jnn),
+    uint8_t RAIL_LOW_PERIODS (1..255), ReplyTx static_assert REPLY_MAX_LEN (<= 2044), RP2040 ADC
+    RAIL_SENSE_PIN (26..29), uint32_t timing/bus bounds, and binary32 float range (<= 3.4e38,
+    positive non-underflowing divisors >= 1e-30)."""
+    from dataclasses import replace
+
+    from cad import parameters as P
+    from firmware import gen_config
+
+    # Shipped table renders cleanly.
+    assert "static const JointConfig JOINTS[NUM_JOINTS]" in gen_config.render()
+
+    # 1. OPUS-R17-1 / NEON-R17-2: positional j.code == J{i+1:02d}
+    swapped = list(P.JOINTS)
+    swapped[1], swapped[2] = swapped[2], swapped[1]
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", tuple(swapped))
+        with pytest.raises(ValueError, match="J02"):
+            gen_config.render()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", (replace(P.JOINTS[0], code="IDX"), *P.JOINTS[1:]))
+        with pytest.raises(ValueError, match="J01"):
+            gen_config.render()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", (P.JOINTS[0], replace(P.JOINTS[1], code=P.JOINTS[0].name), *P.JOINTS[2:]))
+        with pytest.raises(ValueError, match="J02"):
+            gen_config.render()
+
+    # 2. OPUS-R17-2 / NEON-R17-2: RAIL_LOW_PERIODS fits uint8_t low_rail_ (1..255)
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "RAIL_LOW_PERIODS", 255)
+        gen_config._validate()
+    for bad_rlp in (256, 300, 1000):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "RAIL_LOW_PERIODS", bad_rlp)
+            with pytest.raises(ValueError, match="RAIL_LOW_PERIODS"):
+                gen_config.render()
+
+    # 3. NEON-R17-2: REPLY_MAX_LEN <= 2044 (ReplyTx::CAPACITY = 4096 static_assert)
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "REPLY_MAX_LEN", 2044)
+        gen_config._validate()
+    for bad_rml in (2045, 4096):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "REPLY_MAX_LEN", bad_rml)
+            with pytest.raises(ValueError, match="REPLY_MAX_LEN"):
+                gen_config.render()
+
+    # 4. NEON-R17-2: RAIL_SENSE_PIN must be an RP2040 ADC GPIO (26..29)
+    for ok_adc_pin in (26, 27, 28, 29):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "RAIL_SENSE_PIN", ok_adc_pin)
+            gen_config._validate()
+    for bad_adc_pin in (0, 7, 25, 30):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "RAIL_SENSE_PIN", bad_adc_pin)
+            with pytest.raises(ValueError, match="RAIL_SENSE_PIN"):
+                gen_config.render()
+
+    # 5. NEON-R17-2: uint32_t upper bounds on timing/bus constants
+    for attr in ("COMMAND_TIMEOUT_MS", "WATCHDOG_MS", "CONTROL_PERIOD_MS", "I2C_HZ", "SERIAL_BAUD"):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, attr, 0x1_0000_0000)
+            with pytest.raises(ValueError, match=attr):
+                gen_config.render()
+
+    # 6. NEON-R17-2: binary32 float range (<= 3.4e38) and normal positive floor (>= 1e-30)
+    assert gen_config._f(0.0) == "0.0f"
+    assert gen_config._f(3.4e38).endswith("f")
+    assert gen_config._f(1e-30).endswith("f")
+    for bad_f in (1e40, -1e40, 3.5e38, -3.5e38, 1e-50, -1e-50, 1e-31, -1e-31):
+        with pytest.raises(ValueError):
+            gen_config._f(bad_f)
+
+    for attr, bad_val in (
+        ("SLEW_DEG_PER_S", 1e40),
+        ("SLEW_DEG_PER_S", 1e-50),
+        ("TRIM_SLEW_DEG_PER_S", 1e40),
+        ("TRIM_SLEW_DEG_PER_S", 1e-31),
+        ("CAL_TRIM_LIMIT_DEG", 1e40),
+        ("CAL_TRIM_LIMIT_DEG", 1e-50),
+        ("SERVO_RANGE_DEG", 1e40),
+        ("SERVO_RANGE_DEG", 1e-50),
+        ("SERVO_RANGE_DEG", 1e-31),
+        ("RAIL_DIVIDER", 1e40),
+        ("RAIL_DIVIDER", 1e-50),
+        ("RAIL_MIN_V", 1e40),
+        ("RAIL_MIN_V", 1e-50),
+        ("PIP_DIP_RATIO", 1e40),
+        ("PIP_DIP_RATIO", 1e-50),
+        ("THUMB_IP_RATIO", 1e40),
+        ("THUMB_IP_RATIO", 1e-50),
+    ):
+        with monkeypatch.context() as mp:
+            mp.setattr(P, attr, bad_val)
+            with pytest.raises(ValueError):
+                gen_config.render()
+
+    for bad_joint in (
+        replace(P.JOINTS[0], ratio=1e-50),
+        replace(P.JOINTS[0], ratio=1e-31),
+        replace(P.JOINTS[0], ratio=1e40),
+        replace(P.JOINTS[0], lo=-1e40),
+        replace(P.JOINTS[0], hi=1e40),
+        replace(P.JOINTS[2], cross=1e-50),
+    ):
+        joints = list(P.JOINTS)
+        idx = 2 if bad_joint.code == "J03" else 0
+        joints[idx] = bad_joint
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "JOINTS", tuple(joints))
+            with pytest.raises(ValueError):
+                gen_config.render()
+
+    for bad_spd in (1e-50, 1e40):
+        with monkeypatch.context() as mp:
+            mp.setitem(P.SERVO_SPEED_DEG_PER_S, "MG90S", bad_spd)
+            with pytest.raises(ValueError):
+                gen_config.render()
 
 
+def test_r18_neon_r17_1_serial_link_fresh_sync_token_rejects_stale_v1(monkeypatch) -> None:
+    """NEON-R17-1: SerialLink must initialize _sync_seq to a fresh non-repeating starting token
+    instead of 0 ('V 1') so a stale 'V hand1 0.1.0 1' or prior-session V reply surviving in
+    TinyUSB's TX FIFO can never false-match Session 2's startup resync."""
+    import serial
+
+    from app import client
+
+    stale_fifo: list[bytes] = []
+
+    class ReconnectFifoPort:
+        def __init__(self, *args, **kwargs) -> None:
+            self.writes: list[bytes] = []
+            self.timeout = kwargs.get("timeout", 0.05)
+            self._queue: list[bytes] = []
+            self._injected = False
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            if not self._injected:
+                self._injected = True
+                # Simulate stale TinyUSB TX FIFO bytes arriving right after open's reset_input_buffer()
+                self._queue.extend(stale_fifo)
+                stale_fifo.clear()
+            for raw_line in data.split(b"\n")[:-1]:
+                if raw_line == b"\x00":
+                    self._queue.append(b"ERR bad byte in line\r\n")
+                elif raw_line.startswith(b"V "):
+                    tag = raw_line.decode("ascii").strip().split()[1]
+                    self._queue.append(f"V hand1 0.1.0 {tag}\r\n".encode("ascii"))
+                elif raw_line == b"H":
+                    self._queue.append(b"OK H\r\n")
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self._queue.pop(0) if self._queue else b""
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(serial, "Serial", ReconnectFifoPort)
+    monkeypatch.setattr(client.time, "sleep", lambda _s: None)
+
+    # Session 1 runs startup resync cleanly and leaves both a legacy "V hand1 0.1.0 1" and its own
+    # Session 1 V reply behind in TinyUSB's TX FIFO on disconnect.
+    lk1 = client.SerialLink("/dev/cu.usbmodem_fake")
+    assert lk1._sync_seq > 1
+    hc1 = client.HandClient(lk1)
+    hc1.heartbeat()
+    s1_tag = lk1._sync_seq
+    lk1.close()
+
+    stale_fifo[:] = [
+        b"V hand1 0.1.0 1\r\n",
+        f"V hand1 0.1.0 {s1_tag}\r\n".encode("ascii"),
+    ]
+
+    # Session 2 reconnects: must pick a fresh starting token != 0 and != s1_tag, drain both stale
+    # V replies without false-matching, and complete heartbeat() with an empty queue.
+    lk2 = client.SerialLink("/dev/cu.usbmodem_fake")
+    assert lk2._sync_seq > 1 and lk2._sync_seq != s1_tag
+    hc2 = client.HandClient(lk2)
+    hc2.heartbeat()
+    assert lk2._sync_seq != 1 and lk2._sync_seq != s1_tag
+    assert lk2.ser._queue == []
+    assert lk2.ser.writes[0] == f"\x00\nV {lk2._sync_seq}\n".encode("ascii")
+    assert lk2.ser.writes[1] == b"H\n"
+    lk2.close()
 
 
+def test_r18_neon_r17_3_huge_digit_reply_raises_hand_error_and_arms_resync() -> None:
+    """NEON-R17-3: >4300-digit integer tokens in HandClient.set_pose() and query() (and >uint32
+    since_ms in query()) must arm link resync and raise HandError instead of leaking ValueError."""
+    from app.client import HandClient, HandError
+    from cad import kinematics as K
+    from cad import parameters as P
+
+    class ReplyStub:
+        def __init__(self, reply: str) -> None:
+            self.reply = reply
+            self.dirty_calls = 0
+
+        def mark_dirty(self) -> None:
+            self.dirty_calls += 1
+
+        def request(self, _line: str, _timeout_s: float | None = None) -> str:
+            return self.reply
+
+    n = len(P.JOINTS)
+    zeros = " ".join(["0.00"] * n)
+
+    for huge in ("9" * 5000, "0" * 5000):
+        stub_p = ReplyStub(f"OK P clamped={huge}")
+        with pytest.raises(HandError):
+            HandClient(stub_p).set_pose(K.home_pose())
+        assert stub_p.dirty_calls == 1
+
+        stub_q = ReplyStub(f"Q 1 none {huge} {zeros} | {zeros}")
+        with pytest.raises(HandError):
+            HandClient(stub_q).query()
+        assert stub_q.dirty_calls == 1
+
+    stub_q_overflow = ReplyStub(f"Q 1 none 4294967296 {zeros} | {zeros}")
+    with pytest.raises(HandError):
+        HandClient(stub_q_overflow).query()
+    assert stub_q_overflow.dirty_calls == 1
 
 
+def test_r18_hardening_firmware_ino_pca9685_close_idempotent_and_pyproject(tmp_path: Path, monkeypatch) -> None:
+    """R18 deep-audit hardening:
+    1. firmware.ino primes ADC in setup() and passes fresh millis() to reply_tx.pump() after tick().
+    2. Pca9685::verify() verifies REG_MODE2 (mode2 & 0x1F) == MODE2_OUTDRV and Pca9685::all_off()
+       uses single-byte write8() on REG_ALL_LED_ON_H (0xFB) and REG_ALL_LED_OFF_H (0xFD) without
+       relying on MODE1.AI == 1.
+    3. SerialLink.close() is strictly idempotent even after OSError(EIO), dropping self.ser so a
+       reused kernel FD can never be closed twice.
+    4. pyproject.toml contains no literal '/tmp' path in comments."""
+    import errno
 
+    import serial
 
+    from app import client
 
+    # 1. firmware.ino: ADC prime in setup() and fresh millis() to reply_tx.pump() in loop()
+    ino = (FW / "firmware.ino").read_text()
+    setup_body = ino.split("void setup()", 1)[1].split("void loop()", 1)[0]
+    assert "analogReadResolution(12);" in setup_body
+    assert "(void)analogRead(RAIL_SENSE_PIN);" in setup_body
+    assert setup_body.index("analogReadResolution(12);") < setup_body.index("(void)analogRead(RAIL_SENSE_PIN);")
+    assert setup_body.index("(void)analogRead(RAIL_SENSE_PIN);") < setup_body.index("controller.begin(")
+
+    loop_body = ino.split("void loop()", 1)[1]
+    assert "reply_tx.pump(Serial, millis());" in loop_body
+    assert "reply_tx.pump(Serial, now);" not in loop_body
+    assert loop_body.index("controller.tick(now)") < loop_body.index("reply_tx.pump(Serial, millis());")
+
+    # 2. Pca9685::verify() REG_MODE2 check + Pca9685::all_off() AI-independent single-byte write8
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "Arduino.h").write_text("#pragma once\n#include <stdint.h>\ninline void delay(uint32_t) {}\n")
+    (stubs / "Wire.h").write_text(
+        r"""#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <vector>
+
+class TwoWire {
+ public:
+  uint8_t regs[256] = {};
+  uint8_t pending_reg = 0;
+  std::vector<std::vector<uint8_t>> tx_log;
+  std::vector<uint8_t> cur_tx;
+
+  TwoWire() {
+    regs[0x00] = 0x11;  // POR: SLEEP=1, AI=0
+    regs[0x01] = 0x04;  // POR: OUTDRV=1
+    regs[0xFE] = 0x1E;  // POR: 200 Hz
+  }
+
+  void beginTransmission(uint8_t) { cur_tx.clear(); }
+  size_t write(uint8_t b) {
+    cur_tx.push_back(b);
+    return 1;
+  }
+  uint8_t endTransmission(bool = true) {
+    tx_log.push_back(cur_tx);
+    if (cur_tx.size() == 1) {
+      pending_reg = cur_tx[0];
+    } else if (cur_tx.size() >= 2) {
+      const bool ai = (regs[0x00] & 0x20) != 0;
+      uint8_t r = cur_tx[0];
+      for (size_t i = 1; i < cur_tx.size(); ++i) {
+        regs[r] = cur_tx[i];
+        if (ai) r = (uint8_t)(r + 1);
+      }
+    }
+    return 0;
+  }
+  size_t requestFrom(uint8_t, size_t n) { return n; }
+  int read() { return regs[pending_reg]; }
+};
+"""
+    )
+    cpp = r"""
+#include <cstdio>
+#include <vector>
+
+#include "src/pca9685.h"
+#include "src/pca9685_regs.h"
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+  TwoWire wire;
+  hand1::Pca9685 pca(wire, 0x40);
+  CHECK(pca.begin(50));
+  CHECK(pca.verify());
+
+  // MODE2 verification: reserved upper bits ignored, lower 5 bits must equal MODE2_OUTDRV (0x04).
+  wire.regs[hand1::pca::REG_MODE2] = 0xE4;  // reserved high bits + OUTDRV
+  CHECK(pca.verify());
+  for (uint8_t bad_m2 : {uint8_t(0x00), uint8_t(0x14), uint8_t(0x0C), uint8_t(0x05), uint8_t(0x06), uint8_t(0x07)}) {
+    wire.regs[hand1::pca::REG_MODE2] = bad_m2;
+    CHECK(!pca.verify());
+  }
+  wire.regs[hand1::pca::REG_MODE2] = hand1::pca::MODE2_OUTDRV;
+  CHECK(pca.verify());
+
+  // all_off() must work even when MODE1.AI == 0 (e.g. after brown-out / reset), using two single-byte write8s.
+  wire.regs[hand1::pca::REG_MODE1] = 0x11;  // AI == 0
+  wire.regs[0xFB] = 0x10;                   // stale ALL_LED_ON_H full-on
+  wire.regs[0xFD] = 0x00;                   // stale ALL_LED_OFF_H clear
+  wire.tx_log.clear();
+  CHECK(pca.all_off());
+  CHECK(wire.regs[0xFB] == 0x00);
+  CHECK(wire.regs[0xFD] == 0x10);
+  CHECK(wire.tx_log.size() == 2);
+  CHECK(wire.tx_log[0] == std::vector<uint8_t>({0xFB, 0x00}));
+  CHECK(wire.tx_log[1] == std::vector<uint8_t>({0xFD, 0x10}));
+
+  std::printf("done failures=%d\n", failures);
+  return failures ? 1 : 0;
+}
+"""
+    cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+    assert cxx, "host C++ compiler required"
+    src = tmp_path / "test_pca9685_r18.cpp"
+    exe = tmp_path / "test_pca9685_r18"
+    src.write_text(cpp)
+    build = subprocess.run(
+        [
+            cxx,
+            "-std=c++17",
+            "-ffp-contract=off",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fsanitize=address,undefined",
+            "-fno-sanitize-recover=all",
+            "-I",
+            str(stubs),
+            "-I",
+            str(FW),
+            str(FW / "src" / "pca9685.cpp"),
+            str(src),
+            "-o",
+            str(exe),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "failures=0" in run.stdout
+
+    # 3. SerialLink.close() strictly idempotent after OSError(EIO) and normal close
+    for fail_eio in (True, False):
+        close_calls = 0
+
+        class CloseSpyPort:
+            def __init__(self, *_a, **_kw) -> None:
+                self.timeout = 0.05
+
+            def reset_input_buffer(self) -> None:
+                pass
+
+            def close(self, _fail_eio: bool = fail_eio) -> None:
+                nonlocal close_calls
+                close_calls += 1
+                if _fail_eio:
+                    raise OSError(errno.EIO, "Input/output error")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(serial, "Serial", CloseSpyPort)
+            mp.setattr(client.time, "sleep", lambda _s: None)
+            lk = client.SerialLink("/dev/cu.usbmodem_fake")
+            if fail_eio:
+                with pytest.raises(client.LinkError, match="close failed"):
+                    lk.close()
+            else:
+                lk.close()
+            assert close_calls == 1
+            assert lk._closed is True
+            assert lk.ser is None
+            # Second close() is a strict no-op (never re-closes a reused kernel FD)
+            lk.close()
+            assert close_calls == 1
+            # Post-close request() raises LinkError (never AttributeError on None)
+            with pytest.raises(client.LinkError, match="closed"):
+                lk.request("H")
+
+    # 4. pyproject.toml has no literal '/tmp' path in comments
+    pyproject_text = (ROOT / "pyproject.toml").read_text()
+    assert "/tmp" not in pyproject_text
 

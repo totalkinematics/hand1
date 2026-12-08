@@ -31,8 +31,8 @@ line-length = 140
 force-exclude = true
 # Explicit non-slice .py file basenames (never directory names like "cad"/"tools"/"bom",
 # which would match ancestor path segments under force-exclude) match identically from any
-# cwd, including `ruff check --config <root>/pyproject.toml <root>` run from /tmp or under
-# /tmp/tools/... (OPUS-R8-2, CARBON-R9-3).
+# cwd, including `ruff check --config <root>/pyproject.toml <root>` run from outside the
+# repo or under an ancestor directory (OPUS-R8-2, CARBON-R9-3).
 extend-exclude = [
     # bom/
     "total.py",

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import re
+import secrets
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -97,6 +98,20 @@ def monotonic_ms() -> int:
 
 SAVE_TIMEOUT_S = 1.0  # C S erases a 4 KB flash sector: up to 0.4 s on the Pico's flash, past the usual reply wait
 
+_SYNC_SEQ_LOCK = threading.Lock()
+_SYNC_SESSION = 0
+
+
+def _fresh_sync_seq() -> int:
+    """Start each SerialLink session in a fresh, non-repeating numeric band so a stale
+    prior-session 'V <name> <ver> <seq>' surviving in TinyUSB's TX FIFO can never
+    false-match the new session's startup resync (NEON-R17-1)."""
+    global _SYNC_SESSION
+    with _SYNC_SEQ_LOCK:
+        _SYNC_SESSION += 1
+        session = _SYNC_SESSION
+    return (session << 40) | (secrets.randbelow((1 << 40) - 2) + 1)
+
 
 class SimLink:
     """In-process link to a SimulatedHand. The hand ticks every CONTROL_PERIOD_MS of clock time."""
@@ -137,6 +152,7 @@ class SerialLink:
 
     _dirty_tx: bool = False
     _sync_seq: int = 0
+    _closed: bool = False
     _serial_errors: tuple[type[BaseException], ...] = _SERIAL_ERRORS
 
     def __init__(self, port: str, baud: int | None = None, timeout_s: float = 0.05) -> None:
@@ -146,10 +162,12 @@ class SerialLink:
         # was lost, keep two ticks' waits and a lost command well inside the firmware's 300 ms timeout, and a Pico that
         # stops reading cannot hold the app's window (review 2026-12-02, M18; Neon re-check, hand1-code-5 F1).
         self.timeout_s = timeout_s
-        # Arm V <seq> resync on the very first request so any surviving TinyUSB CDC TX FIFO
-        # bytes or late reply from a prior session are drained deterministically (NEON-R15-1 / OPUS-1).
+        # Arm V <seq> resync with a fresh non-repeating starting token on every session so any
+        # surviving TinyUSB CDC TX FIFO bytes (including a prior session's V reply) are drained
+        # deterministically (NEON-R15-1 / OPUS-1 / NEON-R17-1).
         self._dirty_tx = True
-        self._sync_seq = 0
+        self._sync_seq = _fresh_sync_seq()
+        self._closed = False
         baud_rate = P.SERIAL_BAUD if baud is None else baud
         serial_exc = getattr(serial, "SerialException", None)
         serial_errors = (
@@ -161,6 +179,8 @@ class SerialLink:
         try:
             self.ser = serial.Serial(port, baud_rate, timeout=timeout_s, write_timeout=timeout_s)
         except serial_errors as exc:
+            self._closed = True
+            self.ser = None
             raise LinkError(f"{port!r}: {exc}") from exc
         try:
             time.sleep(0.1)
@@ -170,12 +190,18 @@ class SerialLink:
                 self.ser.close()
             except serial_errors:
                 pass
+            finally:
+                self._closed = True
+                self.ser = None
             raise LinkError(f"{port!r}: {exc}") from exc
         except BaseException:
             try:
                 self.ser.close()
             except serial_errors:
                 pass
+            finally:
+                self._closed = True
+                self.ser = None
             raise
 
     def _errors(self) -> tuple[type[BaseException], ...]:
@@ -282,6 +308,8 @@ class SerialLink:
 
     def request(self, line: str, timeout_s: float | None = None) -> str:
         _validate_command_line(line, allow_empty=True)
+        if self._closed or getattr(self, "ser", None) is None:
+            raise LinkError("serial link is closed")
         payload = (line + "\n").encode("ascii")
         serial_errors = self._errors()
         try:
@@ -323,11 +351,20 @@ class SerialLink:
         return reply
 
     def close(self) -> None:
+        if self._closed:
+            return
+        ser = getattr(self, "ser", None)
+        if ser is None:
+            self._closed = True
+            return
         errors = self._errors()
         try:
-            self.ser.close()
+            ser.close()
         except errors as exc:
             raise LinkError(f"close failed: {exc}") from exc
+        finally:
+            self._closed = True
+            self.ser = None
 
 
 @dataclass(frozen=True)
@@ -473,7 +510,10 @@ class HandClient:
         tail = reply.removeprefix("OK P clamped=")
         if not tail.isascii() or not tail.isdigit():
             raise self._hand_error(f"bad reply to P: {reply!r}")
-        clamped = int(tail)
+        try:
+            clamped = int(tail)
+        except ValueError as exc:
+            raise self._hand_error(f"bad reply to P: {reply!r}") from exc
         if clamped > len(names):
             raise self._hand_error(f"bad reply to P: {reply!r}")
         return clamped
@@ -487,6 +527,12 @@ class HandClient:
             raise self._hand_error(f"bad query reply {reply!r}")
         if parts[1] not in ("0", "1") or not (parts[3].isascii() and parts[3].isdigit()):
             raise self._hand_error(f"bad query reply {reply!r}")
+        try:
+            since_ms = int(parts[3])
+        except ValueError as exc:
+            raise self._hand_error(f"bad query reply {reply!r}") from exc
+        if since_ms > 0xFFFFFFFF:
+            raise self._hand_error(f"bad query reply {reply!r}")
         enabled = parts[1] == "1"
         reason = parts[2]
         if (enabled and reason != "none") or (not enabled and reason not in _STOP_REASONS):
@@ -494,7 +540,7 @@ class HandClient:
         targets = self._parse_floats(parts[4:], "targets", len(names))
         estimates = self._parse_floats(est.split(), "estimates", len(names))
         return Status(
-            enabled, reason, int(parts[3]), dict(zip(names, targets)), dict(zip(names, estimates))
+            enabled, reason, since_ms, dict(zip(names, targets)), dict(zip(names, estimates))
         )
 
     def trims(self) -> dict[str, float]:

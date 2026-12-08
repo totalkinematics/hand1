@@ -30,6 +30,11 @@ _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$", re.ASCII)
 _JOINT_CODE_SHADOW_RE = re.compile(r"^[Jj]\d+$", re.ASCII)
 _FW_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", re.ASCII)
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$", re.ASCII)
+_FLOAT32_MAX = 3.4e38  # strictly below FLT_MAX (3.40282347e+38) so C++ float literals never overflow
+_FLOAT32_NORMAL_MIN = 1e-30  # strictly above FLT_MIN and RP2040 subnormal-flush threshold
+_REPLY_TX_CAPACITY = 4096  # mirrors hand1::ReplyTx::CAPACITY in firmware/src/serial_tx.hpp
+_REPLY_MAX_LEN_MAX = (_REPLY_TX_CAPACITY - 3) // 2 - 2  # 2044: CAPACITY >= 2 * (REPLY_MAX_LEN + 2) + 3
+_UINT32_MAX = 0xFFFFFFFF
 
 
 def _finite_real(name: str, v: object) -> float:
@@ -41,6 +46,10 @@ def _finite_real(name: str, v: object) -> float:
         raise ValueError(f"{name} must be a finite number, got {v!r}") from exc
     if not math.isfinite(fv):
         raise ValueError(f"{name} must be finite, got {v!r}")
+    if abs(fv) > _FLOAT32_MAX:
+        raise ValueError(f"{name} exceeds float32 range (+/-{_FLOAT32_MAX:g}), got {v!r}")
+    if fv != 0.0 and abs(fv) < _FLOAT32_NORMAL_MIN:
+        raise ValueError(f"{name} magnitude is below float32 normal floor ({_FLOAT32_NORMAL_MIN:g}), got {v!r}")
     return fv
 
 
@@ -55,6 +64,8 @@ def _f(v: float) -> str:
         raise ValueError(f"non-finite config float: {v!r}") from exc
     if not math.isfinite(fv):
         raise ValueError(f"non-finite config float: {v!r}")
+    if abs(fv) > _FLOAT32_MAX or (fv != 0.0 and abs(fv) < _FLOAT32_NORMAL_MIN):
+        raise ValueError(f"config float out of binary32 range: {v!r}")
     return f"{fv!r}f"
 
 
@@ -62,6 +73,13 @@ def _strict_int(name: str, v: object) -> int:
     if isinstance(v, bool) or not isinstance(v, int):
         raise ValueError(f"{name} must be an integer, got {v!r}")
     return v
+
+
+def _int_in_range(name: str, v: object, lo: int, hi: int) -> int:
+    iv = _strict_int(name, v)
+    if not (lo <= iv <= hi):
+        raise ValueError(f"{name} must be in {lo}..{hi}, got {v!r}")
+    return iv
 
 
 def _positive_int(name: str, v: object) -> int:
@@ -73,8 +91,8 @@ def _positive_int(name: str, v: object) -> int:
 
 def _positive_real(name: str, v: object) -> float:
     fv = _finite_real(name, v)
-    if not (fv > 0.0):
-        raise ValueError(f"{name} must be finite and positive, got {v!r}")
+    if not (fv >= _FLOAT32_NORMAL_MIN):
+        raise ValueError(f"{name} must be finite and positive (>= {_FLOAT32_NORMAL_MIN:g}), got {v!r}")
     return fv
 
 
@@ -112,11 +130,13 @@ def _validate() -> None:
     for pin_name, pin_val in pins.items():
         if not (0 <= pin_val <= 29):
             raise ValueError(f"{pin_name} must be an RP2040 GPIO in 0..29, got {pin_val}")
+    if not (26 <= pins["RAIL_SENSE_PIN"] <= 29):
+        raise ValueError(f"RAIL_SENSE_PIN must be an RP2040 ADC GPIO in 26..29, got {pins['RAIL_SENSE_PIN']}")
     if len(set(pins.values())) != len(pins):
         raise ValueError(f"duplicate GPIO pin assignments: {pins}")
 
-    _positive_int("I2C_HZ", P.I2C_HZ)
-    _positive_int("SERIAL_BAUD", P.SERIAL_BAUD)
+    _int_in_range("I2C_HZ", P.I2C_HZ, 1, _UINT32_MAX)
+    _int_in_range("SERIAL_BAUD", P.SERIAL_BAUD, 1, _UINT32_MAX)
 
     pwm_hz = _positive_int("PWM_FREQUENCY_HZ", P.PWM_FREQUENCY_HZ)
     if pwm_hz > 65535:
@@ -131,19 +151,19 @@ def _validate() -> None:
         )
     servo_range_deg = _positive_real("SERVO_RANGE_DEG", P.SERVO_RANGE_DEG)
 
-    _positive_int("COMMAND_TIMEOUT_MS", P.COMMAND_TIMEOUT_MS)
-    _positive_int("WATCHDOG_MS", P.WATCHDOG_MS)
+    _int_in_range("COMMAND_TIMEOUT_MS", P.COMMAND_TIMEOUT_MS, 1, _UINT32_MAX)
+    _int_in_range("WATCHDOG_MS", P.WATCHDOG_MS, 1, _UINT32_MAX)
     _positive_real("SLEW_DEG_PER_S", P.SLEW_DEG_PER_S)
     _positive_real("TRIM_SLEW_DEG_PER_S", P.TRIM_SLEW_DEG_PER_S)
-    _positive_int("CONTROL_PERIOD_MS", P.CONTROL_PERIOD_MS)
+    _int_in_range("CONTROL_PERIOD_MS", P.CONTROL_PERIOD_MS, 1, _UINT32_MAX)
     trim_limit = _finite_real("CAL_TRIM_LIMIT_DEG", P.CAL_TRIM_LIMIT_DEG)
     if trim_limit < 0.0:
         raise ValueError(f"CAL_TRIM_LIMIT_DEG must be >= 0, got {P.CAL_TRIM_LIMIT_DEG!r}")
-    _positive_int("LINE_MAX_LEN", P.LINE_MAX_LEN)
-    _positive_int("REPLY_MAX_LEN", P.REPLY_MAX_LEN)
+    _int_in_range("LINE_MAX_LEN", P.LINE_MAX_LEN, 1, 65535)
+    _int_in_range("REPLY_MAX_LEN", P.REPLY_MAX_LEN, 1, _REPLY_MAX_LEN_MAX)
     _positive_real("RAIL_DIVIDER", P.RAIL_DIVIDER)
     _positive_real("RAIL_MIN_V", P.RAIL_MIN_V)
-    _positive_int("RAIL_LOW_PERIODS", P.RAIL_LOW_PERIODS)
+    _int_in_range("RAIL_LOW_PERIODS", P.RAIL_LOW_PERIODS, 1, 255)
     _positive_real("PIP_DIP_RATIO", P.PIP_DIP_RATIO)
     _positive_real("THUMB_IP_RATIO", P.THUMB_IP_RATIO)
 
@@ -161,6 +181,13 @@ def _validate() -> None:
             seen.add(val)
         if dups:
             raise ValueError(f"duplicate joint {attr}s: {sorted(dups)}")
+    for idx, j in enumerate(P.JOINTS):
+        expected_code = f"J{idx + 1:02d}"
+        if j.code != expected_code:
+            raise ValueError(
+                f"joint {idx} ({j.name!r}): code {j.code!r} must be {expected_code!r} "
+                f"(firmware parse_joint resolves J<n> by 1-based position)"
+            )
     outputs: dict[tuple[int, int], str] = {}
     by_name = {j.name: j for j in P.JOINTS}
     for j in P.JOINTS:
@@ -181,7 +208,7 @@ def _validate() -> None:
         lo = _finite_real(f"{j.code}: lo", j.lo)
         hi = _finite_real(f"{j.code}: hi", j.hi)
         home = _finite_real(f"{j.code}: home", j.home)
-        ratio = _finite_real(f"{j.code}: ratio", j.ratio)
+        ratio = _positive_real(f"{j.code}: ratio", j.ratio)
         cross = _finite_real(f"{j.code}: cross", j.cross)
         if j.cross_from:
             if j.cross_from == j.name:
@@ -207,8 +234,8 @@ def _validate() -> None:
             raise ValueError(f"{j.code}: board {board} channel {channel} out of range")
         if not lo <= home <= hi:
             raise ValueError(f"{j.code}: home {home} outside [{lo}, {hi}]")
-        if not ratio > 0:
-            raise ValueError(f"{j.code}: ratio {ratio} must be positive")
+        if abs(lo + hi) > _FLOAT32_MAX or abs(hi - lo) > _FLOAT32_MAX:
+            raise ValueError(f"{j.code}: joint range [{lo}, {hi}] overflows float32")
         span = ratio * (hi - lo) + (abs(cross) * (f_hi - f_lo) if f is not None else 0.0)  # the servo's travel over the joint box
         if not (math.isfinite(span) and span <= servo_range_deg):
             raise ValueError(f"{j.code}: servo span {span} deg exceeds {servo_range_deg}")
