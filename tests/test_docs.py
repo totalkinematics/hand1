@@ -91,12 +91,16 @@ def test_wiring_documents_reply_tx_queue_and_stall_behavior():
     assert "CR/LF" in section and "app/client.py" in section
 
 
-def test_hand1_name_in_package_firmware_and_app():
+def test_hand1_name_in_package_firmware_and_app(monkeypatch):
     assert 'name = "hand1"' in (ROOT / "pyproject.toml").read_text()
     assert '#define HAND1_NAME "hand1"' in (ROOT / "firmware" / "config.h").read_text()
-    from app.main import TITLE
+    assert P.FIRMWARE_NAME == "hand1"
+    import app.main as main_mod
 
-    assert TITLE == "hand1"
+    titles: list[str] = []
+    monkeypatch.setattr(main_mod, "run_gui", lambda _hc, _link, title, _cam=None: (titles.append(title), 0)[1])
+    assert main_mod.main(["--sim"]) == 0
+    assert titles == ["hand1 - simulated hand"]
 
 
 def _tracked_text_files():

@@ -46,7 +46,7 @@ def interpolate(a: Mapping[str, float], b: Mapping[str, float], t: float) -> dic
         raise ValueError(f"interpolation factor must be finite, got {t!r}")
     t = min(max(t, 0.0), 1.0)
     qa, qb = full_pose(a), full_pose(b)
-    return {n: qa[n] + (qb[n] - qa[n]) * t for n in K.JOINT_NAMES}
+    return {n: qa[n] + (qb[n] - qa[n]) * t for n in K.joint_names()}
 
 
 class PoseStore:

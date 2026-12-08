@@ -28,7 +28,7 @@ import numpy as np  # noqa: E402
 
 from app import teleop  # noqa: E402
 from app.client import HandClient, HandError, LinkError, ManualClock, SerialLink, SimLink, monotonic_ms  # noqa: E402
-from app.poses import PoseStore, load_presets  # noqa: E402
+from app.poses import PRESETS_FILE, PoseStore, full_pose, load_presets  # noqa: E402
 from cad import kinematics as K  # noqa: E402
 from cad import parameters as P  # noqa: E402
 
@@ -37,12 +37,6 @@ QUERY_MS = 200
 SETTLE_MS = 400  # long enough for a 100 deg move at 360 deg/s
 ENABLE_NOTE = "Enable moved the hand at full servo speed to the slider pose"
 STOP_NOTE = "The stop put the sliders back at the open pose; Enable sends the hand to the sliders"
-
-
-def __getattr__(name: str) -> str:
-    if name == "TITLE":
-        return P.FIRMWARE_NAME
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # --- Headless test mode (acceptance check 7.6) ---------------------------------------
@@ -143,6 +137,23 @@ def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
     return report
 
 
+def _presets_for_joints(home: dict[str, float]) -> dict[str, dict[str, float]]:
+    """Load gesture presets strictly; if P.JOINTS is subsetted, keep presets whose joints exist."""
+    try:
+        return load_presets()
+    except ValueError:
+        raw = json.loads(PRESETS_FILE.read_text())
+        if isinstance(raw, dict):
+            applicable = {
+                name: full_pose(p)
+                for name, p in raw.items()
+                if isinstance(p, dict) and set(p) <= set(home)
+            }
+            if applicable:
+                return applicable
+        raise
+
+
 # --- GUI ---------------------------------------------------------------------------
 class App:
     def __init__(
@@ -161,9 +172,10 @@ class App:
         self.root, self.tk, self.simpledialog, self.vis = root, tk, simpledialog, visualizer
         self.hc, self.link = hc, link
         self.store = store or PoseStore()
-        self.presets = load_presets()
-        self.pose = dict(K.HOME)
-        self.shown = dict(K.HOME)
+        home = K.home_pose()
+        self.presets = _presets_for_joints(home)
+        self.pose = dict(home)
+        self.shown = dict(home)
         self.dirty = True
         self.closing = False
         self._teleop_lock = threading.Lock()
@@ -172,7 +184,7 @@ class App:
         self._camera_error: str | None = None
         self._camera_stop = threading.Event()
         self._camera_thread: threading.Thread | None = None
-        self._hand_base = {n: K.HOME[n] for n in teleop.HAND_JOINTS}
+        self._hand_base = {n: home[n] for n in teleop.hand_joints()}
         self.teleop_filter = teleop.TeleopFilter()
         self.teleop_filter.reset(self._hand_base)
         self.last_query = 0
@@ -300,7 +312,7 @@ class App:
         for n, v in q.items():
             self.vars[n].set(v)
         with self._teleop_lock:
-            for n in teleop.HAND_JOINTS:
+            for n in teleop.hand_joints():
                 self._hand_base[n] = q[n]
             self._teleop_pose = None
             self._teleop_gen += 1
@@ -309,17 +321,18 @@ class App:
         self.clear_stop_note()
 
     def _apply_hand(self, pose) -> None:
-        """Apply only the 15 tracked hand joints so wrist/roll slider drags are never overwritten (hand1-firmware-app-4)."""
+        """Apply only the tracked hand joints so wrist/roll slider drags are never overwritten (hand1-firmware-app-4)."""
+        hand_names = teleop.hand_joints()
         merged = dict(self.pose)
-        for n in teleop.HAND_JOINTS:
+        for n in hand_names:
             if n in pose:
                 merged[n] = pose[n]
         q = K.clamp(merged)
-        for n in teleop.HAND_JOINTS:
+        for n in hand_names:
             self.pose[n] = q[n]
             self.vars[n].set(q[n])
         with self._teleop_lock:
-            for n in teleop.HAND_JOINTS:
+            for n in hand_names:
                 self._hand_base[n] = q[n]
         self.dirty = True
         self.clear_stop_note()
@@ -344,6 +357,13 @@ class App:
                     # E may have reached the hand with only its reply lost: count the outputs on, so a stop it reports
                     # before the next query still opens the sliders (hand1-code-3 F2)
                     self.was_enabled = True
+                    raise
+                except HandError as exc:
+                    if not exc.refused:
+                        # A truncated/NUL-poisoned/garbled reply to E happens after the Pico may already have energized
+                        # outputs: count outputs on so webcam-disconnect auto-stop and fault slider release stay armed
+                        # (CARBON-R10-1). Explicit firmware 'ERR ...' refusals keep was_enabled as-is.
+                        self.was_enabled = True
                     raise
                 self.note = ENABLE_NOTE
                 # On from now, not from the next status query, so a stop the hand reports before that query still puts the
@@ -385,7 +405,7 @@ class App:
         # after any stop the next Enable must open the hand, never jump back into the grasp it was stopped in
         self.was_enabled = False
         self._clear_teleop()  # a camera frame from before the stop must not replace the open pose
-        self.apply(K.HOME)
+        self.apply(K.home_pose())
         self.note = STOP_NOTE
 
     def tick(self) -> None:
@@ -518,7 +538,7 @@ class App:
                     if self._teleop_gen != gen or self.closing or self._camera_stop.is_set():
                         continue
                     filtered = self.teleop_filter.update(raw)
-                    self._teleop_pose = {n: filtered[n] for n in teleop.HAND_JOINTS}
+                    self._teleop_pose = {n: filtered[n] for n in teleop.hand_joints()}
         except RuntimeError as exc:
             with self._teleop_lock:
                 self._teleop_pose = None

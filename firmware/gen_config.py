@@ -29,6 +29,16 @@ def _f(v: float) -> str:
 
 
 def _validate() -> None:
+    for attr in ("name", "code"):
+        seen: set[str] = set()
+        dups: set[str] = set()
+        for j in P.JOINTS:
+            val = getattr(j, attr)
+            if val in seen:
+                dups.add(val)
+            seen.add(val)
+        if dups:
+            raise ValueError(f"duplicate joint {attr}s: {sorted(dups)}")
     outputs: dict[tuple[int, int], str] = {}
     by_name = {j.name: j for j in P.JOINTS}
     for j in P.JOINTS:

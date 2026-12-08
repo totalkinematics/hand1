@@ -2924,11 +2924,11 @@ def test_app_construction_seeds_teleop_filter_with_live_hand_base(tmp_path: Path
     link = SimLink(clock=ManualClock())
     _root, _hc, app = _make_gui(tmp_path, link)
     try:
-        glitch = K.clamp({**K.HOME, **{n: K.HOME[n] + 60.0 for n in teleop.HAND_JOINTS}})
+        glitch = K.clamp({**K.home_pose(), **{n: K.home_pose()[n] + 60.0 for n in teleop.hand_joints()}})
         out1 = app.teleop_filter.update(glitch)
-        for n in teleop.HAND_JOINTS:
-            assert out1[n] == pytest.approx(K.HOME[n]), (
-                f"first-frame glitch leaked on {n} right after App(): {out1[n]} != {K.HOME[n]}"
+        for n in teleop.hand_joints():
+            assert out1[n] == pytest.approx(K.home_pose()[n]), (
+                f"first-frame glitch leaked on {n} right after App(): {out1[n]} != {K.home_pose()[n]}"
             )
         out2 = app.teleop_filter.update(glitch)
         assert out2["index_pip_flex"] > K.HOME["index_pip_flex"]
@@ -4345,9 +4345,9 @@ def test_carbon_r9_4_no_import_time_parameter_caches_in_client_main_visualizer(m
     default_frame = visualizer.frame()
 
     with monkeypatch.context() as mp:
-        # 1. FIRMWARE_NAME: SerialLink._flush_dirty_tx and app.main.TITLE / main()
+        # 1. FIRMWARE_NAME: SerialLink._flush_dirty_tx and app.main.main()
         mp.setattr(P, "FIRMWARE_NAME", "hand2")
-        assert main_mod.TITLE == "hand2"
+        assert not hasattr(main_mod, "TITLE")
         seen_titles: list[str] = []
         mp.setattr(main_mod, "run_gui", lambda _hc, _link, title, _cam=None: (seen_titles.append(title), 0)[1])
         assert main_mod.main(["--sim"]) == 0
@@ -4415,3 +4415,410 @@ def test_carbon_r9_4_no_import_time_parameter_caches_in_client_main_visualizer(m
         mp.setattr(P, "FOREARM_END_Z", -400.0)
         shifted_frame = visualizer.frame()
         assert shifted_frame != default_frame
+
+
+def test_carbon_r10_1_enable_and_hold_fail_safe_on_poisoned_or_garbled_e_reply(tmp_path: Path) -> None:
+    """CARBON-R10-1: A non-refusal HandError on 'E' (e.g. ReplyTx NUL-poisoned 'OK\\x00\\r\\n' or
+    garbled reply after the Pico already energized all 18 servos) must be treated fail-safe just
+    like LinkError in both App.enable() (arming webcam-disconnect auto-stop and fault slider
+    release) and hold_until_enter() (sending X immediately before re-raising), while explicit
+    firmware 'ERR ...' refusals keep was_enabled=False and do not send spurious X."""
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+    root.withdraw()
+
+    from app.client import HandClient, HandError, LinkError, SerialLink, SimulatedHand, hold_until_enter
+    from app.main import App
+    from app.poses import PoseStore
+    from cad import kinematics as K
+
+    class PoisonPort:
+        def __init__(self, *, mode: str = "nul") -> None:
+            self.sim = SimulatedHand()
+            self.sim.begin(0)
+            self.now_ms = 0
+            self.timeout = 0.05
+            self.mode = mode
+            self.armed = True
+            self.rx: list[bytes] = []
+            self.commands: list[str] = []
+
+        def reset_input_buffer(self) -> None:
+            self.rx.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            for ln in data.decode("ascii").splitlines():
+                self.commands.append(ln)
+                ok, rep = self.sim.handle(ln, self.now_ms)
+                if rep is not None:
+                    if ln == "E" and ok and self.armed:
+                        self.armed = False
+                        if self.mode == "nul":
+                            self.rx.append(b"OK\x00\r\n")
+                        elif self.mode == "garbled":
+                            self.rx.append(b"OK H\r\n")
+                        elif self.mode == "timeout":
+                            pass  # empty readline -> LinkError after Pico already enabled
+                    else:
+                        self.rx.append((rep + "\r\n").encode("ascii"))
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.rx.pop(0) if self.rx else b""
+
+        def close(self) -> None:
+            pass
+
+    def make_serial_link(port: PoisonPort) -> SerialLink:
+        link = SerialLink.__new__(SerialLink)
+        link.timeout_s = 0.05
+        link._dirty_tx = False
+        link._sync_seq = 0
+        link.ser = port
+        return link
+
+    # Case A: Webcam disconnect after NUL-poisoned "OK E" must auto-stop outputs and release sliders.
+    p_a = PoisonPort(mode="nul")
+    link_a = make_serial_link(p_a)
+    app_a = App(root, HandClient(link_a), link_a, store=PoseStore(tmp_path / "a.json"))
+    try:
+        app_a.apply(K.clamp(app_a.presets["fist"]))
+        app_a.enable()
+        assert p_a.sim.enabled and p_a.sim.oe
+        assert app_a.was_enabled, "NUL-poisoned 'OK E' must count outputs as on"
+        app_a._camera_error = "camera: camera 0 disconnected"
+        for _ in range(5):
+            p_a.now_ms += 50
+            p_a.sim.tick(p_a.now_ms)
+            app_a.step()
+        assert not p_a.sim.enabled and not p_a.sim.oe and p_a.sim.reason == "host"
+        assert not app_a.stop_pending
+        assert app_a.pose["index_mcp_flex"] == 0.0
+    finally:
+        app_a.close()
+
+    # Case B: Board fault 10 ms after NUL-poisoned "OK E" must release sliders back to HOME.
+    root_b = tk.Tk()
+    root_b.withdraw()
+    p_b = PoisonPort(mode="nul")
+    link_b = make_serial_link(p_b)
+    app_b = App(root_b, HandClient(link_b), link_b, store=PoseStore(tmp_path / "b.json"))
+    try:
+        app_b.apply(K.clamp(app_b.presets["fist"]))
+        app_b.enable()
+        assert app_b.was_enabled
+        p_b.sim.boards_reset[1] = True
+        p_b.now_ms += 10
+        p_b.sim.tick(p_b.now_ms)
+        assert not p_b.sim.enabled and p_b.sim.reason == "board"
+        app_b.last_query = 0
+        app_b.step()
+        assert app_b.pose["index_mcp_flex"] == 0.0
+        assert "open pose" in app_b.status.get()
+        assert not app_b.was_enabled
+    finally:
+        app_b.close()
+
+    # Case C: Garbled non-ERR reply ("OK H") to "E" also counts outputs as on.
+    root_c = tk.Tk()
+    root_c.withdraw()
+    p_c = PoisonPort(mode="garbled")
+    link_c = make_serial_link(p_c)
+    app_c = App(root_c, HandClient(link_c), link_c, store=PoseStore(tmp_path / "c.json"))
+    try:
+        app_c.apply(K.clamp(app_c.presets["fist"]))
+        app_c.enable()
+        assert app_c.was_enabled
+    finally:
+        app_c.close()
+
+    # Case D: Explicit firmware refusal ("ERR no servo power") keeps was_enabled=False and does not reset sliders.
+    root_d = tk.Tk()
+    root_d.withdraw()
+    p_d = PoisonPort(mode="nul")
+    p_d.sim.rail_v = 4.0
+    link_d = make_serial_link(p_d)
+    app_d = App(root_d, HandClient(link_d), link_d, store=PoseStore(tmp_path / "d.json"))
+    try:
+        app_d.apply(K.clamp(app_d.presets["fist"]))
+        app_d.enable()
+        assert not p_d.sim.enabled
+        assert not app_d.was_enabled, "explicit ERR refusal must leave was_enabled=False"
+        app_d.last_query = 0
+        app_d.step()
+        assert app_d.pose["index_mcp_flex"] == 85.0
+    finally:
+        app_d.close()
+
+    # Case E: hold_until_enter() sends X immediately when enable() fails without an explicit ERR refusal.
+    for mode, exc_type in (("nul", HandError), ("garbled", HandError), ("timeout", LinkError)):
+        p_e = PoisonPort(mode=mode)
+        hc_e = HandClient(make_serial_link(p_e))
+        hc_e.set_pose(K.home_pose())
+        with pytest.raises(exc_type):
+            hold_until_enter(hc_e, "measure")
+        assert not p_e.sim.enabled and not p_e.sim.oe and p_e.sim.reason == "host", (mode, p_e.sim.reason)
+        assert "X" in p_e.commands
+
+    # Explicit firmware ERR refusal in hold_until_enter() raises HandError(refused=True) without sending X.
+    p_ref = PoisonPort(mode="nul")
+    p_ref.sim.rail_v = 4.0
+    hc_ref = HandClient(make_serial_link(p_ref))
+    hc_ref.set_pose(K.home_pose())
+    with pytest.raises(HandError) as exc_info:
+        hold_until_enter(hc_ref, "measure")
+    assert exc_info.value.refused is True
+    assert "X" not in p_ref.commands
+    assert p_ref.sim.reason == "boot"
+
+
+def test_carbon_r10_2_strict_fixed2_ascii_reason_and_semver_validation(monkeypatch) -> None:
+    """CARBON-R10-2: HandClient and SerialLink must enforce _FIXED2 in _floats() (with required n),
+    reject non-ASCII / control bytes instead of silently decoding to U+FFFD, validate Status.reason
+    and enabled/reason pairing in query(), and enforce strict V <name> <x.y.z> semver in version()
+    and _flush_dirty_tx()."""
+    import dataclasses
+    import inspect
+
+    from app.client import HandClient, HandError, SerialLink, _floats
+
+    # _floats must not have a dead default None on n (OPUS-R10-2).
+    assert inspect.signature(_floats).parameters["n"].default is inspect.Parameter.empty
+
+    class StubLink:
+        def __init__(self, reply: str) -> None:
+            self.reply = reply
+
+        def request(self, _line: str, _timeout_s: float | None = None) -> str:
+            return self.reply
+
+    class RawPort:
+        def __init__(self, frames: list[bytes]) -> None:
+            self.frames = list(frames)
+            self.timeout = 0.05
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.frames.pop(0) if self.frames else b""
+
+    def make_serial_link(frames: list[bytes], *, dirty: bool = False) -> SerialLink:
+        link = SerialLink.__new__(SerialLink)
+        link.timeout_s = 0.05
+        link._dirty_tx = dirty
+        link._sync_seq = 0
+        link.ser = RawPort(frames)
+        return link
+
+    # 1. SerialLink.request() and HandClient.request() reject non-ASCII / control bytes (no silent U+FFFD).
+    for bad_raw in (
+        b"V hand1 0.1.0\xff\r\n",
+        b"OK H\x80\r\n",
+        b"OK E\x07\r\n",
+        b"OK E\x0b\r\n",
+        b"OK\tE\r\n",
+        b"OK E\r\r\n",
+        b"\xfe\r\n",
+        b"OK\x7f\r\n",
+    ):
+        with pytest.raises(HandError) as exc_info:
+            make_serial_link([bad_raw]).request("H")
+        assert exc_info.value.refused is False
+
+    for bad_str in ("V hand1 \ufffd", "OK H\x07", "OK H\x7f", "OK H\xe9"):
+        with pytest.raises(HandError) as exc_info:
+            HandClient(StubLink(bad_str)).request("H")
+        assert exc_info.value.refused is False
+
+    # 2. _FIXED2 enforced across query(), trims(), limits(), check_limits().
+    n = len(P.JOINTS)
+    z = ["0.00"] * n
+    z_str = " ".join(z)
+    for bad_num in ("-4", "0", "15.0", "15.", "+1.00", "1e1", "1.000", "nan", "inf"):
+        bad_est = " ".join(["0.00"] * (n - 1) + [bad_num])
+        with pytest.raises(HandError):
+            HandClient(StubLink(f"Q 1 none 0 {z_str} | {bad_est}")).query()
+        bad_tgt = " ".join(["0.00"] * (n - 1) + [bad_num])
+        with pytest.raises(HandError):
+            HandClient(StubLink(f"Q 1 none 0 {bad_tgt} | {z_str}")).query()
+        bad_trims = "C " + " ".join(["0.00"] * (n - 1) + [bad_num])
+        with pytest.raises(HandError):
+            HandClient(StubLink(bad_trims)).trims()
+        rows = [f" {j.code} {j.name} {j.lo:.2f} {j.hi:.2f} {j.home:.2f}" for j in P.JOINTS]
+        rows[-1] = f" {P.JOINTS[-1].code} {P.JOINTS[-1].name} {P.JOINTS[-1].lo:.2f} {P.JOINTS[-1].hi:.2f} {bad_num}"
+        with pytest.raises(HandError):
+            HandClient(StubLink("L" + ";".join(rows))).limits()
+
+    # 3. query() validates Status.reason vocabulary and enabled/reason consistency.
+    for bad_en, bad_reason in (
+        ("1", "bogus"),
+        ("1", "bogus\ufffd"),
+        ("1", "boot"),
+        ("1", "host"),
+        ("1", "timeout"),
+        ("1", "rail"),
+        ("1", "board"),
+        ("0", "none"),
+        ("0", "bogus"),
+    ):
+        with pytest.raises(HandError):
+            HandClient(StubLink(f"Q {bad_en} {bad_reason} 0 {z_str} | {z_str}")).query()
+
+    assert HandClient(StubLink(f"Q 1 none 0 {z_str} | {z_str}")).query().reason == "none"
+    for valid_reason in ("boot", "host", "timeout", "rail", "board"):
+        st = HandClient(StubLink(f"Q 0 {valid_reason} 0 {z_str} | {z_str}")).query()
+        assert not st.enabled and st.reason == valid_reason
+
+    # 4. version() enforces strict V <ident> <x.y.z> semver (rejecting truncated "V hand1 0.", "V hand1 0.1").
+    for bad_v in (
+        "V hand1 0.",
+        "V hand1 0.1",
+        "V hand1 0.1.",
+        "V hand1 0.1.0a",
+        "V hand1 v0.1.0",
+        "V hand1 \ufffd",
+        "V !bad 0.1.0",
+        "V hand1 0.1.0.4",
+    ):
+        with pytest.raises(HandError):
+            HandClient(StubLink(bad_v)).version()
+    assert HandClient(StubLink("V hand1 0.1.0")).version() == "hand1 0.1.0"
+    assert HandClient(StubLink("V hand2 1.23.45")).version() == "hand2 1.23.45"
+
+    # 5. _flush_dirty_tx() ignores malformed/non-ASCII sync replies and waits for a valid semver V reply.
+    dirty_link = make_serial_link(
+        [b"V hand1 0. 1\r\n", b"V hand1 \xff 1\r\n", b"V hand1 0.1.0 1\r\n", b"OK H\r\n"],
+        dirty=True,
+    )
+    assert dirty_link.request("H") == "OK H"
+    assert not dirty_link._dirty_tx
+
+    # 6. limits() rejects duplicate joint codes even if P.JOINTS itself has a duplicate code.
+    dup_joints = list(P.JOINTS)
+    dup_joints[3] = dataclasses.replace(dup_joints[3], code=dup_joints[1].code)
+    dup_reply = "L" + ";".join(f" {j.code} {j.name} {j.lo:.2f} {j.hi:.2f} {j.home:.2f}" for j in dup_joints)
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", tuple(dup_joints))
+        with pytest.raises(HandError, match="duplicate joint code"):
+            HandClient(StubLink(dup_reply)).limits()
+
+
+def test_carbon_r10_3_opus_r10_2_live_joints_no_frozen_home_clamp_or_shims(tmp_path: Path, monkeypatch) -> None:
+    """CARBON-R10-3 & OPUS-R10-2: cad.kinematics, app.client, app.poses, app.teleop, and app.main
+    must share one live clamp/home source over P.JOINTS with no duplicated _clamp_pose, no TITLE
+    shim, and full GUI/PoseStore/teleop/client consistency under patched home/limits and subsetted
+    P.JOINTS."""
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+    root.withdraw()
+
+    from dataclasses import replace
+
+    from app import client as client_mod
+    from app import main as main_mod
+    from app import poses as poses_mod
+    from app import teleop
+    from app.client import HandClient, ManualClock, SimLink
+    from app.main import App
+    from app.poses import PoseStore
+    from cad import kinematics as K
+
+    # No dead shims or duplicated clamp logic.
+    assert not hasattr(main_mod, "TITLE") and "__getattr__" not in vars(main_mod)
+    assert not hasattr(client_mod, "_clamp_pose")
+
+    orig = P.JOINTS
+    # 1. Patch index_mcp_flex home=15.0 and hi=88.0 (within preset values so all presets load).
+    patched = list(orig)
+    patched[1] = replace(patched[1], home=15.0, hi=88.0)
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", tuple(patched))
+        n = "index_mcp_flex"
+
+        # Single source of truth across kinematics, poses, PoseStore, teleop, client, and App.
+        assert K.home_pose()[n] == 15.0
+        assert K.resolve({})[n] == 15.0
+        assert K.clamp({})[n] == 15.0
+        assert K.clamp({n: 89.5})[n] == 88.0
+        assert poses_mod.full_pose({})[n] == 15.0
+        assert poses_mod.interpolate({}, {}, 0.5)[n] == 15.0
+
+        store = PoseStore(tmp_path / "live.json")
+        store.save("home_live", {})
+        assert store.get("home_live")[n] == 15.0
+        with pytest.raises(ValueError):
+            store.save("too_high", {n: 89.5})
+
+        filt = teleop.TeleopFilter()
+        assert filt.update({})[n] == 15.0
+        assert filt.update({n: 89.5})[n] <= 88.0
+
+        link = SimLink(clock=ManualClock())
+        hc = HandClient(link)
+        assert hc.set_pose({}) == 0 and link.sim.goal[1] == 15.0
+        assert hc.set_pose({n: 89.5}) == 0 and link.sim.goal[1] == 88.0
+
+        app = App(root, hc, link, store=store)
+        try:
+            assert app.vars[n].get() == 15.0
+            assert app.pose[n] == 15.0
+            assert app.shown[n] == 15.0
+            assert app._hand_base[n] == 15.0
+            app.apply({n: 89.5})
+            assert app.pose[n] == 88.0 and app.vars[n].get() == 88.0
+            app.enable()
+            assert link.sim.enabled and link.sim.goal[1] == 88.0
+            app.release()
+            assert app.pose[n] == 15.0 and app.vars[n].get() == 15.0
+        finally:
+            app.close()
+
+    # 2. Subsetted P.JOINTS[:2] (exact Carbon probe): App, PoseStore, teleop, client, enable() stay 100% in sync.
+    root2 = tk.Tk()
+    root2.withdraw()
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", orig[:2])
+        want_names = (orig[0].name, orig[1].name)
+        assert K.joint_names() == want_names
+        assert teleop.hand_joints() == want_names
+        assert list(K.clamp({})) == list(want_names)
+        assert list(poses_mod.full_pose({})) == list(want_names)
+        assert poses_mod.interpolate({}, {orig[1].name: 40.0}, 0.5)[orig[1].name] == pytest.approx(20.0)
+
+        store2 = PoseStore(tmp_path / "sub.json")
+        store2.save("two", {orig[1].name: 25.0})
+        assert list(store2.get("two")) == list(want_names)
+
+        filt2 = teleop.TeleopFilter()
+        filt2.reset(K.home_pose())
+        assert list(filt2.update({orig[1].name: 10.0})) == list(want_names)
+
+        link2 = SimLink(clock=ManualClock())
+        app2 = App(root2, HandClient(link2), link2, store=store2)
+        try:
+            assert list(app2.vars) == list(want_names)
+            assert list(app2.pose) == list(want_names)
+            app2.apply({orig[1].name: 40.0})
+            app2.enable()
+            assert link2.sim.enabled and link2.sim.goal[1] == 40.0
+            app2.step()
+            app2.release()
+            assert app2.pose[orig[1].name] == orig[1].home
+        finally:
+            app2.close()

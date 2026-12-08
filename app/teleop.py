@@ -39,8 +39,19 @@ THUMB_IDS = (1, 2, 3, 4)
 FINGER_IDS = {"index": (5, 6, 7, 8), "middle": (9, 10, 11, 12), "ring": (13, 14, 15, 16), "pinky": (17, 18, 19, 20)}
 PALM_IDS = (0, 5, 9, 13, 17)  # wrist, then the knuckles in P.FINGER_NAMES order
 ARM_JOINTS = ("wrist_pitch", "wrist_yaw", "forearm_roll")
-HAND_JOINTS = tuple(n for n in K.JOINT_NAMES if n not in ARM_JOINTS)
 THUMB_JOINTS = ("thumb_cmc_rot", "thumb_cmc_abd", "thumb_mcp_flex")
+
+
+def hand_joints() -> tuple[str, ...]:
+    """Non-arm joints in live cad.parameters.JOINTS order."""
+    return tuple(n for n in K.joint_names() if n not in ARM_JOINTS)
+
+
+def _joint(name: str):
+    for j in P.JOINTS:
+        if j.name == name:
+            return j
+    raise KeyError(name)
 PALM_ITERS, PALM_TOL_DEG = 8, 1e-4
 MIN_COS_FLEX = 0.2  # above about 78 deg of MCP flexion, abduction is not observable
 THUMB_STARTS = (15.0, 45.0, 75.0)  # J13 initial guesses for the least-squares fit
@@ -117,7 +128,7 @@ def _finger_angles(f: str, pts: np.ndarray, abd_deg: float = 0.0) -> tuple[float
     180-degree gimbal-lock axis flip (Audit 2026-12-07, hand1-firmware-app-2)."""
     mcp, pip, dip, tip = (pts[i] for i in FINGER_IDS[f])
     b1, b2, b3 = _unit(pip - mcp), _unit(dip - pip), _unit(tip - dip)
-    j_abd = P.JOINT_BY_NAME[f"{f}_mcp_abd"]
+    j_abd = _joint(f"{f}_mcp_abd")
     abd_clamped = min(max(float(abd_deg), j_abd.lo), j_abd.hi)
     phi = math.radians(P.FINGER_FAN_DEG[f] + abd_clamped)
     fwd = float(b1[0]) * math.sin(phi) + float(b1[2]) * math.cos(phi)
@@ -148,7 +159,7 @@ def to_hand_frame(landmarks: np.ndarray, start: Mapping[str, float] | None = Non
         for f in P.FINGER_NAMES:
             a = _finger_angles(f, pts, abd[f"{f}_mcp_abd"])[1]
             if a is not None:
-                j = P.JOINT_BY_NAME[f"{f}_mcp_abd"]
+                j = _joint(f"{f}_mcp_abd")
                 new[j.name] = min(max(a, j.lo), j.hi)
         done = max(abs(new[k] - abd[k]) for k in abd) < PALM_TOL_DEG
         abd = new
@@ -186,7 +197,7 @@ def _thumb_bone_dirs(j13: float, j14: float, j15: float) -> tuple[np.ndarray, np
 
 def _fit_thumb(pts: np.ndarray) -> dict[str, float]:
     t0, t1, t2 = (_unit(pts[b] - pts[a]) for a, b in zip(THUMB_IDS, THUMB_IDS[1:]))
-    lims = [P.JOINT_BY_NAME[n] for n in THUMB_JOINTS]
+    lims = [_joint(n) for n in THUMB_JOINTS]
     lo, hi = [j.lo for j in lims], [j.hi for j in lims]
 
     def resid(x: np.ndarray) -> np.ndarray:
@@ -274,9 +285,13 @@ class TeleopFilter:
         # Compare against the last accepted raw input (not the lagging EMA _state) so smooth fast
         # ramps (25-35 deg/frame) and confirmed step transitions converge monotonically without
         # false staircase stalls while single-frame glitches are still rejected (NEON-5, CARBON-R1-3).
-        jump = max(abs(q[n] - self._last_raw[n]) for n in HAND_JOINTS)
+        hand_names = hand_joints()
+        jump = max((abs(q[n] - self._last_raw[n]) for n in hand_names), default=0.0)
         if jump > self.outlier_deg and self.confirm_frames > 1:
-            if self._pending is not None and max(abs(q[n] - self._pending[n]) for n in HAND_JOINTS) <= self.outlier_deg:
+            if (
+                self._pending is not None
+                and max((abs(q[n] - self._pending[n]) for n in hand_names), default=0.0) <= self.outlier_deg
+            ):
                 self._pending_count += 1
             else:
                 self._pending = dict(q)
@@ -284,15 +299,17 @@ class TeleopFilter:
             if self._pending_count < self.confirm_frames:
                 held = dict(self._state)
                 for n in ARM_JOINTS:
-                    held[n] = q[n]
+                    if n in q:
+                        held[n] = q[n]
                 return held
         self._last_raw = dict(q)
         self._pending = None
         self._pending_count = 0
-        for n in HAND_JOINTS:
+        for n in hand_names:
             self._state[n] = self._state[n] + self.alpha * (q[n] - self._state[n])
         for n in ARM_JOINTS:
-            self._state[n] = q[n]
+            if n in q:
+                self._state[n] = q[n]
         self._state = K.clamp(self._state)
         return dict(self._state)
 

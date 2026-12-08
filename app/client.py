@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from app.sim import SimulatedHand, parse_joint
+from cad import kinematics as K
 from cad import parameters as P
 
 try:
@@ -27,10 +28,9 @@ _SERIAL_ERRORS: tuple[type[BaseException], ...] = (
     (OSError, _termios.error) if _termios is not None else (OSError,)
 )
 _FIXED2 = re.compile(r"-?\d+\.\d{2}", re.ASCII)
-
-
-def _joint_names() -> tuple[str, ...]:
-    return tuple(j.name for j in P.JOINTS)
+_IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
+_SEMVER = re.compile(r"\d+\.\d+\.\d+", re.ASCII)
+_STOP_REASONS = frozenset({"boot", "host", "timeout", "rail", "board"})
 
 
 def _resolve_joint_code(name: str) -> str | None:
@@ -38,30 +38,21 @@ def _resolve_joint_code(name: str) -> str | None:
     return P.JOINTS[idx].code if idx >= 0 else None
 
 
-def _clamp_pose(pose: Mapping[str, float]) -> dict[str, float]:
-    """Full joint dict from live P.JOINTS: home values overridden by pose, clamped to limits."""
-    joints = P.JOINTS
-    out = {j.name: j.home for j in joints}
-    if pose:
-        unknown = set(pose) - set(out)
-        if unknown:
-            raise ValueError(f"unknown joints: {sorted(unknown)}")
-        out.update({k: float(v) for k, v in pose.items()})
-    clamped: dict[str, float] = {}
-    for j in joints:
-        v = out[j.name]
-        if not math.isfinite(v):
-            raise ValueError(f"{j.name} is not finite: {v}")
-        clamped[j.name] = min(max(v, j.lo), j.hi)
-    return clamped
-
-
 class LinkError(RuntimeError):
     """The link did not answer (a comm drop)."""
 
 
 class HandError(RuntimeError):
-    """The hand answered with an error, or with something the client cannot parse."""
+    """The hand answered with an error, or with something the client cannot parse.
+
+    `refused` is True only when the firmware explicitly refused the command with a clean
+    'ERR ...' reply; indeterminate protocol/truncation errors leave `refused=False` so
+    callers fail safe on side-effecting commands such as 'E' (CARBON-R10-1).
+    """
+
+    def __init__(self, message: str, *, refused: bool = False) -> None:
+        super().__init__(message)
+        self.refused = refused
 
 
 class ManualClock:
@@ -216,13 +207,13 @@ class SerialLink:
                 if not raw.endswith(b"\n"):
                     break
                 stripped = raw.rstrip(b"\r\n")
-                if stripped and b"\x00" not in stripped:
+                if stripped and b"\x00" not in stripped and stripped.isascii():
                     parts = stripped.split(b" ")
                     if (
                         len(parts) == 4
                         and parts[0] == b"V"
                         and parts[1] == v_name
-                        and parts[2]
+                        and _SEMVER.fullmatch(parts[2].decode("ascii"))
                         and parts[3] == seq_bytes
                     ):
                         self.ser.reset_input_buffer()
@@ -263,7 +254,14 @@ class SerialLink:
             raise LinkError(f"no reply to {line!r}")
         if b"\x00" in raw:  # ReplyTx mid-line stall/overflow poison terminator (\x00\r\n) (CARBON-R9-1)
             raise HandError(f"truncated reply to {line!r}: {raw!r}")
-        reply = raw.decode("ascii", "replace").strip()
+        try:
+            text = raw.decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise HandError(f"non-ASCII reply to {line!r}: {raw!r}") from exc
+        payload = text[:-2] if text.endswith("\r\n") else text[:-1]
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in payload):
+            raise HandError(f"control byte in reply to {line!r}: {raw!r}")
+        reply = payload.strip(" ")
         if not reply:
             raise LinkError(f"no reply to {line!r}")
         return reply
@@ -281,14 +279,10 @@ class Status:
     estimates: dict[str, float]  # open-loop position estimate
 
 
-def _floats(tokens: list[str], what: str, n: int | None = None) -> list[float]:
-    want = len(P.JOINTS) if n is None else n
-    if len(tokens) != want or not all(t.isascii() for t in tokens):
+def _floats(tokens: list[str], what: str, n: int) -> list[float]:
+    if len(tokens) != n or not all(_FIXED2.fullmatch(t) for t in tokens):
         raise HandError(f"bad {what}: {tokens}")
-    try:
-        vals = [float(t) for t in tokens]
-    except ValueError as exc:
-        raise HandError(f"bad {what}: {tokens}") from exc
+    vals = [float(t) for t in tokens]
     if not all(math.isfinite(v) for v in vals):
         raise HandError(f"bad {what}: {tokens}")
     return vals
@@ -309,6 +303,8 @@ class HandClient:
             raise
         if "\x00" in reply:
             raise HandError(f"truncated reply to {line!r}: {reply!r}")
+        if not reply.isascii() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in reply):
+            raise HandError(f"non-ASCII or control reply to {line!r}: {reply!r}")
         return reply
 
     def _ok(self, line: str, prefix: str | None = None, timeout_s: float | None = None, *, exact: bool = False) -> str:
@@ -316,13 +312,19 @@ class HandClient:
         reply = self.request(line, timeout_s)
         want = prefix or f"OK {line.split()[0]}"
         if reply != want if exact else not reply.startswith(want):
-            raise HandError(f"{line!r} -> {reply!r}")
+            refused = reply == "ERR" or reply.startswith("ERR ")
+            raise HandError(f"{line!r} -> {reply!r}", refused=refused)
         return reply
 
     def version(self) -> str:
         reply = self._ok("V", "V ")
         parts = reply.split()
-        if len(parts) != 3 or parts[0] != "V":
+        if (
+            len(parts) != 3
+            or parts[0] != "V"
+            or not _IDENT.fullmatch(parts[1])
+            or not _SEMVER.fullmatch(parts[2])
+        ):
             raise HandError(f"'V' -> {reply!r}")
         return f"{parts[1]} {parts[2]}"
 
@@ -333,12 +335,16 @@ class HandClient:
         if len(rows) != len(joints):
             raise HandError(f"expected {len(joints)} limit rows, got {len(rows)}: {reply!r}")
         out: dict[str, tuple[float, float, float]] = {}
+        seen_codes: set[str] = set()
         for i, (row, j) in enumerate(zip(rows, joints)):
             parts = row.split()
             if len(parts) != 5:
                 raise HandError(f"bad limit row {row!r}")
             if parts[0] != j.code or parts[1] != j.name:
                 raise HandError(f"limit row {i} is {parts[0]} {parts[1]}, expected {j.code} {j.name}")
+            if parts[0] in seen_codes:
+                raise HandError(f"duplicate joint code in limits: {parts[0]!r}")
+            seen_codes.add(parts[0])
             if parts[1] in out:
                 raise HandError(f"duplicate joint in limits: {parts[1]!r}")
             out[parts[1]] = tuple(_floats(parts[2:], "limit row", 3))
@@ -371,7 +377,6 @@ class HandClient:
             or parts[:2] != ["OK", "S"]
             or expected_code is None
             or parts[2] != expected_code
-            or not _FIXED2.fullmatch(parts[3])
             or (len(parts) == 5 and parts[4] != "clamped")
         ):
             raise HandError(f"{cmd!r} -> {reply!r}")
@@ -380,8 +385,8 @@ class HandClient:
 
     def set_pose(self, pose: Mapping[str, float]) -> int:
         """Send every joint at once (missing joints go home). Returns how many the hand clamped."""
-        q = _clamp_pose(pose)
-        names = _joint_names()
+        q = K.clamp(pose)
+        names = K.joint_names()
         reply = self._ok("P " + " ".join(f"{q[n]:.2f}" for n in names), "OK P clamped=")
         tail = reply.removeprefix("OK P clamped=")
         if not tail.isascii() or not tail.isdigit():
@@ -392,23 +397,31 @@ class HandClient:
         return clamped
 
     def query(self) -> Status:
-        names = _joint_names()
+        names = K.joint_names()
         reply = self._ok("Q", "Q ")
         head, sep, est = reply.partition(" |")
         parts = head.split()
-        if not sep or len(parts) != 4 + len(names):
+        if not sep or len(parts) != 4 + len(names) or parts[0] != "Q":
+            raise HandError(f"bad query reply {reply!r}")
+        if parts[1] not in ("0", "1") or not (parts[3].isascii() and parts[3].isdigit()):
+            raise HandError(f"bad query reply {reply!r}")
+        enabled = parts[1] == "1"
+        reason = parts[2]
+        if (enabled and reason != "none") or (not enabled and reason not in _STOP_REASONS):
             raise HandError(f"bad query reply {reply!r}")
         targets = _floats(parts[4:], "targets", len(names))
         estimates = _floats(est.split(), "estimates", len(names))
-        if parts[1] not in ("0", "1") or not (parts[3].isascii() and parts[3].isdigit()):
-            raise HandError(f"bad query reply {reply!r}")
         return Status(
-            parts[1] == "1", parts[2], int(parts[3]), dict(zip(names, targets)), dict(zip(names, estimates))
+            enabled, reason, int(parts[3]), dict(zip(names, targets)), dict(zip(names, estimates))
         )
 
     def trims(self) -> dict[str, float]:
-        names = _joint_names()
-        return dict(zip(names, _floats(self._ok("C ?", "C ").split()[1:], "trims", len(names))))
+        names = K.joint_names()
+        reply = self._ok("C ?", "C ")
+        parts = reply.split()
+        if parts[0] != "C":
+            raise HandError(f"bad trims reply {reply!r}")
+        return dict(zip(names, _floats(parts[1:], "trims", len(names))))
 
     def set_trim(self, name: str, deg: float) -> None:
         cmd = f"C {name} {deg:.2f}"
@@ -420,7 +433,6 @@ class HandClient:
             or parts[:2] != ["OK", "C"]
             or expected_code is None
             or parts[2] != expected_code
-            or not _FIXED2.fullmatch(parts[3])
         ):
             raise HandError(f"{cmd!r} -> {reply!r}")
         _floats([parts[3]], "trim", 1)
@@ -439,7 +451,15 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
     timeout stop is caught immediately rather than mistaking a limp joint for one held (NEON-4). A single transient
     LinkError is retried once; on persistent heartbeat failure the thread sends X and prints whether outputs are
     confirmed off or stopping within 300 ms, and raises after Enter. Ctrl-C sends X, so the outputs go off at once."""
-    hc.enable()
+    try:
+        hc.enable()
+    except BaseException as exc:
+        if not (isinstance(exc, HandError) and exc.refused):
+            try:
+                hc.stop()
+            except (HandError, LinkError, OSError):
+                pass
+        raise
     done = threading.Event()
     failed: list[Exception] = []
 
