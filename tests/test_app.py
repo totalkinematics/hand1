@@ -327,6 +327,60 @@ def test_simulated_hand_float32_slew_and_pulses_match_firmware_exactly(tmp_path:
     )
 
 
+def test_simulated_hand_uint32_wraparound_matches_firmware(tmp_path: Path):
+    """CARBON-R9-2: SimulatedHand must use modular uint32_t timestamp arithmetic matching
+    controller.cpp so the 300 ms command timeout, slew dt_ms, and Q 'since' field work identically
+    across RP2040 millis() wraparound (4294967286 -> 10 -> 500)."""
+    exe = _build_replay(tmp_path)
+    t0 = 4294967286  # 2**32 - 10
+    zeros = " ".join(["0"] * N)
+    script = [
+        ("T", t0, ""),
+        ("C", t0, f"P {zeros}"),
+        ("C", t0, "E"),
+        ("C", t0, "S J02 90"),
+        ("T", 10, ""),
+        ("C", 10, "Q"),
+        ("O", 10, ""),
+        ("T", 500, ""),
+        ("C", 500, "Q"),
+        ("O", 500, ""),
+        # Also verify handle()-side timeout across wraparound before tick() arrives
+        ("T", 0xFFFFFFFC, ""),
+        ("C", 0xFFFFFFFC, f"P {zeros}"),
+        ("C", 0xFFFFFFFC, "E"),
+        ("C", 0xFFFFFFFC, "S J02 45"),
+        ("T", 0, ""),
+        ("C", 0, "Q"),
+        ("C", 305, "H"),
+        ("C", 305, "Q"),
+        ("O", 305, ""),
+    ]
+    fw = _replayed(exe, script)
+    py = _simulated(script)
+    assert py == fw, next(
+        (f"first diff at idx {i}: sim={p!r} != fw={f!r}" for i, (p, f) in enumerate(zip(py, fw, strict=True)) if p != f),
+        "length mismatch",
+    )
+    assert any(line.startswith("1 Q 1 none 20 0.00 7.20 ") for line in py), py
+    assert any(line.startswith("1 Q 0 timeout 510 0.00 7.20 ") for line in py), py
+    assert any(line == "O " + " ".join(["0"] * N) for line in py), py
+
+    # SimLink + HandClient across wraparound: query() must parse non-negative since_ms and observe timeout.
+    clock = ManualClock(t0)
+    link = SimLink(clock=clock)
+    hc = HandClient(link)
+    hc.enable()
+    hc.set_joint("index_mcp_flex", 90.0)
+    clock.advance(20)  # wraps uint32_t to 10
+    st1 = hc.query()
+    assert st1.enabled and st1.reason == "none" and st1.since_ms == 20
+    assert st1.targets["index_mcp_flex"] == pytest.approx(7.2, abs=0.01)
+    clock.advance(490)  # 510 ms since last cmd -> timeout
+    st2 = hc.query()
+    assert not st2.enabled and st2.reason == "timeout" and st2.since_ms == 510 and not link.sim.pulses
+
+
 def test_empty_line_silent_in_replay_sim_and_links_matching_firmware_ino(tmp_path: Path):
     """OPUS-R5-2: firmware.ino ignores empty lines (LineReader::NONE -> no reply) while replying
     'ERR empty command' to whitespace-only lines (LineReader::LINE). firmware_replay.cpp,

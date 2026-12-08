@@ -37,6 +37,11 @@ def _f32(v: float) -> float:
         return math.copysign(math.inf, v)
 
 
+def _u32(v: int) -> int:
+    """Wrap an integer to unsigned 32-bit milliseconds matching RP2040 uint32_t millis() (CARBON-R9-2)."""
+    return int(v) & 0xFFFFFFFF
+
+
 # --- kinematics.cpp ------------------------------------------------------------------
 def clamp_joint(j: int, deg: float) -> float:
     c = P.JOINTS[j]
@@ -63,7 +68,7 @@ def _cross_from(joints, j: int) -> int:
     for idx, other in enumerate(joints):
         if other.name == name:
             return idx
-    return -1
+    raise KeyError(f"{joints[j].code}: cross term names no joint {name!r}")
 
 
 def servo_deg(j: int, q, trim: float) -> float:
@@ -181,7 +186,8 @@ class SimulatedHand:
         self.goal = [_f32(c.home) for c in joints]
         self.target = list(self.goal)
         self.estimate = list(self.goal)
-        self.last_cmd = self.last_tick = now_ms
+        now = _u32(now_ms)
+        self.last_cmd = self.last_tick = now
         self.enabled = True
         self._stop("boot")
         self.need_pose = False  # the goals are home
@@ -214,11 +220,12 @@ class SimulatedHand:
         return self.boards_answer[b] and not self.boards_reset[b]
 
     def tick(self, now_ms: int) -> None:
-        dt_ms = min(max(now_ms - self.last_tick, 0), 100)
-        self.last_tick = now_ms
+        now = _u32(now_ms)
+        dt_ms = min(_u32(now - self.last_tick), 100)
+        self.last_tick = now
         if not self.enabled:
             return
-        if now_ms - self.last_cmd > P.COMMAND_TIMEOUT_MS:
+        if _u32(now - self.last_cmd) > P.COMMAND_TIMEOUT_MS:
             self._stop("timeout")
             return
         if not _f32(self.rail_v) >= _f32(P.RAIL_MIN_V):
@@ -256,7 +263,8 @@ class SimulatedHand:
             return False, "ERR line too long"
         if "\x00" in line:
             return False, "ERR bad byte in line"
-        if self.enabled and now_ms - self.last_cmd > P.COMMAND_TIMEOUT_MS:
+        now = _u32(now_ms)
+        if self.enabled and _u32(now - self.last_cmd) > P.COMMAND_TIMEOUT_MS:
             self._stop("timeout")
         tok = [t for t in _SEP.split(line) if t]
         if len(tok) > len(P.JOINTS) + 2:
@@ -266,9 +274,9 @@ class SimulatedHand:
         if len(tok[0]) != 1 or not tok[0].isascii():
             return False, "ERR unknown command"
         cmd = _ascii_upper(tok[0])
-        ok, reply = self._dispatch(cmd, tok, now_ms - self.last_cmd, now_ms)
+        ok, reply = self._dispatch(cmd, tok, _u32(now - self.last_cmd), now)
         if ok and cmd in "HSPE":  # only a command that drives the hand keeps it on (review 2026-12-02, M16)
-            self.last_cmd = now_ms
+            self.last_cmd = now
         return ok, reply
 
     def _dispatch(self, cmd: str, tok: list[str], since: int, now_ms: int) -> tuple[bool, str]:

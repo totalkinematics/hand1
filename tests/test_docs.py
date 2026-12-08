@@ -451,7 +451,7 @@ def test_end_finder_never_waits_with_a_servo_stalled_and_never_jumps():
     us_per_deg = (P.SERVO_PULSE_MAX_US - P.SERVO_PULSE_MIN_US) / P.SERVO_RANGE_DEG
     # a servo whose ends are 72 degrees out, one that reaches J18's limits, and one stopped at the sweep's own end (Neon
     # re-check 2026-12-02, hand1-hardware-3 R3-3: the first step went 0 to 54 degrees, and an n there jumped back unslewed)
-    for stop_at in (45, 72, 99):
+    def _check_arrival_sweep(stop_at: int) -> None:
         hand = sim.SimulatedHand()
         hand.begin(0)
         state = {"t": 0, "last": 1500, "worst": 0.0}  # the sweep left the horn at its centre
@@ -501,6 +501,9 @@ def test_end_finder_never_waits_with_a_servo_stalled_and_never_jumps():
         assert not hand.enabled and len(asked) == 2 * {45: 1, 72: 4, 99: 5}[stop_at]  # up to the first step that did not move
         if stop_at == 99:
             assert {P.SERVO_PULSE_MIN_US, P.SERVO_PULSE_MAX_US} <= seen
+
+    for stop_at in (45, 72, 99):
+        _check_arrival_sweep(stop_at)
 
 
 def test_tendons_are_crimped_with_the_outputs_on_throughout():

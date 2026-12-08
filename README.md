@@ -46,7 +46,7 @@ Install [uv](https://docs.astral.sh/uv/), then from the repo root:
 uv sync
 ```
 
-This installs CPython 3.12 and the locked dependencies (CadQuery, trimesh, python-fcl, numpy, scipy, pyserial, pytest).
+This installs CPython 3.12 and the locked dependencies (CadQuery, trimesh, python-fcl, numpy, scipy, pyserial, pytest, ruff).
 
 ### 2. CAD and STLs
 
@@ -97,6 +97,7 @@ Hand landmarks (MediaPipe's world landmarks, in metres; a left hand is mirrored 
 
 ```sh
 uv run pytest
+uv run ruff check
 ```
 
 | Check (spec section 7) | Test file | On this Mac |

@@ -30,8 +30,9 @@ def _f(v: float) -> str:
 
 def _validate() -> None:
     outputs: dict[tuple[int, int], str] = {}
+    by_name = {j.name: j for j in P.JOINTS}
     for j in P.JOINTS:
-        f = P.JOINT_BY_NAME[j.cross_from] if j.cross_from else None
+        f = by_name[j.cross_from] if j.cross_from else None
         if j.cross and f is None:
             raise ValueError(f"{j.code}: cross ratio {j.cross} names no joint")
         if j.cross_from == j.name:
@@ -115,9 +116,10 @@ def render() -> str:
         "",
         "static const JointConfig JOINTS[NUM_JOINTS] = {",
     ]
+    index_by_name = {j.name: idx for idx, j in enumerate(P.JOINTS)}
     for j in P.JOINTS:
         coupled = 1 if j.name.endswith("_pip_flex") else 2 if j.name == "thumb_mcp_flex" else 0
-        cross_from = P.JOINTS.index(P.JOINT_BY_NAME[j.cross_from]) if j.cross_from else -1
+        cross_from = index_by_name[j.cross_from] if j.cross_from else -1
         out.append(
             f'    {{"{j.code}", "{j.name}", {_f(j.lo)}, {_f(j.hi)}, {_f(j.home)}, {_f(j.ratio)}, {j.sign:+d}, '
             f"{_f(P.SERVO_SPEED_DEG_PER_S[j.servo])}, {j.board}, {j.channel}, {coupled}, {_f(j.cross)}, {cross_from}}},"

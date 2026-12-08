@@ -32,12 +32,17 @@ from app.poses import PoseStore, load_presets  # noqa: E402
 from cad import kinematics as K  # noqa: E402
 from cad import parameters as P  # noqa: E402
 
-TITLE = P.FIRMWARE_NAME  # "hand1"
 HEARTBEAT_MS = 50
 QUERY_MS = 200
 SETTLE_MS = 400  # long enough for a 100 deg move at 360 deg/s
 ENABLE_NOTE = "Enable moved the hand at full servo speed to the slider pose"
 STOP_NOTE = "The stop put the sliders back at the open pose; Enable sends the hand to the sliders"
+
+
+def __getattr__(name: str) -> str:
+    if name == "TITLE":
+        return P.FIRMWARE_NAME
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # --- Headless test mode (acceptance check 7.6) ---------------------------------------
@@ -83,7 +88,7 @@ def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
             hc.set_pose(q)
             _settle(hc, clock, SETTLE_MS)
             st = hc.query()
-            preset_err = max(preset_err, max(abs(st.targets[n] - q[n]) for n in K.JOINT_NAMES))
+            preset_err = max(preset_err, max(abs(st.targets[j.name] - q[j.name]) for j in P.JOINTS))
             pulses_ok &= _pulses_ok(link)
         checks["presets_reached"] = preset_err <= 0.011
         report["preset_max_error_deg"] = round(preset_err, 4)
@@ -461,7 +466,7 @@ class App:
 
     def save_pose(self) -> None:
         pose = dict(self.pose)  # the pose when Save was pressed: tracking may move the sliders while the dialog is open
-        name = self.simpledialog.askstring(TITLE, "Pose name:", parent=self.root)
+        name = self.simpledialog.askstring(P.FIRMWARE_NAME, "Pose name:", parent=self.root)
         if not name or not name.strip():
             return
         try:
@@ -566,7 +571,8 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog=TITLE, description="hand1 control app")
+    fw_name = P.FIRMWARE_NAME
+    ap = argparse.ArgumentParser(prog=fw_name, description="hand1 control app")
     src = ap.add_mutually_exclusive_group()
     src.add_argument("--sim", action="store_true", help="drive the simulated hand (default)")
     src.add_argument("--port", help="serial port of the hand1 Pico, e.g. /dev/cu.usbmodem1101")
@@ -580,9 +586,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2))
         return 0 if report["ok"] else 1
     if args.port:
-        link, title = SerialLink(args.port), f"{TITLE} - {args.port}"
+        link, title = SerialLink(args.port), f"{fw_name} - {args.port}"
     else:
-        link, title = SimLink(), f"{TITLE} - simulated hand"
+        link, title = SimLink(), f"{fw_name} - simulated hand"
     hc = HandClient(link)
     try:
         hc.check_limits()

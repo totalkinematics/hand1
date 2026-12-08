@@ -1456,8 +1456,8 @@ int main() {
     CHECK(ser.tx == std::string(reply) + "\r\n");
   }
 
-  // 5) Ring overflow while mid-line: drops oldest line(s), preserves newest OK X, terminates partial line
-  //    even across a 1-byte partial separator write ('\r' then '\n').
+  // 5) Ring overflow while mid-line: drops oldest line(s), preserves newest OK X, poisons and terminates
+  //    partial line even across 1-byte partial separator writes ('\0', '\r', then '\n') (CARBON-R9-1).
   {
     hand1::ReplyTx tx;
     UsbFifo ser;
@@ -1470,15 +1470,18 @@ int main() {
     for (int i = 0; i < 6; ++i) tx.send_line(chunk.c_str(), 1);
     tx.send_line("OK X", 1);
     CHECK(tx.dropped() >= 2);
-    // Re-open with just 1 byte free so separator splits into '\r' then '\n'
+    // Re-open with just 1 byte free so separator splits into '\0', '\r', then '\n'
     ser.fifo_used = UsbFifo::FIFO_CAP - 1;
     tx.pump(ser, 2);
-    CHECK(ser.tx.size() == 51 && ser.tx.back() == '\r');
+    CHECK(ser.tx.size() == 51 && ser.tx.back() == '\0');
     ser.fifo_used = UsbFifo::FIFO_CAP - 1;
     tx.pump(ser, 3);
-    CHECK(ser.tx.size() == 52 && ser.tx.substr(50, 2) == "\r\n");
+    CHECK(ser.tx.size() == 52 && ser.tx.back() == '\r');
+    ser.fifo_used = UsbFifo::FIFO_CAP - 1;
+    tx.pump(ser, 4);
+    CHECK(ser.tx.size() == 53 && ser.tx.substr(50, 3) == std::string("\0\r\n", 3));
     // Drain the rest cleanly
-    for (uint32_t t = 4; t < 200 && tx.pending(); ++t) {
+    for (uint32_t t = 5; t < 200 && tx.pending(); ++t) {
       ser.host_drain(64);
       tx.pump(ser, t);
     }
@@ -1486,8 +1489,8 @@ int main() {
     CHECK(ser.tx.size() >= 8 && ser.tx.substr(ser.tx.size() - 8) == "\r\nOK X\r\n");
   }
 
-  // 6) Opportunistic recovery CRLF drain: after a stall drop, once TX opens BEFORE any next command,
-  //    pump() immediately drains "\r\n" so the next reply starts cleanly with no stray leading blank line.
+  // 6) Opportunistic recovery NUL+CRLF drain: after a stall drop, once TX opens BEFORE any next command,
+  //    pump() immediately drains "\0\r\n" so the next reply starts cleanly with no stray leading line.
   {
     hand1::ReplyTx tx;
     UsbFifo ser;
@@ -1501,8 +1504,8 @@ int main() {
     // TX opens BEFORE next command arrives
     ser.host_drain(256);
     tx.pump(ser, hand1::ReplyTx::STALL_TIMEOUT_MS + 1);
-    CHECK(ser.tx.size() == 42 && ser.tx.substr(40, 2) == "\r\n");
-    // Now next reply starts cleanly with no extra leading \r\n
+    CHECK(ser.tx.size() == 43 && ser.tx.substr(40, 3) == std::string("\0\r\n", 3));
+    // Now next reply starts cleanly with no extra leading terminator
     ser.tx.clear();
     tx.send_line("V hand1 0.1.0", hand1::ReplyTx::STALL_TIMEOUT_MS + 2);
     tx.pump(ser, hand1::ReplyTx::STALL_TIMEOUT_MS + 2);
@@ -3934,29 +3937,481 @@ def test_r7_sim_float32_overflow_rail_monkeypatch_and_zero_fma_parity(tmp_path: 
         assert ok_l and "J02 index_mcp_flex 0.00 80.00 0.00" in reply_l, reply_l
 
 
-def test_opus_r8_2_ruff_config_checks_firmware_app_files_from_any_cwd() -> None:
-    """OPUS-R8-2: `ruff check --config <ROOT>/pyproject.toml <ROOT>` must lint the firmware/app Python files
-    even when invoked from an external working directory (/tmp), never silently linting 0 files."""
-    ruff = shutil.which("ruff")
-    if not ruff:
-        pytest.skip("ruff not installed in PATH")
-    files_res = subprocess.run(
-        [ruff, "check", "--no-cache", "--config", str(ROOT / "pyproject.toml"), "--show-files", str(ROOT)],
-        cwd="/tmp",
-        capture_output=True,
-        text=True,
-        timeout=60,
+def test_opus_r8_2_ruff_config_checks_firmware_app_files_from_any_cwd(tmp_path: Path) -> None:
+    """OPUS-R8-2, OPUS-R9-1 & CARBON-R9-3: ruff must be pinned in pyproject.toml dev deps and
+    uv.lock, documented in README.md, check tests/test_docs.py, and lint the firmware/app Python
+    files identically from repo root, /tmp, and checkouts under ancestor directories named
+    tools/cad/bom — never silently linting 0 files."""
+    import importlib.util
+    import sys
+    import tomllib
+
+    # OPUS-R9-1: ruff must be declared in [dependency-groups] dev, locked in uv.lock, and documented in README.md.
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    dev_deps = pyproject.get("dependency-groups", {}).get("dev", [])
+    assert any(dep.startswith("ruff") for dep in dev_deps), f"ruff missing from [dependency-groups].dev: {dev_deps}"
+    assert 'name = "ruff"' in (ROOT / "uv.lock").read_text(), "ruff missing from uv.lock"
+    assert "ruff check" in (ROOT / "README.md").read_text(), "ruff check command missing from README.md"
+
+    if importlib.util.find_spec("ruff") is not None:
+        ruff_cmd = [sys.executable, "-m", "ruff"]
+    else:
+        exe = shutil.which("ruff")
+        if not exe:
+            pytest.skip("ruff not installed (run uv sync)")
+        ruff_cmd = [exe]
+
+    expected_basenames = {
+        "client.py",
+        "main.py",
+        "poses.py",
+        "sim.py",
+        "teleop.py",
+        "visualizer.py",
+        "gen_config.py",
+        "test_app.py",
+        "test_audit_20261207_fw_app.py",
+        "test_docs.py",
+        "test_firmware.py",
+        "test_name_case.py",
+    }
+
+    for cwd, extra in [
+        (str(ROOT), []),
+        ("/tmp", [str(ROOT)]),
+        ("/tmp", ["--config", str(ROOT / "pyproject.toml"), str(ROOT)]),
+    ]:
+        files_res = subprocess.run(
+            [*ruff_cmd, "check", "--no-cache", "--show-files", *extra],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert files_res.returncode == 0, files_res.stderr
+        checked = [line.strip() for line in files_res.stdout.splitlines() if line.strip().endswith(".py")]
+        basenames = {Path(p).name for p in checked}
+        assert expected_basenames <= basenames, (cwd, extra, sorted(expected_basenames - basenames), checked)
+
+        lint_res = subprocess.run(
+            [*ruff_cmd, "check", "--no-cache", *extra],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert lint_res.returncode == 0, (cwd, extra, lint_res.stdout + lint_res.stderr)
+
+    # CARBON-R9-3: a checkout residing under ancestor segments named tools/cad/bom must still lint app/sim.py & test_docs.py.
+    nested = tmp_path / "tools" / "cad" / "bom" / "hand1"
+    (nested / "app").mkdir(parents=True)
+    (nested / "tests").mkdir(parents=True)
+    shutil.copy(ROOT / "pyproject.toml", nested / "pyproject.toml")
+    shutil.copy(ROOT / "app" / "sim.py", nested / "app" / "sim.py")
+    shutil.copy(ROOT / "tests" / "test_docs.py", nested / "tests" / "test_docs.py")
+    for cwd in ("/tmp", str(tmp_path / "tools"), str(nested)):
+        nested_files = subprocess.run(
+            [*ruff_cmd, "check", "--no-cache", "--config", str(nested / "pyproject.toml"), "--show-files", str(nested)],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert nested_files.returncode == 0, nested_files.stderr
+        nested_names = {Path(line.strip()).name for line in nested_files.stdout.splitlines() if line.strip().endswith(".py")}
+        assert {"sim.py", "test_docs.py"} <= nested_names, (cwd, nested_names, nested_files.stdout + nested_files.stderr)
+
+
+def test_carbon_r9_1_reply_tx_midline_poison_and_client_validation(tmp_path: Path) -> None:
+    """CARBON-R9-1: ReplyTx must poison mid-line stall/overflow cutoffs with NUL+CRLF (\\x00\\r\\n),
+    SerialLink must reject NUL-poisoned partial lines with HandError while skipping bare recovery
+    separators ahead of the next real reply, HandClient must strictly validate set_joint/set_trim/
+    version/set_pose tokens and joint codes even without NUL, and docs/wiring.md must match."""
+    from app.client import HandClient, HandError, SerialLink
+
+    # 1) Compile real C++ ReplyTx and capture actual wire bytes for mid-line stalls at tricky cutoffs.
+    cpp = r"""
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include "src/serial_tx.hpp"
+
+struct BoundedSink {
+  int allow = 0;
+  std::string wire;
+  int availableForWrite() const { return allow; }
+  size_t write(const uint8_t *buf, size_t n) {
+    int take = allow < (int)n ? allow : (int)n;
+    if (take <= 0) return 0;
+    wire.append(reinterpret_cast<const char *>(buf), (size_t)take);
+    allow -= take;
+    return (size_t)take;
+  }
+};
+
+static void emit_case(const char *tag, const char *reply, int cut_bytes, int step_drain) {
+  hand1::ReplyTx tx;
+  BoundedSink sink;
+  tx.send_line(reply, 0);
+  sink.allow = cut_bytes;
+  tx.pump(sink, 0);
+  // Stall past STALL_TIMEOUT_MS -> drops remainder and latches NUL+CR+LF poison terminator.
+  tx.pump(sink, hand1::ReplyTx::STALL_TIMEOUT_MS);
+  // Drain recovery terminator (either 1 byte at a time or all at once) then deliver OK X.
+  tx.send_line("OK X", hand1::ReplyTx::STALL_TIMEOUT_MS + 1);
+  for (uint32_t t = hand1::ReplyTx::STALL_TIMEOUT_MS + 1; tx.pending() || sink.wire.find("OK X\r\n") == std::string::npos; ++t) {
+    sink.allow = step_drain;
+    tx.pump(sink, t);
+    if (t > hand1::ReplyTx::STALL_TIMEOUT_MS + 200) break;
+  }
+  std::printf("CASE %s ", tag);
+  for (unsigned char c : sink.wire) std::printf("%02x", c);
+  std::printf("\n");
+}
+
+int main() {
+  emit_case("s_short", "OK S J02 45.00", 6, 64);          // "OK S J"
+  emit_case("s_valid_prefix", "OK S J02 45.00", 10, 1);   // "OK S J02 4" (1-byte drain!)
+  emit_case("s_before_lf", "OK S J02 45.00", 15, 64);     // "OK S J02 45.00\r" (cut before \n!)
+  emit_case("c_dash", "OK C J02 -2.00", 10, 64);          // "OK C J02 -"
+  emit_case("c_valid_prefix", "OK C J02 -2.00", 11, 64);  // "OK C J02 -2"
+  emit_case("v_short", "V hand1 0.1.0", 3, 64);           // "V h"
+  emit_case("v_valid_prefix", "V hand1 0.1.0", 10, 64);   // "V hand1 0."
+  return 0;
+}
+"""
+    out = _compile_and_run_cpp(tmp_path, "test_carbon_r9_1_reply_tx", cpp)
+    wires: dict[str, bytes] = {}
+    for line in out.splitlines():
+        if line.startswith("CASE "):
+            _, tag, hex_bytes = line.split()
+            wires[tag] = bytes.fromhex(hex_bytes)
+
+    assert wires["s_short"] == b"OK S J\x00\r\nOK X\r\n", wires["s_short"]
+    assert wires["s_valid_prefix"] == b"OK S J02 4\x00\r\nOK X\r\n", wires["s_valid_prefix"]
+    assert wires["s_before_lf"] == b"OK S J02 45.00\r\x00\r\nOK X\r\n", wires["s_before_lf"]
+    assert wires["c_dash"] == b"OK C J02 -\x00\r\nOK X\r\n", wires["c_dash"]
+    assert wires["c_valid_prefix"] == b"OK C J02 -2\x00\r\nOK X\r\n", wires["c_valid_prefix"]
+    assert wires["v_short"] == b"V h\x00\r\nOK X\r\n", wires["v_short"]
+    assert wires["v_valid_prefix"] == b"V hand1 0.\x00\r\nOK X\r\n", wires["v_valid_prefix"]
+
+    # 2) Feed the real C++ ReplyTx wire lines through SerialLink + HandClient.
+    class WirePort:
+        def __init__(self, frames: list[bytes]) -> None:
+            self.frames = list(frames)
+            self.timeout = 0.05
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.frames.pop(0) if self.frames else b""
+
+    def make_serial_client(wire: bytes) -> HandClient:
+        # Split into \n-terminated lines just like pyserial.readline()
+        lines = [part + b"\n" for part in wire.split(b"\n")[:-1]]
+        link = SerialLink.__new__(SerialLink)
+        link.timeout_s = 0.05
+        link._dirty_tx = False
+        link._sync_seq = 0
+        link.ser = WirePort(lines)
+        return HandClient(link)
+
+    for tag in ("s_short", "s_valid_prefix", "s_before_lf"):
+        hc = make_serial_client(wires[tag])
+        with pytest.raises(HandError):
+            hc.set_joint("index_mcp_flex", 45.0)
+        # The following OK X line on the wire must still arrive cleanly!
+        hc.stop()
+
+    for tag in ("c_dash", "c_valid_prefix"):
+        hc = make_serial_client(wires[tag])
+        with pytest.raises(HandError):
+            hc.set_trim("index_mcp_flex", -2.0)
+        hc.stop()
+
+    for tag in ("v_short", "v_valid_prefix"):
+        hc = make_serial_client(wires[tag])
+        with pytest.raises(HandError):
+            hc.version()
+        hc.stop()
+
+    # Flushed-prefix case: partial prefix was already discarded by reset_input_buffer(), so bare
+    # b"\x00\r\n" arrives ahead of b"OK X\r\n" -> SerialLink skips bare recovery terminator cleanly.
+    hc_flushed = make_serial_client(b"\x00\r\nOK X\r\n")
+    hc_flushed.stop()
+
+    # Dirty-TX flush must NOT accept a NUL-poisoned sync reply b"V hand1 0.1.0 1\x00\r\n".
+    dirty_link = SerialLink.__new__(SerialLink)
+    dirty_link.timeout_s = 0.05
+    dirty_link._dirty_tx = True
+    dirty_link._sync_seq = 0
+    dirty_link.ser = WirePort([b"V hand1 0.1.0 1\x00\r\n", b"V hand1 0.1.0 1\r\n", b"OK X\r\n"])
+    assert dirty_link.request("X") == "OK X"
+    assert not dirty_link._dirty_tx
+
+    # 3) Strict HandClient reply validation even on raw unpoisoned truncated or wrong-joint lines.
+    class StubLink:
+        def __init__(self, r: str) -> None:
+            self.r = r
+
+        def request(self, _line: str, _timeout_s: float | None = None) -> str:
+            return self.r
+
+    for bad_s in (
+        "OK S J",
+        "OK S J02",
+        "OK S J02 -",
+        "OK S J02 4",
+        "OK S J02 45.",
+        "OK S J02 45.0",
+        "OK S J02 nan",
+        "OK S J02 inf",
+        "OK S J02 45.00 clamp",
+        "OK S J02 45.00 clamped extra",
+        "OK S J01 0.00",
+        "OK S J02 4\x00",
+    ):
+        with pytest.raises(HandError, match="."):
+            HandClient(StubLink(bad_s)).set_joint("index_mcp_flex", 45.0)
+
+    for ident in ("index_mcp_flex", "J02", "j02", "2"):
+        assert HandClient(StubLink("OK S J02 45.00")).set_joint(ident, 45.0) == "OK S J02 45.00"
+        assert HandClient(StubLink("OK S J02 90.00 clamped")).set_joint(ident, 95.0) == "OK S J02 90.00 clamped"
+
+    for bad_c in (
+        "OK C J",
+        "OK C J02",
+        "OK C J02 -",
+        "OK C J02 -2",
+        "OK C J02 -2.",
+        "OK C J02 -2.0",
+        "OK C J02 nan",
+        "OK C J02 inf",
+        "OK C J02 1.50 extra",
+        "OK C J01 1.50",
+        "OK C S",
+        "OK C R",
+        "OK C J02 -2\x00",
+    ):
+        with pytest.raises(HandError):
+            HandClient(StubLink(bad_c)).set_trim("index_mcp_flex", -2.0)
+
+    for ident in ("index_mcp_flex", "J02", "j02", "2"):
+        HandClient(StubLink("OK C J02 -2.00")).set_trim(ident, -2.0)
+
+    for bad_v in ("V ", "V h", "V hand1", "V hand1 0.1.0 1", "V hand1 0.\x00"):
+        with pytest.raises(HandError):
+            HandClient(StubLink(bad_v)).version()
+    assert HandClient(StubLink("V hand1 0.1.0")).version() == "hand1 0.1.0"
+
+    for bad_p in ("OK P clamped=-1", "OK P clamped=999", "OK P clamped=1 extra", "OK P clamped=1\x00"):
+        with pytest.raises(HandError):
+            HandClient(StubLink(bad_p)).set_pose({})
+
+    # 4) docs/wiring.md section 5 must accurately describe mid-line recovery framing (not claim it only arrives as an empty line).
+    wiring_s5 = (ROOT / "docs" / "wiring.md").read_text().split("## 5. Serial protocol", 1)[1]
+    assert "a bare CR/LF separator is sent once TX space reopens, arriving as an empty line" not in wiring_s5
+    assert "NUL" in wiring_s5 and "truncated" in wiring_s5 and "empty line" in wiring_s5
+
+
+def test_opus_r9_3_limits_and_check_limits_enforce_order_and_code(monkeypatch) -> None:
+    """OPUS-R9-3: HandClient.limits() and check_limits() must enforce exact positional row order
+    AND exact joint code (P.JOINTS[i].code, P.JOINTS[i].name) because P, Q, and C ? are positional."""
+    from app.client import HandClient, HandError, ManualClock, SimLink
+
+    class FixedReply:
+        def __init__(self, reply: str) -> None:
+            self.reply = reply
+
+        def request(self, _line: str, _timeout_s: float | None = None) -> str:
+            return self.reply
+
+    # (a) Swapped rows (J02 and J03 swapped, keeping each row's own code/name/limits)
+    swapped_joints = list(P.JOINTS)
+    swapped_joints[1], swapped_joints[2] = swapped_joints[2], swapped_joints[1]
+    swapped_reply = "L" + ";".join(
+        f" {j.code} {j.name} {j.lo:.2f} {j.hi:.2f} {j.home:.2f}" for j in swapped_joints
     )
-    assert files_res.returncode == 0, files_res.stderr
-    checked = [line.strip() for line in files_res.stdout.splitlines() if line.strip().endswith(".py")]
-    basenames = {Path(p).name for p in checked}
-    assert len(checked) >= 10, f"expected >=10 linted files from /tmp, got {len(checked)}: {checked}"
-    assert {"sim.py", "client.py", "main.py", "test_app.py", "test_firmware.py"} <= basenames, basenames
-    lint_res = subprocess.run(
-        [ruff, "check", "--no-cache", "--config", str(ROOT / "pyproject.toml"), str(ROOT)],
-        cwd="/tmp",
-        capture_output=True,
-        text=True,
-        timeout=60,
+    with pytest.raises(HandError):
+        HandClient(FixedReply(swapped_reply)).limits()
+    with pytest.raises(HandError):
+        HandClient(FixedReply(swapped_reply)).check_limits()
+
+    # (b) Wrong code column at row 1 (J05 instead of J02)
+    wrong_code_reply = "L" + ";".join(
+        f" {'J05' if i == 1 else j.code} {j.name} {j.lo:.2f} {j.hi:.2f} {j.home:.2f}"
+        for i, j in enumerate(P.JOINTS)
     )
-    assert lint_res.returncode == 0, lint_res.stdout + lint_res.stderr
+    with pytest.raises(HandError):
+        HandClient(FixedReply(wrong_code_reply)).limits()
+    with pytest.raises(HandError):
+        HandClient(FixedReply(wrong_code_reply)).check_limits()
+
+    # (c) End-to-end stale-firmware simulation: firmware built from swapped P.JOINTS must fail host check_limits()
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "JOINTS", tuple(swapped_joints))
+        stale_link = SimLink(clock=ManualClock())
+        stale_l_reply = stale_link.request("L")
+    # Host runs with real P.JOINTS and rejects the stale firmware's swapped L table.
+    with pytest.raises(HandError):
+        HandClient(FixedReply(stale_l_reply)).check_limits()
+
+
+def test_opus_r9_2_cross_from_dangling_keyerror_and_reordered_replay_parity(tmp_path: Path, monkeypatch) -> None:
+    """OPUS-R9-2: app/sim.py:_cross_from must raise KeyError on a dangling cross_from name
+    (matching gen_config._validate), and a live-reordered P.JOINTS with a modified cross term
+    must match a compiled C++ replay built from gen_config.render() bit-for-bit."""
+    from dataclasses import replace
+
+    from app import sim as sim_mod
+    from firmware import gen_config
+    from tests.test_app import _build_replay, _replayed, _simulated
+
+    # (a) Dangling cross_from must raise KeyError in both sim and gen_config (never silently return -1)
+    with monkeypatch.context() as mp:
+        bad_joints = list(P.JOINTS)
+        bad_joints[2] = replace(bad_joints[2], cross_from="index_mcp_flexx")
+        mp.setattr(P, "JOINTS", tuple(bad_joints))
+        with pytest.raises(KeyError):
+            sim_mod._cross_from(P.JOINTS, 2)
+        with pytest.raises(KeyError):
+            sim_mod.servo_deg(2, [0.0] * len(P.JOINTS), 0.0)
+        with pytest.raises(KeyError):
+            gen_config.render()
+
+    # (b) Patch J03 (index_pip_flex) cross -> 0.5 and move it ahead of J02 (index_mcp_flex),
+    # render config.h into a tmp_path copy of firmware/, compile C++ replay, and assert 0-us parity.
+    fw_copy = tmp_path / "fw_reordered" / "firmware"
+    shutil.copytree(FW, fw_copy)
+    with monkeypatch.context() as mp:
+        reordered = list(P.JOINTS)
+        pip = replace(reordered[2], cross=0.5)
+        mcp = reordered[1]
+        reordered[1], reordered[2] = pip, mcp
+        mp.setattr(P, "JOINTS", tuple(reordered))
+
+        (fw_copy / "config.h").write_text(gen_config.render())
+        exe = _build_replay(tmp_path, fw=fw_copy)
+        script = [
+            ("C", 0, "E"),
+            ("C", 10, "S J02 60"),
+            ("C", 20, "S J03 40"),
+            ("T", 100, ""),
+            ("T", 200, ""),
+            ("C", 200, "H"),
+            ("T", 300, ""),
+            ("O", 300, ""),
+            ("C", 300, "Q"),
+            ("C", 310, "S index_mcp_flex 85"),
+            ("C", 320, "S index_pip_flex 25"),
+            ("T", 420, ""),
+            ("T", 520, ""),
+            ("C", 520, "H"),
+            ("T", 620, ""),
+            ("O", 620, ""),
+        ]
+        sim_out = _simulated(script)
+        fw_out = _replayed(exe, script)
+        assert sim_out == fw_out
+
+        # Kill any partial revert to an import-time frozen CROSS_FROM list (where index 1 had -1, no cross term):
+        q = [0.0] * len(P.JOINTS)
+        q[1] = 25.0  # index_pip_flex at index 1
+        q[2] = 85.0  # index_mcp_flex at index 2 (40 deg above mid 45)
+        live_us = sim_mod.pulse_us(sim_mod.servo_deg(1, q, 0.0))
+        no_cross_q = list(q)
+        no_cross_q[2] = 45.0  # mid-range => 0 cross contribution
+        frozen_no_cross_us = sim_mod.pulse_us(sim_mod.servo_deg(1, no_cross_q, 0.0))
+        assert live_us != frozen_no_cross_us, "cross term had no effect on reordered index_pip_flex"
+
+
+def test_carbon_r9_4_no_import_time_parameter_caches_in_client_main_visualizer(monkeypatch) -> None:
+    """CARBON-R9-4: app/client.py, app/main.py, and app/visualizer.py must read cad.parameters
+    dynamically (no frozen _V_NAME, NAMES, baud default, _floats default n, TITLE, or EXTENT)."""
+    import serial
+
+    from app import main as main_mod
+    from app import visualizer
+    from app.client import HandClient, ManualClock, SerialLink, SimLink
+
+    # Capture default visualizer projection before patching FOREARM_END_Z.
+    default_frame = visualizer.frame()
+
+    with monkeypatch.context() as mp:
+        # 1. FIRMWARE_NAME: SerialLink._flush_dirty_tx and app.main.TITLE / main()
+        mp.setattr(P, "FIRMWARE_NAME", "hand2")
+        assert main_mod.TITLE == "hand2"
+        seen_titles: list[str] = []
+        mp.setattr(main_mod, "run_gui", lambda _hc, _link, title, _cam=None: (seen_titles.append(title), 0)[1])
+        assert main_mod.main(["--sim"]) == 0
+        assert seen_titles == ["hand2 - simulated hand"]
+
+        class SyncPort:
+            def __init__(self) -> None:
+                self.inbox = [b"V hand1 0.1.0 1\r\n", b"V hand2 0.1.0 1\r\n", b"OK H\r\n"]
+                self.timeout = 0.05
+
+            def reset_input_buffer(self) -> None:
+                pass
+
+            def reset_output_buffer(self) -> None:
+                pass
+
+            def write(self, data: bytes) -> int:
+                return len(data)
+
+            def readline(self) -> bytes:
+                return self.inbox.pop(0) if self.inbox else b""
+
+        link = SerialLink.__new__(SerialLink)
+        link.timeout_s = 0.05
+        link._dirty_tx = True
+        link._sync_seq = 0
+        link.ser = SyncPort()
+        assert link.request("H") == "OK H"
+        assert not link._dirty_tx
+
+        # 2. SERIAL_BAUD default in SerialLink.__init__
+        mp.setattr(P, "SERIAL_BAUD", 230400)
+        seen_baud: list[int] = []
+
+        class FakeSer:
+            def __init__(self, _port, baud, **_kw) -> None:
+                seen_baud.append(baud)
+
+            def reset_input_buffer(self) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        mp.setattr(serial, "Serial", FakeSer)
+        mp.setattr("time.sleep", lambda _s: None)
+        slink = SerialLink("/dev/null")
+        slink.close()
+        assert seen_baud == [230400]
+
+        # 3. P.JOINTS subset: HandClient.limits/check_limits/set_pose/query/trims/set_joint/set_trim
+        mp.setattr(P, "JOINTS", P.JOINTS[:2])
+        hc = HandClient(SimLink(clock=ManualClock()))
+        lim = hc.limits()
+        assert list(lim) == [P.JOINTS[0].name, P.JOINTS[1].name]
+        hc.check_limits()
+        assert hc.set_pose({"index_mcp_flex": 45.0}) == 0
+        st = hc.query()
+        assert list(st.targets) == [P.JOINTS[0].name, P.JOINTS[1].name]
+        assert list(hc.trims()) == [P.JOINTS[0].name, P.JOINTS[1].name]
+        assert hc.set_joint("index_mcp_flex", 30.0) == "OK S J02 30.00"
+        hc.set_trim("index_mcp_flex", 1.5)
+
+        # 4. FOREARM_END_Z in visualizer.frame()
+        mp.setattr(P, "FOREARM_END_Z", -400.0)
+        shifted_frame = visualizer.frame()
+        assert shifted_frame != default_frame

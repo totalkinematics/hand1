@@ -7,7 +7,8 @@
 // rail stop and 10 ms board check and tripping the 1 s watchdog. ReplyTx queues complete reply
 // lines in a bounded FIFO byte ring (>= 2 maximal replies), writes at most
 // sink.availableForWrite() bytes per loop() pass without ever blocking, drops stalled replies
-// after STALL_TIMEOUT_MS, and drains a recovery CR/LF terminator as soon as TX space reopens.
+// after STALL_TIMEOUT_MS, and drains a recovery NUL+CR/LF ("\0\r\n") poison terminator as soon as
+// TX space reopens so any mid-line cutoff is unambiguously rejected by the host (CARBON-R9-1).
 #pragma once
 
 #include <stddef.h>
@@ -26,7 +27,7 @@ class ReplyTx {
   // Holds >= 2 maximal REPLY_MAX_LEN replies (2 * 1538 = 3076 B) or 6 full L replies (~652 B)
   // without truncating pipelined traffic (< 1.6% of RP2040's 264 KB SRAM).
   static const size_t CAPACITY = 4096;
-  static_assert(CAPACITY >= 2 * (REPLY_MAX_LEN + 2) + 2, "ReplyTx ring must hold at least 2 full replies");
+  static_assert(CAPACITY >= 2 * (REPLY_MAX_LEN + 2) + 3, "ReplyTx ring must hold at least 2 full replies");
 
   ReplyTx() : head_(0), count_(0), last_progress_ms_(0), dropped_(0), mid_line_(false), sep_pending_(0) {}
 
@@ -36,7 +37,7 @@ class ReplyTx {
   // Queue one reply line (without trailing CR/LF) in FIFO order. If the ring does not have enough
   // space, whole oldest queued lines are dropped first so newer replies (such as OK X) are never
   // lost behind a stalled backlog; if a dropped line was already partially on the wire, a recovery
-  // CR/LF separator is latched to terminate it before the next line begins.
+  // NUL+CR/LF ("\0\r\n") poison terminator is latched to mark and end it before the next line begins.
   //
   // `now_ms` should be sampled AFTER controller.handle() returns; `blocked_ms` is the duration
   // spent inside controller.handle() (e.g. a 45-400 ms C S flash erase or 10-20 ms I2C timeout)
@@ -64,7 +65,7 @@ class ReplyTx {
   }
 
   // Write at most sink.availableForWrite() bytes without blocking. Opportunistically drains any
-  // pending recovery CR/LF as soon as TX space opens (even when no reply is queued). Drops queued
+  // pending recovery NUL+CR/LF as soon as TX space opens (even when no reply is queued). Drops queued
   // replies if no byte has been accepted for STALL_TIMEOUT_MS.
   template <class Sink>
   void pump(Sink &sink, uint32_t now_ms) {
@@ -74,8 +75,8 @@ class ReplyTx {
     bool made_progress = false;
 
     if (sep_pending_ > 0 && avail > 0) {
-      static const uint8_t SEP[2] = {'\r', '\n'};
-      const size_t offset = 2U - sep_pending_;
+      static const uint8_t SEP[3] = {'\0', '\r', '\n'};
+      const size_t offset = sizeof(SEP) - sep_pending_;
       const size_t chunk = (size_t)avail < (size_t)sep_pending_ ? (size_t)avail : (size_t)sep_pending_;
       const size_t wrote = sink.write(SEP + offset, chunk);
       if (wrote > 0) {
@@ -119,7 +120,7 @@ class ReplyTx {
 
   void drop_oldest_line() {
     if (count_ == 0) return;
-    if (mid_line_ && sep_pending_ == 0) sep_pending_ = 2;
+    if (mid_line_ && sep_pending_ == 0) sep_pending_ = 3;
     while (count_ > 0) {
       const char c = buf_[head_];
       head_ = (head_ + 1) % CAPACITY;
