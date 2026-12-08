@@ -29,7 +29,7 @@ from cad import parameters as P
 from cad.coupler import linkage
 from cad.fingers import PHALANX_NAMES
 from cad import wrist_bay
-from cad.forearm import shell_pieces_names, slots, spool_axis, wrist_servos, wrist_spool_axis
+from cad.forearm import servo_spool_parity, shell_pieces_names, slots, spool_axis, wrist_servos, wrist_spool_axis
 from cad.palm import abd_point
 from cad.thumb import HUB_TOP, PINION_PHASE_DEG, pinion_origin, rotor_origin, yoke_dims
 
@@ -98,7 +98,7 @@ def _instances() -> tuple[Instance, ...]:
     out.append(Instance("wrist_base", "forearm", "wrist/wrist_base.stl"))
     for j, (_, side, col, z) in zip(MG90S_JOINTS, slots()):  # 15 of 16 slots; the last is spare
         local = trans(*spool_axis(side, col, z)) @ rot("x", -90.0 * side)
-        out.append(Instance(f"spool_{j.code}", "forearm", "forearm/servo_spool.stl", local))
+        out.append(Instance(f"spool_{j.code}", "forearm", f"forearm/servo_spool_{servo_spool_parity(side, col)}.stl", local))
     for name, flip, z in wrist_servos():
         local = trans(*wrist_spool_axis(flip, z)) @ rot("x", -90.0)
         out.append(Instance(f"spool_{P.JOINT_BY_NAME[name].code}", "forearm", f"forearm/{name}_spool.stl", local))

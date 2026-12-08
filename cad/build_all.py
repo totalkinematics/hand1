@@ -40,6 +40,11 @@ def material(name: str) -> str:
 def part_table() -> list[tuple[str, str, cq.Workplane, int]]:
     """(group, part name, workplane, print quantity) for every printable part."""
     n_spools = sum(1 for j in P.JOINTS if j.servo == "MG90S")  # every MG90S drives one spool
+    sp_counts = {p: 0 for p in forearm.SERVO_SPOOL_PARITIES}
+    for (_, side, col, _), jname in zip(forearm.slots(), forearm.slot_joints()):
+        if jname != "spare":
+            sp_counts[forearm.servo_spool_parity(side, col)] += 1
+    assert sum(sp_counts.values()) == n_spools
     rows: list[tuple[str, str, cq.Workplane, int]] = []
     palm_parts = palm.all_parts()
     for f in P.FINGER_NAMES:
@@ -50,7 +55,10 @@ def part_table() -> list[tuple[str, str, cq.Workplane, int]]:
     rows += [("wrist", k, v, 1) for k, v in wrist.all_parts().items()]
     from cad import wrist_bay
 
-    qty = {"servo_spool": n_spools, **{wrist_bay.sheave_part(n): sum(1 for at in wrist_bay.sheaves() if at.bearings == n) for n in (1, 2)}}
+    qty = {
+        **{f"servo_spool_{p}": c for p, c in sp_counts.items()},
+        **{wrist_bay.sheave_part(n): sum(1 for at in wrist_bay.sheaves() if at.bearings == n) for n in (1, 2)},
+    }
     rows += [("forearm", k, v, qty.get(k, 1)) for k, v in forearm.all_parts().items()]
     return rows
 

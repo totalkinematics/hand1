@@ -34,6 +34,7 @@ CHEEK_IN = R_OUT + P.KNUCKLE_GAP
 CHEEK_MID = CHEEK_IN + P.WRIST_CHEEK_T / 2
 CHEEK_OUT = CHEEK_IN + P.WRIST_CHEEK_T
 MOUNT_Z0 = P.WRIST_TO_PALM - P.WRIST_MOUNT_T
+EAR_Z0 = MOUNT_Z0 - P.WRIST_YAW_EAR_DROP
 BASE_Z0 = P.FOREARM_START_Z
 BASE_Z1 = BASE_Z0 + P.WRIST_BASE_T
 SECTOR_R = math.sqrt(P.WRIST_TENDON_R**2 - P.WRIST_PITCH_ANCHOR_X**2)  # pitch tendon arm
@@ -153,9 +154,10 @@ def _sector_cuts(s: int) -> cq.Workplane:
 
     bore = plane(-0.5).circle(P.WRIST_TENDON_BORE / 2).extrude(end + 1.5)
     # Trim the lug cleanly square to the tangent at end - SPOOL_SEAT_DEPTH so the full 5.0 mm lug width
-    # forms a flat tangent-normal bearing face for the 1.3 x 4.0 x 0.8 mm 304 SS backing washer
-    # (10.80 mm^2 PETG area -> 27.3 MPa at 295 N, zero thin slot lips, and ring-to-mount gap widens to 1.00 mm; OPUS-R3-1).
-    seat = plane(end - P.SPOOL_SEAT_DEPTH).rect(P.WRIST_SECTOR_W + 2.0, 14.0).extrude(P.SPOOL_SEAT_DEPTH + 2.0)
+    # and extended WRIST_SECTOR_LUG = 1.8 mm height form a flat tangent-normal bearing face (>= 0.50 mm
+    # margin all around the 4.0 mm OD stacked backing washer pair; 10.80 mm^2 PETG area -> 27.3 MPa at 295 N;
+    # OPUS-R3-1, NEON-R4-6).
+    seat = plane(end - P.SPOOL_SEAT_DEPTH).rect(P.WRIST_SECTOR_W + 2.0, 16.0).extrude(P.SPOOL_SEAT_DEPTH + 2.0)
     return groove.union(bore).union(seat)
 
 
@@ -249,23 +251,39 @@ def yaw_rope_contact_worst_deg() -> tuple[float, float]:
 
 
 def wrist_hand_mount() -> cq.Workplane:
-    """Plate under the palm's proximal face with the yaw cheeks and the two ears that
-    carry the yaw tendon anchors."""
+    """Plate under the palm's proximal face with the yaw cheeks and the two deepened ears that
+    carry the yaw tendon anchors (NEON-R4-2, OPUS-R4-1)."""
     hx, ey = P.WRIST_MOUNT_HALF_X, P.WRIST_YAW_EAR_HALF_Y
     part = _box(-hx, hx, -CHEEK_OUT, CHEEK_OUT, MOUNT_Z0, P.WRIST_TO_PALM)
     ear = P.WRIST_YAW_ANCHOR_X + P.WRIST_YAW_EAR_REACH
+    # Deepen each ear downward by WRIST_YAW_EAR_DROP (2.0 mm -> 6.0 mm ear thickness) outside |x| = hx
+    # so the Ø4.2 x 3.7 mm counterbore leaves 2.70 mm clear headroom above the 1.0 mm stacked washer pair
+    # (flush below locked palm and thumb_base) and 2.30 mm solid floor (>= MIN_WALL), while keeping the
+    # central bolt plate at WRIST_MOUNT_T = 4.0 mm and preserving the 0.52 mm base clearance.
     part = part.union(_box(-ear, ear, -ey, ey, MOUNT_Z0, P.WRIST_TO_PALM))
+    part = part.union(_box(-ear, -hx + 1.0, -ey, ey, EAR_Z0, MOUNT_Z0 + 0.5))
+    part = part.union(_box(hx - 1.0, ear, -ey, ey, EAR_Z0, MOUNT_Z0 + 0.5))
     for s in (1, -1):
         part = part.union(_cheek("y", s, MOUNT_Z0 + 0.5)).cut(_rim_chamfer(s, P.WRIST_YAW_CHEEK_CHAMFER))
     part = part.cut(_zcyl(P.WRIST_TUNNEL_DIAMETER / 2, MOUNT_Z0 - 1, P.WRIST_TO_PALM + 1))
     for x, y in P.WRIST_BOLTS:
         part = part.cut(_zcyl(P.M3_CLEAR / 2, MOUNT_Z0 - 1, P.WRIST_TO_PALM + 1, x, y))
+    cb_r = (P.WRIST_WASHER_OD + P.WRIST_WASHER_CLEAR) / 2
+    z0 = P.WRIST_TO_PALM - P.WRIST_FERRULE_SEAT_DEPTH
+    ch = P.WRIST_YAW_EAR_CHAMFER
     for x, y in yaw_anchor_xy():
-        part = part.cut(_zcyl(P.WRIST_TENDON_BORE / 2, MOUNT_Z0 - 1, P.WRIST_TO_PALM + 1, x, y))
-        # Circular 4.2 mm x 2.5 mm counterbore seating the 1.3 x 4.0 x 0.8 mm 304 SS backing washer
-        # under the flat #2 crimp (10.80 mm^2 PETG floor -> 27.3 MPa at 295 N, >= 1.40 mm outer X wall; OPUS-R3-1).
-        cb_r = (P.WRIST_WASHER_OD + P.WRIST_WASHER_CLEAR) / 2
-        z0 = P.WRIST_TO_PALM - P.WRIST_FERRULE_SEAT_DEPTH
+        part = part.cut(_zcyl(P.WRIST_TENDON_BORE / 2, EAR_Z0 - 1, P.WRIST_TO_PALM + 1, x, y))
+        # 45 deg underside exit chamfer clearing the leaning 0.8 mm yaw rope across +/-25 deg yaw
+        flare = (
+            cq.Workplane("XY", origin=(x, y, EAR_Z0 - 0.1))
+            .circle(P.WRIST_TENDON_BORE / 2 + ch + 0.1)
+            .workplane(offset=ch + 0.1)
+            .circle(P.WRIST_TENDON_BORE / 2)
+            .loft()
+        )
+        part = part.cut(flare)
+        # Circular Ø4.2 x 3.7 mm counterbore seating the 1.0 mm stacked #0 316 SS backing washer pair
+        # with 2.70 mm vertical headroom above the washers for the 2.2 mm #2 crimp + 0.5 mm wire stub.
         part = part.cut(_zcyl(cb_r, z0, P.WRIST_TO_PALM + 1, x, y))
     return part
 
