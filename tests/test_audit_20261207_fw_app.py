@@ -5130,3 +5130,134 @@ def test_carbon_r11_1_3_4_enable_refusal_set_joint_trim_validation_and_landmarks
         lm = teleop.landmarks_from_pose()
         assert lm.shape == (21, 3) and np.all(np.isfinite(lm))
 
+
+# --- Round 13 fixes (NEON-R12-1..3 & CARBON-R12-1..4) --------------------------------------
+def test_carbon_r12_2_usb_cdc_disconnect_resets_line_reader_and_drops_pending_tx(tmp_path: Path) -> None:
+    """CARBON-R12-2: firmware.ino must track USB CDC connection state via hand1::poll_serial_session()
+    after controller.tick() and before reply_tx.pump()/reader.pump(), resetting LineReader, draining
+    stale RX bytes, and dropping dead-session ReplyTx lines on disconnect while preserving byte 0
+    on reconnect and keeping the 300 ms command timeout running while disconnected."""
+    ino = (FW / "firmware.ino").read_text()
+    loop_body = ino.split("void loop()", 1)[1]
+    assert "static bool serial_connected = false;" in ino
+    assert "hand1::poll_serial_session(Serial, reader, reply_tx, serial_connected, SERIAL_BYTES_PER_PASS)" in loop_body
+    assert loop_body.index("controller.tick(") < loop_body.index("hand1::poll_serial_session(")
+    assert loop_body.index("hand1::poll_serial_session(") < loop_body.index("reply_tx.pump(")
+    assert loop_body.index("reply_tx.pump(") < loop_body.index("reader.pump(")
+
+    cpp = r"""
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "src/controller.h"
+#include "src/serial_tx.hpp"
+
+struct FakeOut : hand1::Output {
+  bool oe = false;
+  bool set_pulse(uint8_t, uint8_t, uint16_t) override { return true; }
+  void all_off() override { oe = false; }
+  void enable_outputs() override { oe = true; }
+  bool save_calibration(const hand1::Calibration &) override { return true; }
+  bool board_setup(uint8_t) override { return true; }
+  bool board_check(uint8_t) override { return true; }
+  float rail_volts() override { return 5.5f; }
+};
+
+struct MockSerial {
+  bool connected = false;
+  std::string rx;
+  size_t pos = 0;
+  std::string tx;
+  explicit operator bool() const { return connected; }
+  int available() const { return pos < rx.size() ? (int)(rx.size() - pos) : 0; }
+  int read() { return pos < rx.size() ? (unsigned char)rx[pos++] : -1; }
+  int availableForWrite() const { return connected ? 256 : 0; }
+  size_t write(const uint8_t *buf, size_t n) {
+    if (!connected) return 0;
+    tx.append(reinterpret_cast<const char *>(buf), n);
+    return n;
+  }
+  void feed_rx(const std::string &s) {
+    if (pos == rx.size()) {
+      rx.clear();
+      pos = 0;
+    }
+    rx += s;
+  }
+};
+
+int main() {
+  FakeOut out;
+  hand1::Controller ctl(out);
+  hand1::LineReader rd;
+  hand1::ReplyTx tx;
+  MockSerial ser;
+  bool serial_connected = false;
+  uint32_t last_tick_ms = 0;
+  uint32_t now = 0;
+  char reply[REPLY_MAX_LEN];
+  ctl.begin(nullptr, now);
+
+  auto loop_once = [&]() {
+    if (now - last_tick_ms >= CONTROL_PERIOD_MS) {
+      last_tick_ms = now;
+      ctl.tick(now);
+    }
+    if (!hand1::poll_serial_session(ser, rd, tx, serial_connected, LINE_MAX_LEN + 2)) return;
+    tx.pump(ser, now);
+    if (rd.pump(ser, LINE_MAX_LEN + 2) == hand1::LineReader::LINE) {
+      hand1::serve_line(ctl, tx, ser, rd.line(), reply, sizeof reply, [&]() { return now; });
+    }
+  };
+
+  // 1. Partial "V " before disconnect must never turn next session's "X\n" into "V X".
+  ser.connected = true;
+  ser.feed_rx("E\n");
+  loop_once();
+  if (!ctl.enabled() || !out.oe || ser.tx != "OK E\r\n") return 1;
+  ser.tx.clear();
+
+  ser.feed_rx("V ");
+  loop_once();
+  ser.connected = false;
+  now += 10;
+  loop_once();
+
+  ser.connected = true;
+  ser.feed_rx("X\n");
+  now += 10;
+  loop_once();
+  if (ctl.enabled() || out.oe || std::strcmp(ctl.stop_reason(), "host") != 0 || ser.tx != "OK X\r\n") return 2;
+
+  // 2. Staying disconnected while enabled still runs controller.tick() and fires the 300 ms timeout.
+  ser.tx.clear();
+  std::string pose = "P";
+  for (int j = 0; j < NUM_JOINTS; ++j) pose += " 0.00";
+  pose += "\n";
+  ser.feed_rx(pose);
+  loop_once();
+  ser.tx.clear();
+  ser.feed_rx("E\n");
+  loop_once();
+  if (!ctl.enabled() || !out.oe) return 3;
+
+  ser.connected = false;
+  for (int i = 0; i < 35; ++i) {
+    now += CONTROL_PERIOD_MS;
+    loop_once();
+  }
+  if (ctl.enabled() || out.oe || std::strcmp(ctl.stop_reason(), "timeout") != 0) return 4;
+  std::printf("OK\n");
+  return 0;
+}
+"""
+    out = _compile_and_run_cpp(
+        tmp_path,
+        "test_carbon_r12_2",
+        cpp,
+        extra_srcs=[FW / "src" / "controller.cpp", FW / "src" / "kinematics.cpp"],
+    )
+    assert out.strip() == "OK"
+
+

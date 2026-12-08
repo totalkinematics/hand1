@@ -48,6 +48,19 @@ class LineReader {
  public:
   enum Result { NONE, LINE, TOO_LONG, BAD_BYTE };  // a line too long, or holding a NUL, is dropped whole with one ERR
   LineReader() : len_(0), too_long_(false), bad_byte_(false) { buf_[0] = '\0'; }
+  void reset() {
+    len_ = 0;
+    too_long_ = false;
+    bad_byte_ = false;
+    buf_[0] = '\0';
+  }
+  // Discard partial line state and up to max_bytes unread RX bytes when the USB CDC host disconnects
+  // (CARBON-R12-2), bounded so the control tick and watchdog stay on schedule.
+  template <class Source>
+  void discard(Source &src, size_t max_bytes) {
+    reset();
+    for (size_t n = 0; n < max_bytes && src.available() > 0; ++n) (void)src.read();
+  }
   Result feed(char c);
   const char *line() const { return buf_; }  // the last LINE, without its line end
   // Read at most max_bytes from src, stopping after the first line ends, so a flood of bytes cannot hold one loop pass:

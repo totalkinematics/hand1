@@ -683,6 +683,155 @@ static void test_line_reader() {
   Stream flood;
   flood.endless = true;
   CHECK(rd.pump(flood, LINE_MAX_LEN + 2) == R::NONE && flood.reads == LINE_MAX_LEN + 2);  // the pass ends on its budget
+  // CARBON-R12-2: reset() clears partial line, too_long_, and bad_byte_ state cleanly.
+  rd.reset();
+  s.data = "X\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "X") == 0);
+  // Partial "V " discarded by reset() must never concatenate with the next session's "X\n".
+  CHECK(rd.feed('V') == R::NONE && rd.feed(' ') == R::NONE);
+  rd.reset();
+  s.data = "X\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "X") == 0);
+  // Partial NUL-tainted frame cleared by reset() must not emit BAD_BYTE on next session's "X\n".
+  CHECK(rd.feed('E') == R::NONE && rd.feed('\0') == R::NONE);
+  rd.reset();
+  s.data = "X\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "X") == 0);
+  // discard() resets parser state and drains RX bytes within its budget.
+  CHECK(rd.feed('V') == R::NONE && rd.feed(' ') == R::NONE);
+  Stream stale;
+  stale.data = "leftover bytes";
+  rd.discard(stale, LINE_MAX_LEN + 2);
+  CHECK(stale.pos == stale.data.size());
+  s.data = "X\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "X") == 0);
+  Stream endless_stale;
+  endless_stale.endless = true;
+  rd.discard(endless_stale, LINE_MAX_LEN + 2);
+  CHECK(endless_stale.reads == LINE_MAX_LEN + 2);
+}
+
+// CARBON-R12-2: USB CDC disconnect/reconnect handling via poll_serial_session().
+static void test_usb_cdc_disconnect_reset() {
+  using R = hand1::LineReader;
+  struct MockCdcSerial {
+    bool connected = false;
+    std::string rx;
+    size_t rx_pos = 0;
+    std::string tx;
+    int tx_cap = 512;
+    explicit operator bool() const { return connected; }
+    int available() const { return rx_pos < rx.size() ? (int)(rx.size() - rx_pos) : 0; }
+    int read() { return rx_pos < rx.size() ? (unsigned char)rx[rx_pos++] : -1; }
+    int availableForWrite() const { return connected ? tx_cap : 0; }
+    size_t write(const uint8_t *buf, size_t n) {
+      if (!connected) return 0;
+      const size_t take = (int)n < tx_cap ? n : (size_t)(tx_cap > 0 ? tx_cap : 0);
+      tx.append(reinterpret_cast<const char *>(buf), take);
+      return take;
+    }
+    void push_rx(const std::string &s) {
+      if (rx_pos == rx.size()) {
+        rx.clear();
+        rx_pos = 0;
+      }
+      rx += s;
+    }
+  };
+
+  Fake fk;
+  hand1::Controller ctl(fk);
+  ctl.begin(nullptr, 0);
+  hand1::LineReader rd;
+  hand1::ReplyTx tx;
+  MockCdcSerial port;
+  bool was_connected = false;
+  char reply[REPLY_MAX_LEN];
+  uint32_t now_ms = 10;
+
+  auto run_pass = [&]() {
+    if (!hand1::poll_serial_session(port, rd, tx, was_connected, LINE_MAX_LEN + 2)) return;
+    tx.pump(port, now_ms);
+    switch (rd.pump(port, LINE_MAX_LEN + 2)) {
+      case R::LINE:
+        hand1::serve_line(ctl, tx, port, rd.line(), reply, sizeof reply, [&]() { return now_ms; });
+        break;
+      case R::TOO_LONG:
+        tx.send_line("ERR line too long", now_ms);
+        tx.pump(port, now_ms);
+        break;
+      case R::BAD_BYTE:
+        tx.send_line("ERR bad byte in line", now_ms);
+        tx.pump(port, now_ms);
+        break;
+      case R::NONE:
+        break;
+    }
+  };
+
+  // Session 1 connects, enables outputs, then sends partial "V " (no newline) and crashes/disconnects.
+  port.connected = true;
+  port.push_rx("E\n");
+  run_pass();
+  CHECK(ctl.enabled() && fk.oe && port.tx == "OK E\r\n");
+  port.tx.clear();
+
+  port.push_rx("V ");
+  run_pass();  // "V " is now buffered inside rd
+  port.push_rx("stale");  // unread bytes still in USB RX FIFO as DTR drops
+  port.connected = false;
+  run_pass();
+  CHECK(!was_connected && port.available() == 0);
+
+  // Session 2 connects immediately and sends "X\n": first byte must NOT be lost, and "X" must stop outputs
+  // (never turning into "V X").
+  port.connected = true;
+  port.push_rx("X\n");
+  run_pass();
+  CHECK(was_connected && !ctl.enabled() && !fk.oe);
+  CHECK(std::strcmp(ctl.stop_reason(), "host") == 0);
+  CHECK(port.tx == "OK X\r\n");
+
+  // Session 2 queues a whole unsent reply while TX is stalled, then disconnects: fast reconnect (< 60 ms)
+  // must NOT receive Session 2's stale reply.
+  port.tx.clear();
+  port.tx_cap = 0;  // stalled host TX
+  port.push_rx("V\n");
+  run_pass();
+  CHECK(tx.pending());
+  port.connected = false;
+  now_ms += 10;  // well inside STALL_TIMEOUT_MS (60 ms)
+  run_pass();
+  CHECK(!tx.pending());
+  port.connected = true;
+  port.tx_cap = 512;
+  port.push_rx("H\n");
+  now_ms += 10;
+  run_pass();
+  CHECK(port.tx == "OK H\r\n");
+
+  // Mid-line disconnect: first 10 bytes of "L ..." written to USB TX before disconnect; remaining bytes are
+  // dropped and recovery NUL+CRLF ("\0\r\n") is emitted on reconnect ahead of the new session's reply.
+  port.tx.clear();
+  port.tx_cap = 10;
+  port.push_rx("L\n");
+  run_pass();
+  CHECK(tx.pending() && port.tx.size() == 10);
+  port.connected = false;
+  now_ms += 10;
+  run_pass();
+  CHECK(!tx.pending());
+  port.tx.clear();
+  port.connected = true;
+  port.tx_cap = 512;
+  port.push_rx("H\n");
+  now_ms += 10;
+  run_pass();
+  CHECK(port.tx == std::string("\0\r\nOK H\r\n", 9));
 }
 
 static void test_stored_calibration() {
@@ -741,6 +890,7 @@ int main() {
   test_cross_term();
   test_stored_calibration();
   test_line_reader();
+  test_usb_cdc_disconnect_reset();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

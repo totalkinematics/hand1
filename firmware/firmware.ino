@@ -48,6 +48,7 @@ static hand1::LineReader reader;
 static hand1::ReplyTx reply_tx;
 static char reply_buf[REPLY_MAX_LEN];
 static uint32_t last_tick_ms = 0;
+static bool serial_connected = false;
 
 void setup() {
   digitalWrite(OE_PIN, HIGH);  // level first, so the pin never drives low: outputs disabled until an explicit E
@@ -78,6 +79,9 @@ void loop() {
     last_tick_ms = now;
     controller.tick(now);  // timeout check, slew, PWM update before reading buffered commands (hand1-firmware-app-7)
   }
+  // Reset LineReader and drop unsent dead-session replies on USB CDC disconnect so partial bytes
+  // from a crashed host cannot prefix the next session's first command (CARBON-R12-2).
+  if (!hand1::poll_serial_session(Serial, reader, reply_tx, serial_connected, SERIAL_BYTES_PER_PASS)) return;
   reply_tx.pump(Serial, now);  // drain any pending reply bytes without blocking (hand1-firmware-app-1)
   // At most one line per pass, so a stream of bytes cannot starve the tick above or the watchdog reset (review
   // 2026-12-02, M16).

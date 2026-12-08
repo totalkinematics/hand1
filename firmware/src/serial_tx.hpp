@@ -34,6 +34,15 @@ class ReplyTx {
   bool pending() const { return count_ > 0; }
   uint32_t dropped() const { return dropped_; }
 
+  // Discard any unsent reply lines when the USB CDC host disconnects (CARBON-R12-2). If a reply was
+  // already partially written to the USB TX FIFO, drop_oldest_line() latches the recovery NUL+CR/LF
+  // poison terminator so a fast reconnect cannot concatenate its first reply onto that prefix.
+  void drop_pending() {
+    while (count_ > 0) {
+      drop_oldest_line();
+    }
+  }
+
   // Queue one reply line (without trailing CR/LF) in FIFO order. If the ring does not have enough
   // space, whole oldest queued lines are dropped first so newer replies (such as OK X) are never
   // lost behind a stalled backlog; if a dropped line was already partially on the wire, a recovery
@@ -156,6 +165,30 @@ void serve_line(ControllerT &controller,
   const uint32_t tx_now = now_ms();
   reply_tx.send_line(reply_buf, tx_now, tx_now - cmd_now);
   reply_tx.pump(sink, tx_now);
+}
+
+// Track RP2040 USB CDC host connection state across disconnect/reconnect edges (CARBON-R12-2).
+// Opening/closing CDC at 115200 baud does not reset the RP2040, so while disconnected (!port) we
+// reset LineReader, drain bounded stale RX bytes, and drop dead-session ReplyTx lines. On a fresh
+// connect edge we reset LineReader without touching port RX so byte 0 of the new session is never
+// lost. Returns true when connected and ready for reply_tx.pump() / reader.pump().
+template <class SerialT, class ReaderT>
+bool poll_serial_session(SerialT &port,
+                         ReaderT &reader,
+                         ReplyTx &reply_tx,
+                         bool &was_connected,
+                         size_t max_discard_bytes) {
+  if (!static_cast<bool>(port)) {
+    reader.discard(port, max_discard_bytes);
+    reply_tx.drop_pending();
+    was_connected = false;
+    return false;
+  }
+  if (!was_connected) {
+    reader.reset();
+    was_connected = true;
+  }
+  return true;
 }
 
 }  // namespace hand1
