@@ -11569,3 +11569,670 @@ assert rc == 0, rc
     assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
     assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
 
+
+def test_r28_obj_has_tk_ref_zero_descriptors_and_sigint_restored() -> None:
+    """NEON-R27-1, CARBON-R27-1, OPUS-R27-1: _obj_has_tk_ref / _scrub_sys_last_tk must never
+    invoke user descriptors (__class__, __self__, __getattr__, args, exceptions, metaclass
+    __getattribute__, or custom f_locals.values()) on unrelated sys.last_* objects, and
+    run_gui() must always restore the caller's SIGINT handler even if _scrub_sys_last_tk is
+    interrupted."""
+    import sys
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    script = f"""
+import gc, signal, sys, tkinter as tk, _tkinter
+sys.path.insert(0, {str(ROOT)!r})
+from app import main as app_main
+from app.client import HandClient, ManualClock, SimLink
+
+orig_tk = tk.Tk
+calls = []
+
+class TrapObj:
+    @property
+    def __class__(self):
+        calls.append("TrapObj.__class__")
+        raise RuntimeError("lazy proxy evaluated outside context")
+
+    @property
+    def __self__(self):
+        calls.append("TrapObj.__self__")
+        raise SystemExit(42)
+
+class TrapGetattr:
+    def __getattr__(self, name):
+        calls.append(f"TrapGetattr.__getattr__({{name!r}})")
+        raise AttributeError(name)
+
+class CountingArgsExc(RuntimeError):
+    @property
+    def args(self):
+        calls.append("CountingArgsExc.args")
+        return ("counted",)
+
+class BoomExceptionsExc(RuntimeError):
+    @property
+    def exceptions(self):
+        calls.append("BoomExceptionsExc.exceptions")
+        raise RuntimeError("unrelated .exceptions getter ran")
+
+class BoomSelfBaseExc:
+    @property
+    def __self__(self):
+        calls.append("BoomSelfBaseExc.__self__")
+        raise SystemExit(42)
+
+class TrapMeta(type):
+    def __getattribute__(cls, name):
+        calls.append(f"TrapMeta.__getattribute__({{name!r}})")
+        return super().__getattribute__(name)
+
+    @property
+    def __flags__(cls):
+        calls.append("TrapMeta.__flags__")
+        raise RuntimeError("TrapMeta.__flags__ ran")
+
+class TrapMetaExc(RuntimeError, metaclass=TrapMeta):
+    pass
+
+class TrapLocalsMap(dict):
+    def values(self):
+        calls.append("TrapLocalsMap.values")
+        raise RuntimeError("f_locals.values() ran")
+
+def make_custom_locals_exc():
+    tm = TrapLocalsMap(a=1)
+    try:
+        exec("raise ValueError('custom locals')", {{}}, tm)
+    except ValueError as exc:
+        return exc
+
+class QuickTk(orig_tk):
+    def mainloop(self, n=0):
+        self.withdraw()
+        self.after(10, self.quit)
+        return super().mainloop(n)
+
+custom_sigint = lambda s, f: None  # noqa: E731
+signal.signal(signal.SIGINT, custom_sigint)
+
+# 1. Direct unit check of _obj_has_tk_ref on all trap shapes (zero getter calls).
+r = orig_tk()
+r.withdraw()
+try:
+    tk_types = (app_main.App, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType)
+    trap_cases = [
+        ValueError(TrapObj()),
+        ValueError(TrapGetattr()),
+        CountingArgsExc("prior"),
+        BoomExceptionsExc("prior"),
+        ValueError(BoomSelfBaseExc()),
+        TrapMetaExc("prior"),
+        make_custom_locals_exc(),
+    ]
+    calls.clear()
+    for case in trap_cases:
+        assert app_main._obj_has_tk_ref((case, type(case)), tk_types, {{id(r), id(r.tk)}}) is False, case
+    assert calls == [], f"direct _obj_has_tk_ref invoked user descriptors: {{calls}}"
+finally:
+    r.destroy()
+    del r
+    gc.collect()
+
+# 2. End-to-end run_gui() with each trap pre-set in sys.last_* must return 0, preserve
+#    sys.last_*, invoke zero user descriptors, and restore SIGINT.
+tk.Tk = QuickTk
+try:
+    for case in trap_cases:
+        calls.clear()
+        sys.last_exc = sys.last_value = case
+        sys.last_type = type(case)
+        sys.last_traceback = BaseException.__traceback__.__get__(case)
+        link = SimLink(clock=ManualClock())
+        rc = app_main.run_gui(HandClient(link), link, "r28-trap")
+        assert rc == 0, rc
+        assert calls == [], f"run_gui invoked user descriptors on {{type(case).__name__}}: {{calls}}"
+        assert sys.last_exc is case, f"unrelated {{type(case).__name__}} was falsely scrubbed"
+        assert signal.getsignal(signal.SIGINT) is custom_sigint, "SIGINT handler not restored"
+
+    # 3. Even if _scrub_sys_last_tk is interrupted by KeyboardInterrupt, SIGINT must be restored.
+    orig_scrub = app_main._scrub_sys_last_tk
+    def interrupted_scrub(*_a, **_kw):
+        raise KeyboardInterrupt("simulated second SIGINT during scrub")
+    app_main._scrub_sys_last_tk = interrupted_scrub
+    try:
+        link = SimLink(clock=ManualClock())
+        raised = False
+        try:
+            app_main.run_gui(HandClient(link), link, "r28-sigint-interrupt")
+        except KeyboardInterrupt:
+            raised = True
+        assert raised, "KeyboardInterrupt from interrupted scrub did not propagate"
+        assert signal.getsignal(signal.SIGINT) is custom_sigint, "SIGINT not restored on scrub interrupt"
+    finally:
+        app_main._scrub_sys_last_tk = orig_scrub
+finally:
+    tk.Tk = orig_tk
+    for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
+        if hasattr(sys, attr):
+            delattr(sys, attr)
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
+
+
+def test_r28_scrub_sys_last_tk_exact_reachability_and_fail_closed() -> None:
+    """NEON-R27-3, CARBON-R27-2, OPUS-R27-2: _obj_has_tk_ref and _scrub_sys_last_tk must
+    catch deep tracebacks (tb_next/f_back >= 50), deep containers/attribute/__context__ chains
+    (>= 50), depth-shadowed containers, wide 60k-element siblings/tails, direct untracked
+    TkappType refs after gc.collect(), C bound methods (root.tk.eval / root.tk.__repr__),
+    FunctionType.__annotations__ / PEP 695 type params, heap classes (including sys.last_type
+    alone), PEP 688 memoryview buffers, tk.Image, and int subclasses — failing closed when an
+    explicit traversal cap is exceeded — while preserving unrelated huge containers, heap
+    exception subclasses, tk.TclError, released memoryviews, and deep unrelated tracebacks."""
+    import sys
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    script = f"""
+import gc, sys, threading, tkinter as tk, _tkinter
+sys.path.insert(0, {str(ROOT)!r})
+from app import main as app_main
+from app.client import HandClient, ManualClock, SimLink
+
+gc.disable()
+orig_tk = tk.Tk
+
+class ChainNode:
+    def __init__(self, nxt):
+        self.next = nxt
+
+class CustomBuf:
+    def __init__(self, obj):
+        self.obj = obj
+
+    def __buffer__(self, flags):
+        return memoryview(b"hand1")
+
+class EvilInt(int):
+    pass
+
+def make_deep_tb_next(target, depth=50):
+    def rec(n):
+        if n == 0:
+            held_inner = target
+            _ = held_inner
+            raise RuntimeError("deep tb_next")
+        return rec(n - 1)
+    try:
+        rec(depth)
+    except RuntimeError as exc:
+        return exc
+
+def make_deep_f_back(target, depth=50):
+    held_outer = target
+    def inner(n):
+        if n == 0:
+            raise RuntimeError("deep f_back")
+        return inner(n - 1)
+    try:
+        inner(depth)
+    except RuntimeError as exc:
+        _ = held_outer
+        return exc
+
+def make_nested_list(target, depth=50):
+    cur = target
+    for _ in range(depth):
+        cur = [cur]
+    return RuntimeError(cur)
+
+def make_node_chain(target, depth=50):
+    cur = target
+    for _ in range(depth):
+        cur = ChainNode(cur)
+    return RuntimeError(cur)
+
+def make_context_chain(target, depth=50):
+    cur = RuntimeError(target)
+    for i in range(depth):
+        nxt = RuntimeError(f"ctx-{{i}}")
+        nxt.__context__ = cur
+        cur = nxt
+    return cur
+
+def make_pep695_closure(target):
+    def f[T: target]():
+        return None
+    return f
+
+def run_e2e_scrub_case(kind):
+    class InjectTk(orig_tk):
+        def mainloop(self, n=0):
+            self.withdraw()
+            def _inject():
+                set_type_only = False
+                if kind == "direct_tkapp_after_gc":
+                    exc = RuntimeError(self.tk)
+                    gc.collect()
+                elif kind == "c_bound_method_eval":
+                    exc = RuntimeError(self.tk.eval)
+                elif kind == "c_bound_method_repr":
+                    exc = RuntimeError(self.tk.__repr__)
+                elif kind == "pep688_memoryview":
+                    exc = RuntimeError(memoryview(CustomBuf(self)))
+                elif kind == "heap_class_exc":
+                    class WidgetErr(RuntimeError):
+                        widget = self
+                    exc = WidgetErr("heap class ref")
+                elif kind == "last_type_only":
+                    class TypeOnlyErr(RuntimeError):
+                        widget = self
+                    sys.last_type = TypeOnlyErr
+                    for a in ("last_exc", "last_value", "last_traceback"):
+                        if hasattr(sys, a):
+                            delattr(sys, a)
+                    set_type_only = True
+                elif kind == "fn_annotations":
+                    def annotated(x):
+                        return x
+                    annotated.__annotations__ = {{"r": self}}
+                    exc = RuntimeError(annotated)
+                elif kind == "fn_type_params":
+                    exc = RuntimeError(make_pep695_closure(self))
+                elif kind == "tk_image":
+                    exc = RuntimeError(tk.PhotoImage(master=self))
+                elif kind == "evil_int_subclass":
+                    ei = EvilInt(7)
+                    ei.ref = self
+                    exc = RuntimeError(ei)
+                elif kind == "deep_tb_next_50":
+                    exc = make_deep_tb_next(self, 50)
+                elif kind == "deep_f_back_50":
+                    exc = make_deep_f_back(self, 50)
+                elif kind == "nested_list_50":
+                    exc = make_nested_list(self, 50)
+                elif kind == "node_chain_50":
+                    exc = make_node_chain(self, 50)
+                elif kind == "context_chain_50":
+                    exc = make_context_chain(self, 50)
+                elif kind == "shadowed_chain_first":
+                    shared = [self]
+                    chain = shared
+                    for _ in range(29):
+                        chain = [chain]
+                    exc = RuntimeError((chain, shared))
+                elif kind == "wide_sibling_starvation":
+                    exc = RuntimeError([{{}} for _ in range(55_000)], [self])
+                elif kind == "wide_60k_tail":
+                    exc = RuntimeError([{{}} for _ in range(60_000)] + [self])
+                elif kind == "wide_60k_nested_tail":
+                    exc = RuntimeError([[1] for _ in range(60_000)] + [[self]])
+                else:
+                    raise AssertionError(kind)
+
+                if not set_type_only:
+                    sys.last_exc = sys.last_value = exc
+                    sys.last_type = type(exc)
+                    sys.last_traceback = exc.__traceback__
+            self.after(10, _inject)
+            self.after(30, self.quit)
+            return super().mainloop(n)
+
+    tk.Tk = InjectTk
+    try:
+        link = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(link), link, f"r28-{{kind}}") == 0
+    finally:
+        tk.Tk = orig_tk
+
+    for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
+        assert not hasattr(sys, attr), f"{{kind}}: sys.{{attr}} was not scrubbed"
+    live = [
+        type(o).__name__
+        for o in gc.get_objects()
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+    ]
+    assert live == [], f"{{kind}}: leaked Tk/App objects: {{live}}"
+
+for kind in (
+    "direct_tkapp_after_gc",
+    "c_bound_method_eval",
+    "c_bound_method_repr",
+    "pep688_memoryview",
+    "heap_class_exc",
+    "last_type_only",
+    "fn_annotations",
+    "fn_type_params",
+    "tk_image",
+    "evil_int_subclass",
+    "deep_tb_next_50",
+    "deep_f_back_50",
+    "nested_list_50",
+    "node_chain_50",
+    "context_chain_50",
+    "shadowed_chain_first",
+    "wide_sibling_starvation",
+    "wide_60k_tail",
+    "wide_60k_nested_tail",
+):
+    run_e2e_scrub_case(kind)
+
+# Direct unit checks for explicit traversal caps failing closed + BFS non-shadowing at max_depth=32.
+def run_cap_unit_checks():
+    r = orig_tk()
+    r.withdraw()
+    try:
+        tk_types = (app_main.App, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType)
+        target_ids = {{id(r), id(r.tk)}}
+        shared = [r]
+        chain = shared
+        for _ in range(29):
+            chain = [chain]
+        assert app_main._obj_has_tk_ref((RuntimeError((chain, shared)),), tk_types, target_ids, max_depth=32) is True
+        assert app_main._obj_has_tk_ref((RuntimeError((shared, chain)),), tk_types, target_ids, max_depth=32) is True
+        assert app_main._obj_has_tk_ref((make_nested_list(1, 40),), tk_types, target_ids, max_depth=5) is True
+        assert app_main._obj_has_tk_ref((RuntimeError([[i] for i in range(50)]),), tk_types, target_ids, max_nodes=10) is True
+        assert app_main._obj_has_tk_ref((make_deep_tb_next(1, 50),), tk_types, target_ids, max_depth=32) is False
+        assert app_main._obj_has_tk_ref((make_context_chain(1, 50),), tk_types, target_ids, max_depth=32) is False
+    finally:
+        r.destroy()
+        del r
+
+run_cap_unit_checks()
+gc.collect()
+
+# Preservation controls: unrelated huge containers, heap Exception subclass, tk.TclError,
+# released/bytes memoryviews, and 50-frame unrelated traceback must remain untouched even when
+# module global GLOBAL_TK_REF temporarily references the live Tk root.
+GLOBAL_TK_REF = None
+
+class UnrelatedHeapExc(ValueError):
+    def read_global(self):
+        return GLOBAL_TK_REF
+
+def make_unrelated_50_tb():
+    def rec(n):
+        if n == 0:
+            raise UnrelatedHeapExc("unrelated 50-frame error")
+        return rec(n - 1)
+    try:
+        rec(50)
+    except UnrelatedHeapExc as exc:
+        return exc
+
+released_mv = memoryview(bytearray(b"abc"))
+released_mv.release()
+
+class PreserveUnrelatedTk(orig_tk):
+    def mainloop(self, n=0):
+        global GLOBAL_TK_REF
+        GLOBAL_TK_REF = self
+        self.withdraw()
+        self.after(15, self.quit)
+        return super().mainloop(n)
+
+preserve_cases = [
+    RuntimeError([{{}} for _ in range(60_000)]),
+    RuntimeError([{{"k": i}} for i in range(60_000)]),
+    make_unrelated_50_tb(),
+    tk.TclError("unrelated tcl error"),
+    RuntimeError(memoryview(b"abc"), released_mv),
+]
+
+for sentinel in preserve_cases:
+    sys.last_exc = sys.last_value = sentinel
+    sys.last_type = type(sentinel)
+    sys.last_traceback = sentinel.__traceback__
+    tk.Tk = PreserveUnrelatedTk
+    try:
+        link = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(link), link, "r28-preserve") == 0
+    finally:
+        tk.Tk = orig_tk
+        GLOBAL_TK_REF = None
+    assert sys.last_exc is sentinel, f"unrelated {{type(sentinel).__name__}} was falsely scrubbed"
+    assert sys.last_type is type(sentinel)
+    live_after = [
+        type(o).__name__
+        for o in gc.get_objects()
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+    ]
+    assert live_after == [], f"leaked Tk/App objects after preserve: {{live_after}}"
+
+def worker():
+    for attr in ("last_type", "last_value", "last_traceback", "last_exc"):
+        if hasattr(sys, attr):
+            delattr(sys, attr)
+    gc.collect()
+
+t = threading.Thread(target=worker)
+t.start()
+t.join()
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
+
+
+def test_r28_record_detached_tb_note_and_clear_app_exc_resilience() -> None:
+    """NEON-R27-2, CARBON-R27-3: Non-list __notes__ (tuple/int), hostile exception properties
+    (__notes__, add_note, __traceback__, __cause__, __context__, exceptions), ExceptionGroups
+    with non-list child __notes__, or an interrupted _record_detached_tb_note must never
+    mask the original escaping BaseException or leak Tk/App references across threads."""
+    import sys
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    script = f"""
+import gc, sys, threading, tkinter as tk, _tkinter
+sys.path.insert(0, {str(ROOT)!r})
+from app import main as app_main
+from app.client import HandClient, ManualClock, SimLink
+
+gc.disable()
+hostile_calls = []
+
+class HostileExc(RuntimeError):
+    @property
+    def __notes__(self):
+        hostile_calls.append("__notes__")
+        raise SystemExit(91)
+
+    @property
+    def add_note(self):
+        hostile_calls.append("add_note")
+        raise SystemExit(92)
+
+    @property
+    def __traceback__(self):
+        hostile_calls.append("__traceback__")
+        raise SystemExit(93)
+
+    @property
+    def __cause__(self):
+        hostile_calls.append("__cause__")
+        raise SystemExit(94)
+
+    @property
+    def __context__(self):
+        hostile_calls.append("__context__")
+        raise SystemExit(95)
+
+    @property
+    def exceptions(self):
+        hostile_calls.append("exceptions")
+        raise SystemExit(96)
+
+def trigger_app_step(make_exc):
+    r = tk.Tk()
+    r.withdraw()
+    link = SimLink(clock=ManualClock())
+    app = app_main.App(r, HandClient(link), link)
+    def bad_poll():
+        raise make_exc()
+    app.link.poll = bad_poll
+    try:
+        try:
+            app.step()
+            raise AssertionError("app.step() did not raise")
+        except BaseException as got:
+            return got
+    finally:
+        r.destroy()
+        del app, r, link, bad_poll
+        gc.collect()
+
+def assert_no_live_tk(label):
+    live = [
+        type(o).__name__
+        for o in gc.get_objects()
+        if issubclass(type(o), (tk.Tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+    ]
+    assert live == [], f"{{label}}: leaked Tk/App objects: {{live}}"
+
+def assert_no_inner_frames(exc, label):
+    tb = BaseException.__traceback__.__get__(exc)
+    names = []
+    while tb is not None:
+        names.append(tb.tb_frame.f_code.co_name)
+        if tb.tb_frame.f_code.co_name == "_wrapped":
+            assert tb.tb_frame.f_locals.get("args") == (), (label, tb.tb_frame.f_locals.get("args"))
+            assert tb.tb_frame.f_locals.get("kwargs") == {{}}, (label, tb.tb_frame.f_locals.get("kwargs"))
+        tb = tb.tb_next
+    assert "step" not in names and "bad_poll" not in names, (label, names)
+
+# 1. KeyboardInterrupt with tuple __notes__ propagates intact (not TypeError), zero leaked Tk.
+def make_kb():
+    e = KeyboardInterrupt("ctrl-c")
+    e.__notes__ = ("immutable tuple note",)
+    return e
+
+kept = []
+got_kb = trigger_app_step(make_kb)
+assert type(got_kb) is KeyboardInterrupt, type(got_kb)
+assert got_kb.__notes__ == ("immutable tuple note",)
+assert_no_inner_frames(got_kb, "kb_tuple_notes")
+assert_no_live_tk("kb_tuple_notes")
+kept.append(got_kb)
+
+# 2. RuntimeError with empty tuple __notes__ and SystemExit with int __notes__.
+def make_rt():
+    e = RuntimeError("bad notes")
+    e.__notes__ = ()
+    return e
+
+got_rt = trigger_app_step(make_rt)
+assert type(got_rt) is RuntimeError and got_rt.__notes__ == ()
+assert_no_inner_frames(got_rt, "rt_tuple_notes")
+assert_no_live_tk("rt_tuple_notes")
+kept.append(got_rt)
+
+def make_se():
+    e = SystemExit(7)
+    e.__notes__ = 123
+    return e
+
+got_se = trigger_app_step(make_se)
+assert type(got_se) is SystemExit and got_se.code == 7 and got_se.__notes__ == 123
+assert_no_inner_frames(got_se, "se_int_notes")
+assert_no_live_tk("se_int_notes")
+kept.append(got_se)
+
+# 3. HostileExc with raising properties on every BaseException attribute: zero triggers!
+hostile_calls.clear()
+got_hostile = trigger_app_step(lambda: HostileExc("hostile"))
+assert type(got_hostile) is HostileExc, type(got_hostile)
+assert hostile_calls == [], f"HostileExc properties triggered: {{hostile_calls}}"
+assert_no_inner_frames(got_hostile, "hostile_exc")
+assert_no_live_tk("hostile_exc")
+kept.append(got_hostile)
+
+# 4. BaseExceptionGroup with non-list child __notes__.
+def make_eg():
+    child = ValueError("child")
+    child.__notes__ = ("child tuple",)
+    eg = ExceptionGroup("grp", [child])
+    eg.__notes__ = ("grp tuple",)
+    return eg
+
+got_eg = trigger_app_step(make_eg)
+assert type(got_eg) is ExceptionGroup
+assert_no_inner_frames(got_eg, "eg_tuple_notes")
+assert BaseException.__traceback__.__get__(got_eg.exceptions[0]) is None
+assert_no_live_tk("eg_tuple_notes")
+kept.append(got_eg)
+
+# 5. Interrupted _record_detached_tb_note (raises KeyboardInterrupt): frames & args STILL cleared!
+orig_record = app_main._record_detached_tb_note
+def boom_record(_exc, _tb):
+    raise KeyboardInterrupt("interrupted note")
+app_main._record_detached_tb_note = boom_record
+try:
+    got_int = trigger_app_step(lambda: RuntimeError("orig"))
+finally:
+    app_main._record_detached_tb_note = orig_record
+assert type(got_int) is KeyboardInterrupt
+assert BaseException.__traceback__.__get__(got_int.__context__) is None
+assert_no_inner_frames(got_int, "interrupted_record_note")
+assert_no_live_tk("interrupted_record_note")
+kept.append(got_int)
+
+# Drop all retained exceptions on a non-Tk worker thread + gc.collect() -> must exit 0!
+def worker():
+    kept.clear()
+    gc.collect()
+
+t = threading.Thread(target=worker)
+t.start()
+t.join()
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
+
+
