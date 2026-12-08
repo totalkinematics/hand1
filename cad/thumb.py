@@ -144,7 +144,7 @@ def _gear(teeth: int, z0: float) -> cq.Workplane:
 
 
 def thumb_pinion_anchors() -> tuple[dict, dict]:
-    """Chordal 1.2 mm (TENDON_BORE) through-bore and open-bottom z = 0 #1 crimp-pocket geometry
+    """Chordal 0.80 mm (SERVO_SPOOL_ANCHOR_BORE) through-bore and open-bottom z = 0 #1 crimp-pocket geometry
     on thumb_pinion (J13 hand-end drum; audit 2026-12-07, CARBON-R3-1).
 
     Both grooves enter smooth 49 deg chordal through-bores at the groove root (keeping all three

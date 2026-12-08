@@ -14,6 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import trimesh
+import numpy as np
 
 from bom import total as BOM
 from cad import forearm as F
@@ -204,6 +205,80 @@ def horn_plastic() -> dict[str, float]:
         "the pitch spool": round(F.wrist_spool_height("wrist_pitch") - P.M3_HEAD_H - mg996r, 2),
         "the yaw spool": round(F.wrist_spool_height("wrist_yaw") - P.M3_HEAD_H - mg996r, 2),
         "the roll hub": round(P.ROLL_HUB_T - mg996r, 2),
+    }
+
+
+@lru_cache(maxsize=None)
+def mg90s_turn_bounds() -> dict[str, float]:
+    """Per-groove MG90S post-wind turn bounds at the documented clock (one full extra turn) and
+    the single-layer pass window intersection across all 15 MG90S joints (OPUS-R8-1)."""
+    tf = K.instance_transforms()
+    by_j: dict[str, list] = {}
+    for seat in F.row_seats():
+        if seat.joint != "spare":
+            by_j.setdefault(seat.joint, []).append(seat)
+    mids_lo, mids_hi = [], []
+    pure_lo, pure_hi = math.inf, -math.inf
+    trim_lo, trim_hi = math.inf, -math.inf
+    win_lo, win_hi = -180.0, 180.0
+    for j, (_, side, col, _) in zip(K.MG90S_JOINTS, F.slots()):
+        mg_ancs = F.servo_spool_anchors(F.servo_spool_parity(side, col))
+        M = tf[f"spool_{j.code}"]
+        R, t = M[:3, :3], M[:3, 3]
+        half = j.ratio * (j.hi - j.lo) / 2
+        if j.cross_from:
+            jp = P.JOINT_BY_NAME[j.cross_from]
+            half += abs(j.cross) * (jp.hi - jp.lo) / 2
+        max_dev = min(half + P.CAL_TRIM_LIMIT_DEG, P.SERVO_RANGE_DEG / 2)
+        joint_mids = []
+        for seat in by_j[j.name]:
+            p_tan = R.T @ (np.array(seat.at(seat.tangent)) - t)
+            v = R.T @ np.array(seat.d3)
+            tan_deg = math.degrees(math.atan2(p_tan[1], p_tan[0])) % 360.0
+            wdir = 1 if (p_tan[0] * v[1] - p_tan[1] * v[0]) > 0 else -1
+            a = mg_ancs[0 if seat.kind == "inner" else 1]["entry"]
+            anc_deg = math.degrees(math.atan2(a[1], a[0])) % 360.0
+            w0 = (wdir * (anc_deg - tan_deg)) % 360.0
+            joint_mids.append((w0 + 360.0) / 360.0)
+            pure_lo = min(pure_lo, (w0 + 360.0 - half) / 360.0)
+            pure_hi = max(pure_hi, (w0 + 360.0 + half) / 360.0)
+            trim_lo = min(trim_lo, (w0 + 360.0 - max_dev) / 360.0)
+            trim_hi = max(trim_hi, (w0 + 360.0 + max_dev) / 360.0)
+        joint_mids.sort()
+        mids_lo.append(joint_mids[0])
+        mids_hi.append(joint_mids[1])
+        for sign, step in ((-1, -0.5), (1, 0.5)):
+            d = 0.0
+            while abs(d) < 180.0:
+                nxt = d + step
+                ok = True
+                for seat in by_j[j.name]:
+                    p_tan = R.T @ (np.array(seat.at(seat.tangent)) - t)
+                    v = R.T @ np.array(seat.d3)
+                    tan_deg = math.degrees(math.atan2(p_tan[1], p_tan[0])) % 360.0
+                    wdir = 1 if (p_tan[0] * v[1] - p_tan[1] * v[0]) > 0 else -1
+                    a = mg_ancs[0 if seat.kind == "inner" else 1]["entry"]
+                    anc_deg = math.degrees(math.atan2(a[1], a[0])) % 360.0
+                    w0 = (wdir * ((anc_deg + nxt) - tan_deg)) % 360.0
+                    if not (w0 + 360.0 - max_dev >= 330.0 and w0 + 360.0 + max_dev <= 720.0):
+                        ok = False
+                        break
+                if not ok:
+                    break
+                d = nxt
+            if sign < 0:
+                win_lo = max(win_lo, d)
+            else:
+                win_hi = min(win_hi, d)
+    return {
+        "mid_lo": sum(mids_lo) / len(mids_lo),
+        "mid_hi": sum(mids_hi) / len(mids_hi),
+        "pure_lo": pure_lo,
+        "pure_hi": pure_hi,
+        "trim_lo": trim_lo,
+        "trim_hi": trim_hi,
+        "win_lo": win_lo,
+        "win_hi": win_hi,
     }
 
 

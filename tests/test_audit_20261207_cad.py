@@ -398,8 +398,8 @@ def test_wrist_spools_3d_brep_walls_crimp_insertion_and_jaw_access():
 
 
 def test_thumb_pinion_open_bottom_chordal_anchors_walls_and_j13_docs():
-    """CARBON-R3-1: thumb_pinion (J13 hand-end drum) must replace the trapped blind 2.0 mm radial
-    pockets (0.733 mm inter-groove wall) with chordal 1.20 mm through-bores into open-bottom
+    """CARBON-R3-1 / NEON-R8-3: thumb_pinion (J13 hand-end drum) must replace the trapped blind 2.0 mm radial
+    pockets (0.733 mm inter-groove wall) with chordal 0.80 mm (SERVO_SPOOL_ANCHOR_BORE) through-bores into open-bottom
     z = 0 crimp pockets having >= 1.20 mm true 3D B-Rep walls everywhere, intact 360 deg drum
     flanges, 0.000 mm^3 insertion clash for uncrimped (1.30 mm OD) and flattened (1.90 x 1.50
     and 1.50 x 1.90 mm) #1 tubes, positive bearing-wall retention, 1..2 side-by-side passes across
@@ -1789,7 +1789,8 @@ def test_opus_r3_6_spool_clocking_documented_and_within_wrap_pass_windows():
                     a = mg_ancs[k]["entry"]
                     anc_deg = math.degrees(math.atan2(a[1], a[0])) % 360.0
                     w0 = (wdir * ((anc_deg + nxt) - tan_deg)) % 360.0
-                    if not (w0 + 360.0 - max_dev >= 30.0 and w0 + 360.0 + max_dev <= 720.0):
+                    # OPUS-R8-1: real non-vacuous minimum wrap (>= 330 deg = 0.917 turns, vs vacuous 30 deg) and <= 2 passes (720 deg)
+                    if not (w0 + 360.0 - max_dev >= 330.0 and w0 + 360.0 + max_dev <= 720.0):
                         ok = False
                         break
                 if not ok:
@@ -2761,16 +2762,22 @@ def test_r8_neon_r7_4_all_hand_end_crimp1_seats_080_bore_and_stadium_bearing():
         shoulder_depth: float,
         wire_seg: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
     ) -> None:
-        # 1. 0.50 mm bare wire passes cleanly, while a 1.00 mm rod hits the narrowed 0.80 mm throat (not 1.20 mm!)
+        # 1. OPUS-R8-2: tight coaxial bracket on every 0.80 mm throat: Ø0.78 mm rod passes with < 1e-4 mm^3 overlap,
+        #    while coaxial Ø0.82 mm rod overlaps > 0.005 mm^3 (catches any widening to 0.83+ mm, not just > 0.96 mm!)
         if wire_seg is not None:
             pa, pb = cq.Vector(*wire_seg[0]), cq.Vector(*wire_seg[1])
             d_w = (pb - pa).normalized()
-            wire = cq.Workplane("XY").add(cq.Solid.makeCylinder(d_wire / 2.0, (pb - pa).Length + 0.5, pa, d_w))
+            seg_len = (pb - pa).Length
+            wire = cq.Workplane("XY").add(cq.Solid.makeCylinder(d_wire / 2.0, seg_len + 0.5, pa, d_w))
+            rod_lo = cq.Workplane("XY").add(cq.Solid.makeCylinder(0.78 / 2.0, seg_len - 0.1, pa + d_w * 0.05, d_w))
+            rod_hi = cq.Workplane("XY").add(cq.Solid.makeCylinder(0.82 / 2.0, 0.8, pb - d_w * 0.1, -d_w))
         else:
             wire = cq.Workplane(pl_h).workplane(offset=0.5).circle(d_wire / 2.0).extrude(-(shoulder_depth + 1.0))
+            rod_lo = cq.Workplane(pl_h).workplane(offset=0.5).circle(0.78 / 2.0).extrude(-(shoulder_depth + 1.0))
+            rod_hi = cq.Workplane(pl_h).workplane(offset=-0.1).circle(0.82 / 2.0).extrude(-0.8)
         assert W._overlap(part, wire) == pytest.approx(0.0, abs=1e-5), f"{label}: 0.50 mm wire blocked"
-        big_rod = cq.Workplane(pl_h).workplane(offset=-0.1).circle(1.00 / 2.0).extrude(-0.8)
-        assert W._overlap(part, big_rod) > 0.05, f"NEON-R7-4: {label} bore is wider than 0.80 mm (1.00 mm rod passed!)"
+        assert W._overlap(part, rod_lo) < 1e-4, f"OPUS-R8-2: {label} bore narrower than 0.78 mm (ov={W._overlap(part, rod_lo):.6f})"
+        assert W._overlap(part, rod_hi) > 0.005, f"OPUS-R8-2: {label} bore widened past 0.82 mm (ov={W._overlap(part, rod_hi):.6f})"
 
         # 2. Uncrimped Ø1.30 and perimeter-/area-conserving t=1.00, 0.90 stadiums (outer & solid, horiz & vert) <= 45 MPa
         c_unc = cq.Workplane(pl_h).circle(d_od / 2.0).extrude(-0.05)
@@ -2996,6 +3003,282 @@ def test_r8_opus_r7_3_honest_full_span_roof_blade_capacity_and_message():
     assert stale_msg not in this_src, (
         "OPUS-R7-3: stale '< 0.50 mm' assertion message still on gap_l >= P.CLEARANCE check"
     )
+
+
+# --- R9 Blind Council Fixes (NEON-R8-1..3 & OPUS-R8-1..3) ---
+def test_r9_neon_r8_1_hand_end_080_reaming_precedes_dowel_pressing_and_not_post_pinned():
+    """NEON-R8-1: Hand-end 0.80 mm anchor-throat reaming (and 0.50 mm wire pass-through check)
+    for all 24 finger/knuckle seats AND all 4 thumb phalanx seats must occur on loose printed
+    parts BEFORE pressing bearings or dowels in BOTH tools/guide/book.py and docs/assembly.md,
+    and MUST NOT be instructed post-pinning in Stage 6 Step 48 (while keeping Stage 6 thumb
+    pinion lift-off ream intact)."""
+    from pathlib import Path
+
+    from tools.guide import book
+
+    root = Path(__file__).resolve().parents[1]
+    steps = book.steps()
+    by_title = {s.title: s for s in steps}
+
+    # 1. Guide Stage 1: reaming in Step 7 (before Step 8 & before bearings/dowels), with "drills" tool
+    s_f_bear = by_title["Bearings into the tongues"]
+    s_f_link = by_title["Coupler link onto the ear"]
+    s_f_pip = by_title["Middle joint (PIP)"]
+    s_f_mcp = by_title["Knuckle joint (MCP)"]
+    s_f_pad = by_title["Fingertip pad, then clear the channels"]
+    assert s_f_bear.n < s_f_link.n < s_f_pip.n < s_f_mcp.n
+    assert "drills" in s_f_bear.tools, f"NEON-R8-1: Stage 1 Step {s_f_bear.n} missing 'drills' tool"
+    ftxt = s_f_bear.text.lower()
+    assert "0.8 mm" in ftxt and "0.5 mm" in ftxt and "knuckle" in ftxt and "24 seats" in ftxt
+    assert ftxt.index("ream") < ftxt.index("press two mf63zz"), "NEON-R8-1: finger reaming must precede pressing bearings"
+    assert "0.8 mm" in s_f_pad.text.lower() and "1.2 mm" in s_f_pad.text.lower(), "NEON-R8-1: Step 13 must align with pre-reamed 0.8 mm throats + 1.2 mm channels"
+
+    # 2. Guide Stage 3: reaming in Step 21 (before thumb bearings/dowels in Steps 21-23), with "drills" tool
+    s_t_bear = by_title["Bearings into the thumb tongues"]
+    s_t_joints = by_title["Thumb joints (MCP, IP)"]
+    s_t_cmc = by_title["Thumb onto the rotor (CMC)"]
+    assert s_t_bear.n < s_t_joints.n < s_t_cmc.n
+    assert "drills" in s_t_bear.tools, f"NEON-R8-1: Stage 3 Step {s_t_bear.n} missing 'drills' tool"
+    ttxt = s_t_bear.text.lower()
+    assert "0.8 mm" in ttxt and "0.5 mm" in ttxt and "thumb_metacarpal" in ttxt and "thumb_proximal" in ttxt
+    assert ttxt.index("ream") < ttxt.index("press two mf63zz"), "NEON-R8-1: thumb reaming must precede pressing bearings"
+
+    # 3. Guide Stage 6: Step 48 must NOT instruct post-pinning reaming or list "drills"; thumb pinion lift-off ream stays intact
+    s_f_anc = by_title["Anchor and route the finger tendons"]
+    assert "ream the 0.8 mm" not in s_f_anc.text.lower() and "drills" not in s_f_anc.tools, (
+        f"NEON-R8-1: Stage 6 Step {s_f_anc.n} still instructs post-pinning reaming or lists drills"
+    )
+    s_t_rot = next(s for s in steps if s.key == "rot-liners")
+    assert "lift the pinion off its bearings" in s_t_rot.text.lower() and "ream" in s_t_rot.text.lower() and "drills" in s_t_rot.tools
+
+    # 4. docs/assembly.md Sections 4 and 6: loose-part 0.8 mm reaming BEFORE pressing bearings/dowels; Section 9 pinion lift-off intact
+    asm = (root / "docs" / "assembly.md").read_text()
+    sec4 = asm[asm.index("## 4. Fingers") : asm.index("## 5. Palm")].lower()
+    assert "0.8 mm" in sec4 and "0.5 mm" in sec4 and "knuckle" in sec4 and "24 seats" in sec4
+    assert sec4.index("hand-ream") < sec4.index("press two mf63zz") < sec4.index("press a 3 mm dowel"), (
+        "NEON-R8-1: docs/assembly.md Section 4 must ream loose 0.8 mm throats before pressing bearings/dowels"
+    )
+    assert "pre-reamed `0.8 mm`" in sec4 and "`1.2 mm`" in sec4
+    sec6 = asm[asm.index("## 6. Thumb") : asm.index("## 7. Wrist gimbal")].lower()
+    assert "0.8 mm" in sec6 and "0.5 mm" in sec6 and "thumb_metacarpal" in sec6 and "thumb_proximal" in sec6
+    assert sec6.index("hand-ream") < sec6.index("press two mf63zz") < sec6.index("press a 3 mm dowel"), (
+        "NEON-R8-1: docs/assembly.md Section 6 must ream loose thumb 0.8 mm throats before pressing bearings/dowels"
+    )
+    sec9 = asm[asm.index("## 9. Tendons") : asm.index("## 10. Roll base")].lower()
+    assert "lift the pinion off its plate bearings, ream each 0.8 mm chordal bore" in sec9
+
+
+def test_r9_neon_r8_2_bom_and_docs_screw_kit_checklist_includes_horn_centre_screws():
+    """NEON-R8-2: bom/bom.csv screw-kit note and docs/assembly.md Section 3 screw section must
+    include 15x M2 x 6/8 (ISO 4762 socket-head) and 3x M3 x 12/14/16 horn centre screws (calling
+    out M3 x 14/16 for wrist_pitch_spool 7.85 mm and wrist_yaw_spool 9.25 mm plastic) alongside
+    the six cad/fasteners.py lengths, with BOM total still $541.48 <= $600.00."""
+    from decimal import Decimal
+    from pathlib import Path
+
+    from bom import total as BOM
+
+    root = Path(__file__).resolve().parents[1]
+    lines = BOM.load()
+    assert BOM.total(lines) == Decimal("541.48") <= BOM.BUDGET
+    kit = next(ln for ln in lines if "screw kit" in ln.part.lower())
+    for needle in (
+        "M2 x 5 (4)", "M3 x 6 (8)", "M3 x 8 (12)", "M3 x 10 (8)", "M3 x 12 (10)", "M3 x 20 (2)",
+        "15x M2 x 6/8", "ISO 4762", "3x M3 x 12/14/16", "wrist_pitch_spool", "7.85 mm", "wrist_yaw_spool", "9.25 mm", "M3 x 14/16",
+    ):
+        assert needle in kit.note, f"NEON-R8-2: bom/bom.csv screw-kit note missing {needle!r}"
+
+    asm = (root / "docs" / "assembly.md").read_text()
+    sec3 = asm[asm.index("### Screws") : asm.index("## 4. Fingers")]
+    for needle in ("15× M2 × 6/8", "ISO 4762", "3× M3 × 12/14/16", "wrist_pitch_spool", "7.85 mm", "wrist_yaw_spool", "9.25 mm", "M3 × 14/16"):
+        assert needle in sec3, f"NEON-R8-2: docs/assembly.md Section 3 missing {needle!r}"
+
+
+def test_r9_neon_r8_3_docstrings_wrist_bay_taper_dims_and_knipex_step6_caveat():
+    """NEON-R8-3: fix stale 1.2 mm anchor-bore docstrings (cad/thumb.py & test_audit), replace
+    stale 1.05-1.50 mm wrist-bay clearance figures in docs/assembly.md with actual R8 tapered
+    inner-wall geometry from cad/forearm.py + Knipex 34 22 130 requirement, and add the
+    'MG90S bays only; wrist spools require 34 22 130' caveat to Knipex 35 22 115 in Stage 0 Step 6."""
+    from pathlib import Path
+
+    from cad import forearm as F
+    from cad import thumb as T
+    from tools.guide import book
+
+    root = Path(__file__).resolve().parents[1]
+    doc_tp = T.thumb_pinion_anchors.__doc__ or ""
+    assert "0.80 mm" in doc_tp and "SERVO_SPOOL_ANCHOR_BORE" in doc_tp and "1.2 mm" not in doc_tp
+    doc_test = test_thumb_pinion_open_bottom_chordal_anchors_walls_and_j13_docs.__doc__ or ""
+    assert "chordal 0.80 mm" in doc_test and "chordal 1.20 mm" not in doc_test
+
+    # Check actual R8 tapered wrist-bay geometry from cad/forearm.py matches docs/assembly.md
+    pitch_a = F.wrist_spool_anchors("wrist_pitch")
+    yaw_a = F.wrist_spool_anchors("wrist_yaw")
+    taper_strs = (
+        f"{pitch_a[0]['y_in_w']:.2f}→{pitch_a[0]['y_in_w_top']:.2f}",
+        f"{pitch_a[1]['y_in_w']:.2f}→{pitch_a[1]['y_in_w_top']:.2f}",
+        f"{yaw_a[0]['y_in_w']:.2f}→{yaw_a[0]['y_in_w_top']:.2f}",
+        f"{yaw_a[1]['y_in_w']:.2f}→{yaw_a[1]['y_in_w_top']:.2f}",
+    )
+    asm = (root / "docs" / "assembly.md").read_text()
+    for stale in ("1.05–1.5 mm", "1.05–1.50 mm", "1.05-1.5 mm", "1.05-1.50 mm"):
+        assert stale not in asm, f"NEON-R8-3: stale wrist-bay clearance {stale!r} still in docs/assembly.md"
+    sec3_fits = asm[asm.index("## 3. Fits and hardware") : asm.index("### Screws")]
+    sec9_down = asm[asm.index("**Down the forearm:**") : asm.index("## 10. Roll base")]
+    for block_name, block in (("Section 3 fits", sec3_fits), ("Section 9 down the forearm", sec9_down)):
+        for ts in taper_strs:
+            assert ts in block, f"NEON-R8-3: {block_name} missing tapered bay dimension {ts!r}"
+        assert "Knipex 34 22 130" in block, f"NEON-R8-3: {block_name} missing Knipex 34 22 130 requirement"
+
+    step6 = next(s for s in book.steps() if s.stage == 0 and "Check the rope" in s.title)
+    assert "Knipex 35 22 115" in step6.table and "MG90S bays only; wrist spools require 34 22 130" in step6.table, (
+        "NEON-R8-3: Stage 0 Step 6 missing 'MG90S bays only; wrist spools require 34 22 130' caveat on Knipex 35 22 115"
+    )
+
+
+def test_r9_opus_r8_1_mg90s_per_groove_turn_bounds_window_and_remedy_match_cad():
+    """OPUS-R8-1: Independently recompute all 15 MG90S joints' per-groove turn ranges at the
+    documented clock (mid-range, pure stroke, and with +-CAL_TRIM_LIMIT_DEG) plus the exact
+    single-layer pass window intersection [-11.5, +28.0] deg with a real non-vacuous lower wrap
+    floor (>= 330 deg), and assert BOTH docs/assembly.md and tools/guide/book.py match the live
+    CAD bounds, quote [-11.5, +28.0] (not stale +17.0), drop the false MG90S 1.1-1.9 criterion,
+    keep the valid wrist 1.1-1.9 criterion, and say 'to the spline tooth nearest the clock mark'."""
+    from pathlib import Path
+
+    import numpy as np
+
+    from cad import forearm as F
+    from cad import kinematics as K
+    from tools.guide import book, data
+
+    tf = K.instance_transforms()
+    by_j: dict[str, list] = {}
+    for seat in F.row_seats():
+        if seat.joint != "spare":
+            by_j.setdefault(seat.joint, []).append(seat)
+
+    mids_lo, mids_hi = [], []
+    pure_lo, pure_hi = math.inf, -math.inf
+    trim_lo, trim_hi = math.inf, -math.inf
+    win_lo, win_hi = -180.0, 180.0
+    for j, (_, side, col, _) in zip(K.MG90S_JOINTS, F.slots()):
+        mg_ancs = F.servo_spool_anchors(F.servo_spool_parity(side, col))
+        M = tf[f"spool_{j.code}"]
+        R, t = M[:3, :3], M[:3, 3]
+        half = j.ratio * (j.hi - j.lo) / 2
+        if j.cross_from:
+            jp = P.JOINT_BY_NAME[j.cross_from]
+            half += abs(j.cross) * (jp.hi - jp.lo) / 2
+        max_dev = min(half + P.CAL_TRIM_LIMIT_DEG, P.SERVO_RANGE_DEG / 2)
+        jmids = []
+        for seat in by_j[j.name]:
+            p_tan = R.T @ (np.array(seat.at(seat.tangent)) - t)
+            v = R.T @ np.array(seat.d3)
+            tan_deg = math.degrees(math.atan2(p_tan[1], p_tan[0])) % 360.0
+            wdir = 1 if (p_tan[0] * v[1] - p_tan[1] * v[0]) > 0 else -1
+            a = mg_ancs[0 if seat.kind == "inner" else 1]["entry"]
+            anc_deg = math.degrees(math.atan2(a[1], a[0])) % 360.0
+            w0 = (wdir * (anc_deg - tan_deg)) % 360.0
+            jmids.append((w0 + 360.0) / 360.0)
+            pure_lo = min(pure_lo, (w0 + 360.0 - half) / 360.0)
+            pure_hi = max(pure_hi, (w0 + 360.0 + half) / 360.0)
+            trim_lo = min(trim_lo, (w0 + 360.0 - max_dev) / 360.0)
+            trim_hi = max(trim_hi, (w0 + 360.0 + max_dev) / 360.0)
+        jmids.sort()
+        mids_lo.append(jmids[0])
+        mids_hi.append(jmids[1])
+        for sign, step in ((-1, -0.5), (1, 0.5)):
+            d = 0.0
+            while abs(d) < 180.0:
+                nxt = d + step
+                ok = True
+                for seat in by_j[j.name]:
+                    p_tan = R.T @ (np.array(seat.at(seat.tangent)) - t)
+                    v = R.T @ np.array(seat.d3)
+                    tan_deg = math.degrees(math.atan2(p_tan[1], p_tan[0])) % 360.0
+                    wdir = 1 if (p_tan[0] * v[1] - p_tan[1] * v[0]) > 0 else -1
+                    a = mg_ancs[0 if seat.kind == "inner" else 1]["entry"]
+                    anc_deg = math.degrees(math.atan2(a[1], a[0])) % 360.0
+                    w0 = (wdir * ((anc_deg + nxt) - tan_deg)) % 360.0
+                    if not (w0 + 360.0 - max_dev >= 330.0 and w0 + 360.0 + max_dev <= 720.0):
+                        ok = False
+                        break
+                if not ok:
+                    break
+                d = nxt
+            if sign < 0:
+                win_lo = max(win_lo, d)
+            else:
+                win_hi = min(win_hi, d)
+
+    assert (win_lo, win_hi) == pytest.approx((-11.5, 28.0), abs=1e-6)
+    assert pure_lo == pytest.approx(1.0303, abs=0.002) and pure_hi == pytest.approx(1.9121, abs=0.002)
+    assert trim_lo == pytest.approx(0.9747, abs=0.002) and trim_hi == pytest.approx(1.9677, abs=0.002)
+    mid_lo = sum(mids_lo) / len(mids_lo)
+    mid_hi = sum(mids_hi) / len(mids_hi)
+    assert mid_lo == pytest.approx(1.22, abs=0.01) and mid_hi == pytest.approx(1.72, abs=0.01)
+
+    # Helper in tools/guide/data.py agrees with independent calculation
+    tb = data.mg90s_turn_bounds()
+    assert tb["win_lo"] == pytest.approx(win_lo) and tb["win_hi"] == pytest.approx(win_hi)
+    assert tb["pure_lo"] == pytest.approx(pure_lo) and tb["pure_hi"] == pytest.approx(pure_hi)
+    assert tb["trim_lo"] == pytest.approx(trim_lo) and tb["trim_hi"] == pytest.approx(trim_hi)
+
+    win_s = f"[{win_lo:+.1f}°, {win_hi:+.1f}°]"
+    pure_s = f"{pure_lo:.2f}–{pure_hi:.2f}"
+    trim_s = f"{trim_lo:.2f}–{trim_hi:.2f}"
+    mid_lo_s, mid_hi_s = f"~{mid_lo:.2f}", f"~{mid_hi:.2f}"
+
+    root = Path(__file__).resolve().parents[1]
+    asm = (root / "docs" / "assembly.md").read_text()
+    sec84 = asm[asm.index("4. Ream the 0.8 mm") : asm.index("5. Wrist servos")]
+    sec85 = asm[asm.index("5. Wrist servos") : asm.index("6. Sheaves")]
+    assert "[-11.5°, +17.0°]" not in asm, "OPUS-R8-1: stale [-11.5°, +17.0°] window still in docs/assembly.md"
+    assert "toward the clock mark" not in sec84, "OPUS-R8-1: contradictory 'toward the clock mark' still in docs/assembly.md"
+    assert "1.1–1.9" not in sec84, "OPUS-R8-1: false MG90S 1.1-1.9 turn check still in docs/assembly.md section 8.4"
+    for needle in (win_s, mid_lo_s, mid_hi_s, pure_s, trim_s, "to the spline tooth nearest the clock mark"):
+        assert needle in sec84, f"OPUS-R8-1: docs/assembly.md section 8.4 missing {needle!r}"
+    assert "1.1–1.9 passes" in sec85, "OPUS-R8-1: wrist 1.1-1.9 passes check should stay intact in section 8.5"
+
+    by_title = {s.title: s for s in book.steps()}
+    mg_chk = " ".join(c.text for c in by_title["Spools onto the MG90S"].checks)
+    w_chk = " ".join(c.text for c in by_title["Wrist spools"].checks)
+    assert "1.1–1.9" not in mg_chk and "toward the clock mark" not in mg_chk
+    for needle in (win_s, mid_lo_s, mid_hi_s, pure_s, trim_s, "to the spline tooth nearest the clock mark"):
+        assert needle in mg_chk, f"OPUS-R8-1: guide MG90S step check missing {needle!r}"
+    assert "1.1–1.9 passes" in w_chk, "OPUS-R8-1: guide Wrist spools 1.1-1.9 passes check should stay intact"
+
+
+def test_r9_opus_r8_3_side_printed_hand_end_seat_1x_bare_petg_bench_check():
+    """OPUS-R8-3: Stage 0 bench checks in docs/assembly.md (§1 step 11), tools/guide/book.py
+    (Stage 0 Step 6 & Stage 8 calibration confirmation), and docs/calibration.md (§3 step 4)
+    must include a 2.8 kg (27.4 N, 1x stall) / 60 s bare-PETG bearing check on a side-printed
+    hand-end #1-crimp seat (index_proximal or knuckle block) alongside flat-printed servo_spool_cw."""
+    from pathlib import Path
+
+    from tools.guide import book
+
+    root = Path(__file__).resolve().parents[1]
+    asm = (root / "docs" / "assembly.md").read_text()
+    step11 = asm[asm.index("11. **MG90S spool") : asm.index("## 2. Printing")]
+    for needle in ("servo_spool_cw", "side-printed", "index_proximal", "knuckle", "2.8 kg", "27.4 N", "60 s", "indentation"):
+        assert needle in step11, f"OPUS-R8-3: docs/assembly.md step 11 missing {needle!r}"
+
+    cal = (root / "docs" / "calibration.md").read_text()
+    cal_step4 = cal[cal.index("4. Confirm the Stage-0") : cal.index("5. Check that the finger")]
+    for needle in ("servo_spool_cw", "side-printed", "index_proximal", "knuckle", "27.4 N", "2.8 kg", "60 s"):
+        assert needle in cal_step4, f"OPUS-R8-3: docs/calibration.md section 3 step 4 missing {needle!r}"
+
+    steps = book.steps()
+    step6 = next(s for s in steps if s.stage == 0 and "Check the rope" in s.title)
+    for needle in ("servo_spool_cw", "side-printed", "index_proximal", "knuckle", "2.8 kg", "27.4 N", "60 s"):
+        assert needle in step6.table, f"OPUS-R8-3: guide Stage 0 Step 6 missing {needle!r}"
+
+    cal_set = next(s for s in steps if s.title == "Set each tendon pair")
+    cal_chk = " ".join(c.text for c in cal_set.checks)
+    for needle in ("servo_spool_cw", "side-printed", "index_proximal", "knuckle", "2.8 kg", "27.4 N", "60 s"):
+        assert needle in cal_chk, f"OPUS-R8-3: guide Set each tendon pair check missing {needle!r}"
+
 
 
 
