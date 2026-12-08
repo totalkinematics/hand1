@@ -767,8 +767,6 @@ def _make_gui(tmp_path: Path, link, **kw):
 def test_gui_errors_persist_across_status_queries(tmp_path: Path):
     """hand1-firmware-app-3: 200 ms Q polling must not wipe ERR board B not answering (Meter Check #10),
     ERR no servo power, or pose-save errors."""
-    from types import SimpleNamespace
-
     from app.client import ManualClock, SimLink
 
     clock = ManualClock()
@@ -803,9 +801,10 @@ def test_gui_errors_persist_across_status_queries(tmp_path: Path):
         link.sim.rail_v = P.SERVO_BUS_V
 
         # 3) Save pose error survives Q ticks
-        app.simpledialog = SimpleNamespace(askstring=lambda *_a, **_k: "bad_pose")
         app.pose["index_mcp_flex"] = 999.0  # invalid angle
         app.save_pose()
+        app._save_var.set("bad_pose")
+        app.commit_save_pose()
         assert "pose not saved" in app.status.get()
         app.pose["index_mcp_flex"] = 0.0
         clock.advance(250)
@@ -981,8 +980,6 @@ def test_poses_interpolate_nan_posestore_write_rollback_and_app_close_after_dest
     """hand1-firmware-app-10: poses.interpolate rejects NaN/inf, PoseStore does not mutate memory
     on write failure, App handles PoseStore OSError/KeyError, and App.close() still closes the link
     if root is already destroyed and hc.stop() raises LinkError."""
-    from types import SimpleNamespace
-
     from app import poses
     from app.client import LinkError, ManualClock, SimLink
 
@@ -1035,8 +1032,9 @@ def test_poses_interpolate_nan_posestore_write_rollback_and_app_close_after_dest
     app.store.save("saved", fist)
     app.refresh_list()
     monkeypatch.setattr(app.store, "_write", lambda *_a, **_k: (_ for _ in ()).throw(OSError("read-only fs")))
-    app.simpledialog = SimpleNamespace(askstring=lambda *_a, **_k: "new_pose")
     app.save_pose()
+    app._save_var.set("new_pose")
+    app.commit_save_pose()
     assert "pose not saved" in app.status.get()
     app.listbox.selection_set(0)
     app.delete_pose()
@@ -8405,7 +8403,11 @@ def wrapped_tick(self):
     orig_tick(self)
     if not dialog_started:
         dialog_started = True
-        self.root.after(10, self.save_pose)
+        def _open_child_wait():
+            dlg = tk.Toplevel(self.root)
+            dlg.withdraw()
+            dlg.wait_window(dlg)
+        self.root.after(10, _open_child_wait)
     elif any(isinstance(w, tk.Toplevel) for w in self.root.winfo_children()):
         ticks_with_modal += 1
         if ticks_with_modal == 2 and not ready.exists():
@@ -8512,12 +8514,18 @@ finally:
         orig_step(self)
         if not modal_scheduled:
             modal_scheduled = True
-            self.root.after(10, self.save_pose)
+
+            def _open_child_wait() -> None:
+                dlg = tk.Toplevel(self.root)
+                dlg.withdraw()
+                dlg.wait_window(dlg)
+
+            self.root.after(10, _open_child_wait)
         elif any(isinstance(w, tk.Toplevel) for w in self.root.winfo_children()):
             if not watchdog_armed:
                 watchdog_armed = True
                 # Bound regression in _report_callback_exception modal unwind so a wedge fails in < 3 s
-                # instead of hanging forever inside simpledialog's tkwait window (OPUS-R20-1).
+                # instead of hanging forever inside a child Toplevel tkwait window (OPUS-R20-1).
                 self.root.after(1500, lambda r=self.root: _watchdog(r))
             modal_ticks += 1
             if modal_ticks == 2:
@@ -8537,14 +8545,13 @@ finally:
 
 
 def test_r21_opus_r20_1_save_pose_closing_and_tclerror_guards(tmp_path: Path) -> None:
-    """OPUS-R20-1: pin all branches of App.save_pose() closing/TclError teardown guards
-    (app/main.py:508-518):
-    - closing already True or becoming True during askstring -> returns cleanly without saving;
-    - askstring raising tk.TclError while closing is True (or flips True during teardown) -> caught without saving;
-    - askstring raising tk.TclError while closing is False -> re-raised without saving;
+    """OPUS-R20-1 / NEON-R26-1: pin all branches of non-modal App.save_pose() / commit_save_pose()
+    closing and TclError teardown guards:
+    - closing already True before save_pose() or becoming True before commit_save_pose() -> returns cleanly without saving;
+    - widget raising tk.TclError while closing is True (or flips True during teardown) -> caught without saving;
+    - widget raising tk.TclError while closing is False -> re-raised without saving;
     - normal non-closing save -> persists pose and refreshes list."""
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
-    from types import SimpleNamespace
 
     from app import main as app_main
     from app.poses import PoseStore
@@ -8552,12 +8559,32 @@ def test_r21_opus_r20_1_save_pose_closing_and_tclerror_guards(tmp_path: Path) ->
 
     refreshes = 0
 
-    class _FakeStatus:
-        def __init__(self) -> None:
-            self.value = ""
+    class _FakeVar:
+        def __init__(self, value: str = "") -> None:
+            self.value = value
 
         def set(self, val: str) -> None:
             self.value = val
+
+        def get(self) -> str:
+            return self.value
+
+    class _FakePrompt:
+        def __init__(self) -> None:
+            self.packed = False
+
+        def pack(self, **_kw) -> None:
+            self.packed = True
+
+        def pack_forget(self) -> None:
+            self.packed = False
+
+    class _FakeEntry:
+        def __init__(self) -> None:
+            self.focused = False
+
+        def focus_set(self) -> None:
+            self.focused = True
 
     def _make_app(tag: str) -> app_main.App:
         nonlocal refreshes
@@ -8572,7 +8599,12 @@ def test_r21_opus_r20_1_save_pose_closing_and_tclerror_guards(tmp_path: Path) ->
         app.action_error = ""
         app.tick_error = ""
         app.camera_error = ""
-        app.status = _FakeStatus()
+        app.status = _FakeVar()
+        app._status_label = None
+        app._save_var = _FakeVar()
+        app._save_prompt = _FakePrompt()
+        app._save_entry = _FakeEntry()
+        app._pending_save_pose = None
 
         def _refresh() -> None:
             nonlocal refreshes
@@ -8581,64 +8613,86 @@ def test_r21_opus_r20_1_save_pose_closing_and_tclerror_guards(tmp_path: Path) ->
         app.refresh_list = _refresh
         return app
 
-    # 1a. self.closing already True when askstring returns a valid name -> must NOT save or refresh
+    # 1a. self.closing already True when save_pose() is called -> must NOT open prompt, save, or refresh
     app = _make_app("closing_before")
     app.closing = True
-    app.simpledialog = SimpleNamespace(askstring=lambda *_a, **_k: "already_closing")
     app.save_pose()
+    assert app._pending_save_pose is None
+    assert not app._save_prompt.packed
+    app.save_pose("already_closing")
     assert app.store.names() == []
     assert refreshes == 0
 
-    # 1b. self.closing becomes True while askstring is open and returns a non-empty name -> must NOT save
+    # 1b. self.closing becomes True while inline save prompt is open before commit -> must NOT save
     app = _make_app("closing_during")
-
-    def _ask_close_then_return(*_a, **_k) -> str:
-        app.closing = True
-        return "late"
-
-    app.simpledialog = SimpleNamespace(askstring=_ask_close_then_return)
     app.save_pose()
+    app._save_var.set("late")
+    app.closing = True
+    app.commit_save_pose()
+    assert app._pending_save_pose is None
     assert app.store.names() == []
     assert refreshes == 0
 
-    # 2a. askstring raises tk.TclError while self.closing is already True -> caught cleanly, nothing saved
+    # 2a. widget raises tk.TclError during commit while self.closing is already True -> caught cleanly
     app = _make_app("tclerror_closing_true")
+    app.save_pose()
     app.closing = True
 
-    def _ask_tcl_err(*_a, **_k) -> str:
+    def _get_tcl_err() -> str:
         raise tk.TclError("bad window path name")
 
-    app.simpledialog = SimpleNamespace(askstring=_ask_tcl_err)
-    app.save_pose()
+    app._save_var.get = _get_tcl_err  # type: ignore[method-assign]
+    app.commit_save_pose()
     assert app.store.names() == []
     assert refreshes == 0
 
-    # 2b. askstring flips self.closing = True (teardown race) and raises tk.TclError -> caught cleanly
+    # 2b. widget flips self.closing = True (teardown race) and raises tk.TclError -> caught cleanly
     app = _make_app("tclerror_teardown_race")
 
-    def _ask_teardown_tcl_err(*_a, **_k) -> str:
+    def _focus_teardown_tcl_err() -> None:
         app.closing = True
         raise tk.TclError("application has been destroyed")
 
-    app.simpledialog = SimpleNamespace(askstring=_ask_teardown_tcl_err)
+    app._save_entry.focus_set = _focus_teardown_tcl_err  # type: ignore[method-assign]
     app.save_pose()
+    assert app._pending_save_pose is None
     assert app.store.names() == []
     assert refreshes == 0
 
-    # 3. askstring raises tk.TclError while self.closing is False -> MUST re-raise, nothing saved
+    # 2c. commit widget flips self.closing = True (teardown race) and raises tk.TclError -> caught cleanly
+    app = _make_app("tclerror_commit_teardown_race")
+    app.save_pose()
+
+    def _get_teardown_tcl_err() -> str:
+        app.closing = True
+        raise tk.TclError("application has been destroyed")
+
+    app._save_var.get = _get_teardown_tcl_err  # type: ignore[method-assign]
+    app.commit_save_pose()
+    assert app._pending_save_pose is None
+    assert app.store.names() == []
+    assert refreshes == 0
+
+    # 3. widget raises tk.TclError while self.closing is False -> MUST re-raise, nothing saved
     app = _make_app("tclerror_closing_false")
     app.closing = False
-    app.simpledialog = SimpleNamespace(askstring=_ask_tcl_err)
+
+    def _focus_tcl_err() -> None:
+        raise tk.TclError("bad window path name")
+
+    app._save_entry.focus_set = _focus_tcl_err  # type: ignore[method-assign]
     with pytest.raises(tk.TclError, match="bad window path name"):
         app.save_pose()
+    assert app._pending_save_pose is None
     assert app.store.names() == []
     assert refreshes == 0
 
     # 4. Positive control: non-closing save persists and refreshes list once
     app = _make_app("normal_save")
     app.closing = False
-    app.simpledialog = SimpleNamespace(askstring=lambda *_a, **_k: "ok_pose")
     app.save_pose()
+    app._save_var.set("ok_pose")
+    app.commit_save_pose()
     assert app.store.names() == ["ok_pose"]
     assert refreshes == 1
 
@@ -9408,7 +9462,6 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
     _tkinter = pytest.importorskip("_tkinter", exc_type=ImportError)
-    from tkinter import simpledialog
     try:
         probe = tk.Tk()
         probe.withdraw()
@@ -9631,25 +9684,18 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
         assert _live_tk_count() == 0, "direct App() post-widget failure leaked Tk objects"
         del caught_direct
 
-        orig_body = simpledialog._QueryString.body
-
         def _save_pose_tclerror() -> BaseException:
-            def _boom_body(self_dlg, master):
-                orig_body(self_dlg, master)
-                raise tk.TclError("dialog boom")
-
-            simpledialog._QueryString.body = _boom_body  # type: ignore[method-assign]
             r = tk.Tk()
             r.withdraw()
             lk = SimLink(clock=ManualClock())
             app = app_main.App(r, HandClient(lk), lk, store=PoseStore(tmp_path / "p_dlg.json"))
             try:
+                app._save_entry.focus_set = lambda: (_ for _ in ()).throw(tk.TclError("dialog boom"))  # type: ignore[method-assign]
                 try:
                     app.save_pose()
                 except tk.TclError as exc:
                     return exc
             finally:
-                simpledialog._QueryString.body = orig_body  # type: ignore[method-assign]
                 app.close()
                 app = None
                 r = None
@@ -9922,17 +9968,11 @@ t.join()
         "save_pose_non_closing_tclerror_off_thread_drop": f"""
 import gc, threading, tkinter as tk
 from pathlib import Path
-from tkinter import simpledialog
 from app.client import HandClient, ManualClock, SimLink
 from app.main import App
 from app.poses import PoseStore
 
 gc.disable()
-orig_body = simpledialog._QueryString.body
-def boom_body(self, master):
-    orig_body(self, master)
-    raise tk.TclError("dialog boom")
-simpledialog._QueryString.body = boom_body
 
 def session():
     r = tk.Tk()
@@ -9940,6 +9980,7 @@ def session():
     link = SimLink(clock=ManualClock())
     app = App(r, HandClient(link), link, store=PoseStore(Path({str(tmp_path / "sub_dlg.json")!r})))
     try:
+        app._save_entry.focus_set = lambda: (_ for _ in ()).throw(tk.TclError("dialog boom"))
         try:
             app.save_pose()
         except tk.TclError as exc:
@@ -10303,16 +10344,15 @@ t.join()
 """,
         "save_pose_tclerror_callback_in_mainloop": """
 import gc, sys, threading, tkinter as tk
-from tkinter import simpledialog, ttk
+from tkinter import ttk
 from app.client import HandClient, ManualClock, SimLink
 from app import main as app_main
 
 gc.disable()
 orig_tk = tk.Tk
-orig_body = simpledialog._QueryString.body
+orig_focus = ttk.Entry.focus_set
 
-def boom_body(self_dlg, master):
-    orig_body(self_dlg, master)
+def boom_focus(self_entry):
     raise tk.TclError("save dialog boom")
 
 class SaveClickTk(orig_tk):
@@ -10331,13 +10371,13 @@ class SaveClickTk(orig_tk):
 
 def session():
     tk.Tk = SaveClickTk
-    simpledialog._QueryString.body = boom_body
+    ttk.Entry.focus_set = boom_focus
     try:
         link = SimLink(clock=ManualClock())
         assert app_main.run_gui(HandClient(link), link, "hand1-cb-save") == 0
     finally:
         tk.Tk = orig_tk
-        simpledialog._QueryString.body = orig_body
+        ttk.Entry.focus_set = orig_focus
 
 session()
 assert not hasattr(sys, "last_traceback"), getattr(sys, "last_traceback", None)
@@ -10542,7 +10582,6 @@ t.join()
         "direct_app_methods_destroy_without_close": f"""
 import gc, threading, tkinter as tk
 from pathlib import Path
-from tkinter import simpledialog
 from app.client import HandClient, ManualClock, SimLink
 from app import main as app_main
 from app.poses import PoseStore
@@ -10555,7 +10594,6 @@ def run_method_case(name):
     r.withdraw()
     link = SimLink(clock=ManualClock())
     app = app_main.App(r, HandClient(link), link, store=PoseStore(pfile))
-    orig_body = simpledialog._QueryString.body
     try:
         if name == "tick":
             app.step = _raise_rt
@@ -10568,10 +10606,7 @@ def run_method_case(name):
         elif name in ("refresh_list", "selected"):
             app.listbox = _BoomListbox()
         elif name == "save_pose":
-            def _boom_body(self_dlg, master):
-                orig_body(self_dlg, master)
-                raise tk.TclError("save_pose boom")
-            simpledialog._QueryString.body = _boom_body
+            app._save_entry = _BoomEntry()
         try:
             if name == "tick":
                 app.tick()
@@ -10594,7 +10629,6 @@ def run_method_case(name):
         except BaseException as exc:
             return exc
     finally:
-        simpledialog._QueryString.body = orig_body
         # Intentionally destroy root WITHOUT calling app.close() (CARBON-R25-3)
         r.destroy()
         del app, r
@@ -10614,6 +10648,10 @@ class _BoomListbox:
         raise tk.TclError("listbox boom")
     def curselection(self):
         raise tk.TclError("curselection boom")
+
+class _BoomEntry:
+    def focus_set(self):
+        raise tk.TclError("save_pose boom")
 
 method_names = (
     "tick",
@@ -10648,13 +10686,13 @@ t.join()
 def test_r26_save_pose_exception_releases_grab_and_keeps_stop_button_clickable(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """CARBON-R25-2: Any non-closing exception escaping simpledialog.askstring(...) in App.save_pose()
-    must release grab_current() and destroy any orphan modal Toplevel (e.g. .!_querystring) BEFORE
-    re-raising so clicking the GUI STOP button is never locked out while servos are energized."""
+    """CARBON-R25-2 / NEON-R26-1: Any non-closing exception escaping App.save_pose() must leave
+    grab_current() == None, no orphan Toplevels, clean prompt/teleop state (_pending_save_pose
+    is None), and keep the GUI STOP button immediately clickable while servos are energized."""
     import gc
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
-    from tkinter import simpledialog, ttk
+    from tkinter import ttk
 
     try:
         probe = tk.Tk()
@@ -10668,8 +10706,6 @@ def test_r26_save_pose_exception_releases_grab_and_keeps_stop_button_clickable(
     from app.main import App
     from app.poses import PoseStore
 
-    orig_body = simpledialog._QueryString.body
-
     def _find_stop_button(root) -> ttk.Button:
         matches = [
             w
@@ -10681,38 +10717,25 @@ def test_r26_save_pose_exception_releases_grab_and_keeps_stop_button_clickable(
         return matches[0]
 
     for mode, exc_cls in (
-        ("wait_window_tclerror", tk.TclError),
-        ("wait_window_runtimeerror", RuntimeError),
-        ("body_tclerror", tk.TclError),
+        ("pack_tclerror", tk.TclError),
+        ("focus_runtimeerror", RuntimeError),
+        ("focus_tclerror", tk.TclError),
     ):
         r = tk.Tk()
         r.withdraw()
-        # Keep an unrelated pre-existing Toplevel to verify save_pose() cleanup only destroys orphan dialog windows
         preexisting = tk.Toplevel(r)
         preexisting.withdraw()
         link = SimLink(clock=ManualClock())
         app = App(r, HandClient(link), link, store=PoseStore(tmp_path / f"p_{mode}.json"))
         try:
             with monkeypatch.context() as mp:
-                # Avoid multi-second window-manager wait_visibility delay while still running real grab_set()
-                mp.setattr(
-                    simpledialog._QueryString,
-                    "wait_visibility",
-                    lambda self_dlg, _win=None: self_dlg.update_idletasks(),
-                )
-                if mode == "body_tclerror":
+                def _boom(*_a, cls=exc_cls, label=mode, **_kw):
+                    raise cls(f"{label} boom")
 
-                    def _boom_body(self_dlg, master):
-                        orig_body(self_dlg, master)
-                        raise tk.TclError("body boom")
-
-                    mp.setattr(simpledialog._QueryString, "body", _boom_body)
+                if mode == "pack_tclerror":
+                    mp.setattr(app._save_prompt, "pack", _boom)
                 else:
-
-                    def _boom_wait(_self_dlg, _win, cls=exc_cls, label=mode):
-                        raise cls(f"{label} boom")
-
-                    mp.setattr(simpledialog._QueryString, "wait_window", _boom_wait)
+                    mp.setattr(app._save_entry, "focus_set", _boom)
 
                 app.enable()
                 assert link.sim.enabled is True
@@ -10720,6 +10743,7 @@ def test_r26_save_pose_exception_releases_grab_and_keeps_stop_button_clickable(
                     app.save_pose()
 
                 assert r.grab_current() is None, f"{mode}: modal grab leaked: {r.grab_current()!r}"
+                assert app._pending_save_pose is None, f"{mode}: pending save state leaked"
                 toplevels = [w for w in r.winfo_children() if isinstance(w, tk.Toplevel)]
                 assert toplevels == [preexisting], f"{mode}: orphan Toplevel(s) leaked: {[str(w) for w in toplevels]}"
 
@@ -10743,10 +10767,11 @@ def test_r26_save_pose_exception_releases_grab_and_keeps_stop_button_clickable(
 def test_r26_partial_tk_install_wraps_ttk_and_simpledialog_import_error_without_creating_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """NEON-R25-3: A partial Tk installation where tkinter imports but tkinter.ttk or
-    tkinter.simpledialog raises ImportError must fail cleanly inside _run_gui_body BEFORE
-    creating tk.Tk(), format a single CLI error line mentioning --test-mode with rc=1 and zero
-    traceback, and also wrap cleanly if App.__init__ is invoked directly."""
+    """NEON-R25-3 / NEON-R26-1: A partial Tk installation where tkinter imports but tkinter.ttk
+    raises ImportError must fail cleanly inside _run_gui_body BEFORE creating tk.Tk(), format
+    a single CLI error line mentioning --test-mode with rc=1 and zero traceback, and also wrap
+    cleanly if App.__init__ is invoked directly. Because save_pose() is non-modal inline ttk,
+    tkinter.simpledialog is not required at runtime."""
     import builtins
     import sys
     import types
@@ -10754,7 +10779,7 @@ def test_r26_partial_tk_install_wraps_ttk_and_simpledialog_import_error_without_
     from app import main as app_main
     from app.client import HandClient, ManualClock, SimLink
 
-    for missing_submod in ("tkinter.ttk", "tkinter.simpledialog"):
+    for missing_submod in ("tkinter.ttk",):
         # 1. Subprocess CLI test using a sentinel tkinter module whose Tk() fails the test if ever called
         cli_script = f"""
 import builtins, runpy, sys, types
@@ -10767,7 +10792,6 @@ def _forbid_tk(*_a, **_kw):
 fake_tk.Tk = _forbid_tk
 sys.modules["tkinter"] = fake_tk
 sys.modules.pop("tkinter.ttk", None)
-sys.modules.pop("tkinter.simpledialog", None)
 real_imp = builtins.__import__
 def _fail_sub(name, globals=None, locals=None, fromlist=(), level=0):
     if name == {missing_submod!r} or (
@@ -10826,7 +10850,6 @@ runpy.run_path(main_path, run_name="__main__")
         with monkeypatch.context() as mp:
             mp.setitem(sys.modules, "tkinter", fake_tk)
             mp.delitem(sys.modules, "tkinter.ttk", raising=False)
-            mp.delitem(sys.modules, "tkinter.simpledialog", raising=False)
             mp.setattr(builtins, "__import__", _fail_sub_inproc)
             link = SimLink(clock=ManualClock())
             with pytest.raises(RuntimeError, match=rf"cannot import {missing_submod}.*--test-mode"):
@@ -10874,7 +10897,598 @@ runpy.run_path(main_path, run_name="__main__")
     assert "cannot import ttk" in real_lines[0] and "--test-mode" in real_lines[0], real_lines[0]
 
 
+# --- Round 27 regression tests (NEON-R26-1/2/3, OPUS-R26-2/3) --------------------------------
 
 
+def test_r27_save_pose_nonmodal_keeps_stop_clickable_and_pauses_teleop(tmp_path: Path) -> None:
+    """NEON-R26-1 / OPUS-R26-3: App.save_pose() must use a non-modal inline prompt with zero
+    grab_set() / Toplevel lock, pause live teleop tracking while the prompt is open so no P
+    commands drive energized servos while typing a pose name, keep the GUI STOP button
+    immediately clickable (sending X and disabling link.sim.enabled), and save the pose
+    snapshotted when Save was clicked when confirmed."""
+    import gc
 
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    from tkinter import ttk
+
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    from app.client import HandClient, ManualClock, SimLink
+    from app.main import App
+    from app.poses import PoseStore
+
+    class RecordingSimLink(SimLink):
+        def __init__(self, clock: ManualClock) -> None:
+            super().__init__(clock=clock)
+            self.cmds: list[str] = []
+
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            self.cmds.append(line.split()[0])
+            return super().request(line, timeout_s)
+
+    def _find_button(root, label: str) -> ttk.Button:
+        stack = list(root.winfo_children())
+        matches: list[ttk.Button] = []
+        while stack:
+            w = stack.pop()
+            if isinstance(w, ttk.Button) and str(w.cget("text")) == label:
+                matches.append(w)
+            stack.extend(w.winfo_children())
+        assert len(matches) == 1, f"expected 1 {label!r} button, found {len(matches)}"
+        return matches[0]
+
+    # Part A: Open Save while energized & live teleop ticks -> no grab, no Toplevel, teleop paused (no P),
+    #         and clicking real GUI STOP immediately sends X and disables outputs.
+    def _run_part_a() -> None:
+        r = tk.Tk()
+        r.withdraw()
+        clock = ManualClock()
+        link = RecordingSimLink(clock)
+        app = App(r, HandClient(link), link, store=PoseStore(tmp_path / "r27_stop.json"))
+        observed: dict[str, object] = {}
+        try:
+            app.enable()
+            initial = dict(app.pose)
+            initial["index_mcp_flex"] = 40.0
+            app.apply(initial)
+            app.step()
+            assert link.sim.enabled is True
+            assert link.sim.goal[1] == pytest.approx(40.0, abs=0.05)
+            link.cmds.clear()
+
+            stop_btn = _find_button(r, "STOP")
+            save_btn = _find_button(r, "Save")
+
+            def open_save() -> None:
+                save_btn.invoke()
+
+            def feed_teleop() -> None:
+                observed["grab_during_save"] = r.grab_current()
+                observed["toplevels_during_save"] = [w for w in r.winfo_children() if isinstance(w, tk.Toplevel)]
+                app.teleop_pose = dict(app.presets["fist"])
+                clock.advance(50)
+
+            def check_paused_and_click_stop() -> None:
+                observed["cmds_while_open"] = list(link.cmds)
+                observed["goal_while_open"] = link.sim.goal[1]
+                r.update_idletasks()
+                stop_btn.event_generate("<Enter>", when="tail")
+                stop_btn.event_generate("<ButtonPress-1>", x=5, y=5, when="tail")
+                stop_btn.event_generate("<ButtonRelease-1>", x=5, y=5, when="tail")
+
+            def finish() -> None:
+                observed["enabled_after_stop"] = link.sim.enabled
+                observed["was_enabled_after_stop"] = app.was_enabled
+                observed["cmds_after_stop"] = list(link.cmds)
+                g = r.grab_current()
+                if g is not None and hasattr(g, "cancel"):
+                    g.cancel()
+                r.quit()
+
+            r.after(10, open_save)
+            r.after(45, feed_teleop)
+            r.after(130, check_paused_and_click_stop)
+            r.after(180, finish)
+            r.mainloop()
+
+            assert observed["grab_during_save"] is None, f"Save prompt held modal grab: {observed['grab_during_save']!r}"
+            assert observed["toplevels_during_save"] == [], (
+                f"Save prompt created modal Toplevel: {observed['toplevels_during_save']!r}"
+            )
+            assert "P" not in observed["cmds_while_open"], f"Teleop sent P while Save prompt was open: {observed}"
+            assert observed["goal_while_open"] == pytest.approx(40.0, abs=0.05), observed
+            assert "X" in observed["cmds_after_stop"], observed
+            assert observed["enabled_after_stop"] is False, observed
+            assert observed["was_enabled_after_stop"] is False, observed
+        finally:
+            app.close()
+
+    _run_part_a()
+    gc.collect()
+
+    # Part B: Typing a name saves snapshotted pose, refreshes listbox, closes prompt, and resumes teleop;
+    #         Escape / Cancel discards without saving and resumes teleop.
+    r2 = tk.Tk()
+    r2.withdraw()
+    clock2 = ManualClock()
+    link2 = RecordingSimLink(clock2)
+    app2 = App(r2, HandClient(link2), link2, store=PoseStore(tmp_path / "r27_save.json"))
+    try:
+        app2.enable()
+        snap = dict(app2.pose)
+        snap["index_mcp_flex"] = 45.0
+        app2.apply(snap)
+        app2.step()
+
+        app2.save_pose()
+        assert r2.grab_current() is None
+        assert app2._pending_save_pose is not None
+        assert app2._save_entry is not None and app2._save_var is not None
+
+        # Mutate sliders and push teleop while prompt is open: saved pose must keep 45.0 snapshot
+        app2.on_slider("index_mcp_flex", 10.0)
+        app2.teleop_pose = dict(app2.presets["fist"])
+        app2.step()
+        assert app2.pose["index_mcp_flex"] == pytest.approx(10.0, abs=0.05)
+
+        # Clicking Save again while prompt is open must preserve typed text & original snapshot
+        app2._save_var.set("  my_grip  ")
+        app2.save_pose()
+        assert app2._save_var.get() == "  my_grip  "
+
+        # Confirm via Return key binding on the inline Entry
+        app2._on_save_return()
+        assert app2._pending_save_pose is None
+        assert app2.store.names() == ["my_grip"]
+        assert list(app2.listbox.get(0, "end")) == ["my_grip"]
+        assert app2.store.get("my_grip")["index_mcp_flex"] == pytest.approx(45.0, abs=0.02)
+
+        # Teleop must resume cleanly once Save prompt closes
+        app2.teleop_pose = dict(app2.presets["fist"])
+        app2.step()
+        assert app2.pose["index_mcp_flex"] == pytest.approx(app2.presets["fist"]["index_mcp_flex"], abs=0.02)
+
+        # Escape / Cancel must close prompt without saving and resume teleop
+        app2.save_pose()
+        app2._save_var.set("should_not_save")
+        app2._on_save_escape()
+        assert app2._pending_save_pose is None
+        assert app2.store.names() == ["my_grip"]
+    finally:
+        app2.close()
+        del app2, r2
+        gc.collect()
+
+
+def test_r27_callback_traceback_preserves_app_and_helper_frames_without_pinning_tk() -> None:
+    """OPUS-R26-2: _clear_exc_frames must preserve the formatted traceback text via PEP 678
+    add_note() before detaching __traceback__ = None so GUI callback errors print app/main.py
+    and nested helper frames (e.g. poll_helper, tick, step) on stderr while still pinning zero
+    Tk/App objects and surviving off-thread GC."""
+    import sys
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    script = f"""
+import gc, sys, threading, traceback, tkinter as tk
+sys.path.insert(0, {str(ROOT)!r})
+from app.client import HandClient, ManualClock, SimLink
+from app import main as app_main
+
+gc.disable()
+orig_tk = tk.Tk
+
+def poll_helper():
+    raise RuntimeError("boom from poll_helper")
+
+class FailingPollLink(SimLink):
+    def __init__(self):
+        super().__init__(clock=ManualClock())
+        self.calls = 0
+
+    def poll(self, now_ms=None):
+        if now_ms is None:
+            self.calls += 1
+            if self.calls == 1:
+                return poll_helper()
+        return super().poll(now_ms)
+
+class ProbeTk(orig_tk):
+    def mainloop(self, n=0):
+        self.withdraw()
+        self.after(140, self.quit)
+        return super().mainloop(n)
+
+def session():
+    tk.Tk = ProbeTk
+    try:
+        link = FailingPollLink()
+        assert app_main.run_gui(HandClient(link), link, "r27-tb-probe") == 0
+        assert link.calls >= 2, link.calls
+    finally:
+        tk.Tk = orig_tk
+
+session()
+live = [type(o).__name__ for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable, app_main.App))]
+assert live == [], f"leaked Tk/App objects: {{live}}"
+
+# Also verify direct wrapped method error preserves formatted traceback note with __traceback__ detached
+def direct_helper():
+    raise ValueError("direct helper failure")
+
+def run_direct():
+    r = orig_tk()
+    r.withdraw()
+    link = SimLink(clock=ManualClock())
+    app = app_main.App(r, HandClient(link), link)
+    try:
+        app.link.poll = direct_helper
+        try:
+            app.step()
+        except ValueError as exc:
+            return exc
+    finally:
+        r.destroy()
+        del app, r
+    raise AssertionError("expected ValueError")
+
+direct_exc = run_direct()
+tb_only = "".join(traceback.format_tb(direct_exc.__traceback__))
+assert "app/main.py" not in tb_only and "direct_helper" not in tb_only, tb_only
+formatted = "".join(traceback.format_exception(direct_exc))
+assert "direct_helper" in formatted and "app/main.py" in formatted, formatted
+assert formatted.count("Original traceback (frames detached to prevent Tk ref pinning):") == 1, formatted
+
+box = [direct_exc]
+del direct_exc
+live2 = [type(o).__name__ for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable, app_main.App))]
+assert live2 == [], f"leaked Tk/App objects on direct call: {{live2}}"
+
+def worker():
+    box.clear()
+    gc.collect()
+
+t = threading.Thread(target=worker)
+t.start()
+t.join()
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
+    assert "Exception in Tkinter callback" in res.stderr, res.stderr
+    assert "RuntimeError: boom from poll_helper" in res.stderr, res.stderr
+    assert "poll_helper" in res.stderr, res.stderr
+    assert "app/main.py" in res.stderr, res.stderr
+    assert "in step" in res.stderr and "in tick" in res.stderr, res.stderr
+    assert res.stderr.count("Original traceback (frames detached to prevent Tk ref pinning):") == 1, res.stderr
+
+
+def test_r27_all_app_methods_and_properties_clear_exc_and_survive_off_thread_gc(tmp_path: Path) -> None:
+    """NEON-R26-2: Every method and property (fget/fset/fdel) on App (except __init__, which has
+    explicit partial-init cleanup) must be wrapped with @_clear_app_exc so escaping exceptions
+    from App.teleop_pose, _clear_teleop, _compose_status, clear_stop_note, etc. never pin Tk/App
+    objects or abort with Tcl_AsyncDelete on off-thread GC."""
+    import inspect
+    import sys
+
+    from app import main as app_main
+
+    # 1. Structural check: no undecorated methods or property accessors can sneak into class App
+    allowlist = {"__init__"}
+    undecorated: list[str] = []
+    for name, member in app_main.App.__dict__.items():
+        if name in allowlist or (name.startswith("__") and name.endswith("__")):
+            continue
+        if isinstance(member, property):
+            for accessor_name, fn in (("fget", member.fget), ("fset", member.fset), ("fdel", member.fdel)):
+                if fn is not None and not getattr(fn, "_clears_app_exc", False):
+                    undecorated.append(f"{name}.{accessor_name}")
+        elif isinstance(member, (staticmethod, classmethod)):
+            fn = member.__func__
+            if not getattr(fn, "_clears_app_exc", False):
+                undecorated.append(name)
+        elif inspect.isfunction(member):
+            if not getattr(member, "_clears_app_exc", False):
+                undecorated.append(name)
+    assert undecorated == [], f"Undecorated App methods/properties: {undecorated}"
+
+    # 2. Subprocess off-thread GC check for teleop_pose setter/getter and helpers without app.close()
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    script = f"""
+import gc, sys, threading, tkinter as tk, _tkinter
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+from app.client import HandClient, ManualClock, SimLink
+from app import main as app_main
+from app.poses import PoseStore
+
+gc.disable()
+pfile = Path({str(tmp_path / "r27_methods.json")!r})
+
+class _BoomEq:
+    def __eq__(self, _other):
+        raise RuntimeError("note eq boom")
+
+def run_case(kind):
+    r = tk.Tk()
+    r.withdraw()
+    link = SimLink(clock=ManualClock())
+    app = app_main.App(r, HandClient(link), link, store=PoseStore(pfile))
+    try:
+        try:
+            if kind == "teleop_pose_set":
+                app.teleop_pose = 123
+            elif kind == "teleop_pose_get":
+                app._teleop_lock = None
+                _ = app.teleop_pose
+            elif kind == "_clear_teleop":
+                app.teleop_filter = None
+                app._clear_teleop()
+            elif kind == "_compose_status":
+                app._compose_status(123)
+            elif kind == "clear_stop_note":
+                app.note = _BoomEq()
+                app.clear_stop_note()
+            elif kind == "commit_save_pose":
+                app.save_pose()
+                app._save_var = None
+                app.store = None
+                app._pending_save_pose = None
+                app.save_pose()
+                app._save_var = type("V", (), {{"get": lambda _s: (_ for _ in ()).throw(tk.TclError("commit boom"))}})()
+                app.commit_save_pose()
+            elif kind == "cancel_save_pose":
+                app.save_pose()
+                app._save_prompt = type("F", (), {{"pack_forget": lambda _s: (_ for _ in ()).throw(tk.TclError("cancel boom"))}})()
+                app.cancel_save_pose()
+        except BaseException as exc:
+            return exc
+    finally:
+        r.destroy()
+        del app, r
+    raise AssertionError(f"expected exception for {{kind}}")
+
+kinds = (
+    "teleop_pose_set",
+    "teleop_pose_get",
+    "_clear_teleop",
+    "_compose_status",
+    "clear_stop_note",
+    "commit_save_pose",
+    "cancel_save_pose",
+)
+box = [run_case(k) for k in kinds]
+live = [
+    type(o).__name__
+    for o in gc.get_objects()
+    if isinstance(o, (tk.Tk, tk.Misc, tk.Variable, _tkinter.TkappType, app_main.App))
+]
+assert live == [], f"leaked Tk/App objects: {{live}}"
+
+def worker():
+    box.clear()
+    gc.collect()
+
+t = threading.Thread(target=worker)
+t.start()
+t.join()
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
+
+
+def test_r27_scrub_sys_last_tk_catches_indirect_refs_and_preserves_unrelated() -> None:
+    """NEON-R26-3: _scrub_sys_last_tk() must traverse indirect references (bound methods, C
+    builtin methods, functools.partial, exc.__dict__, slotted wrappers, nested containers,
+    closures, and cycles) and scrub Tk/App-pinning sys.last_* entries on the Tk thread while
+    leaving unrelated sys.last_* entries (even with tracebacks from a module holding Tk globals)
+    completely untouched."""
+    import sys
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    script = f"""
+import functools, gc, sys, threading, tkinter as tk, _tkinter
+sys.path.insert(0, {str(ROOT)!r})
+from app.client import HandClient, ManualClock, SimLink
+from app import main as app_main
+
+gc.disable()
+orig_tk = tk.Tk
+
+class SlottedBox:
+    __slots__ = ("ref",)
+    def __init__(self, ref):
+        self.ref = ref
+
+def make_thread_exc(local_obj):
+    box = []
+    def tfn():
+        held = local_obj
+        try:
+            raise RuntimeError("thread exc holding indirect Tk ref")
+        except RuntimeError as exc:
+            box.append(exc)
+            _ = held
+    t = threading.Thread(target=tfn)
+    t.start()
+    t.join()
+    return box[0]
+
+# 1. All indirect reference shapes in sys.last_* during run_gui() must be scrubbed on Tk thread
+#    and survive off-thread GC without Tcl_AsyncDelete.
+def run_indirect_case(kind):
+    captured = {{}}
+    orig_app_init = app_main.App.__init__
+
+    def capture_app_init(self, *args, **kwargs):
+        orig_app_init(self, *args, **kwargs)
+        captured["app"] = self
+
+    class InjectTk(orig_tk):
+        def mainloop(self, n=0):
+            self.withdraw()
+            def _inject():
+                app = captured["app"]
+                if kind == "frame_bound_method_root_quit":
+                    exc = make_thread_exc(self.quit)
+                elif kind == "args_bound_method_app_tick":
+                    exc = RuntimeError(app.tick)
+                elif kind == "args_c_bound_method_tk_eval":
+                    exc = RuntimeError(self.tk.eval)
+                elif kind == "args_partial_app_tick":
+                    exc = RuntimeError(functools.partial(app.tick))
+                elif kind == "exc_dict_ref_root":
+                    exc = RuntimeError("custom attr")
+                    exc.ref = self
+                elif kind == "nested_slotted_dict_key_and_cycle":
+                    cyc = []
+                    cyc.append(cyc)
+                    cyc.append({{SlottedBox(self): [1]}})
+                    exc = RuntimeError(cyc)
+                elif kind == "closure_cell":
+                    fn = lambda _a=app: _a  # noqa: E731
+                    def outer(target):
+                        return lambda: target
+                    exc = RuntimeError(outer(app), fn)
+                else:
+                    raise AssertionError(kind)
+                sys.last_exc = sys.last_value = exc
+                sys.last_type = type(exc)
+                sys.last_traceback = exc.__traceback__
+                captured.clear()
+            self.after(10, _inject)
+            self.after(30, self.quit)
+            return super().mainloop(n)
+
+    tk.Tk = InjectTk
+    app_main.App.__init__ = capture_app_init
+    try:
+        link = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(link), link, f"r27-{{kind}}") == 0
+    finally:
+        tk.Tk = orig_tk
+        app_main.App.__init__ = orig_app_init
+        captured.clear()
+
+    assert not hasattr(sys, "last_exc"), f"{{kind}}: sys.last_exc was not scrubbed"
+    assert not hasattr(sys, "last_value"), f"{{kind}}: sys.last_value was not scrubbed"
+    live = [
+        type(o).__name__
+        for o in gc.get_objects()
+        if isinstance(o, (orig_tk, tk.Misc, tk.Variable, _tkinter.TkappType, app_main.App))
+    ]
+    assert live == [], f"{{kind}}: leaked Tk/App objects: {{live}}"
+
+for kind in (
+    "frame_bound_method_root_quit",
+    "args_bound_method_app_tick",
+    "args_c_bound_method_tk_eval",
+    "args_partial_app_tick",
+    "exc_dict_ref_root",
+    "nested_slotted_dict_key_and_cycle",
+    "closure_cell",
+):
+    run_indirect_case(kind)
+
+# 2. Unrelated sys.last_exc WITH a real traceback from this module (whose module globals
+#    temporarily reference a live Tk root) must NOT be falsely scrubbed!
+def make_unrelated_exc():
+    try:
+        raise ValueError("unrelated prior error with tb")
+    except ValueError as exc:
+        return exc
+
+sentinel = make_unrelated_exc()
+sentinel_tb = sentinel.__traceback__
+sys.last_exc = sys.last_value = sentinel
+sys.last_type = ValueError
+sys.last_traceback = sentinel_tb
+
+GLOBAL_TK_REF = None
+class PreserveUnrelatedTk(orig_tk):
+    def mainloop(self, n=0):
+        global GLOBAL_TK_REF
+        GLOBAL_TK_REF = self
+        self.withdraw()
+        self.after(20, self.quit)
+        return super().mainloop(n)
+
+tk.Tk = PreserveUnrelatedTk
+try:
+    link = SimLink(clock=ManualClock())
+    assert app_main.run_gui(HandClient(link), link, "r27-preserve") == 0
+finally:
+    tk.Tk = orig_tk
+    GLOBAL_TK_REF = None
+
+assert sys.last_exc is sentinel, "unrelated sys.last_exc with traceback was falsely scrubbed"
+assert sys.last_traceback is sentinel_tb, "unrelated sys.last_traceback was falsely scrubbed"
+live_after = [
+    type(o).__name__
+    for o in gc.get_objects()
+    if isinstance(o, (orig_tk, tk.Misc, tk.Variable, _tkinter.TkappType, app_main.App))
+]
+assert live_after == [], f"leaked Tk/App objects: {{live_after}}"
+
+def worker():
+    for attr in ("last_type", "last_value", "last_traceback", "last_exc"):
+        if hasattr(sys, attr):
+            delattr(sys, attr)
+    gc.collect()
+
+t = threading.Thread(target=worker)
+t.start()
+t.join()
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
 

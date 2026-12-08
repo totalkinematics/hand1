@@ -1190,23 +1190,20 @@ def test_the_stop_note_goes_once_the_operator_picks_another_pose(tmp_path: Path)
 
 
 def test_save_pose_keeps_the_pose_from_when_save_was_pressed_and_ignores_a_blank_name(tmp_path: Path):
-    """hand1 minors: a blank name raised out of the Tk callback, and a pose saved while tracking moved the sliders during
-    the name dialog was the pose at OK, not the one on screen when Save was pressed."""
-    from types import SimpleNamespace
-
+    """hand1 minors: a blank name raised out of the Tk callback, and a pose saved while sliders moved during
+    the name prompt was the pose at OK, not the one on screen when Save was pressed."""
     _root, _hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
     fist = K.clamp(app.presets["fist"])
     app.apply(fist)
 
-    def ask(*_args, **_kw):
-        app.pose = dict(K.HOME)  # a tracking frame lands while the dialog is open
-        return "  grip  "
-
-    app.simpledialog = SimpleNamespace(askstring=ask)
     app.save_pose()
+    app.pose = dict(K.HOME)  # pose mutates while the inline save prompt is open
+    app._save_var.set("  grip  ")
+    app.commit_save_pose()
     assert app.store.get("grip") == {k: round(v, 2) for k, v in fist.items()}
-    app.simpledialog = SimpleNamespace(askstring=lambda *_a, **_k: "   ")
-    app.save_pose()  # nothing saved, nothing raised
+    app.save_pose()
+    app._save_var.set("   ")
+    app.commit_save_pose()  # nothing saved, nothing raised
     assert app.store.names() == ["grip"]
     app.close()
 
