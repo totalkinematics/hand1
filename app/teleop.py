@@ -24,6 +24,7 @@ ValueError and the caller keeps its last pose.
 from __future__ import annotations
 
 import math
+import threading
 from collections.abc import Iterator, Mapping
 
 import numpy as np
@@ -32,15 +33,21 @@ from scipy.optimize import least_squares
 from cad import kinematics as K
 from cad import parameters as P
 from cad.coupler import linkage
+from cad.palm import abd_point
 
 THUMB_IDS = (1, 2, 3, 4)
 FINGER_IDS = {"index": (5, 6, 7, 8), "middle": (9, 10, 11, 12), "ring": (13, 14, 15, 16), "pinky": (17, 18, 19, 20)}
 PALM_IDS = (0, 5, 9, 13, 17)  # wrist, then the knuckles in P.FINGER_NAMES order
 ARM_JOINTS = ("wrist_pitch", "wrist_yaw", "forearm_roll")
+HAND_JOINTS = tuple(n for n in K.JOINT_NAMES if n not in ARM_JOINTS)
 THUMB_JOINTS = ("thumb_cmc_rot", "thumb_cmc_abd", "thumb_mcp_flex")
 PALM_ITERS, PALM_TOL_DEG = 8, 1e-4
 MIN_COS_FLEX = 0.2  # above about 78 deg of MCP flexion, abduction is not observable
 THUMB_STARTS = (15.0, 45.0, 75.0)  # J13 initial guesses for the least-squares fit
+_ABD_POINTS = {f: np.asarray(abd_point(f), dtype=float) for f in P.FINGER_NAMES}
+_THUMB_YOKE_U = K.PLACE_YOKE[:3, 1].copy()
+_THUMB_YOKE_W = K.PLACE_YOKE[:3, 2].copy()
+_THUMB_LINK = linkage("thumb")
 
 
 def _unit(v: np.ndarray) -> np.ndarray:
@@ -95,18 +102,35 @@ def similarity(src: np.ndarray, dst: np.ndarray) -> tuple[float, np.ndarray, np.
 
 
 def _palm_model(abd: Mapping[str, float]) -> np.ndarray:
-    T = K.link_transforms(abd)
-    return np.array([np.zeros(3)] + [T[f"{f}_knuckle"][:3, 3] for f in P.FINGER_NAMES])
+    pts = [np.zeros(3)]
+    for f in P.FINGER_NAMES:
+        phi = math.radians(P.FINGER_FAN_DEG[f] + float(abd.get(f"{f}_mcp_abd", 0.0)))
+        pts.append(_ABD_POINTS[f] + np.array([math.sin(phi), 0.0, math.cos(phi)]) * P.KNUCKLE_ABD_TO_FLEX)
+    return np.array(pts)
 
 
-def _finger_angles(f: str, pts: np.ndarray) -> tuple[float, float | None, float]:
-    """(MCP flex, MCP abduction or None if unobservable, PIP flex) in degrees."""
+def _finger_angles(f: str, pts: np.ndarray, abd_deg: float = 0.0) -> tuple[float, float | None, float]:
+    """(MCP flex, MCP abduction or None if unobservable, PIP flex) in degrees.
+
+    Uses the resolved anatomical finger plane (FINGER_FAN_DEG[f] + abd_deg) to project flexion
+    and build the flexion axis so high MCP flexion (>78 deg or past 90 deg) never suffers a
+    180-degree gimbal-lock axis flip (Audit 2026-12-07, hand1-firmware-app-2)."""
     mcp, pip, dip, tip = (pts[i] for i in FINGER_IDS[f])
     b1, b2, b3 = _unit(pip - mcp), _unit(dip - pip), _unit(tip - dip)
-    flex = math.degrees(math.asin(float(np.clip(-b1[1], -1.0, 1.0))))
-    theta = math.atan2(float(b1[0]), float(b1[2]))
-    abd = math.degrees(theta) - P.FINGER_FAN_DEG[f] if math.cos(math.radians(flex)) > MIN_COS_FLEX else None
-    axis = np.array([math.cos(theta), 0.0, -math.sin(theta)])  # finger flex axis in the hand frame
+    j_abd = P.JOINT_BY_NAME[f"{f}_mcp_abd"]
+    abd_clamped = min(max(float(abd_deg), j_abd.lo), j_abd.hi)
+    phi = math.radians(P.FINGER_FAN_DEG[f] + abd_clamped)
+    fwd = float(b1[0]) * math.sin(phi) + float(b1[2]) * math.cos(phi)
+    if fwd > MIN_COS_FLEX:
+        theta = math.atan2(float(b1[0]), float(b1[2]))
+        abd: float | None = math.degrees(theta) - P.FINGER_FAN_DEG[f]
+        abd_clamped = min(max(abd, j_abd.lo), j_abd.hi)
+        phi = math.radians(P.FINGER_FAN_DEG[f] + abd_clamped)
+        fwd = float(b1[0]) * math.sin(phi) + float(b1[2]) * math.cos(phi)
+    else:
+        abd = None
+    flex = math.degrees(math.atan2(float(-b1[1]), fwd))
+    axis = np.array([math.cos(phi), 0.0, -math.sin(phi)])  # finger flex axis in the hand frame
     # Two readings of the PIP: the joint itself, and the DIP taken back through the coupler link (decisions M5).
     bend = 0.5 * (_signed_angle(b1, b2, axis) + linkage(f).driving(_signed_angle(b2, b3, axis)))
     return flex, abd, bend
@@ -122,7 +146,7 @@ def to_hand_frame(landmarks: np.ndarray, start: Mapping[str, float] | None = Non
         pts = s * landmarks @ R.T + t
         new = dict(abd)
         for f in P.FINGER_NAMES:
-            a = _finger_angles(f, pts)[1]
+            a = _finger_angles(f, pts, abd[f"{f}_mcp_abd"])[1]
             if a is not None:
                 j = P.JOINT_BY_NAME[f"{f}_mcp_abd"]
                 new[j.name] = min(max(a, j.lo), j.hi)
@@ -133,18 +157,47 @@ def to_hand_frame(landmarks: np.ndarray, start: Mapping[str, float] | None = Non
     return pts, abd
 
 
+def _thumb_bone_dirs(j13: float, j14: float, j15: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Direct 3-link thumb bone unit directions in the hand frame, matching cad.kinematics.skeleton
+    without recomputing the fingers or arm (Audit 2026-12-07, hand1-firmware-app-12)."""
+    r13 = math.radians(-j13)
+    c13, s13 = math.cos(r13), math.sin(r13)
+    ux = c13 * _THUMB_YOKE_U[0] - s13 * _THUMB_YOKE_U[1]
+    uy = s13 * _THUMB_YOKE_U[0] + c13 * _THUMB_YOKE_U[1]
+    uz = _THUMB_YOKE_U[2]
+    wx = c13 * _THUMB_YOKE_W[0] - s13 * _THUMB_YOKE_W[1]
+    wy = s13 * _THUMB_YOKE_W[0] + c13 * _THUMB_YOKE_W[1]
+    wz = _THUMB_YOKE_W[2]
+
+    cmc = P.THUMB_YOKE_DEG - P.THUMB_SPLAY_MIN_DEG - j14
+    ip = _THUMB_LINK.dip(min(max(j15, 0.0), _THUMB_LINK.hi))
+    a1 = math.radians(cmc)
+    a2 = math.radians(cmc + j15)
+    a3 = math.radians(cmc + j15 + ip)
+    s1, c1 = math.sin(a1), math.cos(a1)
+    s2, c2 = math.sin(a2), math.cos(a2)
+    s3, c3 = math.sin(a3), math.cos(a3)
+    return (
+        np.array([-s1 * ux + c1 * wx, -s1 * uy + c1 * wy, -s1 * uz + c1 * wz]),
+        np.array([-s2 * ux + c2 * wx, -s2 * uy + c2 * wy, -s2 * uz + c2 * wz]),
+        np.array([-s3 * ux + c3 * wx, -s3 * uy + c3 * wy, -s3 * uz + c3 * wz]),
+    )
+
+
 def _fit_thumb(pts: np.ndarray) -> dict[str, float]:
-    target = [_unit(pts[b] - pts[a]) for a, b in zip(THUMB_IDS, THUMB_IDS[1:])]
+    t0, t1, t2 = (_unit(pts[b] - pts[a]) for a, b in zip(THUMB_IDS, THUMB_IDS[1:]))
     lims = [P.JOINT_BY_NAME[n] for n in THUMB_JOINTS]
     lo, hi = [j.lo for j in lims], [j.hi for j in lims]
-    base = {n: 0.0 for n in ARM_JOINTS}
 
     def resid(x: np.ndarray) -> np.ndarray:
-        q = dict(base)
-        q.update(zip(THUMB_JOINTS, (float(v) for v in x)))
-        sk = K.skeleton(q, strict=False)["thumb"]
-        model = [_unit(sk[i + 1] - sk[i]) for i in (1, 2, 3)]
-        return np.concatenate([m - t for m, t in zip(model, target)])
+        m0, m1, m2 = _thumb_bone_dirs(float(x[0]), float(x[1]), float(x[2]))
+        return np.array(
+            [
+                m0[0] - t0[0], m0[1] - t0[1], m0[2] - t0[2],
+                m1[0] - t1[0], m1[1] - t1[1], m1[2] - t1[2],
+                m2[0] - t2[0], m2[1] - t2[1], m2[2] - t2[2],
+            ]
+        )
 
     best = None
     for j13 in THUMB_STARTS:
@@ -167,7 +220,7 @@ def retarget(landmarks, base: Mapping[str, float] | None = None) -> dict[str, fl
     pts, abd = to_hand_frame(lm, out)
     out.update(abd)
     for f in P.FINGER_NAMES:
-        flex, _, bend = _finger_angles(f, pts)
+        flex, _, bend = _finger_angles(f, pts, abd[f"{f}_mcp_abd"])
         out[f"{f}_mcp_flex"] = flex
         out[f"{f}_pip_flex"] = bend
     out.update(_fit_thumb(pts))
@@ -175,6 +228,65 @@ def retarget(landmarks, base: Mapping[str, float] | None = None) -> dict[str, fl
     if not all(math.isfinite(v) for v in q.values()):
         raise ValueError("retargeting produced a non-finite angle")
     return q
+
+
+class TeleopFilter:
+    """Stateful EMA smoother and single-frame outlier/handedness-flip rejector for webcam teleop
+    (Audit 2026-12-07, hand1-firmware-app-12). Stateless `retarget()` stays exact for tests."""
+
+    def __init__(self, alpha: float = 0.4, outlier_deg: float = 45.0, confirm_frames: int = 2) -> None:
+        if not (0.0 < alpha <= 1.0):
+            raise ValueError(f"alpha must be in (0, 1], got {alpha}")
+        if not (outlier_deg > 0.0 and math.isfinite(outlier_deg)):
+            raise ValueError(f"outlier_deg must be positive and finite, got {outlier_deg}")
+        if confirm_frames < 1:
+            raise ValueError(f"confirm_frames must be >= 1, got {confirm_frames}")
+        self.alpha = float(alpha)
+        self.outlier_deg = float(outlier_deg)
+        self.confirm_frames = int(confirm_frames)
+        self._state: dict[str, float] | None = None
+        self._last_raw: dict[str, float] | None = None
+        self._pending: dict[str, float] | None = None
+        self._pending_count = 0
+
+    def reset(self) -> None:
+        self._state = None
+        self._last_raw = None
+        self._pending = None
+        self._pending_count = 0
+
+    def update(self, pose: Mapping[str, float]) -> dict[str, float]:
+        q = K.clamp(pose)
+        if self._state is None or self._last_raw is None:
+            self._state = dict(q)
+            self._last_raw = dict(q)
+            self._pending = None
+            self._pending_count = 0
+            return dict(self._state)
+        # Compare against the last accepted raw input (not the lagging EMA _state) so smooth fast
+        # ramps (25-35 deg/frame) and confirmed step transitions converge monotonically without
+        # false staircase stalls while single-frame glitches are still rejected (NEON-5, CARBON-R1-3).
+        jump = max(abs(q[n] - self._last_raw[n]) for n in HAND_JOINTS)
+        if jump > self.outlier_deg and self.confirm_frames > 1:
+            if self._pending is not None and max(abs(q[n] - self._pending[n]) for n in HAND_JOINTS) <= self.outlier_deg:
+                self._pending_count += 1
+            else:
+                self._pending = dict(q)
+                self._pending_count = 1
+            if self._pending_count < self.confirm_frames:
+                held = dict(self._state)
+                for n in ARM_JOINTS:
+                    held[n] = q[n]
+                return held
+        self._last_raw = dict(q)
+        self._pending = None
+        self._pending_count = 0
+        for n in HAND_JOINTS:
+            self._state[n] = self._state[n] + self.alpha * (q[n] - self._state[n])
+        for n in ARM_JOINTS:
+            self._state[n] = q[n]
+        self._state = K.clamp(self._state)
+        return dict(self._state)
 
 
 def hand_from_result(res) -> np.ndarray | None:
@@ -193,9 +305,10 @@ def hand_from_result(res) -> np.ndarray | None:
     return pts
 
 
-def camera_landmarks(camera: int = 0) -> Iterator[np.ndarray]:
+def camera_landmarks(camera: int = 0, stop: threading.Event | None = None) -> Iterator[np.ndarray]:
     """Yield right-hand landmarks from a webcam (hand_from_result). Needs the optional `opencv-python` and
-    `mediapipe` packages (decisions D6); they are not project dependencies."""
+    `mediapipe` packages (decisions D6); they are not project dependencies. Checks `stop` on every frame so
+    VideoCapture.release() runs promptly even when no hand is detected (Audit 2026-12-07, hand1-firmware-app-4)."""
     try:
         import cv2
         import mediapipe as mp
@@ -207,11 +320,13 @@ def camera_landmarks(camera: int = 0) -> Iterator[np.ndarray]:
         raise RuntimeError(f"camera {camera} did not open")
     try:
         with mp.solutions.hands.Hands(max_num_hands=1) as hands:
-            while cap.isOpened():
+            while cap.isOpened() and not (stop is not None and stop.is_set()):
                 ok, frame = cap.read()
-                if not ok:
+                if not ok or (stop is not None and stop.is_set()):
                     break
                 pts = hand_from_result(hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+                if stop is not None and stop.is_set():
+                    break
                 if pts is not None:
                     yield pts
     finally:

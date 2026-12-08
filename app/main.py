@@ -109,6 +109,10 @@ def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
             st = hc.query()
             finite &= all(math.isfinite(v) for v in (*st.targets.values(), *st.estimates.values()))
             pulses_ok &= _pulses_ok(link)
+        # Also verify high-flexion fist retargeting (hand1-firmware-app-2)
+        fist = load_presets()["fist"]
+        q_fist = teleop.retarget(teleop.landmarks_from_pose(fist, scale=0.004), base=fist)
+        checks["teleop_high_flex"] = all(abs(q_fist[f"{f}_pip_flex"] - fist[f"{f}_pip_flex"]) < 0.05 for f in P.FINGER_NAMES)
         checks["teleop_angles_finite"] = finite
         checks["teleop_angles_within_limits"] = within
         checks["teleop_round_trip"] = worst < 0.05
@@ -136,7 +140,15 @@ def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
 
 # --- GUI ---------------------------------------------------------------------------
 class App:
-    def __init__(self, root, hc: HandClient, link, camera: int | None = None, store: PoseStore | None = None):
+    def __init__(
+        self,
+        root,
+        hc: HandClient,
+        link,
+        camera: int | None = None,
+        store: PoseStore | None = None,
+        teleop_filter: teleop.TeleopFilter | None = None,
+    ):
         import tkinter as tk
         from tkinter import simpledialog, ttk
 
@@ -150,11 +162,21 @@ class App:
         self.shown = dict(K.HOME)
         self.dirty = True
         self.closing = False
-        self.teleop_pose: dict[str, float] | None = None
+        self._teleop_lock = threading.Lock()
+        self._teleop_pose: dict[str, float] | None = None
+        self._teleop_gen = 0
+        self._camera_error: str | None = None
+        self._camera_stop = threading.Event()
+        self._camera_thread: threading.Thread | None = None
+        self._hand_base = {n: K.HOME[n] for n in teleop.HAND_JOINTS}
+        self.teleop_filter = teleop_filter if teleop_filter is not None else teleop.TeleopFilter()
         self.last_query = 0
         self.view = tk.StringVar(value="iso")
         self.status = tk.StringVar(value="outputs off: press Enable")
         self.note = ""  # shown with the status
+        self.action_error = ""  # persistent error from Enable / Save / Delete / Load (hand1-firmware-app-3)
+        self.tick_error = ""  # transient error from background P / H / Q ticks
+        self.camera_error = ""  # persistent error from camera thread
         self.was_enabled = False  # the outputs are on, as far as the app knows: set by Enable and by each status query
         self.stop_pending = False  # STOP pressed and X not yet taken: nothing that keeps the hand on goes out
         self.vars: dict[str, tk.DoubleVar] = {}
@@ -213,21 +235,57 @@ class App:
         self.refresh_list()
         self.redraw()
         if camera is not None:
-            threading.Thread(target=self.camera_loop, args=(camera,), daemon=True).start()
+            self._camera_thread = threading.Thread(target=self.camera_loop, args=(camera,), daemon=True)
+            self._camera_thread.start()
         root.after(HEARTBEAT_MS, self.tick)
 
-    def call(self, fn, ok_msg: str | None = None):
+    @property
+    def teleop_pose(self) -> dict[str, float] | None:
+        with self._teleop_lock:
+            return None if self._teleop_pose is None else dict(self._teleop_pose)
+
+    @teleop_pose.setter
+    def teleop_pose(self, value: dict[str, float] | None) -> None:
+        with self._teleop_lock:
+            self._teleop_pose = None if value is None else dict(value)
+
+    def _clear_teleop(self) -> None:
+        with self._teleop_lock:
+            self._teleop_pose = None
+            self._teleop_gen += 1
+            self.teleop_filter.reset()
+
+    def _compose_status(self, base: str) -> str:
+        parts = [p for p in (base, self.note, self.action_error, self.tick_error, self.camera_error) if p]
+        return ". ".join(parts)
+
+    def call(self, fn, ok_msg: str | None = None, *, action: bool = False):
         try:
             result = fn()
         except (HandError, LinkError) as exc:
-            self.status.set(f"error: {exc}")
+            msg = f"error: {exc}"
+            if action:
+                self.action_error = msg
+            else:
+                self.tick_error = msg
+            self.status.set(self._compose_status(""))
             return None
+        if action:
+            self.action_error = ""
+        else:
+            self.tick_error = ""
         if ok_msg:
-            self.status.set(ok_msg)
+            self.status.set(self._compose_status(ok_msg))
         return result
 
     def on_slider(self, name: str, value: float) -> None:
         self.pose[name] = value
+        if name in self._hand_base:
+            with self._teleop_lock:
+                self._hand_base[name] = value
+                self._teleop_pose = None
+                self._teleop_gen += 1
+                self.teleop_filter.reset()
         self.dirty = True
         self.clear_stop_note()
 
@@ -236,6 +294,28 @@ class App:
         self.pose = dict(q)
         for n, v in q.items():
             self.vars[n].set(v)
+        with self._teleop_lock:
+            for n in teleop.HAND_JOINTS:
+                self._hand_base[n] = q[n]
+            self._teleop_pose = None
+            self._teleop_gen += 1
+            self.teleop_filter.reset()
+        self.dirty = True
+        self.clear_stop_note()
+
+    def _apply_hand(self, pose) -> None:
+        """Apply only the 15 tracked hand joints so wrist/roll slider drags are never overwritten (hand1-firmware-app-4)."""
+        merged = dict(self.pose)
+        for n in teleop.HAND_JOINTS:
+            if n in pose:
+                merged[n] = pose[n]
+        q = K.clamp(merged)
+        for n in teleop.HAND_JOINTS:
+            self.pose[n] = q[n]
+            self.vars[n].set(q[n])
+        with self._teleop_lock:
+            for n in teleop.HAND_JOINTS:
+                self._hand_base[n] = q[n]
         self.dirty = True
         self.clear_stop_note()
 
@@ -250,23 +330,28 @@ class App:
             return
 
         def go() -> None:
-            self.hc.set_pose(self.pose)  # E goes to the last pose sent: the sliders, never the pose at the last stop
+            self._clear_teleop()  # discard any pre-enable or in-flight camera frame before going live (hand1-firmware-app-4)
             try:
-                self.hc.enable()
-            except LinkError:
-                # E may have reached the hand with only its reply lost: count the outputs on, so a stop it reports
-                # before the next query still opens the sliders (hand1-code-3 F2)
+                self.hc.set_pose(self.pose)  # E goes to the last pose sent: the sliders, never the pose at the last stop
+                try:
+                    self.hc.enable()
+                except LinkError:
+                    # E may have reached the hand with only its reply lost: count the outputs on, so a stop it reports
+                    # before the next query still opens the sliders (hand1-code-3 F2)
+                    self.was_enabled = True
+                    raise
+                self.note = ENABLE_NOTE
+                # On from now, not from the next status query, so a stop the hand reports before that query still puts the
+                # sliders back at the open pose (review 2026-12-02, C18).
                 self.was_enabled = True
-                raise
-            self.note = ENABLE_NOTE
-            # On from now, not from the next status query, so a stop the hand reports before that query still puts the
-            # sliders back at the open pose (review 2026-12-02, C18).
-            self.was_enabled = True
-            self.stop_pending = False
+                self.stop_pending = False
+            finally:
+                self._clear_teleop()  # discard any frame delivered during set_pose()/enable() even on LinkError (NEON-6)
 
-        self.call(go, f"outputs on. {ENABLE_NOTE}")
+        self.call(go, "outputs on", action=True)
 
     def stop(self) -> None:
+        self.action_error = ""
         self.stop_pending = True
         self.release()
         self.send_stop()
@@ -286,13 +371,13 @@ class App:
         # A query between a lost X and this one may have marked the outputs on: they are off now, and a frame tracked
         # before the stop must not replace the open pose (Neon re-check 2026-12-02, hand1-code-3 F1).
         self.was_enabled = False
-        self.teleop_pose = None
-        self.status.set(f"stopped: outputs off. {STOP_NOTE}")
+        self._clear_teleop()
+        self.status.set(self._compose_status("stopped: outputs off"))
 
     def release(self) -> None:
         # after any stop the next Enable must open the hand, never jump back into the grasp it was stopped in
         self.was_enabled = False
-        self.teleop_pose = None  # a camera frame from before the stop must not replace the open pose
+        self._clear_teleop()  # a camera frame from before the stop must not replace the open pose
         self.apply(K.HOME)
         self.note = STOP_NOTE
 
@@ -306,11 +391,16 @@ class App:
                 self.root.after(HEARTBEAT_MS, self.tick)
 
     def step(self) -> None:
-        pose, self.teleop_pose = self.teleop_pose, None
+        with self._teleop_lock:
+            pose, self._teleop_pose = self._teleop_pose, None
+            cam_err, self._camera_error = self._camera_error, None
+        if cam_err is not None:
+            self.camera_error = cam_err
+            self.status.set(self._compose_status(""))
         if pose is not None and self.was_enabled and not self.stop_pending:
-            # Hand tracking moves the sliders only while the outputs are on, so Enable always sends the sliders and a
-            # tracked pose then reaches the hand through the slew limit (review 2026-12-02, C18).
-            self.apply(pose)
+            # Hand tracking moves only the 15 hand sliders while outputs are on, so Enable always sends the sliders,
+            # tracked poses slew cleanly, and wrist/roll sliders are never stomped (review 2026-12-02, C18; hand1-firmware-app-4).
+            self._apply_hand(pose)
         self.link.poll()
         sent = True
         if self.stop_pending:
@@ -344,8 +434,7 @@ class App:
                 state = "on" if st.enabled else f"off ({st.reason})"
                 if self.stop_pending:
                     state += ", STOP not confirmed: sending only X"
-                note = f". {self.note}" if self.note else ""
-                self.status.set(f"outputs {state}; comm drops {self.hc.drops}{note}")
+                self.status.set(self._compose_status(f"outputs {state}; comm drops {self.hc.drops}"))
                 self.redraw()
 
     def redraw(self) -> None:
@@ -367,44 +456,84 @@ class App:
             return
         try:
             self.store.save(name, pose)
-        except ValueError as exc:
-            self.status.set(f"pose not saved: {exc}")
+        except (ValueError, OSError) as exc:
+            self.action_error = f"pose not saved: {exc}"
+            self.status.set(self._compose_status(""))
             return
+        self.action_error = ""
         self.refresh_list()
 
     def load_pose(self) -> None:
         name = self.selected()
         if name:
-            self.apply(self.store.get(name))
+            try:
+                pose = self.store.get(name)
+            except KeyError:
+                self.action_error = f"pose not found: {name}"
+                self.status.set(self._compose_status(""))
+                return
+            self.action_error = ""
+            self.apply(pose)
 
     def delete_pose(self) -> None:
         name = self.selected()
         if name:
-            self.store.delete(name)
+            try:
+                self.store.delete(name)
+            except (KeyError, OSError) as exc:
+                self.action_error = f"pose not deleted: {exc}"
+                self.status.set(self._compose_status(""))
+                return
+            self.action_error = ""
             self.refresh_list()
 
     def camera_loop(self, camera: int) -> None:
         try:
-            for lm in teleop.camera_landmarks(camera):
-                if self.closing:
+            for lm in teleop.camera_landmarks(camera, stop=self._camera_stop):
+                if self.closing or self._camera_stop.is_set():
                     break
+                with self._teleop_lock:
+                    gen = self._teleop_gen
+                    base = dict(self._hand_base)
                 try:
-                    self.teleop_pose = teleop.retarget(lm, base=dict(self.pose))  # a copy: the Tk thread edits self.pose
+                    raw = teleop.retarget(lm, base=base)
                 except ValueError:
                     continue  # keep the last good pose
+                with self._teleop_lock:
+                    if self._teleop_gen != gen or self.closing or self._camera_stop.is_set():
+                        continue
+                    filtered = self.teleop_filter.update(raw)
+                    self._teleop_pose = {n: filtered[n] for n in teleop.HAND_JOINTS}
         except RuntimeError as exc:
-            self.root.after(0, self.status.set, f"camera: {exc}")
+            with self._teleop_lock:
+                self._camera_error = f"camera: {exc or type(exc).__name__}"
+        except Exception as exc:  # noqa: BLE001 - cv2.error, AttributeError (mediapipe API), driver errors (NEON-6)
+            with self._teleop_lock:
+                detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+                self._camera_error = f"camera: {detail}"
 
     def close(self) -> None:
         if self.closing:
             return
         self.closing = True
-        self.call(self.hc.stop)
-        self.link.close()
+        self._camera_stop.set()
         try:
-            self.root.destroy()
-        except Exception:  # noqa: BLE001 - tkinter.TclError: the window is already gone
-            pass
+            try:
+                self.hc.stop()
+            except (HandError, LinkError, OSError):
+                pass
+        finally:
+            try:
+                self.link.close()
+            except OSError:
+                pass
+            finally:
+                if self._camera_thread is not None and self._camera_thread is not threading.current_thread():
+                    self._camera_thread.join(timeout=0.5)
+                try:
+                    self.root.destroy()
+                except Exception:  # noqa: BLE001 - tkinter.TclError: the window is already gone
+                    pass
 
 
 def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
@@ -444,7 +573,10 @@ def main(argv: list[str] | None = None) -> int:
         hc.check_limits()
         return run_gui(hc, link, title, args.camera)
     finally:
-        link.close()  # a refused limit check or a window that did not open still frees the serial port
+        try:
+            link.close()  # a refused limit check or a window that did not open still frees the serial port
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":

@@ -41,6 +41,9 @@ def load_presets(path: Path = PRESETS_FILE) -> dict[str, dict[str, float]]:
 
 def interpolate(a: Mapping[str, float], b: Mapping[str, float], t: float) -> dict[str, float]:
     """Joint-space blend from a (t = 0) to b (t = 1)."""
+    t = float(t)
+    if not math.isfinite(t):
+        raise ValueError(f"interpolation factor must be finite, got {t!r}")
     t = min(max(t, 0.0), 1.0)
     qa, qb = full_pose(a), full_pose(b)
     return {n: qa[n] + (qb[n] - qa[n]) * t for n in K.JOINT_NAMES}
@@ -78,15 +81,21 @@ class PoseStore:
         if not name:
             raise ValueError("pose name is empty")
         q = full_pose(pose)
-        self.poses[name] = {k: round(v, 2) for k, v in q.items() if math.isfinite(v)}
-        self._write()
+        updated = dict(self.poses)
+        updated[name] = {k: round(v, 2) for k, v in q.items() if math.isfinite(v)}
+        self._write(updated)
+        self.poses = updated
 
     def delete(self, name: str) -> None:
-        self.poses.pop(name)
-        self._write()
+        if name not in self.poses:
+            raise KeyError(name)
+        updated = dict(self.poses)
+        del updated[name]
+        self._write(updated)
+        self.poses = updated
 
-    def _write(self) -> None:
+    def _write(self, data: Mapping[str, dict[str, float]] | None = None) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.poses, indent=2, sort_keys=True) + "\n")
+        tmp.write_text(json.dumps(self.poses if data is None else data, indent=2, sort_keys=True) + "\n")
         tmp.replace(self.path)

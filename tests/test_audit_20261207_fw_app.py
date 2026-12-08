@@ -1,0 +1,2221 @@
+"""Regression tests for the 2026-12-07 hand1 firmware and control app audit (hand1-firmware-app-1..13)."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from app.sim import SimulatedHand
+from cad import parameters as P
+
+ROOT = Path(__file__).resolve().parents[1]
+FW = ROOT / "firmware"
+
+
+def _compile_and_run_cpp(tmp_path: Path, name: str, source: str, extra_srcs: list[Path] | None = None) -> str:
+    cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+    if not cxx:
+        pytest.skip("no host C++ compiler")
+    src = tmp_path / f"{name}.cpp"
+    exe = tmp_path / name
+    src.write_text(source)
+    cmd = [
+        cxx,
+        "-std=c++17",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-I",
+        str(FW),
+        *(str(p) for p in (extra_srcs or [])),
+        str(src),
+        "-o",
+        str(exe),
+    ]
+    build = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stdout + run.stderr
+    return run.stdout
+
+
+# --- hand1-firmware-app-1 & hand1-firmware-app-7: non-blocking TX and tick-before-command ---
+def test_firmware_ino_uses_non_blocking_tx_and_ticks_before_commands():
+    """hand1-firmware-app-1, -7 & NEON-3: firmware.ino must never call blocking Serial.println() in loop(),
+    must run controller.tick() before reader.pump(), and must sample millis() AFTER controller.handle()
+    before stamping ReplyTx (so a 45-400 ms C S flash erase or slow I2C fault never burns the TX stall window)."""
+    ino = (FW / "firmware.ino").read_text()
+    loop_body = ino.split("void loop()", 1)[1]
+    assert "Serial.println(" not in loop_body, "blocking Serial.println() can stall RP2040 TinyUSB CDC for 1.0 s"
+    assert "controller.tick(" in loop_body and "reader.pump(" in loop_body
+    assert loop_body.index("controller.tick(") < loop_body.index("reader.pump("), (
+        "controller.tick() must run before reader.pump() so a buffered command cannot suppress a timeout stop"
+    )
+    line_case = loop_body.split("LineReader::LINE:", 1)[1].split("break;", 1)[0]
+    after_handle = line_case.split("controller.handle(", 1)[1]
+    assert "millis()" in after_handle, "firmware.ino must sample millis() after controller.handle() before ReplyTx"
+    assert after_handle.index("millis()") < after_handle.index("reply_tx.send_line("), (
+        "post-handle millis() must be captured before reply_tx.send_line()"
+    )
+
+
+def test_firmware_non_blocking_tx_never_stalls_safety_timers(tmp_path: Path):
+    """hand1-firmware-app-1: ReplyTx drains multi-chunk replies (like 650-byte L) cleanly when the host
+    reads, drops stalled replies without blocking when availableForWrite() == 0 or write() returns 0,
+    keeps board/rail/timeout stops on schedule, and executes X immediately during a TX stall."""
+    cpp = r"""
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "src/controller.h"
+#include "src/serial_tx.hpp"
+
+struct FakeOut : hand1::Output {
+  bool oe = false;
+  float rail = 5.5f;
+  bool answers[NUM_BOARDS] = {true, true};
+  bool set_up[NUM_BOARDS] = {true, true};
+  bool set_pulse(uint8_t b, uint8_t, uint16_t) override { return answers[b]; }
+  void all_off() override { oe = false; }
+  void enable_outputs() override { oe = true; }
+  bool save_calibration(const hand1::Calibration &) override { return true; }
+  bool board_setup(uint8_t b) override {
+    if (answers[b]) set_up[b] = true;
+    return answers[b];
+  }
+  bool board_check(uint8_t b) override { return answers[b] && set_up[b]; }
+  float rail_volts() override { return rail; }
+};
+
+struct MockSerial {
+  std::string rx;
+  size_t rx_pos = 0;
+  std::string tx;
+  int avail_write = 256;
+  bool connected = true;  // simulates TinyUSB !tud_cdc_connected() returning 0 from write()
+  int write_calls = 0;
+
+  int available() const { return rx_pos < rx.size() ? 1 : 0; }
+  int read() { return rx_pos < rx.size() ? (unsigned char)rx[rx_pos++] : -1; }
+  int availableForWrite() const { return avail_write; }
+  size_t write(const uint8_t *buf, size_t n) {
+    ++write_calls;
+    if (!connected) return 0;
+    if ((int)n > avail_write) {
+      std::printf("FAIL: write(%zu) exceeded availableForWrite(%d)!\n", n, avail_write);
+      return 0;
+    }
+    tx.append(reinterpret_cast<const char *>(buf), n);
+    avail_write -= (int)n;
+    return n;
+  }
+};
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+  // 1) 650-byte L reply drains intact across 64-byte USB chunks without ever exceeding availableForWrite.
+  {
+    FakeOut out;
+    hand1::Controller ctl(out);
+    hand1::ReplyTx tx;
+    MockSerial ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, 0);
+    CHECK(ctl.handle("L", 0, reply, sizeof reply));
+    const size_t expected_len = std::strlen(reply);
+    CHECK(expected_len > 500);
+    ser.avail_write = 64;
+    tx.send_line(reply, 0);
+    uint32_t now = 0;
+    int passes = 0;
+    while (tx.pending() && passes < 50) {
+      tx.pump(ser, now);
+      now += 1;
+      ser.avail_write = 64;  // host drains one 64-byte USB frame
+      ++passes;
+    }
+    CHECK(!tx.pending());
+    CHECK(tx.dropped() == 0);
+    CHECK(ser.tx == std::string(reply) + "\r\n");
+  }
+
+  // 2) Host stops draining (availableForWrite == 0): ReplyTx drops after TX_STALL_TIMEOUT_MS,
+  //    never blocks, and board (10 ms) / rail (30 ms) / timeout (300 ms) still fire on schedule.
+  {
+    FakeOut out;
+    hand1::Controller ctl(out);
+    hand1::LineReader rd;
+    hand1::ReplyTx tx;
+    MockSerial ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, 0);
+    CHECK(ctl.handle("E", 0, reply, sizeof reply) && ctl.enabled());
+    CHECK(ctl.handle("L", 0, reply, sizeof reply));
+    ser.avail_write = 100;  // accept only first 100 bytes of 650-byte L, then stall forever
+    tx.send_line(reply, 0);
+    tx.pump(ser, 0);
+    CHECK(tx.pending() && ser.tx.size() == 100 && ser.avail_write == 0);
+
+    uint32_t last_tick = 0;
+    for (uint32_t now = 1; now <= 320; ++now) {
+      if (now - last_tick >= CONTROL_PERIOD_MS) {
+        last_tick = now;
+        ctl.tick(now);
+      }
+      tx.pump(ser, now);
+      if (now == 30) CHECK(tx.pending() && tx.dropped() == 0);  // 30 ms pause stays alive (< STALL_TIMEOUT_MS)
+      if (now == hand1::ReplyTx::STALL_TIMEOUT_MS + 5) CHECK(!tx.pending() && tx.dropped() == 1);  // dropped after stall timeout
+      if (now == 300) CHECK(ctl.enabled());
+      if (now == 310) CHECK(!ctl.enabled() && std::strcmp(ctl.stop_reason(), "timeout") == 0);
+    }
+    // Host resumes reading and sends V: separator terminates truncated L before V reply.
+    ser.avail_write = 256;
+    CHECK(ctl.handle("V", 320, reply, sizeof reply));
+    tx.send_line(reply, 320);
+    tx.pump(ser, 320);
+    CHECK(!tx.pending());
+    const std::string tail = "\r\n" + std::string(reply) + "\r\n";
+    CHECK(ser.tx.size() >= tail.size() && ser.tx.substr(ser.tx.size() - tail.size()) == tail);
+  }
+
+  // 3) Emergency X received while previous L reply is stalled stops outputs immediately (0 ms delay).
+  {
+    FakeOut out;
+    hand1::Controller ctl(out);
+    hand1::LineReader rd;
+    hand1::ReplyTx tx;
+    MockSerial ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, 0);
+    CHECK(ctl.handle("E", 0, reply, sizeof reply) && ctl.enabled());
+    CHECK(ctl.handle("L", 0, reply, sizeof reply));
+    ser.avail_write = 64;
+    tx.send_line(reply, 0);
+    tx.pump(ser, 0);
+    CHECK(tx.pending() && ser.avail_write == 0);
+
+    ser.rx = "X\n";
+    CHECK(rd.pump(ser, LINE_MAX_LEN + 2) == hand1::LineReader::LINE);
+    CHECK(ctl.handle(rd.line(), 1, reply, sizeof reply));
+    CHECK(!ctl.enabled() && !out.oe && std::strcmp(ctl.stop_reason(), "host") == 0);
+    tx.send_line(reply, 1);
+    for (int p = 0; p < 10 && tx.pending(); ++p) {
+      ser.avail_write = 256;
+      tx.pump(ser, 1 + (uint32_t)p);
+    }
+    CHECK(!tx.pending() && tx.dropped() == 0);  // healthy pipelined L + OK X both complete intact
+    CHECK(ser.tx.find("\r\nOK X\r\n") != std::string::npos);
+  }
+
+  // 4) Board fault (10 ms) and rail loss (30 ms) both stop on schedule during a TX stall.
+  {
+    FakeOut out;
+    hand1::Controller ctl(out);
+    hand1::ReplyTx tx;
+    MockSerial ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, 0);
+    CHECK(ctl.handle("E", 0, reply, sizeof reply) && ctl.enabled());
+    CHECK(ctl.handle("L", 0, reply, sizeof reply));
+    ser.avail_write = 0;  // totally stalled TX
+    tx.send_line(reply, 0);
+    tx.pump(ser, 0);
+    out.set_up[1] = false;  // board B dipped
+    ctl.tick(10);
+    tx.pump(ser, 10);
+    CHECK(!ctl.enabled() && !out.oe && std::strcmp(ctl.stop_reason(), "board") == 0);
+
+    out.set_up[1] = true;
+    CHECK(ctl.handle("P 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0", 10, reply, sizeof reply));
+    CHECK(ctl.handle("E", 10, reply, sizeof reply) && ctl.enabled());
+    tx.send_line("Q 1 none 0", 10);
+    out.rail = 0.0f;
+    for (uint32_t t = 20; t <= 40; t += 10) {
+      ctl.tick(t);
+      tx.pump(ser, t);
+    }
+    CHECK(!ctl.enabled() && !out.oe && std::strcmp(ctl.stop_reason(), "rail") == 0);
+  }
+
+  // 5) Disconnected host (availableForWrite > 0, write returns 0): does not spin, drops after timeout.
+  {
+    hand1::ReplyTx tx;
+    MockSerial ser;
+    ser.connected = false;
+    ser.avail_write = 256;
+    tx.send_line("OK H", 10);
+    tx.pump(ser, 10);
+    CHECK(tx.pending() && ser.write_calls == 1);
+    tx.pump(ser, 10 + hand1::ReplyTx::STALL_TIMEOUT_MS);
+    CHECK(!tx.pending() && tx.dropped() == 1);
+  }
+
+  std::printf("done failures=%d\n", failures);
+  return failures ? 1 : 0;
+}
+"""
+    out = _compile_and_run_cpp(
+        tmp_path,
+        "test_non_blocking_tx",
+        cpp,
+        [FW / "src" / "controller.cpp", FW / "src" / "kinematics.cpp"],
+    )
+    assert "failures=0" in out
+
+
+def test_stale_command_past_timeout_cannot_suppress_timeout_stop(tmp_path: Path):
+    """hand1-firmware-app-7: when enabled and now_ms - last_cmd_ms > COMMAND_TIMEOUT_MS,
+    a late H/S/P/E arriving before the next tick must not refresh last_cmd_ms and keep outputs live."""
+    # Check Python SimulatedHand
+    sim = SimulatedHand()
+    sim.begin(0)
+    assert sim.handle("E", 0)[0] and sim.enabled
+    # Stall past COMMAND_TIMEOUT_MS without calling tick(); late H arrives at 310 ms
+    ok, reply = sim.handle("H", P.COMMAND_TIMEOUT_MS + 10)
+    assert ok and reply == "OK H"
+    assert not sim.enabled and not sim.oe and sim.reason == "timeout"
+
+    # Also check late E after timeout is refused (need_pose set by timeout stop)
+    sim2 = SimulatedHand()
+    sim2.begin(0)
+    assert sim2.handle("E", 0)[0] and sim2.enabled
+    ok2, reply2 = sim2.handle("E", P.COMMAND_TIMEOUT_MS + 10)
+    assert not ok2 and "send P first" in reply2
+    assert not sim2.enabled and not sim2.oe and sim2.reason == "timeout"
+
+    # Check C++ Controller identically
+    cpp = r"""
+#include <cstdio>
+#include <cstring>
+
+#include "src/controller.h"
+
+struct FakeOut : hand1::Output {
+  bool oe = false;
+  bool set_pulse(uint8_t, uint8_t, uint16_t) override { return true; }
+  void all_off() override { oe = false; }
+  void enable_outputs() override { oe = true; }
+  bool save_calibration(const hand1::Calibration &) override { return true; }
+  bool board_setup(uint8_t) override { return true; }
+  bool board_check(uint8_t) override { return true; }
+  float rail_volts() override { return 5.5f; }
+};
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+  char r[REPLY_MAX_LEN];
+  {
+    FakeOut out;
+    hand1::Controller c(out);
+    c.begin(nullptr, 0);
+    CHECK(c.handle("E", 0, r, sizeof r) && c.enabled());
+    // Late H past COMMAND_TIMEOUT_MS before tick()
+    CHECK(c.handle("H", COMMAND_TIMEOUT_MS + 10, r, sizeof r));
+    CHECK(!c.enabled() && !out.oe && std::strcmp(c.stop_reason(), "timeout") == 0);
+    c.tick(COMMAND_TIMEOUT_MS + 10);
+    CHECK(!c.enabled() && !out.oe);
+  }
+  {
+    FakeOut out;
+    hand1::Controller c(out);
+    c.begin(nullptr, 0);
+    CHECK(c.handle("E", 0, r, sizeof r) && c.enabled());
+    // Late E past COMMAND_TIMEOUT_MS must trip timeout and refuse re-enable without P
+    CHECK(!c.handle("E", COMMAND_TIMEOUT_MS + 10, r, sizeof r));
+    CHECK(std::strstr(r, "send P first") != nullptr);
+    CHECK(!c.enabled() && !out.oe && std::strcmp(c.stop_reason(), "timeout") == 0);
+  }
+  {
+    FakeOut out;
+    hand1::Controller c(out);
+    c.begin(nullptr, 0);
+    CHECK(c.handle("E", 0, r, sizeof r) && c.enabled());
+    // Exactly at COMMAND_TIMEOUT_MS is still within timeout (matching tick()'s > check)
+    CHECK(c.handle("H", COMMAND_TIMEOUT_MS, r, sizeof r) && c.enabled());
+  }
+  std::printf("done failures=%d\n", failures);
+  return failures ? 1 : 0;
+}
+"""
+    out = _compile_and_run_cpp(
+        tmp_path,
+        "test_timeout_before_cmd",
+        cpp,
+        [FW / "src" / "controller.cpp", FW / "src" / "kinematics.cpp"],
+    )
+    assert "failures=0" in out
+
+
+# --- hand1-firmware-app-8: failed E during write_all() must not mutate target_ or trim_now_ ---
+def test_failed_enable_write_all_does_not_mutate_target_or_trim_now(tmp_path: Path):
+    """hand1-firmware-app-8: when board_setup passes on both boards but set_pulse fails on board B
+    during E from off, neither firmware nor SimulatedHand may mutate target_ or trim_now_."""
+    # Python SimulatedHand: override _write_all fail path by failing board B after setup passes
+    class FailWriteB(SimulatedHand):
+        def _write_all(self, q=None, trims=None):
+            # Simulate board B failing mid-write after board_setup passed
+            self.boards_answer[1] = False
+            return super()._write_all(q, trims) if q is not None else super()._write_all()
+
+    sim = FailWriteB()
+    sim.begin(0)
+    assert sim.handle("S J02 90", 0)[0]
+    assert sim.handle("C J02 5", 0)[0]
+    assert sim.target[1] == 0.0 and sim.trim_now[1] == 0.0
+    ok, reply = sim.handle("E", 0)
+    assert not ok and reply == "ERR board B not answering"
+    assert not sim.enabled and not sim.oe and not sim.pulses
+    assert sim.target[1] == 0.0, f"target mutated on failed E: {sim.target[1]}"
+    assert sim.trim_now[1] == 0.0, f"trim_now mutated on failed E: {sim.trim_now[1]}"
+
+    # C++ Controller
+    cpp = r"""
+#include <cstdio>
+#include <cstring>
+
+#include "src/controller.h"
+
+struct FailWriteB : hand1::Output {
+  bool oe = false;
+  int offs = 0;
+  bool set_pulse(uint8_t b, uint8_t, uint16_t) override { return b != 1; }  // board B NACKs set_pulse
+  void all_off() override { ++offs; oe = false; }
+  void enable_outputs() override { oe = true; }
+  bool save_calibration(const hand1::Calibration &) override { return true; }
+  bool board_setup(uint8_t) override { return true; }  // setup passes on both boards
+  bool board_check(uint8_t) override { return true; }
+  float rail_volts() override { return 5.5f; }
+};
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+  FailWriteB out;
+  hand1::Controller c(out);
+  char r[REPLY_MAX_LEN];
+  c.begin(nullptr, 0);
+  CHECK(c.handle("S J02 90", 0, r, sizeof r));
+  CHECK(c.handle("C J02 5", 0, r, sizeof r));
+  CHECK(c.target(1) == 0.0f && c.trim_now(1) == 0.0f);
+  CHECK(!c.handle("E", 0, r, sizeof r));
+  CHECK(std::strcmp(r, "ERR board B not answering") == 0);
+  CHECK(!c.enabled() && !out.oe && out.offs >= 2);
+  CHECK(c.target(1) == 0.0f);
+  CHECK(c.trim_now(1) == 0.0f);
+  std::printf("done failures=%d\n", failures);
+  return failures ? 1 : 0;
+}
+"""
+    out = _compile_and_run_cpp(
+        tmp_path,
+        "test_failed_enable_write_all",
+        cpp,
+        [FW / "src" / "controller.cpp", FW / "src" / "kinematics.cpp"],
+    )
+    assert "failures=0" in out
+
+
+# --- hand1-firmware-app-10 (firmware/sim) & hand1-firmware-app-11 (PCA9685 phase stagger) ---
+def test_pca9685_extclk_check_and_channel_phase_stagger(tmp_path: Path):
+    """hand1-firmware-app-10 & -11: still_set_up() rejects MODE1_EXTCLK (0x40), and channels 0..15
+    have staggered LEDn_ON ticks with exact pulse width and no wraparound at 50 Hz."""
+    cpp = r"""
+#include <cstdio>
+
+#include "src/pca9685_regs.h"
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+  using namespace hand1::pca;
+  const uint8_t p50 = prescale_for(50);
+  CHECK(MODE1_EXTCLK == 0x40);
+  CHECK(!still_set_up(MODE1_AI | MODE1_EXTCLK, p50, p50));
+  CHECK(still_set_up(MODE1_AI, p50, p50));
+
+  uint16_t prev_on = 0;
+  for (uint8_t ch = 0; ch < 16; ++ch) {
+    const uint16_t on = channel_on_tick(ch);
+    if (ch > 0) CHECK(on > prev_on && on - prev_on == CHANNEL_PHASE_STEP);
+    prev_on = on;
+    const uint16_t pulses[] = {500, 1500, 2500};
+    for (uint16_t us : pulses) {
+      const uint16_t ticks = ticks_for(us, p50);
+      const uint16_t off = channel_off_tick(ch, ticks);
+      CHECK(on < 4096 && off < 4096);
+      CHECK(off > on && off - on == ticks);  // exact width, no wraparound at 50 Hz
+    }
+    // Wraparound modulo 4096 still preserves exact width for extreme pulse_ticks
+    const uint16_t off_wrap = channel_off_tick(ch, 4000);
+    CHECK(((off_wrap + 4096 - on) & 0x0FFF) == 4000);
+  }
+  std::printf("done failures=%d\n", failures);
+  return failures ? 1 : 0;
+}
+"""
+    out = _compile_and_run_cpp(tmp_path, "test_pca9685_audit", cpp)
+    assert "failures=0" in out
+    pca_cpp = (FW / "src" / "pca9685.cpp").read_text()
+    assert "channel_counts(" in pca_cpp and "full_off(" in pca_cpp
+
+
+def test_firmware_header_comment_parse_joint_whitespace_and_sim_backward_tick(tmp_path: Path):
+    """hand1-firmware-app-10: controller.h documents TRIM_SLEW_DEG_PER_S, C++ parse_joint rejects
+    leading vertical-tab/form-feed whitespace matching app/sim.py, and SimulatedHand.tick() clamps
+    backward timestamps to dt_ms = 0."""
+    hdr = (FW / "src" / "controller.h").read_text()
+    c_block = hdr.split("C <joint> <trim>", 1)[1].split("V                   ", 1)[0]
+    assert "TRIM_SLEW_DEG_PER_S" in c_block and "SLEW_DEG_PER_S" not in c_block.replace("TRIM_SLEW_DEG_PER_S", "")
+
+    # Backward tick in SimulatedHand must not move target/estimate away from goal
+    sim = SimulatedHand()
+    sim.begin(100)
+    assert sim.handle("E", 100)[0]
+    assert sim.handle("S J02 50", 100)[0]
+    sim.tick(110)
+    t_after = sim.target[1]
+    e_after = sim.estimate[1]
+    assert t_after > 0.0 and e_after > 0.0
+    sim.tick(50)  # backward timestamp: dt_ms must clamp to 0, not negative
+    assert sim.target[1] == t_after and sim.estimate[1] == e_after
+
+    # parse_joint rejects \v / \f leading whitespace in both C++ and Python
+    for bad in ("S J\v1 10", "S \f1 10"):
+        assert not sim.handle(bad, 110)[0]
+
+    cpp = r"""
+#include <cstdio>
+
+#include "src/controller.h"
+
+struct FakeOut : hand1::Output {
+  bool set_pulse(uint8_t, uint8_t, uint16_t) override { return true; }
+  void all_off() override {}
+  void enable_outputs() override {}
+  bool save_calibration(const hand1::Calibration &) override { return true; }
+  bool board_setup(uint8_t) override { return true; }
+  bool board_check(uint8_t) override { return true; }
+  float rail_volts() override { return 5.5f; }
+};
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+  FakeOut out;
+  hand1::Controller c(out);
+  char r[REPLY_MAX_LEN];
+  c.begin(nullptr, 0);
+  CHECK(!c.handle("S J\v1 10", 0, r, sizeof r));
+  CHECK(!c.handle("S \f1 10", 0, r, sizeof r));
+  CHECK(c.handle("S J01 5", 0, r, sizeof r));
+  CHECK(c.handle("S 1 5", 0, r, sizeof r));
+  std::printf("done failures=%d\n", failures);
+  return failures ? 1 : 0;
+}
+"""
+    out = _compile_and_run_cpp(
+        tmp_path,
+        "test_parse_joint_ws",
+        cpp,
+        [FW / "src" / "controller.cpp", FW / "src" / "kinematics.cpp"],
+    )
+    assert "failures=0" in out
+
+
+# --- hand1-firmware-app-2: teleop _finger_angles() high-flexion gimbal-lock fix ---
+def _unclamped_landmarks(q: dict[str, float], scale: float = 0.001) -> "np.ndarray":
+    import numpy as np
+
+    from app import teleop
+    from cad import kinematics as K
+
+    a = dict(K.HOME)
+    a.update(q)
+    for n in teleop.ARM_JOINTS:
+        a[n] = 0.0
+    sk = K.skeleton(a, strict=False)
+    pts = np.zeros((21, 3))
+    pts[list(teleop.THUMB_IDS)] = sk["thumb"][1:5]
+    for f, ids in teleop.FINGER_IDS.items():
+        pts[list(ids)] = sk[f][1:5]
+    return scale * pts
+
+
+def test_teleop_tight_fist_past_90_deg_does_not_flip_pip_or_abduction():
+    """hand1-firmware-app-2: curling fingers past 90 deg MCP flex must not flip the flexion axis
+    or snap PIP from 95 deg to 0 deg, nor corrupt abduction at MCP=105 deg."""
+    from app import teleop
+
+    base = {"index_mcp_abd": 6.0, "middle_mcp_abd": -3.0, "ring_mcp_abd": 4.0, "pinky_mcp_abd": -8.0}
+    for mcp_deg in (85.0, 92.0, 105.0):
+        truth = {
+            **base,
+            **{f"{f}_mcp_flex": mcp_deg for f in P.FINGER_NAMES},
+            **{f"{f}_pip_flex": 95.0 for f in P.FINGER_NAMES},
+        }
+        lm = _unclamped_landmarks(truth, scale=0.001)
+        q = teleop.retarget(lm, base=base)
+        for f in P.FINGER_NAMES:
+            assert q[f"{f}_mcp_flex"] == pytest.approx(min(mcp_deg, 90.0), abs=0.1), (mcp_deg, f)
+            assert q[f"{f}_pip_flex"] == pytest.approx(95.0, abs=0.2), (mcp_deg, f)
+            assert q[f"{f}_mcp_abd"] == pytest.approx(base[f"{f}_mcp_abd"], abs=1e-6), (mcp_deg, f)
+
+
+def test_teleop_noisy_fist_never_snaps_pip_open():
+    """hand1-firmware-app-2: at the fist preset (MCP=85, PIP=95) with 3 mm MediaPipe noise,
+    0/400 finger readings should snap PIP below 20 deg (was 68/400 = 17%)."""
+    import numpy as np
+
+    from app import teleop
+    from app.poses import load_presets
+
+    fist = load_presets()["fist"]
+    clean = teleop.landmarks_from_pose(fist, scale=0.001)  # metres (1 mm = 0.001)
+    rng = np.random.default_rng(42)
+    pip_errors = []
+    snaps = 0
+    for _ in range(100):
+        noisy = clean + rng.normal(scale=0.003, size=clean.shape)
+        q = teleop.retarget(noisy, base=fist)
+        for f in P.FINGER_NAMES:
+            pip = q[f"{f}_pip_flex"]
+            if pip < 20.0:
+                snaps += 1
+            pip_errors.append(abs(pip - 95.0))
+    assert snaps == 0, f"PIP snapped open (<20 deg) {snaps}/400 times"
+    assert float(np.percentile(pip_errors, 90)) < 25.0
+
+
+# --- hand1-firmware-app-12: direct thumb FK parity/speed and TeleopFilter ---
+def test_teleop_direct_thumb_fk_matches_skeleton_and_runs_fast(monkeypatch):
+    """hand1-firmware-app-12: _thumb_bone_dirs matches cad.kinematics.skeleton to machine precision,
+    _fit_thumb() never calls K.skeleton(), and retarget() stays fast."""
+    import time
+
+    import numpy as np
+
+    from app import teleop
+    from cad import kinematics as K
+
+    rng = np.random.default_rng(123)
+    for _ in range(30):
+        j13 = float(rng.uniform(0.0, 90.0))
+        j14 = float(rng.uniform(0.0, 60.0))
+        j15 = float(rng.uniform(0.0, 80.0))
+        fast = teleop._thumb_bone_dirs(j13, j14, j15)
+        sk = K.skeleton({"thumb_cmc_rot": j13, "thumb_cmc_abd": j14, "thumb_mcp_flex": j15}, strict=False)["thumb"]
+        ref = [teleop._unit(sk[i + 1] - sk[i]) for i in (1, 2, 3)]
+        for a, b in zip(fast, ref):
+            assert np.allclose(a, b, atol=1e-12)
+
+    # Benchmark 20 retarget frames, proving K.skeleton is never called during retarget()
+    lms = [
+        teleop.landmarks_from_pose(
+            {
+                "index_mcp_flex": float(rng.uniform(0, 85)),
+                "index_pip_flex": float(rng.uniform(0, 95)),
+                "thumb_cmc_rot": float(rng.uniform(0, 90)),
+                "thumb_cmc_abd": float(rng.uniform(0, 60)),
+                "thumb_mcp_flex": float(rng.uniform(0, 80)),
+            },
+            scale=0.001,
+        )
+        for _ in range(20)
+    ]
+    monkeypatch.setattr(K, "skeleton", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("retarget called K.skeleton")))
+    teleop.retarget(lms[0])  # warm up
+    t0 = time.perf_counter()
+    for lm in lms:
+        teleop.retarget(lm)
+    avg_ms = (time.perf_counter() - t0) * 1000.0 / len(lms)
+    assert avg_ms < 10.0, f"retarget() too slow: {avg_ms:.2f} ms/frame"
+
+
+def test_teleop_filter_smooths_jitter_and_rejects_single_frame_flip():
+    """hand1-firmware-app-12: TeleopFilter attenuates jitter, rejects single-frame handedness-flip
+    glitches, tracks genuine multi-frame transitions, and resets cleanly."""
+    import numpy as np
+
+    from app import teleop
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    fist = load_presets()["fist"]
+    open_pose = dict(K.HOME)
+    filt = teleop.TeleopFilter(alpha=0.4, outlier_deg=45.0)
+
+    # First frame initializes directly
+    q0 = filt.update(fist)
+    assert q0["index_pip_flex"] == pytest.approx(95.0)
+
+    # Single-frame handedness glitch (fist -> open -> fist): completely rejected
+    q_glitch = filt.update(open_pose)
+    assert q_glitch["index_pip_flex"] == pytest.approx(95.0)
+    assert q_glitch["middle_mcp_flex"] == pytest.approx(85.0)
+    q_back = filt.update(fist)
+    assert q_back["index_pip_flex"] == pytest.approx(95.0)
+
+    # Genuine transition (multiple consecutive open frames): confirmed and converges smoothly
+    for _ in range(15):
+        q = filt.update(open_pose)
+    assert q["index_pip_flex"] < 5.0 and q["middle_mcp_flex"] < 5.0
+
+    # Jitter smoothing: output std < input std
+    filt.reset()
+    rng = np.random.default_rng(7)
+    raw_vals, filt_vals = [], []
+    for _ in range(80):
+        noise = float(rng.normal(0.0, 4.0))
+        raw = dict(K.HOME, index_mcp_flex=min(max(45.0 + noise, 0.0), 90.0))
+        raw_vals.append(raw["index_mcp_flex"])
+        filt_vals.append(filt.update(raw)["index_mcp_flex"])
+    assert float(np.std(filt_vals[10:])) < 0.75 * float(np.std(raw_vals[10:]))
+
+    # Reset clears state so next frame starts clean
+    filt.reset()
+    assert filt.update(fist)["index_pip_flex"] == pytest.approx(95.0)
+
+
+# --- hand1-firmware-app-3, -4, -10 (poses/App.close), -12 (App filter wiring) ---
+def _make_gui(tmp_path: Path, link, **kw):
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+    from app.client import HandClient
+    from app.main import App
+    from app.poses import PoseStore
+
+    root.withdraw()
+    hc = HandClient(link)
+    app = App(root, hc, link, store=PoseStore(tmp_path / "p.json"), **kw)
+    return root, hc, app
+
+
+def test_gui_errors_persist_across_status_queries(tmp_path: Path):
+    """hand1-firmware-app-3: 200 ms Q polling must not wipe ERR board B not answering (Meter Check #10),
+    ERR no servo power, or pose-save errors."""
+    from types import SimpleNamespace
+
+    from app.client import ManualClock, SimLink
+
+    clock = ManualClock()
+    link = SimLink(clock=clock)
+    root, hc, app = _make_gui(tmp_path, link)
+    try:
+        # 1) Meter Check #10: board B unplugged -> Enable -> ERR board B not answering survives Q ticks
+        link.sim.boards_answer[1] = False
+        app.enable()
+        assert "ERR board B not answering" in app.status.get()
+        for _ in range(3):
+            clock.advance(250)
+            app.last_query = 0
+            app.step()
+        assert "ERR board B not answering" in app.status.get()
+
+        # Reconnecting board B and enabling succeeds and clears the error
+        link.sim.boards_answer[1] = True
+        app.enable()
+        assert "ERR board B not answering" not in app.status.get()
+        assert link.sim.enabled
+
+        # 2) Rail low -> Enable -> ERR no servo power survives Q ticks
+        app.stop()
+        link.sim.rail_v = 0.0
+        app.enable()
+        assert "ERR no servo power" in app.status.get()
+        clock.advance(250)
+        app.last_query = 0
+        app.step()
+        assert "ERR no servo power" in app.status.get()
+        link.sim.rail_v = P.SERVO_BUS_V
+
+        # 3) Save pose error survives Q ticks
+        app.simpledialog = SimpleNamespace(askstring=lambda *_a, **_k: "bad_pose")
+        app.pose["index_mcp_flex"] = 999.0  # invalid angle
+        app.save_pose()
+        assert "pose not saved" in app.status.get()
+        app.pose["index_mcp_flex"] = 0.0
+        clock.advance(250)
+        app.last_query = 0
+        app.step()
+        assert "pose not saved" in app.status.get()
+    finally:
+        app.close()
+
+
+def test_gui_camera_preserves_wrist_sliders_and_clears_stale_pre_enable_frames(tmp_path: Path, monkeypatch):
+    """hand1-firmware-app-4: tracked hand poses must never overwrite wrist/roll slider drags,
+    enable() must discard pre-enable and in-flight frames, and camera_loop() must not call
+    root.after() off the main thread."""
+    import threading
+
+    from app import teleop
+    from app.client import ManualClock, SimLink
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    clock = ManualClock()
+    link = SimLink(clock=clock)
+    root, hc, app = _make_gui(tmp_path, link)
+    try:
+        fist = K.clamp(load_presets()["fist"])
+
+        # 1) Stale pre-enable frame sitting in teleop_pose is cleared by enable()
+        app.teleop_pose = dict(fist)
+        app.enable()
+        app.step()
+        assert app.pose == K.HOME, "stale pre-enable teleop_pose was applied on Enable"
+
+        # 2) Wrist/roll slider drags are never overwritten by tracked hand poses
+        app.on_slider("wrist_pitch", -8.0)
+        app.on_slider("wrist_yaw", 15.0)
+        app.on_slider("forearm_roll", 45.0)
+        app.teleop_pose = dict(fist)  # has wrist_pitch=0, wrist_yaw=0, forearm_roll=0
+        app.step()
+        assert app.pose["index_mcp_flex"] == 85.0
+        assert app.pose["wrist_pitch"] == -8.0
+        assert app.pose["wrist_yaw"] == 15.0
+        assert app.pose["forearm_roll"] == 45.0
+
+        # 3) In-flight retarget() started before enable()/stop() is discarded after generation bump
+        started = threading.Event()
+        release_retarget = threading.Event()
+        lm = teleop.landmarks_from_pose(fist, scale=0.001)
+
+        def fake_camera(_cam, stop=None):
+            yield lm
+
+        real_retarget = teleop.retarget
+
+        def slow_retarget(pts, base=None):
+            started.set()
+            release_retarget.wait(timeout=2.0)
+            return real_retarget(pts, base=base)
+
+        monkeypatch.setattr(teleop, "camera_landmarks", fake_camera)
+        monkeypatch.setattr(teleop, "retarget", slow_retarget)
+
+        app.stop()
+        t = threading.Thread(target=app.camera_loop, args=(0,))
+        t.start()
+        assert started.wait(timeout=2.0)
+        app.enable()  # bumps generation while slow_retarget is in flight
+        release_retarget.set()
+        t.join(timeout=2.0)
+        assert not t.is_alive()
+        app.step()
+        assert app.pose == K.HOME, "in-flight pre-enable frame leaked past enable()"
+
+        # 4) camera_loop() RuntimeError never calls root.after() from worker thread, and persists across Q ticks
+        main_tid = threading.get_ident()
+        bad_after_calls: list[int] = []
+        orig_after = root.after
+
+        def guarded_after(*args, **kwargs):
+            if threading.get_ident() != main_tid:
+                bad_after_calls.append(threading.get_ident())
+            return orig_after(*args, **kwargs)
+
+        monkeypatch.setattr(root, "after", guarded_after)
+
+        def failing_camera(_cam, stop=None):
+            raise RuntimeError("camera 0 did not open")
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(teleop, "camera_landmarks", failing_camera)
+        t2 = threading.Thread(target=app.camera_loop, args=(0,))
+        t2.start()
+        t2.join(timeout=2.0)
+        assert not bad_after_calls, "camera_loop called root.after() off the main thread"
+        clock.advance(250)
+        app.last_query = 0
+        app.step()
+        assert "camera: camera 0 did not open" in app.status.get()
+        clock.advance(250)
+        app.last_query = 0
+        app.step()
+        assert "camera: camera 0 did not open" in app.status.get()
+    finally:
+        app.close()
+
+
+def test_camera_landmarks_releases_capture_on_stop_event_with_no_hand(monkeypatch):
+    """hand1-firmware-app-4: camera_landmarks(stop=event) must exit and call cap.release()
+    promptly even when no hand is ever detected."""
+    import sys
+    import threading
+    from types import SimpleNamespace
+
+    from app import teleop
+
+    released = threading.Event()
+    frames_read = threading.Event()
+
+    class FakeCap:
+        def __init__(self, _cam):
+            self.opened = True
+
+        def isOpened(self):
+            return self.opened
+
+        def read(self):
+            frames_read.set()
+            return True, "frame"
+
+        def release(self):
+            self.opened = False
+            released.set()
+
+    class FakeHands:
+        def __init__(self, **_kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            pass
+
+        def process(self, _img):
+            return SimpleNamespace(multi_hand_world_landmarks=None, multi_handedness=None)
+
+    fake_cv2 = SimpleNamespace(VideoCapture=FakeCap, COLOR_BGR2RGB=1, cvtColor=lambda f, _c: f)
+    fake_mp = SimpleNamespace(solutions=SimpleNamespace(hands=SimpleNamespace(Hands=FakeHands)))
+    monkeypatch.setitem(sys.modules, "cv2", fake_cv2)
+    monkeypatch.setitem(sys.modules, "mediapipe", fake_mp)
+
+    stop = threading.Event()
+    err: list[Exception] = []
+
+    def worker():
+        try:
+            for _ in teleop.camera_landmarks(0, stop=stop):
+                pass
+        except Exception as exc:  # noqa: BLE001
+            err.append(exc)
+
+    th = threading.Thread(target=worker)
+    th.start()
+    assert frames_read.wait(timeout=2.0)
+    stop.set()
+    th.join(timeout=2.0)
+    assert not th.is_alive(), "camera_landmarks hung when no hand was visible"
+    assert not err, err
+    assert released.is_set(), "VideoCapture.release() was not called"
+
+
+def test_poses_interpolate_nan_posestore_write_rollback_and_app_close_after_destroy(tmp_path: Path, monkeypatch):
+    """hand1-firmware-app-10: poses.interpolate rejects NaN/inf, PoseStore does not mutate memory
+    on write failure, App handles PoseStore OSError/KeyError, and App.close() still closes the link
+    if root is already destroyed and hc.stop() raises LinkError."""
+    from types import SimpleNamespace
+
+    from app import poses
+    from app.client import LinkError, ManualClock, SimLink
+
+    # 1) interpolate rejects NaN and inf
+    fist = poses.load_presets()["fist"]
+    for bad_t in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            poses.interpolate({}, fist, bad_t)
+
+    # 2) PoseStore write failure rolls back / does not mutate in-memory poses
+    store = poses.PoseStore(tmp_path / "poses.json")
+    store.save("ok", fist)
+    monkeypatch.setattr(store, "_write", lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        store.save("second", fist)
+    assert store.names() == ["ok"]
+    with pytest.raises(OSError):
+        store.delete("ok")
+    assert store.names() == ["ok"]
+
+    # 3) App.save_pose() / delete_pose() catch OSError cleanly without crashing
+    clock = ManualClock()
+
+    class ClosingLink(SimLink):
+        def __init__(self) -> None:
+            super().__init__(clock=clock)
+            self.closed = False
+            self.fail_x = False
+
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            if self.fail_x and line == "X":
+                raise LinkError("cable pulled")
+            return super().request(line, timeout_s)
+
+        def close(self) -> None:
+            self.closed = True
+
+    link = ClosingLink()
+    root, hc, app = _make_gui(tmp_path, link)
+    app.store.save("saved", fist)
+    app.refresh_list()
+    monkeypatch.setattr(app.store, "_write", lambda *_a, **_k: (_ for _ in ()).throw(OSError("read-only fs")))
+    app.simpledialog = SimpleNamespace(askstring=lambda *_a, **_k: "new_pose")
+    app.save_pose()
+    assert "pose not saved" in app.status.get()
+    app.listbox.selection_set(0)
+    app.delete_pose()
+    assert "pose not deleted" in app.status.get()
+
+    # 4) App.close() when root is already destroyed and hc.stop() fails still closes link cleanly
+    link.fail_x = True
+    root.destroy()
+    app.close()  # must not raise TclError
+    assert link.closed
+
+
+# --- hand1-firmware-app-5: presets stay inside C21 yaw-rope eyelet contact envelope ---
+def test_presets_stay_inside_c21_yaw_rope_contact_envelope():
+    """hand1-firmware-app-5: every preset must keep wrist pitch strictly below both yaw ropes'
+    eyelet lug contact angles (cad.wrist.yaw_rope_contact_deg) and inside docs/assembly.md:198."""
+    from app.poses import load_presets
+    from cad import wrist
+
+    presets = load_presets()
+    assert "wrist_wave" in presets
+    wave = presets["wrist_wave"]
+    assert wave["wrist_pitch"] != 0.0 and wave["wrist_yaw"] != 0.0 and wave["forearm_roll"] != 0.0
+    for name, q in presets.items():
+        pitch = abs(q["wrist_pitch"])
+        yaw = q["wrist_yaw"]
+        if pitch == 0.0:
+            continue
+        limit = min(wrist.yaw_rope_contact_deg(yaw), wrist.yaw_rope_contact_deg(-yaw))
+        assert pitch < limit, f"{name}: |wrist_pitch|={pitch} >= C21 yaw-rope contact {limit:.2f} at yaw={yaw}"
+        assert (abs(yaw) <= 5.0 and pitch <= 25.0) or pitch <= 8.0, (
+            f"{name}: violates docs/assembly.md:198 safe hold box (pitch={q['wrist_pitch']}, yaw={yaw})"
+        )
+
+
+# --- hand1-firmware-app-6: exact reply checks and NUL-byte rejection ---
+def test_hand_client_exact_replies_and_nul_byte_rejection():
+    """hand1-firmware-app-6: save_trims()/reset_trims()/enable()/stop()/heartbeat() validate exact
+    replies, and both HandClient.request() and SimulatedHand.handle() reject NUL bytes."""
+    from app.client import HandClient, HandError
+
+    class FixedReply:
+        def __init__(self, reply: str) -> None:
+            self.reply = reply
+
+        def request(self, _line: str, _timeout_s: float | None = None) -> str:
+            return self.reply
+
+    # save_trims / reset_trims must reject wrong OK C replies
+    for bad in ("OK C J02 1.50", "OK C R", "OK C S extra"):
+        with pytest.raises(HandError):
+            HandClient(FixedReply(bad)).save_trims()
+    HandClient(FixedReply("OK C S")).save_trims()
+
+    for bad in ("OK C J02 1.50", "OK C S", "OK C R extra"):
+        with pytest.raises(HandError):
+            HandClient(FixedReply(bad)).reset_trims()
+    HandClient(FixedReply("OK C R")).reset_trims()
+
+    # set_trim must reject OK C S / OK C R
+    for bad in ("OK C S", "OK C R"):
+        with pytest.raises(HandError):
+            HandClient(FixedReply(bad)).set_trim("J02", 1.5)
+    HandClient(FixedReply("OK C J02 1.50")).set_trim("J02", 1.5)
+
+    # Parameterless E / X / H require exact match
+    with pytest.raises(HandError):
+        HandClient(FixedReply("OK E extra")).enable()
+    with pytest.raises(HandError):
+        HandClient(FixedReply("OK X extra")).stop()
+    with pytest.raises(HandError):
+        HandClient(FixedReply("OK H extra")).heartbeat()
+
+    # HandClient.request() rejects NUL bytes
+    hc = HandClient(FixedReply("OK H"))
+    for bad in ("H\x00X", "\x00", "S J02 10\x00"):
+        with pytest.raises(ValueError):
+            hc.request(bad)
+
+    # SimulatedHand.handle() mirrors firmware LineReader BAD_BYTE on NUL
+    sim = SimulatedHand()
+    sim.begin(0)
+    ok, reply = sim.handle("X\x00H", 0)
+    assert not ok and reply == "ERR bad byte in line"
+
+
+# --- hand1-firmware-app-9 & -12 (SerialLink write-timeout recovery, reconnect, hold_until_enter) ---
+def test_serial_link_recovers_from_partial_write_timeout_before_emergency_stop():
+    """hand1-firmware-app-9: after a partial write timeout leaves truncated bytes in the Pico's
+    LineReader buffer, the very next request('X') flushes the partial line and succeeds with 'OK X'."""
+    from app.client import LinkError, SerialLink
+
+    class PartialLinePort:
+        """Simulates a Pico LineReader + Controller attached to a serial port whose first write
+        leaves a truncated command without newline and raises OSError."""
+
+        def __init__(self, truncate_on_first: bool = True) -> None:
+            self.sim = SimulatedHand()
+            self.sim.begin(0)
+            self.sim.handle("E", 0)
+            self.line_buf = bytearray()
+            self.rx_lines: list[bytes] = []
+            self.timeout = 0.05
+            self.truncate_on_first = truncate_on_first
+            self.out_resets = 0
+
+        def reset_input_buffer(self) -> None:
+            self.rx_lines.clear()
+
+        def reset_output_buffer(self) -> None:
+            self.out_resets += 1
+
+        def _feed_pico(self, data: bytes) -> None:
+            for b in data:
+                if b in (10, 13):
+                    if self.line_buf:
+                        _, rep = self.sim.handle(self.line_buf.decode("ascii"), 10)
+                        self.rx_lines.append((rep + "\r\n").encode("ascii"))
+                        self.line_buf.clear()
+                else:
+                    self.line_buf.append(b)
+
+        def write(self, data: bytes) -> int:
+            if self.truncate_on_first:
+                self.truncate_on_first = False
+                if len(data) > 6:
+                    self._feed_pico(data[:10])  # partial line without \n left in Pico LineReader
+                raise OSError("write timeout")
+            self._feed_pico(data)
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.rx_lines.pop(0) if self.rx_lines else b""
+
+    # Subcase A: partial bytes left in Pico LineReader
+    link = SerialLink.__new__(SerialLink)
+    link.timeout_s = 0.05
+    link._dirty_tx = False
+    link.ser = PartialLinePort(truncate_on_first=True)
+    with pytest.raises(LinkError):
+        link.request("P " + " ".join(["10.00"] * len(P.JOINTS)))
+    assert link.ser.out_resets == 1
+    assert link.request("X") == "OK X"
+    assert not link.ser.sim.enabled and link.ser.sim.reason == "host"
+
+    # Subcase B: write() failed before any byte reached Pico (empty LineReader)
+    link2 = SerialLink.__new__(SerialLink)
+    link2.timeout_s = 0.05
+    link2._dirty_tx = False
+    port2 = PartialLinePort(truncate_on_first=False)
+    # Fail on a short command so 0 bytes hit _feed_pico
+    orig_write = port2.write
+    first = [True]
+
+    def fail_zero(data: bytes) -> int:
+        if first[0]:
+            first[0] = False
+            raise OSError("write timeout")
+        return orig_write(data)
+
+    port2.write = fail_zero
+    link2.ser = port2
+    with pytest.raises(LinkError):
+        link2.request("H")
+    assert link2.request("X") == "OK X"
+    assert not port2.sim.enabled
+
+
+def test_serial_link_termios_error_on_unplug_raises_link_error():
+    """OPUS Not Covered: POSIX termios.error on buffer flush after cable pull converts to LinkError
+    and marks _dirty_tx = True instead of escaping uncaught."""
+    import termios
+
+    from app.client import LinkError, SerialLink
+
+    class UnpluggedPort:
+        timeout = 0.05
+
+        def reset_input_buffer(self) -> None:
+            raise termios.error(5, "Input/output error")
+
+        def reset_output_buffer(self) -> None:
+            raise termios.error(5, "Input/output error")
+
+        def write(self, data: bytes) -> int:
+            return len(data)
+
+        def readline(self) -> bytes:
+            return b""
+
+    link = SerialLink.__new__(SerialLink)
+    link.timeout_s = 0.05
+    link._dirty_tx = False
+    link.ser = UnpluggedPort()
+    with pytest.raises(LinkError):
+        link.request("H")
+    assert link._dirty_tx
+
+
+def test_hold_until_enter_tolerates_single_drop_and_stops_or_warns_honestly(monkeypatch, capsys):
+    """hand1-firmware-app-9: hold_until_enter() tolerates one transient LinkError heartbeat,
+    sends hc.stop() on persistent failure, and warns to wait 300 ms when stop cannot be confirmed."""
+    import time
+
+    from app.client import HandClient, LinkError, SimLink, hold_until_enter
+
+    # 1) Single transient LinkError does not abort the hold
+    class FlakyOnce(HandClient):
+        def __init__(self, link) -> None:
+            super().__init__(link)
+            self.calls = 0
+
+        def heartbeat(self) -> None:
+            self.calls += 1
+            if self.calls == 1:
+                raise LinkError("one transient drop")
+            super().heartbeat()
+
+    hc1 = FlakyOnce(SimLink())
+    monkeypatch.setattr("builtins.input", lambda _p: time.sleep(0.18))
+    hold_until_enter(hc1, "measure")
+    assert hc1.calls >= 2 and hc1.query().enabled
+
+    # 2) Persistent LinkError on heartbeat with working stop() actually stops outputs immediately
+    class DropHeartbeat(HandClient):
+        def heartbeat(self) -> None:
+            raise LinkError("no reply to 'H'")
+
+    link2 = SimLink()
+    hc2 = DropHeartbeat(link2)
+    monkeypatch.setattr("builtins.input", lambda _p: time.sleep(0.2))
+    with pytest.raises(LinkError):
+        hold_until_enter(hc2, "measure")
+    out2 = capsys.readouterr().out
+    assert not link2.sim.enabled and link2.sim.reason == "host"
+    assert "the joint is limp" in out2 and "X confirmed" in out2
+
+    # 3) Dead link (both heartbeat and stop fail): warns to wait COMMAND_TIMEOUT_MS, never claims already off
+    class DeadLink(HandClient):
+        def heartbeat(self) -> None:
+            raise LinkError("cable pulled")
+
+        def stop(self) -> None:
+            raise LinkError("cable pulled")
+
+    hc3 = DeadLink(SimLink())
+    monkeypatch.setattr("builtins.input", lambda _p: time.sleep(0.2))
+    with pytest.raises(LinkError):
+        hold_until_enter(hc3, "measure")
+    out3 = capsys.readouterr().out
+    assert str(P.COMMAND_TIMEOUT_MS) in out3
+    assert "stop not confirmed" in out3.lower()
+    assert "the outputs are off" not in out3.lower()
+
+
+def test_gui_camera_loop_filters_single_frame_glitch_end_to_end(tmp_path: Path, monkeypatch):
+    """hand1-firmware-app-12 & -13: App.camera_loop() routes frames through TeleopFilter so a
+    single-frame handedness glitch does not snap live sliders open."""
+    import threading
+
+    from app import teleop
+    from app.client import ManualClock, SimLink
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    clock = ManualClock()
+    link = SimLink(clock=clock)
+    root, hc, app = _make_gui(tmp_path, link)
+    try:
+        fist = load_presets()["fist"]
+        lm_fist = teleop.landmarks_from_pose(fist, scale=0.001)
+        lm_open = teleop.landmarks_from_pose(K.HOME, scale=0.001)
+
+        step_ev = threading.Event()
+        frames = [lm_fist, lm_open, lm_fist]
+
+        def scripted_camera(_cam, stop=None):
+            for lm in frames:
+                yield lm
+                step_ev.wait(timeout=2.0)
+                step_ev.clear()
+
+        monkeypatch.setattr(teleop, "camera_landmarks", scripted_camera)
+        app.enable()
+
+        # Run camera_loop in a worker thread, stepping the GUI after each frame
+        delivered = threading.Event()
+        orig_update = app.teleop_filter.update
+
+        def track_update(pose):
+            res = orig_update(pose)
+            delivered.set()
+            return res
+
+        monkeypatch.setattr(app.teleop_filter, "update", track_update)
+
+        t = threading.Thread(target=app.camera_loop, args=(0,))
+        t.start()
+        for idx in range(len(frames)):
+            assert delivered.wait(timeout=2.0), f"frame {idx} never reached TeleopFilter"
+            delivered.clear()
+            app.step()
+            # Every step (including after the single open-hand glitch frame) must stay in fist!
+            assert app.pose["index_pip_flex"] == pytest.approx(95.0, abs=0.5), f"frame {idx}: {app.pose['index_pip_flex']}"
+            step_ev.set()
+        t.join(timeout=2.0)
+        assert not t.is_alive()
+    finally:
+        app.close()
+
+
+# --- Council Round 2 fixes (NEON-1..6, CARBON-R1-1..4) ---
+def test_reply_tx_ring_queues_pipelined_replies_and_handles_slow_cs_flash_erase(tmp_path: Path):
+    """NEON-2, CARBON-R1-1 & NEON-3: ReplyTx uses a bounded multi-reply FIFO ring (>= 2 full replies)
+    with STALL_TIMEOUT_MS >= 60 ms so pipelined L/V and Q/Q/H never truncate on a healthy 256-byte
+    TinyUSB FIFO, brief 30 ms host pauses never drop L, overflow drops whole oldest lines while keeping
+    framing intact, recovery CRLF drains opportunistically when TX space opens, and a 60 ms C S flash
+    erase or 25 ms I2C fault never burns the TX stall deadline before sending OK C S / ERR board."""
+    cpp = r"""
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "src/controller.h"
+#include "src/serial_tx.hpp"
+
+struct SlowClockOut : hand1::Output {
+  uint32_t *clock_ms = nullptr;
+  uint32_t save_delay_ms = 0;
+  uint32_t setup_delay_ms = 0;
+  bool answers[NUM_BOARDS] = {true, true};
+  bool set_pulse(uint8_t b, uint8_t, uint16_t) override { return answers[b]; }
+  void all_off() override {}
+  void enable_outputs() override {}
+  bool save_calibration(const hand1::Calibration &) override {
+    if (clock_ms) *clock_ms += save_delay_ms;
+    return true;
+  }
+  bool board_setup(uint8_t b) override {
+    if (!answers[b] && clock_ms) *clock_ms += setup_delay_ms;
+    return answers[b];
+  }
+  bool board_check(uint8_t b) override { return answers[b]; }
+  float rail_volts() override { return 5.5f; }
+};
+
+struct UsbFifo {
+  static const int FIFO_CAP = 256;  // rp2040 CFG_TUD_CDC_TX_BUFSIZE
+  std::string rx;
+  size_t rx_pos = 0;
+  std::string tx;
+  int fifo_used = 0;
+
+  int available() const { return rx_pos < rx.size() ? 1 : 0; }
+  int read() { return rx_pos < rx.size() ? (unsigned char)rx[rx_pos++] : -1; }
+  int availableForWrite() const { return FIFO_CAP - fifo_used; }
+  size_t write(const uint8_t *buf, size_t n) {
+    if ((int)n > availableForWrite()) return 0;
+    tx.append(reinterpret_cast<const char *>(buf), n);
+    fifo_used += (int)n;
+    return n;
+  }
+  void host_drain(int bytes) {
+    fifo_used = bytes >= fifo_used ? 0 : fifo_used - bytes;
+  }
+};
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+  static_assert(hand1::ReplyTx::CAPACITY >= 2 * (REPLY_MAX_LEN + 2), "must hold >= 2 full replies");
+  static_assert(hand1::ReplyTx::STALL_TIMEOUT_MS >= 60, "must exceed 50 ms SerialLink timeout");
+
+  // 1) Pipelined "L\nV\n" over 256-byte TinyUSB FIFO draining 64 B/ms: zero drops, both complete.
+  {
+    SlowClockOut out;
+    hand1::Controller ctl(out);
+    hand1::LineReader rd;
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, 0);
+    ser.rx = "L\nV\n";
+    uint32_t now = 0;
+    for (int pass = 0; pass < 30; ++pass) {
+      tx.pump(ser, now);
+      if (rd.pump(ser, LINE_MAX_LEN + 2) == hand1::LineReader::LINE) {
+        ctl.handle(rd.line(), now, reply, sizeof reply);
+        tx.send_line(reply, now);
+        tx.pump(ser, now);
+      }
+      ser.host_drain(64);
+      now += 1;
+    }
+    CHECK(!tx.pending() && tx.dropped() == 0);
+    CHECK(ser.tx.find("J18 forearm_roll -90.00 90.00 0.00\r\nV hand1 " HAND1_VERSION "\r\n") != std::string::npos);
+  }
+
+  // 2) Pipelined "Q\nQ\nH\n" over 256-byte FIFO draining 64 B/ms: zero drops, all 3 intact.
+  {
+    SlowClockOut out;
+    hand1::Controller ctl(out);
+    hand1::LineReader rd;
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, 0);
+    ser.rx = "Q\nQ\nH\n";
+    uint32_t now = 0;
+    for (int pass = 0; pass < 20; ++pass) {
+      tx.pump(ser, now);
+      if (rd.pump(ser, LINE_MAX_LEN + 2) == hand1::LineReader::LINE) {
+        ctl.handle(rd.line(), now, reply, sizeof reply);
+        tx.send_line(reply, now);
+        tx.pump(ser, now);
+      }
+      ser.host_drain(64);
+      now += 1;
+    }
+    CHECK(!tx.pending() && tx.dropped() == 0);
+    size_t lines = 0;
+    for (size_t i = 0; i + 1 < ser.tx.size(); ++i) {
+      if (ser.tx[i] == '\r' && ser.tx[i + 1] == '\n') ++lines;
+    }
+    CHECK(lines == 3);
+    CHECK(ser.tx.size() >= 6 && ser.tx.substr(ser.tx.size() - 6) == "OK H\r\n");
+  }
+
+  // 3) Two maximal REPLY_MAX_LEN replies queued back-to-back fit with zero drops.
+  {
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    std::string big1(REPLY_MAX_LEN, 'A');
+    std::string big2(REPLY_MAX_LEN, 'B');
+    tx.send_line(big1.c_str(), 0);
+    tx.send_line(big2.c_str(), 0);
+    CHECK(tx.dropped() == 0);
+    uint32_t now = 0;
+    while (tx.pending() && now < 200) {
+      tx.pump(ser, now);
+      ser.host_drain(64);
+      ++now;
+    }
+    CHECK(!tx.pending() && tx.dropped() == 0);
+    CHECK(ser.tx == big1 + "\r\n" + big2 + "\r\n");
+  }
+
+  // 4) Brief 30 ms host OS/GC pause between write and read does NOT drop L (< STALL_TIMEOUT_MS).
+  {
+    SlowClockOut out;
+    hand1::Controller ctl(out);
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, 0);
+    ctl.handle("L", 0, reply, sizeof reply);
+    tx.send_line(reply, 0);
+    tx.pump(ser, 0);  // fills 256-byte TinyUSB FIFO
+    CHECK(tx.pending() && ser.availableForWrite() == 0);
+    for (uint32_t t = 1; t <= 30; ++t) tx.pump(ser, t);
+    CHECK(tx.pending() && tx.dropped() == 0);
+    for (uint32_t t = 31; t <= 60; ++t) {
+      ser.host_drain(64);
+      tx.pump(ser, t);
+    }
+    CHECK(!tx.pending() && tx.dropped() == 0);
+    CHECK(ser.tx == std::string(reply) + "\r\n");
+  }
+
+  // 5) Ring overflow while mid-line: drops oldest line(s), preserves newest OK X, terminates partial line
+  //    even across a 1-byte partial separator write ('\r' then '\n').
+  {
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    std::string chunk(1000, 'L');
+    tx.send_line(chunk.c_str(), 0);
+    ser.fifo_used = UsbFifo::FIFO_CAP - 50;  // accept only 50 bytes -> mid-line
+    tx.pump(ser, 0);
+    CHECK(ser.tx.size() == 50 && tx.pending());
+    // Fill past CAPACITY (4096) with more large lines then OK X
+    for (int i = 0; i < 6; ++i) tx.send_line(chunk.c_str(), 1);
+    tx.send_line("OK X", 1);
+    CHECK(tx.dropped() >= 2);
+    // Re-open with just 1 byte free so separator splits into '\r' then '\n'
+    ser.fifo_used = UsbFifo::FIFO_CAP - 1;
+    tx.pump(ser, 2);
+    CHECK(ser.tx.size() == 51 && ser.tx.back() == '\r');
+    ser.fifo_used = UsbFifo::FIFO_CAP - 1;
+    tx.pump(ser, 3);
+    CHECK(ser.tx.size() == 52 && ser.tx.substr(50, 2) == "\r\n");
+    // Drain the rest cleanly
+    for (uint32_t t = 4; t < 200 && tx.pending(); ++t) {
+      ser.host_drain(64);
+      tx.pump(ser, t);
+    }
+    CHECK(!tx.pending());
+    CHECK(ser.tx.size() >= 8 && ser.tx.substr(ser.tx.size() - 8) == "\r\nOK X\r\n");
+  }
+
+  // 6) Opportunistic recovery CRLF drain: after a stall drop, once TX opens BEFORE any next command,
+  //    pump() immediately drains "\r\n" so the next reply starts cleanly with no stray leading blank line.
+  {
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    std::string line(400, 'Q');
+    tx.send_line(line.c_str(), 0);
+    ser.fifo_used = UsbFifo::FIFO_CAP - 40;
+    tx.pump(ser, 0);
+    CHECK(ser.tx.size() == 40 && tx.pending());
+    tx.pump(ser, hand1::ReplyTx::STALL_TIMEOUT_MS);  // stall drops remainder
+    CHECK(!tx.pending() && tx.dropped() == 1);
+    // TX opens BEFORE next command arrives
+    ser.host_drain(256);
+    tx.pump(ser, hand1::ReplyTx::STALL_TIMEOUT_MS + 1);
+    CHECK(ser.tx.size() == 42 && ser.tx.substr(40, 2) == "\r\n");
+    // Now next reply starts cleanly with no extra leading \r\n
+    ser.tx.clear();
+    tx.send_line("V hand1 0.1.0", hand1::ReplyTx::STALL_TIMEOUT_MS + 2);
+    tx.pump(ser, hand1::ReplyTx::STALL_TIMEOUT_MS + 2);
+    CHECK(ser.tx == "V hand1 0.1.0\r\n");
+  }
+
+  // 7) NEON-3: 60 ms C S flash erase (and 25 ms I2C fault) with post-handle tx_now never drops
+  //    OK C S or ERR board at 0 ms actual TX wait, even when availableForWrite == 0 at return,
+  //    and even across uint32_t wraparound or with an earlier reply still draining.
+  {
+    uint32_t clock_ms = 0xFFFFFFE0U;
+    SlowClockOut out;
+    out.clock_ms = &clock_ms;
+    out.save_delay_ms = 75;  // > STALL_TIMEOUT_MS, crosses 0xFFFFFFFF -> 0 wraparound
+    hand1::Controller ctl(out);
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, clock_ms);
+    const uint32_t cmd_now = clock_ms;
+    CHECK(ctl.handle("C S", cmd_now, reply, sizeof reply));
+    CHECK(std::strcmp(reply, "OK C S") == 0);
+    const uint32_t tx_now = clock_ms;
+    ser.fifo_used = UsbFifo::FIFO_CAP;  // USB briefly unavailable right as interrupts re-enable
+    tx.send_line(reply, tx_now, tx_now - cmd_now);
+    tx.pump(ser, tx_now);
+    CHECK(tx.pending() && tx.dropped() == 0);  // NOT dropped at 0 ms wait!
+    ser.host_drain(256);
+    tx.pump(ser, tx_now + 1);
+    CHECK(!tx.pending() && tx.dropped() == 0 && ser.tx == "OK C S\r\n");
+  }
+  {
+    // Pipelined reply still pending when C S blocks for 75 ms: blocked_ms prevents instant drop.
+    uint32_t clock_ms = 1000;
+    SlowClockOut out;
+    out.clock_ms = &clock_ms;
+    out.save_delay_ms = 75;
+    hand1::Controller ctl(out);
+    hand1::ReplyTx tx;
+    UsbFifo ser;
+    char reply[REPLY_MAX_LEN];
+    ctl.begin(nullptr, clock_ms);
+    tx.send_line("OK H", clock_ms);
+    ser.fifo_used = UsbFifo::FIFO_CAP;  // 0 bytes free
+    tx.pump(ser, clock_ms);
+    clock_ms += 10;  // 10 ms elapsed before C S starts
+    const uint32_t cmd_now = clock_ms;
+    CHECK(ctl.handle("C S", cmd_now, reply, sizeof reply));
+    const uint32_t tx_now = clock_ms;
+    tx.send_line(reply, tx_now, tx_now - cmd_now);
+    tx.pump(ser, tx_now);
+    CHECK(tx.pending() && tx.dropped() == 0);
+    ser.host_drain(256);
+    tx.pump(ser, tx_now + 1);
+    CHECK(!tx.pending() && tx.dropped() == 0 && ser.tx == "OK H\r\nOK C S\r\n");
+  }
+
+  std::printf("done failures=%d\n", failures);
+  return failures ? 1 : 0;
+}
+"""
+    out = _compile_and_run_cpp(
+        tmp_path,
+        "test_reply_tx_ring_r2",
+        cpp,
+        [FW / "src" / "controller.cpp", FW / "src" / "kinematics.cpp"],
+    )
+    assert "failures=0" in out
+
+
+def test_serial_link_flush_dirty_tx_poisons_partial_prefixes_without_executing(monkeypatch):
+    """NEON-1 & CARBON-R1-2: SerialLink._flush_dirty_tx() must send b'\\x00\\n' (never bare b'\\n')
+    so truncated valid command prefixes ('E', 'C S', 'S J02 9', 'P ... -9') left in LineReader are
+    unconditionally poisoned without executing, and reconnect() must keep _dirty_tx across reopen."""
+    import serial
+
+    from app.client import LinkError, SerialLink
+
+    class ExactLineReaderPort:
+        """Exact mirror of firmware LineReader::feed() + SimulatedHand over USB CDC."""
+
+        def __init__(self, *, start_enabled: bool = False) -> None:
+            self.sim = SimulatedHand()
+            self.sim.begin(0)
+            if start_enabled:
+                self.sim.handle("E", 0)
+            self.buf = bytearray()
+            self.bad_byte = False
+            self.too_long = False
+            self.rx_lines: list[bytes] = []
+            self.executed: list[str] = []
+            self.oe_ever_true = self.sim.oe
+            self.timeout = 0.05
+            self.writes: list[bytes] = []
+            self.fail_prefix_len: int | None = None
+
+        def reset_input_buffer(self) -> None:
+            self.rx_lines.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+        def feed_pico(self, data: bytes) -> None:
+            for b in data:
+                if b in (10, 13):
+                    if self.too_long:
+                        rep = "ERR line too long"
+                    elif self.bad_byte:
+                        rep = "ERR bad byte in line"
+                    elif self.buf:
+                        line = self.buf.decode("ascii", "replace")
+                        self.executed.append(line)
+                        _, rep = self.sim.handle(line, 10)
+                        if self.sim.oe:
+                            self.oe_ever_true = True
+                    else:
+                        rep = None
+                    self.buf.clear()
+                    self.bad_byte = False
+                    self.too_long = False
+                    if rep is not None:
+                        self.rx_lines.append((rep + "\r\n").encode("ascii"))
+                elif b == 0:
+                    self.bad_byte = True
+                elif len(self.buf) < P.LINE_MAX_LEN:
+                    self.buf.append(b)
+                else:
+                    self.too_long = True
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            if self.fail_prefix_len is not None:
+                n = self.fail_prefix_len
+                self.fail_prefix_len = None
+                if n > 0:
+                    self.feed_pico(data[:n])
+                raise OSError("write timeout")
+            self.feed_pico(data)
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.rx_lines.pop(0) if self.rx_lines else b""
+
+    def make_link(port: ExactLineReaderPort) -> SerialLink:
+        link = SerialLink.__new__(SerialLink)
+        link.timeout_s = 0.05
+        link._dirty_tx = False
+        link.ser = port
+        return link
+
+    # 1) Truncated 'E' (1 byte sent) followed by read-only 'Q' or emergency 'X': E must NEVER execute!
+    for follow_cmd in ("Q", "X"):
+        port = ExactLineReaderPort(start_enabled=False)
+        port.fail_prefix_len = 1  # leaves b"E" in LineReader
+        link = make_link(port)
+        with pytest.raises(LinkError):
+            link.request("E")
+        reply = link.request(follow_cmd)
+        assert not port.oe_ever_true, f"truncated E energized outputs during {follow_cmd!r}!"
+        assert not port.sim.enabled
+        assert port.executed == [follow_cmd], f"unexpected executed commands: {port.executed}"
+        assert reply.startswith("Q 0 boot") if follow_cmd == "Q" else reply == "OK X"
+
+    # 2) Truncated 'C S' (3 bytes sent) followed by 'X': flash save must NEVER execute!
+    port_cs = ExactLineReaderPort(start_enabled=False)
+    port_cs.fail_prefix_len = 3  # leaves b"C S" in LineReader
+    link_cs = make_link(port_cs)
+    with pytest.raises(LinkError):
+        link_cs.request("C S")
+    assert link_cs.request("X") == "OK X"
+    assert port_cs.sim.saved_trims is None
+    assert port_cs.executed == ["X"]
+
+    # 3) Truncated 'S J02 90.00' cut at 'S J02 9' followed by 'Q': goal[J02] must stay 0.0!
+    port_s = ExactLineReaderPort(start_enabled=False)
+    port_s.fail_prefix_len = len(b"S J02 9")
+    link_s = make_link(port_s)
+    with pytest.raises(LinkError):
+        link_s.request("S J02 90.00")
+    assert link_s.request("Q").startswith("Q 0 boot")
+    assert port_s.sim.goal[1] == 0.0
+    assert port_s.executed == ["Q"]
+
+    # 4) Truncated 18-token 'P 0.00 ... -90.00' cut at '-9' followed by 'H': J18 goal must stay 0.0!
+    port_p = ExactLineReaderPort(start_enabled=True)
+    p_cmd = "P " + " ".join(["0.00"] * (len(P.JOINTS) - 1) + ["-90.00"])
+    port_p.fail_prefix_len = len(p_cmd) - 4  # cuts '-90.00' to '-9'
+    link_p = make_link(port_p)
+    with pytest.raises(LinkError):
+        link_p.request(p_cmd)
+    assert link_p.request("H") == "OK H"
+    assert port_p.sim.goal[-1] == 0.0
+    assert port_p.executed == ["H"]
+
+    # 5) 0 bytes reached Pico before write timeout: b'\x00\n' still yields immediate ERR reply (no timeout stall).
+    port_zero = ExactLineReaderPort(start_enabled=True)
+    port_zero.fail_prefix_len = 0
+    link_zero = make_link(port_zero)
+    with pytest.raises(LinkError):
+        link_zero.request("H")
+    assert link_zero.request("X") == "OK X"
+    assert b"\x00\n" in port_zero.writes
+    assert not port_zero.sim.enabled
+
+    # 6) Exhaustive cut-offset sweep across a full 18-joint P command (OPUS-1):
+    # no cut point 1..len(p_cmd) may mutate any goal or execute a truncated P.
+    for cut in range(1, len(p_cmd)):
+        port_k = ExactLineReaderPort(start_enabled=True)
+        port_k.fail_prefix_len = cut
+        link_k = make_link(port_k)
+        with pytest.raises(LinkError):
+            link_k.request(p_cmd)
+        assert link_k.request("H") == "OK H"
+        assert all(g == 0.0 for g in port_k.sim.goal), f"goal mutated at cut offset {cut}: {port_k.sim.goal}"
+        assert port_k.executed == ["H"], f"truncated P executed at cut offset {cut}: {port_k.executed}"
+
+
+def test_serial_link_skips_recovery_blank_lines_and_limits_validates_all_joints():
+    """NEON-2 & CARBON-R1-1: SerialLink.request() and _flush_dirty_tx() skip complete blank
+    CR/LF recovery lines from ReplyTx within the request deadline without stranding the real reply,
+    never hang on endless blank lines, and HandClient.limits() rejects truncated/mismatched L replies."""
+    from app.client import HandClient, HandError, LinkError, SerialLink
+
+    class FramedPort:
+        def __init__(self, responses: list[list[bytes]]) -> None:
+            self.responses = list(responses)
+            self.inbox: list[bytes] = []
+            self.timeout = 0.05
+            self.writes: list[bytes] = []
+
+        def reset_input_buffer(self) -> None:
+            self.inbox.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            if self.responses:
+                self.inbox.extend(self.responses.pop(0))
+            return len(data)
+
+        def readline(self) -> bytes:
+            return self.inbox.pop(0) if self.inbox else b""
+
+    # 1) Leading b"\r\n" and b"\n" recovery separators before OK X / OK E / L succeed on first attempt.
+    port = FramedPort([
+        [b"\r\n", b"OK X\r\n"],
+        [b"\n", b"OK E\r\n"],
+    ])
+    link = SerialLink.__new__(SerialLink)
+    link.timeout_s = 0.05
+    link._dirty_tx = False
+    link.ser = port
+    assert link.request("X") == "OK X"
+    assert port.inbox == []
+    assert link.request("E") == "OK E"
+    assert port.inbox == []
+
+    # 2) _flush_dirty_tx() skips a leading b"\r\n" before "ERR bad byte in line\r\n" so OK X is not displaced.
+    port2 = FramedPort([
+        [b"\r\n", b"ERR bad byte in line\r\n"],
+        [b"OK X\r\n"],
+    ])
+    link2 = SerialLink.__new__(SerialLink)
+    link2.timeout_s = 0.05
+    link2._dirty_tx = True
+    link2.ser = port2
+    assert link2.request("X") == "OK X"
+    assert port2.writes == [b"\x00\n", b"X\n"]
+    assert port2.inbox == []
+
+    # 3) Endless blank lines do not spin forever: stops cleanly and raises LinkError.
+    class EndlessBlankPort(FramedPort):
+        def readline(self) -> bytes:
+            return b"\r\n"
+
+    link3 = SerialLink.__new__(SerialLink)
+    link3.timeout_s = 0.02
+    link3._dirty_tx = False
+    link3.ser = EndlessBlankPort([])
+    with pytest.raises(LinkError):
+        link3.request("X")
+
+    # 4) HandClient.limits() rejects truncated (< 18-row), duplicate, or wrong-joint L replies.
+    class FixedReply:
+        def __init__(self, reply: str) -> None:
+            self.reply = reply
+
+        def request(self, _line: str, _timeout_s: float | None = None) -> str:
+            return self.reply
+
+    truncated = "L J01 index_mcp_abd -15.00 15.00 0.00; J02 index_mcp_flex 0.00 90.00 0.00"
+    with pytest.raises(HandError):
+        HandClient(FixedReply(truncated)).limits()
+
+    dup = "L" + ";".join([" J01 index_mcp_abd -15.00 15.00 0.00"] * len(P.JOINTS))
+    with pytest.raises(HandError):
+        HandClient(FixedReply(dup)).limits()
+
+    wrong_name = "L" + ";".join(
+        [
+            f" {j.code} {'wrong_joint' if i == 0 else j.name} {j.lo:.2f} {j.hi:.2f} {j.home:.2f}"
+            for i, j in enumerate(P.JOINTS)
+        ]
+    )
+    with pytest.raises(HandError):
+        HandClient(FixedReply(wrong_name)).limits()
+
+
+def test_hold_until_enter_detects_rail_board_and_fast_enter_stops(monkeypatch, capsys):
+    """NEON-4: hold_until_enter() must detect rail, board, and timeout stops during calibration holds
+    (both during the hold via periodic Q checks and before returning on a fast Enter press), alert
+    immediately, and raise HandError so a limp joint is never mistaken for one held."""
+    import time
+
+    from app.client import HandClient, HandError, SimLink, hold_until_enter
+
+    # 1) Rail loss mid-hold -> printed immediately and raises HandError
+    link1 = SimLink()
+    hc1 = HandClient(link1)
+
+    def drop_rail_mid_hold(_prompt: str) -> str:
+        time.sleep(0.06)
+        link1.sim.rail_v = 0.0
+        time.sleep(0.22)
+        return ""
+
+    monkeypatch.setattr("builtins.input", drop_rail_mid_hold)
+    with pytest.raises(HandError, match="rail"):
+        hold_until_enter(hc1, "measure")
+    out1 = capsys.readouterr().out
+    assert "rail" in out1 and "the joint is limp" in out1
+
+    # 2) Board dip mid-hold -> printed immediately and raises HandError
+    link2 = SimLink()
+    hc2 = HandClient(link2)
+
+    def dip_board_mid_hold(_prompt: str) -> str:
+        time.sleep(0.06)
+        link2.sim.boards_reset[1] = True
+        time.sleep(0.22)
+        return ""
+
+    monkeypatch.setattr("builtins.input", dip_board_mid_hold)
+    with pytest.raises(HandError, match="board"):
+        hold_until_enter(hc2, "measure")
+    out2 = capsys.readouterr().out
+    assert "board" in out2 and "the joint is limp" in out2
+
+    # 3) Stop occurs just before a fast Enter press (before the first periodic Q inside beat())
+    link3 = SimLink()
+    hc3 = HandClient(link3)
+
+    def fast_enter_after_rail_drop(_prompt: str) -> str:
+        link3.sim.rail_v = 0.0
+        time.sleep(0.045)  # rail stop trips at 30 ms, Enter arrives before beat()'s 2nd heartbeat
+        return ""
+
+    monkeypatch.setattr("builtins.input", fast_enter_after_rail_drop)
+    with pytest.raises(HandError, match="rail"):
+        hold_until_enter(hc3, "measure")
+    out3 = capsys.readouterr().out
+    assert "rail" in out3 and "the joint is limp" in out3
+
+    # 4) Timeout stop mid-hold (e.g., host OS stall > COMMAND_TIMEOUT_MS before late H returns OK H)
+    link4 = SimLink()
+    hc4 = HandClient(link4)
+
+    def force_timeout_mid_hold(_prompt: str) -> str:
+        time.sleep(0.06)
+        link4.sim.last_cmd -= P.COMMAND_TIMEOUT_MS + 50  # simulates host pause > 300 ms
+        time.sleep(0.22)
+        return ""
+
+    monkeypatch.setattr("builtins.input", force_timeout_mid_hold)
+    with pytest.raises(HandError, match="timeout"):
+        hold_until_enter(hc4, "measure")
+    out4 = capsys.readouterr().out
+    assert "timeout" in out4 and "the joint is limp" in out4
+
+
+def test_teleop_filter_tracks_fast_ramps_and_steps_without_staircase_stalls():
+    """NEON-5 & CARBON-R1-3: TeleopFilter compares jumps against last accepted raw input (not lagging EMA),
+    so smooth 25-35 deg/frame ramps and confirmed step transitions converge strictly monotonically at any
+    alpha with zero Frame-3 or alternating-frame staircase freezes, while still rejecting single-frame glitches."""
+    from app import teleop
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    # 1) Smooth fast ramps (25 deg/frame and 30 deg/frame): zero stalled frames
+    for step_deg in (25.0, 30.0):
+        filt = teleop.TeleopFilter(alpha=0.4, outlier_deg=45.0, confirm_frames=2)
+        seq = [0.0, step_deg, 2 * step_deg, min(3 * step_deg, 95.0), 95.0, 95.0]
+        outs = [filt.update(dict(K.HOME, index_pip_flex=v))["index_pip_flex"] for v in seq]
+        for i in range(1, len(outs)):
+            assert outs[i] > outs[i - 1], f"step={step_deg} stalled at frame {i}: {outs}"
+
+    # 2) Instant step transitions (fist->open and open->fist) at alpha=0.4 and alpha=0.25:
+    #    Frame 1 holds (outlier gate), Frame 2 confirms, then EVERY subsequent frame moves monotonically.
+    fist = load_presets()["fist"]
+    open_pose = dict(K.HOME)
+    for alpha in (0.4, 0.25):
+        # fist (95) -> open (0)
+        filt = teleop.TeleopFilter(alpha=alpha, outlier_deg=45.0, confirm_frames=2)
+        assert filt.update(fist)["index_pip_flex"] == pytest.approx(95.0)
+        assert filt.update(open_pose)["index_pip_flex"] == pytest.approx(95.0)  # frame 1 held
+        traj = [filt.update(open_pose)["index_pip_flex"] for _ in range(6)]
+        assert traj[0] == pytest.approx(95.0 * (1.0 - alpha))
+        for i in range(1, len(traj)):
+            assert traj[i] < traj[i - 1], f"alpha={alpha} fist->open staircase stall at {i}: {traj}"
+
+        # open (0) -> fist (95)
+        filt2 = teleop.TeleopFilter(alpha=alpha, outlier_deg=45.0, confirm_frames=2)
+        assert filt2.update(open_pose)["index_pip_flex"] == pytest.approx(0.0)
+        assert filt2.update(fist)["index_pip_flex"] == pytest.approx(0.0)  # frame 1 held
+        traj2 = [filt2.update(fist)["index_pip_flex"] for _ in range(6)]
+        assert traj2[0] == pytest.approx(95.0 * alpha)
+        for i in range(1, len(traj2)):
+            assert traj2[i] > traj2[i - 1], f"alpha={alpha} open->fist staircase stall at {i}: {traj2}"
+
+    # 3) Single-frame glitch mid-ramp is still rejected without stalling the ramp
+    filt3 = teleop.TeleopFilter(alpha=0.4, outlier_deg=45.0, confirm_frames=2)
+    o0 = filt3.update(dict(K.HOME, index_pip_flex=0.0))["index_pip_flex"]
+    o1 = filt3.update(dict(K.HOME, index_pip_flex=30.0))["index_pip_flex"]
+    o_glitch = filt3.update(dict(K.HOME, index_pip_flex=95.0))["index_pip_flex"]
+    o2 = filt3.update(dict(K.HOME, index_pip_flex=60.0))["index_pip_flex"]
+    assert o0 == pytest.approx(0.0) and o1 == pytest.approx(12.0)
+    assert o_glitch == pytest.approx(o1)  # single-frame jump of +65 deg rejected
+    assert o2 > o1  # ramp resumes immediately on 60 deg (30 deg from last_raw=30)
+
+
+def test_gui_apply_and_hand_slider_reset_teleop_filter_without_affecting_wrist_sliders(tmp_path: Path):
+    """NEON-5: App.apply() and hand-joint App.on_slider() reset teleop_filter and clear queued
+    teleop_pose so picking a preset (e.g., 'open') never jumps back to stale pre-preset fist state
+    on the next camera frame, while wrist/roll slider drags leave teleop_filter intact."""
+    from app.client import ManualClock, SimLink
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    clock = ManualClock()
+    link = SimLink(clock=clock)
+    root, hc, app = _make_gui(tmp_path, link)
+    try:
+        fist = load_presets()["fist"]
+        # Seed teleop_filter at fist (95 deg)
+        assert app.teleop_filter.update(fist)["index_pip_flex"] == pytest.approx(95.0)
+        app.teleop_pose = dict(fist)
+
+        # Operator clicks 'open' preset -> clears stale teleop_pose and resets teleop_filter
+        app.apply(K.HOME)
+        assert app.teleop_pose is None
+        out_after_preset = app.teleop_filter.update(K.HOME)
+        assert out_after_preset["index_pip_flex"] == pytest.approx(0.0), (
+            f"stale pre-preset fist leaked after apply(HOME): {out_after_preset['index_pip_flex']}"
+        )
+
+        # Seed again at fist, then drag a hand slider -> resets teleop_filter
+        app.teleop_filter.update(fist)
+        app.teleop_filter.update(fist)
+        app.teleop_filter.reset()
+        assert app.teleop_filter.update(fist)["index_pip_flex"] == pytest.approx(95.0)
+        app.on_slider("index_pip_flex", 0.0)
+        assert app.teleop_pose is None
+        assert app.teleop_filter.update(K.HOME)["index_pip_flex"] == pytest.approx(0.0)
+
+        # Dragging a wrist/roll slider must NOT reset teleop_filter
+        app.teleop_filter.reset()
+        assert app.teleop_filter.update(fist)["index_pip_flex"] == pytest.approx(95.0)
+        app.on_slider("wrist_pitch", -8.0)
+        # Single-frame open glitch is STILL rejected because wrist drag did not reset filter
+        assert app.teleop_filter.update(K.HOME)["index_pip_flex"] == pytest.approx(95.0)
+    finally:
+        app.close()
+
+
+def test_gui_enable_link_error_camera_exceptions_and_close_link_oserror(tmp_path: Path, monkeypatch):
+    """NEON-6: App.enable() clears teleop queue even on LinkError, App.camera_loop() catches
+    non-RuntimeError exceptions (cv2.error, AttributeError) cleanly into status, and App.close()
+    still stops/joins the camera thread and destroys root if link.close() raises OSError."""
+    import threading
+
+    from app import teleop
+    from app.client import LinkError, ManualClock, SimLink
+    from app.poses import load_presets
+    from cad import kinematics as K
+
+    # 1) App.enable() LinkError path still clears mid-enable camera frame
+    clock = ManualClock()
+    fist = K.clamp(load_presets()["fist"])
+
+    class EnableDropLink(SimLink):
+        def __init__(self) -> None:
+            super().__init__(clock=clock)
+            self.on_enable = None
+
+        def request(self, line: str, timeout_s: float | None = None) -> str:
+            if line == "E" and self.on_enable is not None:
+                self.on_enable()
+                raise LinkError("reply to E lost")
+            return super().request(line, timeout_s)
+
+    link1 = EnableDropLink()
+    root1, hc1, app1 = _make_gui(tmp_path, link1)
+    try:
+        link1.on_enable = lambda: setattr(app1, "teleop_pose", dict(fist))
+        app1.enable()
+        assert app1.was_enabled
+        assert app1.teleop_pose is None, "mid-enable camera frame survived enable() LinkError"
+        app1.step()
+        assert app1.pose == K.HOME, f"mid-enable frame applied after enable() LinkError: {app1.pose['index_mcp_flex']}"
+    finally:
+        app1.close()
+
+    # 2) App.camera_loop() catches non-RuntimeError exceptions (AttributeError, custom cv2-like error)
+    class FakeCv2Error(Exception):
+        pass
+
+    clock2 = ManualClock()
+    link2 = SimLink(clock=clock2)
+    root2, hc2, app2 = _make_gui(tmp_path, link2)
+    try:
+        for exc_obj, needle in (
+            (AttributeError("module 'mediapipe' has no attribute 'solutions'"), "solutions"),
+            (FakeCv2Error("OpenCV(4.x) grab failed"), "grab failed"),
+        ):
+            uncaught: list[BaseException] = []
+
+            def failing_camera(_cam, stop=None, _exc=exc_obj):
+                raise _exc
+                yield  # pragma: no cover
+
+            monkeypatch.setattr(teleop, "camera_landmarks", failing_camera)
+
+            def run_loop():
+                try:
+                    app2.camera_loop(0)
+                except BaseException as exc:  # noqa: BLE001
+                    uncaught.append(exc)
+
+            th = threading.Thread(target=run_loop)
+            th.start()
+            th.join(timeout=2.0)
+            assert not uncaught, f"camera_loop let exception escape: {uncaught}"
+            clock2.advance(250)
+            app2.last_query = 0
+            app2.step()
+            assert "camera:" in app2.status.get() and needle in app2.status.get(), app2.status.get()
+    finally:
+        app2.close()
+
+    # 3) App.close() still joins camera thread and destroys root when link.close() raises OSError
+    clock3 = ManualClock()
+
+    class BadCloseLink(SimLink):
+        def close(self) -> None:
+            raise OSError("usb gone")
+
+    link3 = BadCloseLink(clock=clock3)
+    root3, hc3, app3 = _make_gui(tmp_path, link3)
+    destroyed = {"flag": False}
+    orig_destroy = root3.destroy
+
+    def tracked_destroy():
+        destroyed["flag"] = True
+        orig_destroy()
+
+    root3.destroy = tracked_destroy
+    cam_stopped = threading.Event()
+
+    def dummy_cam():
+        app3._camera_stop.wait(timeout=2.0)
+        cam_stopped.set()
+
+    cam_thread = threading.Thread(target=dummy_cam, daemon=True)
+    app3._camera_thread = cam_thread
+    cam_thread.start()
+
+    app3.close()  # must NOT raise OSError
+    assert cam_stopped.is_set() and not cam_thread.is_alive(), "camera thread was not stopped and joined"
+    assert destroyed["flag"], "root.destroy() was skipped after link.close() OSError"
+
+
+def test_pca9685_full_off_full_on_never_programs_equal_on_off(tmp_path: Path):
+    """CARBON-R1-4: PCA9685 datasheet §7.3.3 forbids LEDn_ON == LEDn_OFF with FULL_BIT == 0.
+    ticks == 0 must program full OFF (on=0, off=FULL_BIT), ticks >= 4096 must program full ON
+    (on=FULL_BIT, off=0), channel_off_tick must never equal channel_on_tick, and Pca9685::set_pulse_us()
+    must emit full OFF over I2C for us = 0..2 and staggered non-equal counts for all other duties."""
+    # Provide minimal host stubs for Arduino.h and Wire.h so we compile and verify the real pca9685.cpp!
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "Arduino.h").write_text("#pragma once\n#include <stdint.h>\ninline void delay(uint32_t) {}\n")
+    (stubs / "Wire.h").write_text(
+        r"""#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <vector>
+
+class TwoWire {
+ public:
+  uint8_t last_addr = 0;
+  std::vector<uint8_t> last_tx;
+  uint8_t reg_mode1 = 0x20;
+  uint8_t reg_prescale = 121;
+  uint8_t pending_reg = 0;
+
+  void beginTransmission(uint8_t addr) {
+    last_addr = addr;
+    last_tx.clear();
+  }
+  size_t write(uint8_t b) {
+    last_tx.push_back(b);
+    return 1;
+  }
+  uint8_t endTransmission(bool = true) {
+    if (last_tx.size() == 1) pending_reg = last_tx[0];
+    return 0;
+  }
+  size_t requestFrom(uint8_t, size_t n) { return n; }
+  int read() { return pending_reg == 0x00 ? reg_mode1 : reg_prescale; }
+};
+"""
+    )
+
+    cpp = r"""
+#include <cstdio>
+
+#include "src/pca9685.h"
+#include "src/pca9685_regs.h"
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { ++failures; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+  using namespace hand1::pca;
+  const uint8_t p50 = prescale_for(50);
+
+  // 1) Exhaustive register-rule checks across all 16 channels and critical + full-range pulse_ticks.
+  for (uint8_t ch = 0; ch < 16; ++ch) {
+    const uint16_t on = channel_on_tick(ch);
+    CHECK(channel_off_tick(ch, 0) == FULL_BIT);
+    CHECK(channel_off_tick(ch, 0) != on);
+    CHECK(channel_off_tick(ch, 4095) != on);
+    CHECK(channel_off_tick(ch, 4096) != on);
+    CHECK(channel_off_tick(ch, 65535) != on);
+
+    const ChannelCounts c_off = channel_counts(ch, 0);
+    CHECK(c_off.on == 0 && c_off.off == FULL_BIT);
+
+    for (uint16_t high : {uint16_t(4096), uint16_t(4097), uint16_t(8192), uint16_t(65535)}) {
+      const ChannelCounts c_on = channel_counts(ch, high);
+      CHECK(c_on.on == FULL_BIT && c_on.off == 0);
+    }
+
+    for (uint16_t pt = 1; pt <= 4095; ++pt) {
+      const ChannelCounts c = channel_counts(ch, pt);
+      CHECK((c.on & FULL_BIT) == 0 && (c.off & FULL_BIT) == 0);
+      CHECK(c.on == on && c.on != c.off);
+      CHECK(((c.off + 4096U - c.on) & 0x0FFFU) == pt);
+    }
+  }
+
+  // 2) Real Pca9685::set_pulse_us() I2C wire-byte verification for us = 0, 1, 2, 500, 1500, 2500, 20000, 65535.
+  TwoWire wire;
+  hand1::Pca9685 pca(wire, 0x40);
+  CHECK(pca.begin(50));
+  for (uint8_t ch = 0; ch < 16; ++ch) {
+    for (uint16_t us : {uint16_t(0), uint16_t(1), uint16_t(2)}) {
+      CHECK(ticks_for(us, p50) == 0);
+      CHECK(pca.set_pulse_us(ch, us));
+      CHECK(wire.last_tx.size() == 5);
+      const uint16_t reg_on = (uint16_t)(wire.last_tx[1] | ((uint16_t)wire.last_tx[2] << 8));
+      const uint16_t reg_off = (uint16_t)(wire.last_tx[3] | ((uint16_t)wire.last_tx[4] << 8));
+      CHECK(reg_on == 0 && reg_off == FULL_BIT);
+    }
+    for (uint16_t us : {uint16_t(3), uint16_t(500), uint16_t(1500), uint16_t(2500), uint16_t(20000), uint16_t(65535)}) {
+      CHECK(pca.set_pulse_us(ch, us));
+      CHECK(wire.last_tx.size() == 5);
+      const uint16_t reg_on = (uint16_t)(wire.last_tx[1] | ((uint16_t)wire.last_tx[2] << 8));
+      const uint16_t reg_off = (uint16_t)(wire.last_tx[3] | ((uint16_t)wire.last_tx[4] << 8));
+      const bool has_full = ((reg_on | reg_off) & FULL_BIT) != 0;
+      CHECK(has_full || reg_on != reg_off);
+      if (us == 1500) {
+        const uint16_t want_t = ticks_for(1500, p50);
+        CHECK(reg_on == channel_on_tick(ch) && reg_off == channel_off_tick(ch, want_t));
+      }
+    }
+  }
+
+  std::printf("done failures=%d\n", failures);
+  return failures ? 1 : 0;
+}
+"""
+    cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+    if not cxx:
+        pytest.skip("no host C++ compiler")
+    src = tmp_path / "test_pca9685_r2.cpp"
+    exe = tmp_path / "test_pca9685_r2"
+    src.write_text(cpp)
+    build = subprocess.run(
+        [
+            cxx,
+            "-std=c++17",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            str(stubs),
+            "-I",
+            str(FW),
+            str(FW / "src" / "pca9685.cpp"),
+            str(src),
+            "-o",
+            str(exe),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "failures=0" in run.stdout
+
+
+
+
+
+
+
+
+

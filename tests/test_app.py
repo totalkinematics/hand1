@@ -283,6 +283,7 @@ class _LatePort:
     def __init__(self) -> None:
         self.inbox: list[bytes] = []
         self.late = True
+        self.timeout = 0.05
 
     def write(self, data: bytes) -> None:
         self.reply = b"OK " + data.strip() + b"\r\n"
@@ -298,11 +299,21 @@ class _LatePort:
     def reset_input_buffer(self) -> None:
         self.inbox.clear()
 
+    def reset_output_buffer(self) -> None:
+        pass
+
+
+def _make_serial_link(port: object) -> SerialLink:
+    link = SerialLink.__new__(SerialLink)
+    link.timeout_s = 0.05
+    link._dirty_tx = False
+    link.ser = port
+    return link
+
 
 def test_a_late_reply_does_not_answer_the_next_command():
     """H1E-13: after a command times out, its reply must not be read as the reply to every command after it."""
-    link = SerialLink.__new__(SerialLink)
-    link.ser = _LatePort()
+    link = _make_serial_link(_LatePort())
     with pytest.raises(LinkError):
         link.request("H")
     assert [link.request(c) for c in ("E", "X", "H")] == ["OK E", "OK X", "OK H"]
@@ -313,8 +324,7 @@ def test_a_reply_cut_short_by_the_timeout_is_a_comm_drop():
         def readline(self) -> bytes:
             return b"Q 1 no"
 
-    link = SerialLink.__new__(SerialLink)
-    link.ser = Cut()
+    link = _make_serial_link(Cut())
     with pytest.raises(LinkError):
         link.request("Q")
 
@@ -706,8 +716,7 @@ def test_serial_and_parse_errors_are_link_and_hand_errors():
         def write(self, data: bytes) -> None:
             raise OSError("device disconnected")
 
-    link = SerialLink.__new__(SerialLink)
-    link.ser = Gone()
+    link = _make_serial_link(Gone())
     with pytest.raises(LinkError, match="disconnected"):
         link.request("H")
 
