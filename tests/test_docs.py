@@ -948,11 +948,12 @@ def test_no_step_commands_a_joint_whose_tendons_are_not_fitted(monkeypatch, wait
 
 
 def test_wiring_power_leads_match_fork_gauges_splice_and_xt60_heat_shrink():
-    """NEON-R12-1, NEON-R12-2, OPUS-R12-1, OPUS-R12-5, NEON-R12-4, OPUS-R12-2:
+    """NEON-R12-1, NEON-R12-2, OPUS-R12-1, OPUS-R12-5, NEON-R12-4, OPUS-R12-2, OPUS-R13-2, OPUS-R13-3:
     docs/wiring.md §3 specifies gauge-matched #6 forks for 18/16/12 AWG PSU leads, an explicit
     heat-shrunk inline soldered lap splice from the 12 AWG fuse-holder lead to 16 AWG red, and
     heat-shrink sleeving over both +V/-V XT60 solder cups; docs/assembly.md carries the 22-10 AWG
-    fork crimper note, J17/J13 <= 0.5 mm flush-trim bounds, and the true >= 1.36 mm J16 clearance."""
+    fork crimper note, J17/J13 <= 0.5 mm flush-trim bounds, and the honest conservative/nominal
+    J16 clearance bounds; docs/safety.md §7 covers the heat gun / hot-air station."""
     wiring = (DOCS / "wiring.md").read_text()
     s3 = wiring[wiring.index("## 3. Power wiring") : wiring.index("### 3.1 ")]
     for needle in (
@@ -979,6 +980,12 @@ def test_wiring_power_leads_match_fork_gauges_splice_and_xt60_heat_shrink():
     j13_step = asm[asm.index("4. Anchor and wind the J13 pair") : asm.index("5. Push the wire down its liner")]
     assert "trim flush ≤ 0.5 mm" in j13_step, j13_step
     j16_bullet = asm[asm.index("- **Pitch (J16):**") : asm.index("- **Yaw (J17):**")]
-    assert "≥ 1.43 mm" not in j16_bullet and "≥ 1.36 mm" in j16_bullet, j16_bullet
+    assert "≥ 1.43 mm" not in j16_bullet and "≥ 1.36 mm" not in j16_bullet, j16_bullet
+    for needle in ("≥ 1.0 mm", "3.0 × 2.2 mm", "≥ 0.90 mm", "≥ 1.17 mm", "1.37 mm` nominal"):
+        assert needle in j16_bullet, f"OPUS-R13-3: docs/assembly.md J16 missing {needle!r}: {j16_bullet}"
+
+    safety = (DOCS / "safety.md").read_text()
+    sec7 = safety[safety.index("## 7. Building safely") :]
+    assert "heat gun" in sec7.lower() and "hot-air station" in sec7.lower(), f"OPUS-R13-2: docs/safety.md §7 missing heat gun: {sec7}"
 
 

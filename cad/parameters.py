@@ -251,7 +251,7 @@ WRIST_WASHER_ID, WRIST_WASHER_OD, WRIST_WASHER_T, WRIST_WASHER_CLEAR = 1.6, 4.0,
 WRIST_SECTOR_W, WRIST_SECTOR_T, WRIST_SECTOR_RIM = 5.0, 3.5, 0.8  # width in X, depth under the tendon, groove wall
 WRIST_SECTOR_DEG = (-48.0, 46.0, 56.0)
 WRIST_SECTOR_LUG = 1.8  # anchor lug stands this far above the groove wall (>= 0.50 mm radial margin past 4.0 mm washer; NEON-R4-6)
-WRIST_PITCH_STUB_MAX_MM = 1.0  # max trimmed 0.8 mm wire stub past #2 crimp on pitch sector lug (keeps >= 1.36 mm clearance, 1.3675 mm min at yaw +20.5 deg, to wrist_hand_mount across ±45/±25 deg; NEON-R11-1, OPUS-R12-2)
+WRIST_PITCH_STUB_MAX_MM = 1.0  # max trimmed 0.8 mm wire stub past #2 crimp on pitch sector lug (keeps >= 1.0 mm clearance for aligned conservative 3.0 x 2.2 flattened envelope [1.0186 mm, 1.0292 mm for 2.98 x 2.18; >= 0.90 mm / 0.9089 mm worst-rotation box; >= 1.17 mm / 1.1782 mm for any <= 3.0 mm flattened crimp / 3.0 x 0.8 stadium; 1.37 mm nominal / 1.3675 mm min] to wrist_hand_mount across ±45/±25 deg; NEON-R11-1, OPUS-R12-2, OPUS-R13-3)
 # Yaw crank (decisions L2): each yaw tendon leaves an eyelet lug on the base's pitch cheek, on the pitch
 # axis, and anchors under an ear of the hand mount. The anchor sits inboard of the eyelet so the
 # pair never tightens over the yaw range.

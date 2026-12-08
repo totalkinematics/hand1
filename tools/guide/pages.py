@@ -62,7 +62,8 @@ p {{ margin: 0 0 1.6mm }}
 table.t {{ border-collapse: collapse; width: 100%; font-size: 7.3pt; line-height: 1.28 }}
 table.t th {{ text-align: left; font-weight: 700; border-bottom: .25mm solid {INK}; padding: 0 1.4mm .9mm 0; vertical-align: bottom }}
 table.t td {{ border-bottom: .1mm solid #bbb; padding: .8mm 1.4mm .8mm 0; vertical-align: top }}
-.tools-col table.t td {{ padding: .6mm 1.4mm .6mm 0 }}
+.tools-col table.t {{ font-size: 7.0pt; line-height: 1.22 }}
+.tools-col table.t td {{ padding: .45mm 1.3mm .45mm 0 }}
 table.t td.r, table.t th.r {{ text-align: right; padding-right: 3mm; padding-left: 1.4mm; white-space: nowrap }}
 table.t tr.cat td {{ font-weight: 700; border-bottom: .25mm solid {INK}; padding-top: 3mm }}
 table.t tr.sub td {{ font-weight: 700; border-bottom: 0; padding-bottom: 1mm }}
@@ -216,10 +217,24 @@ def row(doc: Doc, thumb: Fig | None, qty: str, text: str, note: str = "") -> str
     return f'<div class=row><span class=th>{th}</span><span class=q>{qty}</span><span>{text}{small}</span></div>'
 
 
+_COUNTED_NOTE = re.compile(r"^(\d+)\s*\((.+)\)$")
+
+
+def _parse_extra_qty(qty: str) -> tuple[int | None, str]:
+    """Split a step extra's quantity string into (integer_count_or_None, detail_note)."""
+    if qty.isdigit():
+        return int(qty), ""
+    m = _COUNTED_NOTE.match(qty)
+    if m:
+        return int(m.group(1)), m.group(2)
+    return None, qty
+
+
 def extra_row(doc: Doc, key: str, qty: str) -> str:
     text, origin = B.EXTRAS[key]
+    n, detail = _parse_extra_qty(qty)
     note = f"<span class=nb>{origin}</span>" if origin == "not in the BOM" else (origin if origin != "BOM" else "")
-    return row(doc, None, f"{qty}×" if qty.isdigit() else "", text, " ".join(x for x in (qty if not qty.isdigit() else "", note) if x))
+    return row(doc, None, f"{n}×" if n is not None else "", text, " ".join(x for x in (detail, note) if x))
 
 
 # --- Steps -------------------------------------------------------------------------
@@ -752,8 +767,16 @@ def sorting(doc: Doc, steps: list[B.Step]) -> None:
                 extras.setdefault(key, []).append(qty)
         for key, qtys in extras.items():
             text, origin = B.EXTRAS[key]
-            count = f"{sum(int(q) for q in qtys)}×" if all(q.isdigit() for q in qtys) else ""  # counted only where every step that uses it counts it
-            items.append(row(doc, None, count, text, "<span class=nb>not in the BOM</span>" if origin == "not in the BOM" else origin if origin != "BOM" else ""))
+            parsed = [_parse_extra_qty(q) for q in qtys]
+            if all(n is not None for n, _ in parsed):
+                count = f"{sum(n for n, _ in parsed if n is not None)}×"
+                details = [d if re.match(r"^\d+×", d) else f"{n}× {d}" for n, d in parsed if d]
+                detail_note = "; ".join(details)
+            else:
+                count, detail_note = "", ""  # counted only where every step that uses it counts it
+            origin_note = "<span class=nb>not in the BOM</span>" if origin == "not in the BOM" else origin if origin != "BOM" else ""
+            note = " ".join(x for x in (detail_note, origin_note) if x)
+            items.append(row(doc, None, count, text, note))
         bags += (
             f"<div class=bag><div><div class=n>{stage}</div><b>{esc(B.STAGES[stage])}</b><br>"
             f"<span class=meta>steps {mine[0].n}–{mine[-1].n}</span></div><div class=items>{''.join(items)}</div></div>"

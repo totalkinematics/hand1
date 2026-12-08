@@ -67,7 +67,7 @@ These checks run on the firmware's logic, compiled for the host computer. They h
 
 ## 7. Building safely
 
-- **Soldering iron and heat-set inserts:** the tip runs at about 230 °C. Use a stand, and work with ventilation for the solder fumes.
+- **Soldering iron, inserts and heat gun:** the iron tip runs at about 230 °C, and a heat gun or hot-air station blows hot enough to melt PETG and burn skin. Use a stand, keep hot air clear of printed parts and fingers, and work with ventilation for solder fumes.
 - **Cutting wire rope and dowels:** wear eye protection. Cut steel wire throws short ends, and a cut-off disc throws sparks and fragments.
 - **CA glue:** wear gloves and work with ventilation. Keep it off the joint bores.
 - **Crimping:** use crimping pliers, not a hammer, and keep your fingers out of the jaws.

@@ -155,8 +155,8 @@ def _sector_cuts(s: int) -> cq.Workplane:
     bore = plane(-0.5).circle(P.WRIST_TENDON_BORE / 2).extrude(end + 1.5)
     # Trim the lug cleanly square to the tangent at end - SPOOL_SEAT_DEPTH so the full 5.0 mm lug width
     # and extended WRIST_SECTOR_LUG = 1.8 mm height form a flat tangent-normal bearing face (>= 0.50 mm
-    # margin all around the 4.0 mm OD stacked backing washer pair; 10.80 mm^2 PETG area -> 27.3 MPa at 295 N;
-    # OPUS-R3-1, NEON-R4-6).
+    # margin all around the 4.0 mm OD stacked backing washer pair; >= 10.38 mm^2 PETG area -> <= 28.4 MPa at 295 N
+    # (see cad/parameters.py; OPUS-R3-1, NEON-R4-6, OPUS-R13-4).
     seat = plane(end - P.SPOOL_SEAT_DEPTH).rect(P.WRIST_SECTOR_W + 2.0, 16.0).extrude(P.SPOOL_SEAT_DEPTH + 2.0)
     return groove.union(bore).union(seat)
 

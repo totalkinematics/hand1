@@ -572,7 +572,8 @@ def wrist_spool_anchors(joint: str) -> tuple[dict, dict]:
     captures two stacked ASME #0 Type 316 stainless flat backing washers (McMaster 90107A001,
     1.57 mm ID x 3.96 mm OD x 1.00 mm stacked pair) concentric with the angled 0.80 mm wire
     (0.000 mm^3 wire-to-washer clash, 0.385 mm all-around radial wire clearance, 0.0 N downward
-    edge shear into PETG, and 10.80 mm^2 perpendicular PETG bearing area -> 27.3 MPa at 295.2 N).
+    edge shear into PETG, and >= 10.38 mm^2 perpendicular PETG bearing area -> <= 28.4 MPa at 295.2 N;
+    see cad/parameters.py).
     Every 3D B-Rep wall (bore roof, washer pocket, horn pocket, blind pilots, M3 shaft/head,
     opposite groove, and bay walls) stays >= WRIST_SPOOL_WEB (1.20 mm), all three flanges stay
     intact 360 deg, there is zero top-face overshoot trench, and both the backing washer pair

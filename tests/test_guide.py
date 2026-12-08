@@ -860,9 +860,11 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
             assert "labels" in extras, f"step {s.n} ({s.title}) instructs labeling without labels in extra"
         if "labels" in extras:
             assert re.search(r"\blabel\b|\bmark\b", low), f"NEON-R12-5: step {s.n} ({s.title}) has stale labels in extra"
-        # 4. Heat-shrink sleeving & XT60 / power-splice soldering -> shrink extra
+        # 4. Heat-shrink sleeving & XT60 / power-splice soldering -> shrink extra & heatgun tool (NEON-R12-1, OPUS-R12-5, OPUS-R13-2)
         if re.search(r"heat[- ]shrink|\bsleeve\b|lap splice|xt60 solder cup", low) or "xt60" in hws:
             assert "shrink" in extras, f"NEON-R12-1/OPUS-R12-5: step {s.n} ({s.title}) omits shrink in extra"
+        if "shrink" in extras:
+            assert "heatgun" in tools, f"OPUS-R13-2: step {s.n} ({s.title}) consumes heat-shrink without heatgun in tools"
         # 5. Multimeter checks -> meter tool
         if "meter checks" in low or "read above 1 kω" in low:
             assert "meter" in tools, f"step {s.n} ({s.title}) omits meter in tools"
@@ -885,19 +887,38 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
         if ("forks" in extras or re.search(r"\bcrimp\b", low)) and "do not crimp" not in low and "already" not in low_all[:80]:
             if re.search(r"crimp a|crimp #|crimp gauge|squeeze.*crimp|close each.*crimp|crimp tube", low):
                 assert "crimper" in tools, f"step {s.n} ({s.title}) crimps without crimper"
-    # Pin exact Stage 7/8 & BOM heat-shrink parity expectations (NEON-R12-1,2,4,5; OPUS-R12-1,4,5)
+        # 9. PSU/board screw terminals & +V ADJ. meter-check trim -> driver tool (NEON-R13-2)
+        if s.key != "rig" and re.search(r"screw clamps|terminal block|wire l, n|pass all \d+ meter checks", low):
+            assert "driver" in tools, f"NEON-R13-2: step {s.n} ({s.title}) fastens screw terminals or trims +V ADJ. without driver"
+    # Pin exact Stage 7/8 & BOM heat-shrink / fork / driver parity expectations (NEON-R12-1,2,4,5; OPUS-R12-1,4,5; NEON-R13-1,2; OPUS-R13-2)
     assert any(k == "paint_pen" for k, _ in by_title["Spools onto the MG90S"].extra)
     centre = by_title["Centre the servos"]
     assert any(k == "paint_pen" for k, _ in centre.extra) and not any(k == "labels" for k, _ in centre.extra)
     assert any(k == "labels" for k, _ in by_title["Ribbon clock spring"].extra)
+    assert "heatgun" in by_title["Logic wiring"].tools
+    assert "heatgun" in by_title["Ribbon clock spring"].tools
     s_mains = by_title["Mains and the supply"]
     assert {"driver", "cutters", "strippers", "crimper"} <= set(s_mains.tools)
     assert any(k == "forks" and "22–16 AWG" in v for k, v in s_mains.extra)
     s_power = by_title["Power lead and the servo bus"]
-    assert {"iron", "cutters", "strippers", "crimper"} <= set(s_power.tools)
+    assert {"driver", "iron", "heatgun", "cutters", "strippers", "crimper"} <= set(s_power.tools)
     assert any(k == "shrink" for k, _ in s_power.extra)
     assert any(k == "forks" and "12–10 AWG" in v and "16–14 AWG" in v for k, v in s_power.extra)
     assert "heat-shrink" in s_power.text.lower() and "lap splice" in s_power.text.lower() and "xt60 solder cups" in s_power.text.lower()
+    s_meter = by_title["Meter checks, then one servo"]
+    assert {"driver", "meter", "computer"} <= set(s_meter.tools), f"NEON-R13-2: Step 61 tools={s_meter.tools}"
+    # NEON-R13-1: Stage 7 Parts Sorting (p15) must never emit a blank count for fork terminals; it displays 5× + 3-gauge split.
+    p15 = page_bodies(committed)[15]
+    fork_rows = re.findall(r"<div class=row><span class=th></span><span class=q>([^<]*)</span><span>([^<]*fork terminal[^<]*(?:<small>.*?</small>)?)</span></div>", p15)
+    assert fork_rows, "NEON-R13-1: fork terminal row missing from Stage 7 Parts Sorting (p15)"
+    fork_total = 0
+    for q_txt, body_txt in fork_rows:
+        assert q_txt.endswith("×") and q_txt[:-1].isdigit(), f"NEON-R13-1: blank or non-integer fork count on p15: {(q_txt, body_txt)!r}"
+        fork_total += int(q_txt[:-1])
+    assert fork_total == 5, f"NEON-R13-1: expected 5 total fork terminals on p15, got {fork_total} ({fork_rows})"
+    fork_blob = " ".join(b for _, b in fork_rows)
+    for gauge in ("22–16 AWG", "16–14 AWG", "12–10 AWG"):
+        assert gauge in fork_blob, f"NEON-R13-1: Stage 7 Parts Sorting (p15) missing {gauge!r} in {fork_blob!r}"
     # Every use named in bom/bom.csv's heat-shrink row maps to a step listing shrink
     shrink_steps = [s for s in steps if any(k == "shrink" for k, _ in s.extra)]
     shrink_text = " ".join(s.text.lower() for s in shrink_steps)

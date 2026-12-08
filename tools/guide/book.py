@@ -152,7 +152,7 @@ EXTRAS = {
     "jumpers": ("female-to-female jumper", "BOM"),
     "shrink": ("heat-shrink", "BOM"),
     "tape": ("foam mounting tape", "BOM"),
-    "forks": ("insulated fork terminal", "BOM"),
+    "forks": ("insulated #6 fork terminal", "BOM"),
     "switch": ("inline XT60 switch", "BOM"),
     "lever": ("lever connector", "BOM"),
     "mains": ("mains cord with earth", "BOM"),
@@ -184,10 +184,11 @@ TOOLS = {
         f"binding dowel bores; {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm bores (pin vise, no 1/8\" PCB)",
     ),
     "iron": ("Soldering iron with M2 and M3 insert tips", "heat-set inserts and wiring"),
+    "heatgun": ("Heat gun or hot-air station", "shrinking heat-shrink"),
     "hex": (f"Hex keys for {_and([f'M{fmt(t)}' for t in HEX_THREADS])} socket screws", "kit socket screws"),
     "spanner": ("Small spanner or pliers", "holding an M3 or M4 nut that is not in a trap"),
     "drill": ("Drill and a bit that clears an M4 screw", "the bench board's four holes"),
-    "driver": ("Small cross-head screwdriver", "servo-bag & PSU terminal screws"),
+    "driver": ("Small cross-head screwdriver", "servo-bag, PSU/board terminals & +V ADJ."),
     "cutters": ("Wire cutters", "rope, liners, wire and servo horns"),
     "crimper": (f"{P.CRIMPER_TOOL} pliers; 22–10 AWG fork crimper", "#1/#2 crimps; 18, 16 & 12 AWG forks"),
     "knife": ("Craft knife", "cutting the junction board's signal tracks"),
@@ -1434,7 +1435,7 @@ def _wiring() -> list[Step]:
              "a wire from that resistor's other end to GP26 (pin 31); and the Pico's own ground, GND (pin 28) to the ground lever connector. "
              "Solder the second 10 kΩ straight across GP26 and AGND (pin 33).",
              "wiring 2", hw=[("pico", 1)], extra=[("hookup", f"{2 * n_logic + 3} short lengths"), ("resistor", "1"), ("resistor10k", "2"),
-             ("shrink", ""), ("solder", "")], tools=["cutters", "iron", "strippers"]),
+             ("shrink", ""), ("solder", "")], tools=["cutters", "iron", "heatgun", "strippers"]),
         Step(7, "Mains and the supply", f"With the cord unplugged, snip any pre-tinned tips off the three 18 AWG mains pigtails (L, N, earth), "
              "strip fresh copper, crimp a red 22–16 AWG #6 fork terminal onto each (do not tin ends under screw clamps), wire L, N and earth, and "
              f"fit the terminal cover. Set the 115/230 V input switch to your mains. Lay the supply flat on the bench, {fmt(P.PSU_BENCH_GAP)} mm from "
@@ -1448,8 +1449,8 @@ def _wiring() -> list[Step]:
              "fuse splice and both +V/−V XT60 solder cups. Run 16 AWG through the inline switch to the +V lever connector, ground straight from the XT60 "
              "to the ground lever connector, and 16 AWG from the lever connectors to board B's terminal block. Board A's stays empty.", "wiring 3",
              hw=[("fuse", 1), ("xt60", 1)],
-             extra=[("switch", "1"), ("lever", "2"), ("forks", "1 × 12–10 AWG (+V), 1 × 16–14 AWG (−V)"), ("wire16", ""), ("solder", ""), ("shrink", "")],
-             tools=["iron", "cutters", "strippers", "crimper"],
+             extra=[("switch", "1"), ("lever", "2"), ("forks", "2 (1× 12–10 AWG yellow +V, 1× 16–14 AWG blue −V)"), ("wire16", ""), ("solder", ""), ("shrink", "")],
+             tools=["driver", "iron", "heatgun", "cutters", "strippers", "crimper"],
              checks=[Check(f"Never fit a fuse larger than {fmt(P.SUPPLY_FUSE_A)} A and never bridge the holder. Every ground meets at one point, "
                            "the ground lever connector.")]),
         Step(7, "Ribbon clock spring", f"Cut a {cut} cm length off the ribbon, mark conductor 1's edge, peel two {width}-conductor bands off "
@@ -1459,7 +1460,7 @@ def _wiring() -> list[Step]:
              "base at [[coil]], goes up through the hub's slot ([[hub]]) and onto the junction board when the forearm goes on ([[forearm-on]]). "
              "Skip this step on the bench rig of [[rig]].", "wiring 3.2, 3.3",
              hw=[("ribbon", 1)], extra=[("jumpers", f"{(n_fore + 1) // 2}, cut in half"), ("shrink", ""), ("solder", ""), ("labels", f"for {n_fore} leads")],
-             tools=["cutters", "iron", "strippers"], key="ribbon"),
+             tools=["cutters", "iron", "heatgun", "strippers"], key="ribbon"),
         Step(7, "Junction board", "On hold: the board as drawn does not fit (a 16 AWG link cannot pass a stripboard hole, and a straight "
              "header's plug leaves its leads no room to bend under the dorsal shell). Do not build it until the owner has chosen a change; wiring "
              "3.4 gives the options. The layout below is the intent. "
@@ -1479,7 +1480,7 @@ def _wiring() -> list[Step]:
              f"{P.JOINT_BY_NAME['forearm_roll'].code}, board B channel {P.JOINT_BY_NAME['forearm_roll'].channel}, and run the app on the Pico's port, "
              "as [[connect]] says, before connecting the rest. Checks 7 and 8 use the app too: its Enable button sends <code>E</code> and "
              "its STOP button <code>X</code>. Plug each servo with the signal wire on the signal pin.", "wiring 4, 2, calibration 1",
-             tools=["meter", "computer"], key="wire-last"),
+             tools=["driver", "meter", "computer"], key="wire-last"),
     ]  # fmt: skip
 
 

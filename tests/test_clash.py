@@ -240,13 +240,92 @@ def test_seeded_workspace_sweep_matches_documented_collision_zones_and_safe_guar
     assert n_colliding >= 100, f"expected >= 100 colliding poses in full-box sweep, saw {n_colliding}"
 
 
+def _clip_poly_halfspace(poly: np.ndarray, normal: np.ndarray, offset: float, keep_le: bool) -> np.ndarray | None:
+    """Clip a 3D convex polygon (Nx3) against normal·x + offset <= 0 (keep_le=True) or >= 0 (False)."""
+    d = poly @ normal + offset
+    if not keep_le:
+        d = -d
+    inside = d <= 1e-11
+    if inside.all():
+        return poly
+    if not inside.any():
+        return None
+    out = []
+    n = len(poly)
+    for i in range(n):
+        j = (i + 1) % n
+        pi, pj = poly[i], poly[j]
+        di, dj = d[i], d[j]
+        ii, ij = inside[i], inside[j]
+        if ii:
+            out.append(pi)
+        if ii != ij:
+            denom = di - dj
+            t = min(max(float(di / denom) if abs(denom) > 1e-15 else 0.0, 0.0), 1.0)
+            out.append(pi + t * (pj - pi))
+    return np.array(out) if len(out) >= 3 else None
+
+
+def _exact_triangle_uncovered_max(tri: np.ndarray, part_eqs: list[np.ndarray], tol: float = 0.002) -> float:
+    """Exact half-space polygon subtraction: subtract every convex polytope (A x + b <= tol) from
+    triangle `tri` (3x3). Returns <= tol iff the entire triangle (vertices, edges, interior) lies
+    inside the union of polytopes; otherwise returns > tol (worst signed distance on the residual
+    uncovered polygon(s))."""
+    rem = [tri]
+    for eq in part_eqs:
+        if not rem:
+            return -1.0
+        A, b = eq[:, :3], eq[:, 3] - tol
+        next_rem = []
+        for poly in rem:
+            vals = poly @ A.T + b
+            if vals.max() <= 1e-11:
+                continue
+            if (vals.min(axis=0) > 1e-11).any():
+                next_rem.append(poly)
+                continue
+            cur = poly
+            for hi in range(len(b)):
+                cvals = cur @ A[hi] + b[hi]
+                if cvals.max() <= 1e-11:
+                    continue
+                if cvals.min() >= -1e-11:
+                    next_rem.append(cur)
+                    cur = None
+                    break
+                out_p = _clip_poly_halfspace(cur, A[hi], b[hi], keep_le=False)
+                if out_p is not None:
+                    next_rem.append(out_p)
+                cur = _clip_poly_halfspace(cur, A[hi], b[hi], keep_le=True)
+                if cur is None:
+                    break
+        rem = next_rem
+    if not rem:
+        return -1.0
+    pts = np.vstack([p for p in rem] + [p.mean(axis=0, keepdims=True) for p in rem])
+    best = np.full(len(pts), np.inf)
+    for eq in part_eqs:
+        best = np.minimum(best, (pts @ eq[:, :3].T + eq[:, 3]).max(axis=1))
+    return float(best.max())
+
+
 def test_collision_outer_polytopes_strictly_contain_every_locked_stl_vertex(meshes):
-    """Audit 2026-12-07 (OPUS-R2-1, NEON-R2-4): mathematically verify that every vertex of every
-    hand/finger/thumb STL mesh lies strictly inside the union of its link's precomputed outer
-    convex polytopes in cad._collision_hulls, proving zero false negatives against FCL."""
+    """Audit 2026-12-07 (OPUS-R2-1, NEON-R2-4, OPUS-R13-1): mathematically verify that EVERY
+    triangle (vertices, edges, and full interior) of EVERY hand/finger/thumb STL mesh lies
+    strictly inside the union of its link's precomputed outer convex polytopes in
+    cad._collision_hulls to <= 0.002 mm, proving zero false negatives against FCL with zero
+    discretization gap."""
     from scipy.spatial import ConvexHull
 
     from cad import _collision_hulls as CH
+
+    # Self-test the exact subtraction guard on a synthetic straddling triangle whose vertices lie
+    # in two disjoint boxes (x in [-2, -1] and [1, 2]) while its midpoint at x=0 sits 1.0 mm outside.
+    box_lo = np.array([[x, y, z] for x in (-2.0, -1.0) for y in (-1.0, 1.0) for z in (-1.0, 1.0)])
+    box_hi = np.array([[x, y, z] for x in (1.0, 2.0) for y in (-1.0, 1.0) for z in (-1.0, 1.0)])
+    synth_eqs = [ConvexHull(box_lo).equations, ConvexHull(box_hi).equations]
+    synth_tri = np.array([[-1.5, 0.0, 0.0], [-1.5, 0.5, 0.0], [1.5, 0.0, 0.0]])
+    assert _exact_triangle_uncovered_max(synth_tri, synth_eqs, tol=0.002) > 0.5
 
     hulls = CH.load_hulls()
     inst_by_link: dict[str, list] = {}
@@ -255,18 +334,35 @@ def test_collision_outer_polytopes_strictly_contain_every_locked_stl_vertex(mesh
             continue
         inst_by_link.setdefault(inst.link, []).append(inst)
 
+    total_meshes = 0
+    total_faces = 0
     for link, insts in inst_by_link.items():
         assert link in hulls, f"missing outer polytopes for link {link}"
         part_eqs = [ConvexHull(verts).equations for verts, _, _ in hulls[link][0]]
         for inst in insts:
+            total_meshes += 1
             m = meshes[inst.stl]
             verts = trimesh.transform_points(m.vertices, inst.local)
-            # For each vertex, min over parts of max(A @ v + b) must be <= 0.002 mm (strictly contained)
-            best = np.full(len(verts), np.inf)
-            for eq in part_eqs:
-                signed = (verts @ eq[:, :3].T + eq[:, 3]).max(axis=1)
-                best = np.minimum(best, signed)
-            assert float(best.max()) <= 0.002, f"{link}/{inst.name}: vertex outside outer polytopes by {float(best.max()):.4f} mm"
+            faces = m.faces
+            total_faces += len(faces)
+            # 1. Per-vertex containment across all polytopes
+            v_sd = np.stack([(verts @ eq[:, :3].T + eq[:, 3]).max(axis=1) for eq in part_eqs], axis=0)
+            best_v = v_sd.min(axis=0)
+            assert float(best_v.max()) <= 0.002, f"{link}/{inst.name}: vertex outside outer polytopes by {float(best_v.max()):.4f} mm"
+            # 2. Fast exact algebraic pass: triangles whose 3 vertices all lie in one common convex polytope
+            t_sd = np.maximum(np.maximum(v_sd[:, faces[:, 0]], v_sd[:, faces[:, 1]]), v_sd[:, faces[:, 2]])
+            strad_idx = np.where(t_sd.min(axis=0) > 0.002)[0]
+            # 3. Exact half-space subtraction proof for every triangle straddling polytope boundaries (OPUS-R13-1)
+            for fi in strad_idx:
+                f0, f1, f2 = faces[fi]
+                cand = [k for k in range(len(part_eqs)) if min(v_sd[k, f0], v_sd[k, f1], v_sd[k, f2]) <= 0.002]
+                rest = [k for k in range(len(part_eqs)) if k not in cand]
+                ordered_eqs = [part_eqs[k] for k in cand + rest]
+                out_dist = _exact_triangle_uncovered_max(verts[faces[fi]], ordered_eqs, tol=0.002)
+                assert out_dist <= 0.002, (
+                    f"OPUS-R13-1: {link}/{inst.name} tri {fi} extends outside outer polytope union by {out_dist:.4f} mm"
+                )
+    assert total_meshes == 35 and total_faces >= 290_000, (total_meshes, total_faces)
 
 
 # --- Servos in the forearm, and the gimbal's corner poses (decisions L2) ---------------
