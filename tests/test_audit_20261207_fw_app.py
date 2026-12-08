@@ -749,7 +749,7 @@ def test_teleop_filter_smooths_jitter_and_rejects_single_frame_flip():
 
 # --- hand1-firmware-app-3, -4, -10 (poses/App.close), -12 (App filter wiring) ---
 def _make_gui(tmp_path: Path, link, **kw):
-    tk = pytest.importorskip("tkinter")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -3198,7 +3198,7 @@ def test_camera_mid_session_disconnect_raises_surfaces_error_and_stops_hand(tmp_
     monkeypatch.setitem(
         sys.modules, "cv2", SimpleNamespace(VideoCapture=MidSessionUnplugCap, COLOR_BGR2RGB=1, cvtColor=lambda f, _c: f)
     )
-    tk = pytest.importorskip("tkinter")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
 
     from app.client import HandClient
     from app.main import App
@@ -4501,7 +4501,7 @@ def test_carbon_r10_1_enable_and_hold_fail_safe_on_poisoned_or_garbled_e_reply(t
     like LinkError in both App.enable() (arming webcam-disconnect auto-stop and fault slider
     release) and hold_until_enter() (sending X immediately before re-raising), while explicit
     firmware 'ERR ...' refusals keep was_enabled=False and do not send spurious X."""
-    tk = pytest.importorskip("tkinter")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -4832,7 +4832,7 @@ def test_carbon_r10_3_opus_r10_2_live_joints_no_frozen_home_clamp_or_shims(tmp_p
     must share one live clamp/home source over P.JOINTS with no duplicated _clamp_pose, no TITLE
     shim, and full GUI/PoseStore/teleop/client consistency under patched home/limits and subsetted
     P.JOINTS."""
-    tk = pytest.importorskip("tkinter")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -4960,7 +4960,7 @@ def test_opus_r11_2_3_4_strict_presets_fk_type_validation_and_live_kinematics_at
 
     import numpy as np
 
-    tk = pytest.importorskip("tkinter")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -7793,7 +7793,7 @@ def test_r19_deep_h1fw_m7_run_gui_sigint_sends_stop_and_closes_port(tmp_path: Pa
     import sys
     import time
 
-    tk = pytest.importorskip("tkinter")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
     try:
         probe_root = tk.Tk()
         probe_root.withdraw()
@@ -8343,7 +8343,7 @@ def test_r20_carbon_r19_1_run_gui_sigint_unwinds_modal_dialog_and_closes_link_on
         assert events == ["stop", "close", "destroy"], (stop_err, close_err, events)
 
     # 2. Live Tk subprocess SIGINT while save_pose() modal dialog (tkwait window) is open
-    tk = pytest.importorskip("tkinter")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
     try:
         probe_root = tk.Tk()
         probe_root.withdraw()
@@ -8535,7 +8535,7 @@ def test_r21_opus_r20_1_save_pose_closing_and_tclerror_guards(tmp_path: Path) ->
     - askstring raising tk.TclError while closing is True (or flips True during teardown) -> caught without saving;
     - askstring raising tk.TclError while closing is False -> re-raised without saving;
     - normal non-closing save -> persists pose and refreshes list."""
-    tk = pytest.importorskip("tkinter")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
     from types import SimpleNamespace
 
     from app import main as app_main
@@ -9068,7 +9068,7 @@ def test_r23_opus_r22_1_cli_startup_pose_and_tk_errors(tmp_path: Path, monkeypat
     import os
     import sys
 
-    tk = pytest.importorskip("tkinter")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
 
     from app import main as app_main
     from app import poses
@@ -9390,15 +9390,17 @@ def test_r24_neon_r23_1_and_3_simlink_single_clock_read_and_test_mode_presets(
 
 
 def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_path: Path) -> None:
-    """CARBON-R23-1: App.close() and run_gui() must cancel after() timers, clear all App->Tk
-    references on the creator thread, and break the report_callback_exception closure cycle so
-    zero Tk/TkappType objects leak into cyclic GC, background GC / slow camera teardown never
-    triggers Tcl_Panic SIGTRAP, and window reopen emits zero 'invalid command name ...tick' stderr."""
+    """CARBON-R23-1, NEON-R24-1/2, CARBON-R24-1, OPUS-R24-1: App.close(), App.__init__(),
+    App.save_pose(), and run_gui() must cancel after() timers, clear all App->Tk and exception
+    traceback frame references on the creator thread, and break closure cycles so zero
+    Tk/Misc/Variable/TkappObject objects survive normal or exceptional exits and off-thread
+    traceback drops / GC / slow camera teardown never trigger Tcl_Panic SIGTRAP."""
     import gc
     import sys
 
-    tk = pytest.importorskip("tkinter")
-    _tkinter = pytest.importorskip("_tkinter")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    _tkinter = pytest.importorskip("_tkinter", exc_type=ImportError)
+    from tkinter import simpledialog
     try:
         probe = tk.Tk()
         probe.withdraw()
@@ -9413,8 +9415,37 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
     from app.poses import PoseStore
     from cad import kinematics as K
 
+    # Note: _tkinter.TkappType is not GC-tracked (gc.is_tracked(root.tk) is False), so _live_tk_count()
+    # tracks GC-visible Tk widgets/variables while _assert_tb_has_no_tk() and the subprocess off-thread
+    # traceback-drop tests below directly prove TkappObject drops to refcount 0 on the creator thread.
     def _live_tk_count() -> int:
-        return sum(1 for o in gc.get_objects() if isinstance(o, (tk.Tk, _tkinter.TkappType)))
+        return sum(1 for o in gc.get_objects() if isinstance(o, (tk.Misc, tk.Variable)))
+
+    def _assert_tb_has_no_tk(exc: BaseException) -> None:
+        tk_types = (tk.Tk, tk.Misc, tk.Variable, _tkinter.TkappType)
+        seen: set[int] = set()
+        stack: list[BaseException] = [exc]
+        while stack:
+            cur = stack.pop()
+            if id(cur) in seen:
+                continue
+            seen.add(id(cur))
+            tb = cur.__traceback__
+            while tb is not None:
+                for name, val in list(tb.tb_frame.f_locals.items()):
+                    assert not isinstance(val, tk_types), (
+                        f"frame {tb.tb_frame.f_code.co_name!r} retained {name}={type(val).__name__}"
+                    )
+                    if isinstance(val, dict):
+                        for dk, dv in list(val.items()):
+                            assert not isinstance(dv, tk_types), (
+                                f"frame {tb.tb_frame.f_code.co_name!r} retained {name}[{dk!r}]={type(dv).__name__}"
+                            )
+                tb = tb.tb_next
+            if cur.__cause__ is not None:
+                stack.append(cur.__cause__)
+            if cur.__context__ is not None:
+                stack.append(cur.__context__)
 
     gc.collect()
     assert _live_tk_count() == 0
@@ -9435,7 +9466,7 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
             return app
 
         closed_app = _app_session()
-        assert _live_tk_count() == 0, "App.close() left Tk/TkappType objects alive without cyclic GC"
+        assert _live_tk_count() == 0, "App.close() left Tk objects alive without cyclic GC"
         assert closed_app.root is None
         assert closed_app.vars == {}
         assert closed_app.view is None
@@ -9452,7 +9483,8 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
         closed_app.save_pose()
         del closed_app
 
-        # (a2) run_gui() normal exit, KeyboardInterrupt exit, and App init failure all leave 0 Tk/TkappType objects
+        # (a2) run_gui() normal exit, KeyboardInterrupt exits, App.__init__ failures (before & after widgets),
+        # and non-closing App.save_pose() TclError all leave 0 Tk/TkappType references even while caught exc stays live
         orig_tk = tk.Tk
 
         class _AutoQuitTk(orig_tk):
@@ -9466,6 +9498,12 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
                 self.withdraw()
                 raise KeyboardInterrupt
 
+        class _CallbackInterruptTk(orig_tk):
+            def mainloop(self, n: int = 0) -> None:
+                self.withdraw()
+                self.after(20, lambda: self.report_callback_exception(KeyboardInterrupt, KeyboardInterrupt(), None))
+                return super().mainloop(n)
+
         def _run_gui_normal() -> None:
             tk.Tk = _AutoQuitTk
             try:
@@ -9475,35 +9513,118 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
                 tk.Tk = orig_tk
 
         _run_gui_normal()
-        assert _live_tk_count() == 0, "run_gui() normal exit leaked Tk/TkappType into cyclic GC"
+        assert _live_tk_count() == 0, "run_gui() normal exit leaked Tk objects into cyclic GC"
 
-        def _run_gui_interrupt() -> None:
-            tk.Tk = _InterruptTk
+        def _run_gui_interrupt(tk_cls) -> BaseException:
+            tk.Tk = tk_cls
             try:
                 lk = SimLink(clock=ManualClock())
-                with pytest.raises(KeyboardInterrupt):
+                try:
                     app_main.run_gui(HandClient(lk), lk, "hand1-kb")
+                except KeyboardInterrupt as exc:
+                    return exc
             finally:
                 tk.Tk = orig_tk
+            raise AssertionError("expected KeyboardInterrupt")
 
-        _run_gui_interrupt()
-        assert _live_tk_count() == 0, "run_gui() KeyboardInterrupt exit leaked Tk/TkappType into cyclic GC"
+        for tk_cls in (_InterruptTk, _CallbackInterruptTk):
+            caught_kb = _run_gui_interrupt(tk_cls)
+            _assert_tb_has_no_tk(caught_kb)
+            assert _live_tk_count() == 0, f"{tk_cls.__name__} KeyboardInterrupt leaked Tk objects"
+            del caught_kb
 
         corrupt_poses = tmp_path / "corrupt_init_poses.json"
         corrupt_poses.write_text("{bad")
         orig_defaults = poses_mod.PoseStore.__init__.__defaults__
 
-        def _run_gui_init_fail() -> None:
+        def _run_gui_init_fail_before_widgets() -> BaseException:
             poses_mod.PoseStore.__init__.__defaults__ = (corrupt_poses,)
             try:
                 lk = SimLink(clock=ManualClock())
-                with pytest.raises(poses_mod.PoseFileError):
+                try:
                     app_main.run_gui(HandClient(lk), lk, "hand1-init-fail")
+                except poses_mod.PoseFileError as exc:
+                    return exc
             finally:
                 poses_mod.PoseStore.__init__.__defaults__ = orig_defaults
+            raise AssertionError("expected PoseFileError")
 
-        _run_gui_init_fail()
-        assert _live_tk_count() == 0, "run_gui() App.__init__ failure leaked Tk/TkappType into cyclic GC"
+        caught_early = _run_gui_init_fail_before_widgets()
+        _assert_tb_has_no_tk(caught_early)
+        assert _live_tk_count() == 0, "run_gui() pre-widget App.__init__ failure leaked Tk objects"
+        del caught_early
+
+        orig_redraw = app_main.App.redraw
+
+        def _run_gui_init_fail_after_widgets() -> BaseException:
+            def _boom_redraw(_self) -> None:
+                raise RuntimeError("redraw boom")
+
+            app_main.App.redraw = _boom_redraw  # type: ignore[method-assign]
+            try:
+                lk = SimLink(clock=ManualClock())
+                try:
+                    app_main.run_gui(HandClient(lk), lk, "hand1-init-post-widget-fail")
+                except RuntimeError as exc:
+                    return exc
+            finally:
+                app_main.App.redraw = orig_redraw  # type: ignore[method-assign]
+            raise AssertionError("expected RuntimeError")
+
+        caught_late = _run_gui_init_fail_after_widgets()
+        _assert_tb_has_no_tk(caught_late)
+        assert _live_tk_count() == 0, "run_gui() post-widget App.__init__ failure leaked Tk objects"
+        del caught_late
+
+        class _BadStore:
+            def names(self) -> list[str]:
+                raise RuntimeError("bad store names")
+
+        def _direct_app_init_fail_after_widgets() -> BaseException:
+            r = tk.Tk()
+            r.withdraw()
+            lk = SimLink(clock=ManualClock())
+            try:
+                app_main.App(r, HandClient(lk), lk, store=_BadStore())  # type: ignore[arg-type]
+            except RuntimeError as exc:
+                return exc
+            finally:
+                r.destroy()
+                r = None
+            raise AssertionError("expected RuntimeError")
+
+        caught_direct = _direct_app_init_fail_after_widgets()
+        _assert_tb_has_no_tk(caught_direct)
+        assert _live_tk_count() == 0, "direct App() post-widget failure leaked Tk objects"
+        del caught_direct
+
+        orig_body = simpledialog._QueryString.body
+
+        def _save_pose_tclerror() -> BaseException:
+            def _boom_body(self_dlg, master):
+                orig_body(self_dlg, master)
+                raise tk.TclError("dialog boom")
+
+            simpledialog._QueryString.body = _boom_body  # type: ignore[method-assign]
+            r = tk.Tk()
+            r.withdraw()
+            lk = SimLink(clock=ManualClock())
+            app = app_main.App(r, HandClient(lk), lk, store=PoseStore(tmp_path / "p_dlg.json"))
+            try:
+                try:
+                    app.save_pose()
+                except tk.TclError as exc:
+                    return exc
+            finally:
+                simpledialog._QueryString.body = orig_body  # type: ignore[method-assign]
+                app.close()
+                r = None
+            raise AssertionError("expected TclError")
+
+        caught_dlg = _save_pose_tclerror()
+        _assert_tb_has_no_tk(caught_dlg)
+        assert _live_tk_count() == 0, "save_pose() non-closing TclError leaked Tk objects"
+        del caught_dlg
     finally:
         if was_gc_enabled:
             gc.enable()
@@ -9520,7 +9641,7 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
     # (b) Carbon Reproducer A: background-thread gc.collect() right after run_gui() exits 0
     res_a = _run_sub(
         """
-import gc, threading, tkinter as tk, _tkinter
+import gc, threading, tkinter as tk
 from app.client import HandClient, SimLink
 from app.main import run_gui
 
@@ -9541,7 +9662,7 @@ def session():
         tk.Tk = orig_tk
 
 session()
-assert sum(1 for o in gc.get_objects() if isinstance(o, (orig_tk, _tkinter.TkappType))) == 0
+assert sum(1 for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable))) == 0
 t = threading.Thread(target=gc.collect)
 t.start()
 t.join()
@@ -9553,7 +9674,7 @@ t.join()
     # (c) Carbon Reproducer B: slow camera_landmarks (0.65 s > 0.5 s join timeout) exits 0 without Tcl_Panic
     res_b = _run_sub(
         """
-import gc, time, tkinter as tk, _tkinter
+import gc, time, tkinter as tk
 from app import teleop
 from app.client import HandClient, SimLink
 from app.main import App
@@ -9576,7 +9697,7 @@ def go():
     a.close()
 
 go()
-assert sum(1 for o in gc.get_objects() if isinstance(o, (tk.Tk, _tkinter.TkappType))) == 0
+assert sum(1 for o in gc.get_objects() if isinstance(o, (tk.Tk, tk.Misc, tk.Variable))) == 0
 time.sleep(0.30)
 """
     )
@@ -9608,6 +9729,208 @@ r2.destroy()
     assert res_c.returncode == 0, (res_c.returncode, res_c.stdout, res_c.stderr)
     assert res_c.stderr.strip() == "", res_c.stderr
 
+    # (e) R25 (NEON-R24-1/2, CARBON-R24-1, OPUS-R24-1): off-thread traceback drop & GC across ALL
+    # propagating exception paths must exit 0 with zero SIGTRAP / Tcl_AsyncDelete
+    off_thread_cases = {
+        "real_sigint_slow_cam_natural_gc": """
+import os, signal, time
+from app import teleop
+from app.client import HandClient, SimLink
+from app.main import run_gui
+
+def slow_cam(idx, stop=None):
+    time.sleep(0.08)
+    os.kill(os.getpid(), signal.SIGINT)
+    while stop is not None and not stop.is_set():
+        time.sleep(0.01)
+    time.sleep(0.65)
+    class _Node:
+        pass
+    for _ in range(5000):
+        a, b = _Node(), _Node()
+        a.x, b.x = b, a
+    return
+    yield
+
+teleop.camera_landmarks = slow_cam
+def session():
+    link = SimLink()
+    try:
+        run_gui(HandClient(link), link, "hand1", camera=0)
+    except KeyboardInterrupt as exc:
+        recorded = exc
+        return recorded
+    raise AssertionError("expected KeyboardInterrupt")
+
+box = [session()]
+assert box[0] is not None
+time.sleep(0.35)
+""",
+        "mainloop_and_callback_kbint_off_thread_drop": """
+import gc, threading, tkinter as tk
+from app.client import HandClient, ManualClock, SimLink
+from app.main import run_gui
+
+gc.disable()
+orig_tk = tk.Tk
+class DirectKbTk(orig_tk):
+    def mainloop(self, n=0):
+        self.withdraw()
+        raise KeyboardInterrupt
+
+class CallbackKbTk(orig_tk):
+    def mainloop(self, n=0):
+        self.withdraw()
+        self.after(20, lambda: self.report_callback_exception(KeyboardInterrupt, KeyboardInterrupt(), None))
+        return super().mainloop(n)
+
+def run_case(tk_cls):
+    tk.Tk = tk_cls
+    try:
+        link = SimLink(clock=ManualClock())
+        try:
+            run_gui(HandClient(link), link, "hand1")
+        except KeyboardInterrupt as exc:
+            caught = exc
+            return caught
+    finally:
+        tk.Tk = orig_tk
+    raise AssertionError("expected KeyboardInterrupt")
+
+box = [run_case(DirectKbTk), run_case(CallbackKbTk)]
+assert sum(1 for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable))) == 0
+def drop_off_thread():
+    box.clear()
+    gc.collect()
+t = threading.Thread(target=drop_off_thread)
+t.start()
+t.join()
+""",
+        "init_fail_before_widgets_off_thread_drop": f"""
+import gc, threading, tkinter as tk
+from pathlib import Path
+from app import poses
+from app.client import HandClient, ManualClock, SimLink
+from app.main import run_gui
+
+gc.disable()
+bad = Path({str(corrupt_poses)!r})
+poses.PoseStore.__init__.__defaults__ = (bad,)
+def session():
+    link = SimLink(clock=ManualClock())
+    try:
+        run_gui(HandClient(link), link, "hand1")
+    except poses.PoseFileError as exc:
+        caught = exc
+        return caught
+    raise AssertionError("expected PoseFileError")
+
+box = [session()]
+assert sum(1 for o in gc.get_objects() if isinstance(o, (tk.Tk, tk.Misc, tk.Variable))) == 0
+def drop_off_thread():
+    box.clear()
+    gc.collect()
+t = threading.Thread(target=drop_off_thread)
+t.start()
+t.join()
+""",
+        "init_fail_after_widgets_run_gui_and_direct_off_thread_drop": """
+import gc, threading, tkinter as tk
+from app.client import HandClient, ManualClock, SimLink
+from app.main import App, run_gui
+
+gc.disable()
+orig_redraw = App.redraw
+def boom_redraw(self):
+    raise RuntimeError("redraw boom")
+App.redraw = boom_redraw
+
+def session_run_gui():
+    link = SimLink(clock=ManualClock())
+    try:
+        run_gui(HandClient(link), link, "hand1")
+    except RuntimeError as exc:
+        caught = exc
+        return caught
+    raise AssertionError("expected RuntimeError")
+
+exc1 = session_run_gui()
+App.redraw = orig_redraw
+
+class BadStore:
+    def names(self):
+        raise RuntimeError("store boom")
+
+def session_direct_app():
+    r = tk.Tk()
+    r.withdraw()
+    link = SimLink(clock=ManualClock())
+    try:
+        App(r, HandClient(link), link, store=BadStore())
+    except RuntimeError as exc:
+        caught = exc
+        return caught
+    finally:
+        r.destroy()
+        r = None
+    raise AssertionError("expected RuntimeError")
+
+box = [exc1, session_direct_app()]
+del exc1
+assert sum(1 for o in gc.get_objects() if isinstance(o, (tk.Tk, tk.Misc, tk.Variable))) == 0
+def drop_off_thread():
+    box.clear()
+    gc.collect()
+t = threading.Thread(target=drop_off_thread)
+t.start()
+t.join()
+""",
+        "save_pose_non_closing_tclerror_off_thread_drop": f"""
+import gc, threading, tkinter as tk
+from pathlib import Path
+from tkinter import simpledialog
+from app.client import HandClient, ManualClock, SimLink
+from app.main import App
+from app.poses import PoseStore
+
+gc.disable()
+orig_body = simpledialog._QueryString.body
+def boom_body(self, master):
+    orig_body(self, master)
+    raise tk.TclError("dialog boom")
+simpledialog._QueryString.body = boom_body
+
+def session():
+    r = tk.Tk()
+    r.withdraw()
+    link = SimLink(clock=ManualClock())
+    app = App(r, HandClient(link), link, store=PoseStore(Path({str(tmp_path / "sub_dlg.json")!r})))
+    try:
+        try:
+            app.save_pose()
+        except tk.TclError as exc:
+            caught = exc
+            return caught
+    finally:
+        app.close()
+        r = None
+    raise AssertionError("expected TclError")
+
+box = [session()]
+assert sum(1 for o in gc.get_objects() if isinstance(o, (tk.Tk, tk.Misc, tk.Variable))) == 0
+def drop_off_thread():
+    box.clear()
+    gc.collect()
+t = threading.Thread(target=drop_off_thread)
+t.start()
+t.join()
+""",
+    }
+    for label, script in off_thread_cases.items():
+        res = _run_sub(script)
+        assert res.returncode == 0, (label, res.returncode, res.stdout, res.stderr)
+        assert "Tcl_AsyncDelete" not in res.stderr, (label, res.stderr)
+
 
 def test_r24_carbon_r23_2_tk_variables_bound_to_explicit_master_root(tmp_path: Path) -> None:
     """CARBON-R23-2: App.__init__ must bind all StringVar and DoubleVar instances to master=root
@@ -9615,7 +9938,7 @@ def test_r24_carbon_r23_2_tk_variables_bound_to_explicit_master_root(tmp_path: P
     and tk.NoDefaultRoot() succeeds without RuntimeError."""
     import sys
 
-    tk = pytest.importorskip("tkinter")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
     from tkinter import ttk
 
     try:
@@ -9723,11 +10046,16 @@ finally:
     assert res_nd.stderr.strip() == "", res_nd.stderr
 
 
-def test_r24_carbon_r23_3_import_errors_for_tk_dylib_and_pyserial(monkeypatch: pytest.MonkeyPatch) -> None:
-    """CARBON-R23-3: run_gui() must handle non-ModuleNotFoundError Tk ImportError (e.g. missing
-    libtk8.6.so) with a single CLI error mentioning --test-mode, and SerialLink.__init__ must wrap
-    missing pyserial ImportError into LinkError so --port exits cleanly with rc=1 and zero traceback."""
+def test_r24_carbon_r23_3_import_errors_for_tk_dylib_and_pyserial(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """CARBON-R23-3, CARBON-R24-2: run_gui() must handle non-ModuleNotFoundError Tk ImportError
+    (e.g. missing libtk8.6.so) with a single CLI error mentioning --test-mode, SerialLink.__init__
+    must wrap missing pyserial ImportError into LinkError so --port exits cleanly with rc=1 and
+    zero traceback, and pytest.importorskip(..., exc_type=ImportError) must skip Tk tests cleanly
+    when _tkinter raises plain ImportError."""
     import builtins
+    import os
     import sys
 
     from app import main as app_main
@@ -9814,6 +10142,49 @@ def test_r24_carbon_r23_3_import_errors_for_tk_dylib_and_pyserial(monkeypatch: p
         mp.setattr(builtins, "__import__", _fail_serial_import)
         with pytest.raises(LinkError, match=r"serial port support needs pyserial \(uv sync\)"):
             SerialLink("/dev/null")
+
+    # 3. CARBON-R24-2: pytest skips Tk tests cleanly (rc=0, 0 failures) when _tkinter raises plain ImportError
+    site_dir = tmp_path / "notk_importerror_site"
+    site_dir.mkdir()
+    (site_dir / "sitecustomize.py").write_text(
+        "import builtins\n"
+        "_real_import = builtins.__import__\n"
+        "def _fail_tk(name, *a, **kw):\n"
+        "    if name == '_tkinter':\n"
+        "        raise ImportError('libtk8.6.so: cannot open shared object file')\n"
+        "    return _real_import(name, *a, **kw)\n"
+        "builtins.__import__ = _fail_tk\n"
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = f"{site_dir}{os.pathsep}{ROOT}"
+    res_pytest = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "-W",
+            "error",
+            "-q",
+            "tests/test_app.py",
+            "tests/test_audit_20261207_fw_app.py",
+            "-k",
+            "test_gui_builds_and_drives_the_simulated_hand"
+            " or test_ctrl_c_out_of_the_window_sends_the_stop"
+            " or test_r24_carbon_r23_1"
+            " or test_r24_carbon_r23_2",
+        ],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert res_pytest.returncode == 0, (res_pytest.returncode, res_pytest.stdout, res_pytest.stderr)
+    assert "4 skipped" in res_pytest.stdout, (res_pytest.stdout, res_pytest.stderr)
+    assert "failed" not in res_pytest.stdout.lower(), (res_pytest.stdout, res_pytest.stderr)
 
 
 
