@@ -8457,14 +8457,39 @@ finally:
     orig_step = app_main.App.step
     modal_scheduled = False
     modal_ticks = 0
+    watchdog_armed = False
+    timed_out = False
+
+    def _destroy_toplevels(parent) -> None:
+        for w in list(parent.winfo_children()):
+            _destroy_toplevels(w)
+            if isinstance(w, tk.Toplevel):
+                try:
+                    w.destroy()
+                except tk.TclError:
+                    pass
+
+    def _watchdog(root_win) -> None:
+        nonlocal timed_out
+        timed_out = True
+        try:
+            _destroy_toplevels(root_win)
+            root_win.quit()
+        except tk.TclError:
+            pass
 
     def kb_modal_step(self) -> None:
-        nonlocal modal_scheduled, modal_ticks
+        nonlocal modal_scheduled, modal_ticks, watchdog_armed
         orig_step(self)
         if not modal_scheduled:
             modal_scheduled = True
             self.root.after(10, self.save_pose)
         elif any(isinstance(w, tk.Toplevel) for w in self.root.winfo_children()):
+            if not watchdog_armed:
+                watchdog_armed = True
+                # Bound regression in _report_callback_exception modal unwind so a wedge fails in < 3 s
+                # instead of hanging forever inside simpledialog's tkwait window (OPUS-R20-1).
+                self.root.after(1500, lambda r=self.root: _watchdog(r))
             modal_ticks += 1
             if modal_ticks == 2:
                 raise KeyboardInterrupt
@@ -8474,8 +8499,168 @@ finally:
         with pytest.raises(KeyboardInterrupt):
             app_main.run_gui(hc3, link3, "modal-cb-sigint-test")
 
+    assert not timed_out, (
+        "run_gui() wedged in modal tkwait window after in-process KeyboardInterrupt "
+        "(watchdog had to unwind dialog/mainloop)"
+    )
     assert cb_events == ["stop", "close"], cb_events
     assert not link3.sim.enabled and link3.sim.reason == "host"
+
+
+def test_r21_opus_r20_1_save_pose_closing_and_tclerror_guards(tmp_path: Path) -> None:
+    """OPUS-R20-1: pin all branches of App.save_pose() closing/TclError teardown guards
+    (app/main.py:508-518):
+    - closing already True or becoming True during askstring -> returns cleanly without saving;
+    - askstring raising tk.TclError while closing is True (or flips True during teardown) -> caught without saving;
+    - askstring raising tk.TclError while closing is False -> re-raised without saving;
+    - normal non-closing save -> persists pose and refreshes list."""
+    import tkinter as tk
+    from types import SimpleNamespace
+
+    from app import main as app_main
+    from app.poses import PoseStore
+    from cad import kinematics as K
+
+    refreshes = 0
+
+    class _FakeStatus:
+        def __init__(self) -> None:
+            self.value = ""
+
+        def set(self, val: str) -> None:
+            self.value = val
+
+    def _make_app(tag: str) -> app_main.App:
+        nonlocal refreshes
+        refreshes = 0
+        app = app_main.App.__new__(app_main.App)
+        app.tk = tk
+        app.root = object()
+        app.pose = K.home_pose()
+        app.store = PoseStore(tmp_path / f"poses_{tag}.json")
+        app.closing = False
+        app.note = ""
+        app.action_error = ""
+        app.tick_error = ""
+        app.camera_error = ""
+        app.status = _FakeStatus()
+
+        def _refresh() -> None:
+            nonlocal refreshes
+            refreshes += 1
+
+        app.refresh_list = _refresh
+        return app
+
+    # 1a. self.closing already True when askstring returns a valid name -> must NOT save or refresh
+    app = _make_app("closing_before")
+    app.closing = True
+    app.simpledialog = SimpleNamespace(askstring=lambda *_a, **_k: "already_closing")
+    app.save_pose()
+    assert app.store.names() == []
+    assert refreshes == 0
+
+    # 1b. self.closing becomes True while askstring is open and returns a non-empty name -> must NOT save
+    app = _make_app("closing_during")
+
+    def _ask_close_then_return(*_a, **_k) -> str:
+        app.closing = True
+        return "late"
+
+    app.simpledialog = SimpleNamespace(askstring=_ask_close_then_return)
+    app.save_pose()
+    assert app.store.names() == []
+    assert refreshes == 0
+
+    # 2a. askstring raises tk.TclError while self.closing is already True -> caught cleanly, nothing saved
+    app = _make_app("tclerror_closing_true")
+    app.closing = True
+
+    def _ask_tcl_err(*_a, **_k) -> str:
+        raise tk.TclError("bad window path name")
+
+    app.simpledialog = SimpleNamespace(askstring=_ask_tcl_err)
+    app.save_pose()
+    assert app.store.names() == []
+    assert refreshes == 0
+
+    # 2b. askstring flips self.closing = True (teardown race) and raises tk.TclError -> caught cleanly
+    app = _make_app("tclerror_teardown_race")
+
+    def _ask_teardown_tcl_err(*_a, **_k) -> str:
+        app.closing = True
+        raise tk.TclError("application has been destroyed")
+
+    app.simpledialog = SimpleNamespace(askstring=_ask_teardown_tcl_err)
+    app.save_pose()
+    assert app.store.names() == []
+    assert refreshes == 0
+
+    # 3. askstring raises tk.TclError while self.closing is False -> MUST re-raise, nothing saved
+    app = _make_app("tclerror_closing_false")
+    app.closing = False
+    app.simpledialog = SimpleNamespace(askstring=_ask_tcl_err)
+    with pytest.raises(tk.TclError, match="bad window path name"):
+        app.save_pose()
+    assert app.store.names() == []
+    assert refreshes == 0
+
+    # 4. Positive control: non-closing save persists and refreshes list once
+    app = _make_app("normal_save")
+    app.closing = False
+    app.simpledialog = SimpleNamespace(askstring=lambda *_a, **_k: "ok_pose")
+    app.save_pose()
+    assert app.store.names() == ["ok_pose"]
+    assert refreshes == 1
+
+
+def test_r21_opus_r20_2_nan_rail_stops_enabled_hand_in_sim() -> None:
+    """OPUS-R20-2: while the hand is enabled, a NaN rail reading counts as low for RAIL_LOW_PERIODS
+    control periods and stops SimulatedHand with reason 'rail' and all outputs off (app/sim.py:235-238)."""
+    hand = SimulatedHand()
+    hand.begin(0)
+    t = 0
+    assert hand.handle("E", t) == (True, "OK E")
+    assert hand.enabled and hand.oe and len(hand.pulses) == len(P.JOINTS)
+
+    # A NaN dip shorter than RAIL_LOW_PERIODS is ridden out and resets once rail recovers
+    hand.rail_v = float("nan")
+    for i in range(P.RAIL_LOW_PERIODS - 1):
+        t += P.CONTROL_PERIOD_MS
+        hand.tick(t)
+        assert hand.enabled and hand.oe and hand.low_rail == i + 1
+        assert len(hand.pulses) == len(P.JOINTS)
+    hand.rail_v = P.SERVO_BUS_V
+    t += P.CONTROL_PERIOD_MS
+    hand.tick(t)
+    assert hand.enabled and hand.oe and hand.low_rail == 0
+
+    # Refresh command timer so timeout cannot mask the rail stop
+    assert hand.handle("H", t) == (True, "OK H")
+
+    # Sustained NaN for RAIL_LOW_PERIODS ticks stops the enabled hand with reason 'rail'
+    hand.rail_v = float("nan")
+    for i in range(P.RAIL_LOW_PERIODS - 1):
+        t += P.CONTROL_PERIOD_MS
+        hand.tick(t)
+        assert hand.enabled and hand.oe and hand.low_rail == i + 1
+        assert len(hand.pulses) == len(P.JOINTS)
+        ok, reply = hand.handle("Q", t)
+        assert ok and reply is not None and reply.startswith("Q 1 none "), reply
+
+    t += P.CONTROL_PERIOD_MS
+    hand.tick(t)
+    assert not hand.enabled and hand.reason == "rail" and not hand.oe
+    assert hand.pulses == {}
+    ok, reply = hand.handle("Q", t)
+    assert ok and reply is not None and reply.startswith("Q 0 rail "), reply
+
+    # Restoring rail voltage does not auto-re-enable; E still requires a fresh P
+    hand.rail_v = P.SERVO_BUS_V
+    t += P.CONTROL_PERIOD_MS
+    hand.tick(t)
+    assert not hand.enabled and hand.reason == "rail" and not hand.oe and hand.pulses == {}
+    assert hand.handle("E", t) == (False, "ERR send P first: after a stop E needs a new pose")
 
 
 def test_r20_carbon_r19_2_v_sync_tag_64_char_cap_parity_and_gen_config_bounds(

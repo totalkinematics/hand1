@@ -89,7 +89,10 @@ def _script(seed: int = 3) -> list[tuple[str, int, str]]:
             ("B", "0 0"), ("C", "E"), ("C", "Q"), ("B", "0 1"), ("C", "P " + " ".join(["0"] * N)), ("C", "E"),
             ("R", "4.0"), ("C", "E"), ("C", "Q"), ("R", "5.5"), ("C", "P " + " ".join(["10"] * N)), ("C", "E"),
             ("C", "X"), ("C", "E"), ("C", "S J02 30"), ("C", "E"), ("C", "Q"), ("C", "P " + " ".join(["15"] * N)),
-            ("C", "E"), ("T", 2), ("R", "nan"), ("C", "E"), ("R", "5.5"), ("C", "P " + " ".join(["0"] * N)), ("C", "E")]  # fmt: skip
+            ("C", "E"), ("T", 2), ("R", "nan"), ("C", "E"), ("R", "5.5"), ("C", "P " + " ".join(["0"] * N)), ("C", "E"),
+            # OPUS-R20-2: NaN rail while enabled stays on for RAIL_LOW_PERIODS - 1 ticks (Q 1 none), then stops (Q 0 rail)
+            ("R", "nan"), ("T", P.RAIL_LOW_PERIODS - 1), ("C", "Q"), ("C", "Q"), ("R", "5.5"),
+            ("C", "P " + " ".join(["0"] * N)), ("C", "E")]  # fmt: skip
     for kind, arg in rail:
         if kind == "T":
             tick(arg)

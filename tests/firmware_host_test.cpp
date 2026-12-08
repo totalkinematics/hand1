@@ -445,6 +445,30 @@ static void test_rail_sense() {
   CHECK(!c.handle("E", t, r, sizeof r) && std::strcmp(r, "ERR send P first: after a stop E needs a new pose") == 0);  // the rail stop was a stop
   CHECK(c.handle(pose_cmd(at_mid).c_str(), t, r, sizeof r));
   CHECK(c.handle("E", t, r, sizeof r) && c.enabled() && f.oe);
+
+  // OPUS-R20-2: while enabled, a NaN rail reading counts as low for RAIL_LOW_PERIODS periods and stops with reason rail.
+  f.rail = NAN;  // a NaN dip shorter than RAIL_LOW_PERIODS is ridden out when rail recovers
+  for (int i = 0; i < RAIL_LOW_PERIODS - 1; ++i) {
+    c.tick(t += 10);
+    CHECK(c.enabled() && f.oe);
+  }
+  f.rail = 5.5f;
+  c.tick(t += 10);
+  CHECK(c.enabled() && f.oe);
+  CHECK(c.handle("H", t, r, sizeof r));  // keep command timeout well away from the rail stop
+  f.rail = NAN;
+  for (int i = 0; i < RAIL_LOW_PERIODS - 1; ++i) {
+    c.tick(t += 10);
+    CHECK(c.enabled() && f.oe);
+  }
+  c.tick(t += 10);
+  CHECK(!c.enabled() && std::strcmp(c.stop_reason(), "rail") == 0 && !f.oe);
+  CHECK(c.handle("Q", t, r, sizeof r) && std::strncmp(r, "Q 0 rail ", 9) == 0);
+  f.rail = 5.5f;  // rail returning does not re-enable, and E still waits for P
+  const int pulses_after_nan = f.pulses;
+  c.tick(t += 10);
+  CHECK(!c.enabled() && std::strcmp(c.stop_reason(), "rail") == 0 && !f.oe && f.pulses == pulses_after_nan);
+  CHECK(!c.handle("E", t, r, sizeof r) && std::strcmp(r, "ERR send P first: after a stop E needs a new pose") == 0);
 }
 
 // H1E-12: E is refused while a PCA9685 does not answer, after asking it to set up again, so a board that comes back
