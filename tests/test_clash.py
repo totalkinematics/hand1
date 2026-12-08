@@ -425,18 +425,28 @@ def test_wrist_tendon_path_fits_its_rope_liner_and_crimp(forearm_cad):
     for (x, y), name in zip(W.pitch_anchor_xy(), ("P+", "P-")):
         assert runs[name][0][:2] == pytest.approx((x, y)), "the pitch rope starts where it leaves its sector"
 
-    # Hand mount: rope through each deep ear, and stacked 4.0 x 1.0 mm backing washer pair + flat crimp in its Ø4.2 x 3.7 mm counterbore.
+    # Hand mount: rope through each deep ear, and stacked 4.0 x 1.0 mm backing washer pair + real >= 2.20 mm #2 crimp + 0.50 mm stub in its Ø4.2 x 3.7 mm counterbore (0.0000 mm^3 clash against mount, palm, and thumb_base).
+    from cad import palm as PL
+    from cad import thumb as TH
+
+    palm_part, thumb_base = PL.palm(), TH.thumb_base()
     wide, thick = P.WRIST_FERRULE_SEAT
     top, depth = P.WRIST_TO_PALM, P.WRIST_FERRULE_SEAT_DEPTH
     w_od, w_t = P.WRIST_WASHER_OD, P.WRIST_WASHER_T
     assert P.WRIST_MOUNT_T + P.WRIST_YAW_EAR_DROP - depth >= P.MIN_WALL
+    assert depth - w_t >= 2.70 - 1e-6, "ear counterbore lacks >= 2.70 mm headroom for 2.20 mm #2 crimp + 0.50 mm stub above 1.0 mm washer stack"
+    z_w_top = top - depth + w_t
     for x, y in W.yaw_anchor_xy():
         assert hit(mount, rod(bore, x, y, W.EAR_Z0, top)) == pytest.approx(0.0, abs=1e-6)
         assert hit(mount, rod(P.WRIST_TENDON_BORE + 0.2, x, y, W.EAR_Z0, top - depth)) > 0.0
-        washer = W._zcyl(w_od / 2 - 0.01, top - depth + 0.01, top - depth + w_t, x, y)
+        washer = W._zcyl(w_od / 2 - 0.01, top - depth + 0.01, z_w_top, x, y)
         assert hit(mount, washer) == pytest.approx(0.0, abs=1e-6), "backing washer pair in ear counterbore"
-        crimp = W._box(x - thick / 2 + 0.01, x + thick / 2 - 0.01, y - wide / 2 + 0.01, y + wide / 2 - 0.01, top - depth + w_t + 0.01, top)
-        assert hit(mount, crimp) == pytest.approx(0.0, abs=1e-6), "crimp above washer pair in ear counterbore"
+        crimp = W._box(x - thick / 2 + 0.01, x + thick / 2 - 0.01, y - wide / 2 + 0.01, y + wide / 2 - 0.01, z_w_top + 0.01, z_w_top + 2.20)
+        stub = W._zcyl(P.WRIST_TENDON_WIRE_DIAMETER / 2, z_w_top + 2.20, z_w_top + 2.70, x, y)
+        crimp_hw = crimp.union(stub)
+        assert hit(mount, crimp_hw) == pytest.approx(0.0, abs=1e-6), "2.20 mm #2 crimp + 0.50 mm stub above washer pair clashes with mount"
+        assert hit(palm_part, crimp_hw) == pytest.approx(0.0, abs=1e-6), "2.20 mm #2 crimp + 0.50 mm stub clashes with palm"
+        assert hit(thumb_base, crimp_hw) == pytest.approx(0.0, abs=1e-6), "2.20 mm #2 crimp + 0.50 mm stub clashes with thumb_base"
         assert hit(mount, washer.translate((0, 0, -0.5))) > 0.0  # the counterbore is blind
 
     # Ring: the rope lies in each sector's groove over the whole wrap, and passes the anchor lug.

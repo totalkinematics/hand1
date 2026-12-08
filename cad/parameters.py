@@ -366,22 +366,30 @@ MG90S_HORN_HUB_D, MG90S_HORN_HUB_H = 7.0, 4.0  # stock single-arm horn (nominal,
 MG90S_HORN_ARM_W, MG90S_HORN_ARM_T, MG90S_HORN_ARM_LEN = 5.5, 2.0, 4.5  # arm trimmed to 4.5 mm from the centre
 HORN_SCREW_CLEAR, HORN_SCREW_HEAD_D, HORN_SCREW_HEAD_H = 2.4, 4.4, 1.0
 SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat depth in wrist ring sector lug
-# MG90S mirrored forward-tangent servo_spool_cw / servo_spool_ccw positive-retention +Z open-top #1 crimp
-# anchors (audit 2026-12-07, NEON-R3-2, CARBON-R3-2, NEON-R4-3, OPUS-R4-2):
+# MG90S mirrored forward-tangent servo_spool_cw / servo_spool_ccw positive-retention bore-normal
+# stepped-cap #1 crimp anchors (audit 2026-12-07, NEON-R3-2, CARBON-R3-2, NEON-R4-3, OPUS-R4-2,
+# CARBON-R4-1):
 # - Mirrored pair (servo_spool_cw for the 7 side*col > 0 slots where G0=CW/G1=CCW; servo_spool_ccw for the 8
 #   side*col < 0 slots where G0=CCW/G1=CW) so ALL 30 MG90S tendons enter their 1.00 mm chordal bores in the
-#   forward winding direction (<= 59 deg bend, zero 122-131 deg backward hairpins);
-# - Recessed open-top crimper deck at z = SERVO_SPOOL_DECK_Z = 6.47 mm (1.203 mm intact 360 deg top flange
-#   above Groove 1) plus a 0.70 mm deep tangential locating crimp pocket (SERVO_SPOOL_POCKET, floor z = 5.77 mm)
-#   at each bore exit (r = 4.66 mm, 132 deg / 228 deg) capturing the 1.90 x 1.00 x 1.50 mm flat #1 crimp + 0.3 mm
-#   tail below z = 7.57 mm so even the full half-diagonal envelope clears all 30 overhead liners by >= 0.31 mm.
-SERVO_SPOOL_DECK_Z = 6.47
-SERVO_SPOOL_DECK_R = (3.40, 7.60)  # (central M2 boss outer r, outer flange rim inner r)
-SERVO_SPOOL_POCKET = (1.60, 2.20, 0.70)  # (radial width, tangential length, depth below DECK_Z -> floor z = 5.77 mm; OPUS-R4-2)
+#   forward winding direction (<= 61.5 deg bend, zero 122-131 deg backward hairpins);
+# - Full 1.733 mm intact 360 deg top flange above Groove 1 (z = 5.267..7.00 mm) plus a compact 0.75 mm
+#   stepped central anchor cap (r = 5.65 mm, z = 7.00..7.75 mm, inside the liner-free r <= 5.65 mm core)
+#   relieved cleanly forward of both bore-normal bearing walls (zero outer rim slivers, M2 boss wall >= 1.26 mm);
+# - Both 1.00 mm chordal bores exit strictly normally (90.0 deg incidence, zero grazing open slot, zero
+#   < 0.80 mm feather-edge roof, zero blind step at exit) through upward-facing self-supporting bore-normal
+#   bearing walls (2.065 mm^2 solid PETG bearing area with >= 1.98 mm unbroken PETG behind the entire bore
+#   perimeter, >= 1.05 mm vertical PETG roof above Groove 1 bore and >= 1.50 mm above Groove 0 bore) into
+#   open-top locating #1 crimp pockets (floor z = 5.50 mm, width 1.96 mm, coaxial length 2.00 mm), clearing
+#   all 30 overhead PTFE liners (>= +0.37 mm cap, >= +0.60 mm seated crimp + tail) and P+ wrist rope (>= +0.96 mm).
+SERVO_SPOOL_CAP_R = 5.65  # stepped central anchor cap radius above z = SPOOL_HEIGHT = 7.00 mm (CARBON-R4-1)
+SERVO_SPOOL_CAP_Z = 7.75  # stepped central anchor cap top z (0.75 mm above SPOOL_HEIGHT; CARBON-R4-1)
+SERVO_SPOOL_POCKET_Z = 5.50  # open-top bore-normal #1 crimp pocket floor z (1.30 mm above z = 4.20 mm horn hub)
+SERVO_SPOOL_POCKET = (1.96, 2.00, 1.50)  # (width across bore, coaxial length along +d, depth below z = 7.00 mm top flange)
 SERVO_SPOOL_ANCHOR_BORE = 1.00  # passes 0.50 mm bare wire (ream with 1.0 mm hand drill); blocks 1.30 mm uncrimped & 1.90x1.00 flat #1 tubes (NEON-R4-3)
-SERVO_SPOOL_ANCHOR_R = 4.66  # bore exit radius in crimp pocket floor z = 5.77 mm (real half-width +0.95 -> +0.51 mm, half-diag +1.21 -> +0.31 mm liner gap)
-SERVO_SPOOL_ANCHOR_ANG = ((270.0, 228.0), (90.0, 132.0))  # (groove entry deg, pocket exit deg) for parity="cw" (G0=CW, G1=CCW); parity="ccw" mirrors across XZ
-SERVO_SPOOL_ANCHOR_Z_IN = (1.88, 4.85)  # groove root entry z for grooves 0 and 1
+SERVO_SPOOL_ANCHOR_R = 4.53  # bore exit radius on the bore-normal bearing wall (r <= 5.65 mm liner-free core)
+SERVO_SPOOL_ANCHOR_ANG = ((270.0, 232.0), (90.0, 128.0))  # (groove entry deg, bore-normal seat deg) for parity="cw" (G0=CW, G1=CCW); parity="ccw" mirrors across XZ
+SERVO_SPOOL_ANCHOR_Z_IN = (1.85, 4.85)  # groove root entry z for grooves 0 and 1
+SERVO_SPOOL_ANCHOR_Z_OUT = (5.88, 6.22)  # bore exit center z on the bore-normal bearing walls for grooves 0 and 1 (CARBON-R4-1)
 SHELL_EAR_Z = (-32.0, -115.0, -180.0, -262.0)  # clamshell ears: M3 bolt through shell, spine, shell. Two rows on each printed length of a shell, none on a joint
 SHELL_EAR_REACH, SHELL_EAR_T, SHELL_EAR_LEN, SHELL_EAR_BOLT_X = 8.0, 4.0, 10.0, 42.0
 M3_NUT_AF, M3_NUT_T = 5.5, 2.4

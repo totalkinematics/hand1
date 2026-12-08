@@ -716,8 +716,8 @@ def _wrist() -> list[Step]:
              f"(run, {_wrist_turns()[0]} turns in the {fmt(P.WRIST_SPOOL_GROOVE_W, 2)} mm groove, {_rope_spare()} mm spare). Drop {P.WRIST_WASHER_STACK} stacked backing washers ({fmt(P.WRIST_WASHER_T)} mm pair) into each Ø{fmt(w_cb)} × {fmt(P.WRIST_FERRULE_SEAT_DEPTH)} mm ear counterbore, thread down, and crimp a #2 tube flat on top ({fmt(P.WRIST_FERRULE_SEAT_DEPTH - P.WRIST_WASHER_T)} mm headroom, flush below palm).",
              "assembly 9 (yaw), decisions M22", printed=["wrist_hand_mount"], hw=[("crimp2", 2), ("washer_wrist", 2 * P.WRIST_WASHER_STACK)], extra=[("rope08", "2 lengths")],
              tools=["crimper", "cutters", "eyes"], fig=s4, key="yaw-anchors",
-             checks=[Check("These two crimps and washers are covered by the palm in [[mount]]. Seat them flush inside the counterbores now.")]),
-        Step(4, "Hand mount onto the palm", f"Bolt the hand mount to the palm's proximal face with four {_screw_label('mount')}s.",
+             checks=[Check("Lay a straightedge across the top face over both ear counterbores now to confirm both washer pairs sit flat and both crimps + 0.5 mm stubs sit flush below the top face: solid palm and thumb base permanently cover them in [[mount]] (removing palm_cover does not expose them).")]),
+        Step(4, "Hand mount onto the palm", f"After passing the straightedge flush check on both ear counterbores ([[yaw-anchors]]), bolt the hand mount to the palm's proximal face with four {_screw_label('mount')}s.",
              "assembly 7.3", hw=[("screw_mount", len(P.WRIST_BOLTS))], tools=["hex"], fig=s5, key="mount"),
         Step(4, "Yaw pivots (J17)", f"Lower the hand mount's cheeks over the ring and press the other two {fmt(P.BEARING_AXLE_D)} × "
              f"{fmt(S.WRIST_DOWEL_LEN)} mm dowels through the cheeks into the ring bearings. Lead each yaw rope down beside its eyelet lug.",
@@ -935,8 +935,8 @@ def _forearm() -> list[Step]:
              f"Match each joint to its mirrored spool so every tendon enters forward tangentially: <code>servo_spool_cw</code> on J01, J04, J05, J08, J09, J12, J13 and "
              f"<code>servo_spool_ccw</code> on J02, J03, J06, J07, J10, J11, J14, J15. Trim each single-arm horn to {fmt(P.MG90S_HORN_ARM_LEN)} mm from its centre, fit it in the spool's "
              "pocket (mark the horn-arm side on the rim), and clock each spool on its centred servo with the horn arm pointing straight toward "
-             "the spine's +X (radial/thumb) edge — 9 o'clock looking onto the +Y dorsal face (wrist at 12 o'clock; deck exits at 1:25 and 4:35, G0 inner at 1:25 on CW and 4:35 on CCW) "
-             "and 3 o'clock on the -Y palmar face (deck exits at 7:25 and 10:35, G0 inner at 7:25 on CW and 10:35 on CCW). Fix with the horn screw.", "assembly 8.4",
+             "the spine's +X (radial/thumb) edge — 9 o'clock looking onto the +Y dorsal face (wrist at 12 o'clock; pocket exits at 1:16 and 4:44, G0 inner at 1:16 on CW and 4:44 on CCW) "
+             "and 3 o'clock on the -Y palmar face (pocket exits at 7:16 and 10:44, G0 inner at 7:16 on CW and 10:44 on CCW). Fix with the horn screw.", "assembly 8.4",
              printed=["servo_spool_cw", "servo_spool_ccw"],
              show=[("servo_spool_cw", "servo_spool_cw (J01/04/05/08/09/12/13)", D.PRINTED["servo_spool_cw"].qty),
                    ("servo_spool_ccw", "servo_spool_ccw (J02/03/06/07/10/11/14/15)", D.PRINTED["servo_spool_ccw"].qty)],
@@ -1317,7 +1317,7 @@ def _tendons() -> list[Step]:
              "inner seat goes in the groove nearer the servo, round the side of the spool that faces the middle of the forearm; the rope "
              f"from an outer seat goes in the other groove, round the spool's outer side. Through the shell's windows, wind each {turns} turns "
              f"(one full extra turn past the anchor — at most two side-by-side passes in the {fmt(P.SERVO_SPOOL_GROOVE_W)} mm groove), push its end up "
-             f"through the angled {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm forward-tangent chordal bore into the {fmt(P.SERVO_SPOOL_POCKET[2])} mm-deep locating crimp pocket on the spool's recessed open-top crimp deck, and thread its second "
+             f"through the angled {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm forward-tangent chordal bore out its bore-normal bearing wall into the open-top locating crimp pocket (stepped cap), and thread its second "
              "#1 crimp tube onto the wire. Leave that crimp loose until calibration. The four wrist ropes are already at their spools ([[wristropes]]): "
              f"wind each pitch rope round its groove through the dorsal shell's last window (one full extra turn in the {fmt(P.WRIST_SPOOL_GROOVE_W, 2)} mm groove, up to two side-by-side passes across the stroke, never a third pass), push its straight end "
              f"through the angled {fmt(P.WRIST_TENDON_BORE)} mm chordal bore into the open-top crimp bay, drop a stacked pair of {P.WRIST_WASHER_STACK} No. 0 316 SS backing washers ({fmt(P.WRIST_WASHER_T)} mm pair) into the bay's perpendicular washer pocket over the wire, and thread a #2 crimp tube onto it; "
@@ -1517,8 +1517,8 @@ def _calibration() -> list[Step]:
              extra=[("labels", ""), ("paint_pen", "")], tools=["computer"], code=code_blocks("calibration.md", "## 2. Centre the servos")[0]),
         Step(8, "Set each tendon pair", f"One joint at a time{', all but ' + unrouted if unrouted else ''}, with the hand powered and every servo holding "
              "its centre: check the joint's witness mark lines up, set it to mid-range with the gauge, pull both tendons taut without moving "
-             "the joint or the mark, squeeze each second crimp flat straight down through the shell window flush against the spool's recessed open-top "
-             "locating crimp pocket on the recessed open-top deck (or against the wrist spool's stacked pair of No. 0 316 SS backing washers in its perpendicular pocket), trim the tail flush (~0.3 mm on MG90S spools, 1–2 mm on wrist spools), and press Enter. Each "
+             "the joint or the mark, squeeze each second crimp flat straight down through the shell window coaxially against the bore-normal bearing wall inside the MG90S spool's open-top "
+             "locating crimp pocket (or against the wrist spool's stacked pair of No. 0 316 SS backing washers in its perpendicular pocket), trim the tail flush (~0.3 mm on MG90S spools, 1–2 mm on wrist spools), and press Enter. Each "
              f"joint must then hold its angle with less than {play}° of play.", "calibration 1, 3", tools=["gauge", "crimper", "computer"],
              code=code_blocks("calibration.md", "## 3. Set the tendons")[0]),
         Step(8, "Trim each joint", f"Hold mid-range, measure the joint, and set its trim to minus the error times the joint's ratio (a "
@@ -1550,8 +1550,8 @@ def _calibration() -> list[Step]:
                            "(the code is in calibration section 5). A change of more than 5° goes to the design's owner with the numbers: it "
                            "needs a tensioner or a new channel, not a trim.")]),
         Step(8, "Cover on, trims written down", f"Run each gesture in the app{' but ' + ' and '.join(skip) if skip else ''} and look for rubbing. "
-             "Inspect all four hand-end wrist anchor seats (hand-mount ear counterbores and ring pitch lug faces) and their stacked No. 0 316 SS backing washers "
-             "for flat seating and zero PETG creep, then fit the palm cover with four "
-             f"{_screw_label('cover')}s. Write down <code>hc.trims()</code> with the date.", "calibration 6", printed=["palm_cover"],
+             "Inspect the externally visible wrist anchor seats (both <code>wrist_ring</code> pitch lug flat faces and all four wrist spool perpendicular washer pockets through the shell windows) "
+             "and their stacked No. 0 316 SS backing washers for flat seating and zero PETG creep, and check J17 yaw play/preload by hand (&lt; 2°; the hand-mount ear counterbores are permanently buried under solid palm and thumb base and were straightedge-checked in [[yaw-anchors]]). "
+             f"Then fit the palm cover with four {_screw_label('cover')}s and write down <code>hc.trims()</code> with the date.", "calibration 6", printed=["palm_cover"],
              hw=[("screw_cover", len(P.PALM_COVER_SCREWS))], tools=["hex", "computer"], fig=s_cover),
     ]  # fmt: skip

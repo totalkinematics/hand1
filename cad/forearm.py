@@ -747,41 +747,107 @@ def servo_spool_parity(side: int, col: int) -> str:
 
 
 def servo_spool_anchors(parity: str = "cw") -> tuple[dict, dict]:
-    """Forward-tangent chordal 1.00 mm through-bores and recessed tangential locating crimp
+    """Forward-tangent chordal 1.00 mm through-bores and bore-normal open-top locating crimp
     pockets for mirrored MG90S spools (`servo_spool_cw`, `servo_spool_ccw`; audit 2026-12-07,
-    NEON-R3-2, CARBON-R3-2, NEON-R4-3, OPUS-R4-2).
+    NEON-R3-2, CARBON-R3-2, NEON-R4-3, OPUS-R4-2, CARBON-R4-1).
 
     Every active MG90S tendon enters its 1.00 mm (SERVO_SPOOL_ANCHOR_BORE) chordal bore in the
-    true forward winding direction (<= 58.5 deg bend across all 30 tendons, zero 122-131 deg
-    backward hairpins) and exits into a 2.20 mm tangential x 1.60 mm radial x 0.70 mm deep
-    locating crimp pocket (floor z = 5.77 mm, below the z = 6.47 mm crimper-jaw deck) at
-    r = 4.66 mm (132 deg / 228 deg). All three groove flanges stay intact 360 deg, the
-    1.90 x 1.00 x 1.50 mm flat #1 crimp + 0.3 mm tail sits positively captured inside r <= 5.61 mm,
-    z <= 7.57 mm (clearing all 30 overhead PTFE liners by >= +0.51 mm at real half-width and
-    >= +0.31 mm even at full half-diagonal), and 2.50 x 4.50 mm crimper jaws descend straight
-    down through all 15 forearm shell windows onto z = 6.47 mm."""
+    true forward winding direction (<= 61.5 deg bend across all 30 tendons, zero 122-131 deg
+    backward hairpins) and exits strictly normally (90.0 deg incidence, zero grazing open slot,
+    zero < 0.80 mm feather-edge overhang roof, zero blind exit step) through an upward-facing
+    self-supporting bore-normal bearing wall (2.065 mm^2 solid PETG bearing area with >= 1.98 mm
+    unbroken PETG behind the entire bore perimeter, >= 1.05 mm roof above Groove 1 bore and
+    >= 1.50 mm above Groove 0 bore) into a 1.96 mm wide x 2.00 mm coaxial open-top locating crimp
+    pocket (floor z = 5.50 mm) inside a compact 0.75 mm stepped central anchor cap (r = 5.65 mm,
+    z = 7.00..7.75 mm) above the intact 1.733 mm 360 deg top flange. Both the stepped cap and
+    seated #1 crimps + 0.3 mm tails clear all 30 overhead PTFE liners (>= +0.37 mm cap, >= +0.60 mm
+    seated crimp) and P+ wrist rope (>= +0.96 mm), and 2.50 x 4.50 mm crimper jaws descend straight
+    down through all 15 forearm shell windows."""
     if parity not in SERVO_SPOOL_PARITIES:
         raise ValueError(f"unknown servo spool parity {parity!r}")
     r_gr = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2
     r_out = P.SERVO_SPOOL_ANCHOR_R
-    z_deck = P.SERVO_SPOOL_DECK_Z
-    z_pkt = z_deck - P.SERVO_SPOOL_POCKET[2]
+    z_fl = P.SERVO_SPOOL_POCKET_Z
+    z_cap = P.SERVO_SPOOL_CAP_Z
     out = []
     for k in range(2):
         a_in_d, a_out_d = P.SERVO_SPOOL_ANCHOR_ANG[k]
         if parity == "ccw":
             a_in_d, a_out_d = (360.0 - a_in_d) % 360.0, (360.0 - a_out_d) % 360.0
         a_in, a_out = math.radians(a_in_d), math.radians(a_out_d)
-        z_in = P.SERVO_SPOOL_ANCHOR_Z_IN[k]
-        entry = (r_gr * math.cos(a_in), r_gr * math.sin(a_in), z_in)
-        seat = (r_out * math.cos(a_out), r_out * math.sin(a_out), z_pkt)
-        out.append({"groove": k, "entry": entry, "seat": seat, "z_floor": z_pkt, "z_deck": z_deck, "parity": parity})
+        entry = (r_gr * math.cos(a_in), r_gr * math.sin(a_in), P.SERVO_SPOOL_ANCHOR_Z_IN[k])
+        seat = (r_out * math.cos(a_out), r_out * math.sin(a_out), P.SERVO_SPOOL_ANCHOR_Z_OUT[k])
+        dx, dy, dz = seat[0] - entry[0], seat[1] - entry[1], seat[2] - entry[2]
+        L = math.sqrt(dx * dx + dy * dy + dz * dz)
+        h_xy = math.hypot(dx, dy)
+        out.append(
+            {
+                "groove": k,
+                "entry": entry,
+                "seat": seat,
+                "u_xy": (dx / h_xy, dy / h_xy),
+                "d3": (dx / L, dy / L, dz / L),
+                "z_floor": z_fl,
+                "z_cap": z_cap,
+                "parity": parity,
+            }
+        )
     return (out[0], out[1])
+
+
+def _servo_spool_pocket_bounds(anc: dict) -> tuple[cq.Plane, cq.Workplane, cq.Workplane, float, float]:
+    """Return `(wpl, half_fwd, half_back, x_back, x_fwd)` for the bore-normal bearing plane at `seat`."""
+    bx, by, bz = anc["seat"]
+    ux, uy = anc["u_xy"]
+    dx, dy, dz = anc["d3"]
+    elev = math.asin(dz)
+    wpl = cq.Plane(origin=(bx, by, bz), xDir=(-uy, ux, 0.0), normal=(dx, dy, dz))
+    half_fwd = cq.Workplane(wpl).rect(20.0, 20.0).extrude(10.0)
+    half_back = cq.Workplane(wpl).rect(20.0, 20.0).extrude(-15.0)
+    x_back = -(anc["z_cap"] - bz) * math.tan(elev) - 0.2
+    x_fwd = P.SERVO_SPOOL_POCKET[1] * math.cos(elev) + 0.50 * math.sin(elev)
+    return wpl, half_fwd, half_back, x_back, x_fwd
+
+
+def _servo_spool_pocket(k: int, parity: str = "cw") -> cq.Workplane:
+    """Open-top bore-normal locating #1 crimp pocket (floor z = SERVO_SPOOL_POCKET_Z = 5.50 mm)
+    bounded behind by the upward-facing bearing wall strictly perpendicular to bore axis `d`
+    (OPUS-R4-2, CARBON-R4-1)."""
+    anc = servo_spool_anchors(parity)[k]
+    bx, by, _ = anc["seat"]
+    ux, uy = anc["u_xy"]
+    _, half_fwd, _, x_back, x_fwd = _servo_spool_pocket_bounds(anc)
+    pkt_w = P.SERVO_SPOOL_POCKET[0]
+    pl = cq.Plane(origin=(bx, by, anc["z_floor"]), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
+    raw = cq.Workplane(pl).center((x_back + x_fwd) / 2, 0.0).rect(x_fwd - x_back, pkt_w).extrude(anc["z_cap"] + 1.0 - anc["z_floor"])
+    return raw.intersect(half_fwd)
+
+
+def _servo_spool_cap(parity: str = "cw") -> cq.Workplane:
+    """Compact stepped central anchor cap (r = 5.65 mm, z = 7.00..7.75 mm) above the intact
+    1.733 mm top flange, relieved cleanly forward and outward of both bore-normal bearing planes
+    above z = SPOOL_HEIGHT so zero thin outer rim slivers exist and the M2 boss keeps >= 1.26 mm
+    wall all around (CARBON-R4-1)."""
+    h, z_cap = P.SPOOL_HEIGHT, P.SERVO_SPOOL_CAP_Z
+    cap = _zcyl(P.SERVO_SPOOL_CAP_R, h - 0.1, z_cap)
+    pkt_w = P.SERVO_SPOOL_POCKET[0]
+    for anc in servo_spool_anchors(parity):
+        bx, by, _ = anc["seat"]
+        ux, uy = anc["u_xy"]
+        _, half_fwd, _, x_back, x_fwd = _servo_spool_pocket_bounds(anc)
+        out_s = 1.0 if (-uy * bx + ux * by) > 0.0 else -1.0
+        y0, y1 = sorted((-out_s * pkt_w / 2, out_s * 5.0))
+        x_end = x_fwd + 5.0
+        pl_up = cq.Plane(origin=(bx, by, h), xDir=(ux, uy, 0.0), normal=(0.0, 0.0, 1.0))
+        raw_up = cq.Workplane(pl_up).center((x_back + x_end) / 2, (y0 + y1) / 2).rect(x_end - x_back, y1 - y0).extrude(z_cap + 1.0 - h)
+        cap = cap.cut(raw_up.intersect(half_fwd))
+    return cap
 
 
 def _servo_spool_bore(k: int, parity: str = "cw") -> cq.Workplane:
     """Chordal 1.00 mm forward-tangent through-bore for groove k of servo_spool, clipped cleanly
-    outside r_groove to the groove axial span (zero flange cut)."""
+    outside r_groove to the groove axial span (zero flange cut) and extended past the bore-normal
+    bearing plane into the open-top pocket (zero blind exit step, zero far-wall gouge; CARBON-R4-1)."""
     r_fl = P.SPOOL_FLANGE_D / 2
     r_gr = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2
     gw = P.SERVO_SPOOL_GROOVE_W
@@ -789,34 +855,22 @@ def _servo_spool_bore(k: int, parity: str = "cw") -> cq.Workplane:
     anc = servo_spool_anchors(parity)[k]
     a, b = cq.Vector(*anc["entry"]), cq.Vector(*anc["seat"])
     d = (b - a).normalized()
-    p0, p1 = a - d * 0.4, b + d * 0.8
+    p0, p1 = a - d * 0.4, b + d * 2.0
     raw = cq.Workplane("XY").add(cq.Solid.makeCylinder(P.SERVO_SPOOL_ANCHOR_BORE / 2, (p1 - p0).Length, p0, d))
-    clip = _zcyl(r_gr + 0.15, 0.0, anc["z_floor"] + 0.2).union(
+    clip = _zcyl(r_gr + 0.15, 0.0, anc["z_cap"] + 1.0).union(
         _zcyl(r_fl + 2.0, zc - gw / 2 + 0.02, zc + gw / 2 - 0.02)
     )
-    return raw.intersect(clip)
-
-
-def _servo_spool_pocket(k: int, parity: str = "cw") -> cq.Workplane:
-    """Tangential locating #1 crimp pocket recessed 0.70 mm below z = SERVO_SPOOL_DECK_Z (OPUS-R4-2)."""
-    anc = servo_spool_anchors(parity)[k]
-    bx, by, bz = anc["seat"]
-    r = math.hypot(bx, by)
-    rad_w, tan_l, depth = P.SERVO_SPOOL_POCKET
-    pl = cq.Plane(origin=(bx, by, bz), xDir=(bx / r, by / r, 0.0), normal=(0.0, 0.0, 1.0))
-    return cq.Workplane(pl).rect(rad_w, tan_l).extrude(depth + 0.5)
+    _, _, half_back, _, _ = _servo_spool_pocket_bounds(anc)
+    return raw.intersect(clip).intersect(half_back.union(_servo_spool_pocket(k, parity)))
 
 
 def servo_spool(parity: str = "cw") -> cq.Workplane:
     """Two-groove antagonistic MG90S spool keyed to the trimmed single-arm horn, with 360 deg
-    intact groove flanges, mirrored forward-tangent 1.00 mm chordal bores ('cw' or 'ccw'),
-    tangential locating crimp pockets, and a recessed +Z crimper-jaw deck accessible straight
-    through all 15 forearm shell windows."""
-    r, h = P.SPOOL_FLANGE_D / 2, P.SPOOL_HEIGHT
-    part = _zcyl(r, 0.0, h)
-    r_in, r_out = P.SERVO_SPOOL_DECK_R
-    deck_cut = _zcyl(r_out, P.SERVO_SPOOL_DECK_Z, h + 1.0).cut(_zcyl(r_in, P.SERVO_SPOOL_DECK_Z - 0.1, h + 1.1))
-    part = part.cut(deck_cut)
+    intact groove flanges (1.733 mm top flange), mirrored forward-tangent 1.00 mm chordal bores
+    ('cw' or 'ccw'), stepped central anchor cap (r = 5.65 mm, z = 7.75 mm), and bore-normal
+    open-top locating crimp pockets accessible straight through all 15 forearm shell windows."""
+    r, h, z_cap = P.SPOOL_FLANGE_D / 2, P.SPOOL_HEIGHT, P.SERVO_SPOOL_CAP_Z
+    part = _zcyl(r, 0.0, h).union(_servo_spool_cap(parity))
     r_groove = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2
     gw = P.SERVO_SPOOL_GROOVE_W
     for k, zc in enumerate(SPOOL_GROOVE_Z):
@@ -827,8 +881,8 @@ def servo_spool(parity: str = "cw") -> cq.Workplane:
     pocket = _zcyl(P.MG90S_HORN_HUB_D / 2 + hc, -1.0, P.MG90S_HORN_HUB_H + hc).union(
         _box(0.0, P.MG90S_HORN_ARM_LEN + hc, -aw, aw, -1.0, P.MG90S_HORN_ARM_T + hc)
     )
-    part = part.cut(pocket).cut(_zcyl(P.HORN_SCREW_CLEAR / 2, -1.0, h + 1.0))
-    return part.cut(_zcyl(P.HORN_SCREW_HEAD_D / 2, h - P.HORN_SCREW_HEAD_H, h + 1.0))
+    part = part.cut(pocket).cut(_zcyl(P.HORN_SCREW_CLEAR / 2, -1.0, z_cap + 1.0))
+    return part.cut(_zcyl(P.HORN_SCREW_HEAD_D / 2, h - P.HORN_SCREW_HEAD_H, z_cap + 1.0))
 
 
 # --- Roll joint --------------------------------------------------------------------
