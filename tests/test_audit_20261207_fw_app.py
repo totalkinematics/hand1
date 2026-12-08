@@ -4978,3 +4978,30 @@ def test_opus_r11_2_3_4_strict_presets_fk_type_validation_and_live_kinematics_at
             assert K.HOME == {orig[0].name: orig[0].home, orig[1].name: orig[1].home}
     finally:
         root.destroy()
+
+
+def test_neon_r11_3_fit_thumb_starts_respect_narrowed_live_j13_bounds(monkeypatch) -> None:
+    """NEON-R11-3: app/teleop.py:_fit_thumb() must compute J13 initial guesses inside live
+    P.JOINTS bounds instead of hardcoded THUMB_STARTS=(15, 45, 75), so narrowing J13 bounds
+    never raises ValueError: Initial guess is outside of provided bounds."""
+    from dataclasses import replace
+
+    from app import teleop
+
+    orig = P.JOINTS
+    j13_idx = next(i for i, j in enumerate(orig) if j.name == "thumb_cmc_rot")
+
+    for lo, hi, target in (
+        (0.0, 60.0, 30.0),
+        (20.0, 90.0, 55.0),
+        (30.0, 40.0, 35.0),
+        (0.0, 10.0, 5.0),
+    ):
+        patched = list(orig)
+        patched[j13_idx] = replace(patched[j13_idx], lo=lo, hi=hi, home=lo)
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "JOINTS", tuple(patched))
+            lm = teleop.landmarks_from_pose({"thumb_cmc_rot": target}, scale=0.004)
+            q = teleop.retarget(lm)
+            assert lo <= q["thumb_cmc_rot"] <= hi
+            assert q["thumb_cmc_rot"] == pytest.approx(target, abs=0.05)

@@ -54,7 +54,7 @@ def _joint(name: str):
     raise KeyError(name)
 PALM_ITERS, PALM_TOL_DEG = 8, 1e-4
 MIN_COS_FLEX = 0.2  # above about 78 deg of MCP flexion, abduction is not observable
-THUMB_STARTS = (15.0, 45.0, 75.0)  # J13 initial guesses for the least-squares fit
+THUMB_START_FRACS = (1.0 / 6.0, 0.5, 5.0 / 6.0)  # J13 start fractions across live [lo, hi] (15, 45, 75 deg for [0, 90])
 _ABD_POINTS = {f: np.asarray(abd_point(f), dtype=float) for f in P.FINGER_NAMES}
 _THUMB_YOKE_U = K.PLACE_YOKE[:3, 1].copy()
 _THUMB_YOKE_W = K.PLACE_YOKE[:3, 2].copy()
@@ -211,8 +211,11 @@ def _fit_thumb(pts: np.ndarray) -> dict[str, float]:
         )
 
     best = None
-    for j13 in THUMB_STARTS:
-        x0 = [j13, 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])]
+    mid1 = min(max(lo[1] + 0.5 * (hi[1] - lo[1]), lo[1]), hi[1])
+    mid2 = min(max(lo[2] + 0.5 * (hi[2] - lo[2]), lo[2]), hi[2])
+    for frac in THUMB_START_FRACS:
+        j13 = min(max(lo[0] + frac * (hi[0] - lo[0]), lo[0]), hi[0])
+        x0 = [j13, mid1, mid2]
         r = least_squares(resid, x0, bounds=(lo, hi), xtol=1e-10, ftol=1e-10)
         if best is None or r.cost < best.cost:
             best = r
