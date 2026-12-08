@@ -72,9 +72,9 @@ In the built hand only J18's plug goes onto a board header, board B channel 1. T
 
 | From | To | Wire | Notes |
 |---|---|---|---|
-| LRS-200-5 +V | Inline fuse holder with the 25 A blade fuse | The holder's 12 AWG lead | Within 100 mm of the terminal, so the fuse protects the whole run |
-| Fuse holder | XT60 socket on the supply lead | 16 AWG red | |
-| LRS-200-5 -V | XT60 socket | 16 AWG black | |
+| LRS-200-5 +V | Inline fuse holder with the 25 A blade fuse | The holder's 12 AWG lead (yellow 12–10 AWG #6 fork at PSU) | Within 100 mm of the terminal, so the fuse protects the whole run |
+| Fuse holder | XT60 socket on the supply lead | 16 AWG red (inline soldered lap splice to the holder's 12 AWG output lead, sleeved in heat-shrink) | |
+| LRS-200-5 -V | XT60 socket | 16 AWG black (blue 16–14 AWG #6 fork at PSU) | |
 | XT60 plug | Inline XT60 switch | The switch's own XT60 | The switch breaks +V |
 | Switch | +V lever connector | 16 AWG red | Ground runs straight from the XT60 to the ground lever connector, 16 AWG black |
 | Lever connectors | Board B terminal block V+ and GND | 16 AWG | Powers J18's header only |
@@ -84,7 +84,7 @@ In the built hand only J18's plug goes onto a board header, board B channel 1. T
 
 Board A's terminal block stays empty: none of its headers powers a servo, so no servo current runs through either board's copper but J18's.
 
-The LRS-200-5 has three +V and three -V screw terminals. Each set is one node inside the supply, so use one of each. Crimp an insulated fork terminal onto each lead that goes under a screw and do not tin it: solder under a screw clamp creeps and the joint loosens. The XT60's solder cups are soldered as usual. The ratings of the supply's terminals and of the lever connectors have not been read from their makers. Every ground in the system meets at one point, the ground lever connector: the supply's -V, the forearm supply pair, board B's terminal block and the Pico's own ground wire, which also returns the rail sense divider through AGND (spec section 4.3). The logic header's ground still joins both boards to the Pico. Do not add a second ground path from the forearm back to the bench.
+The LRS-200-5 has three +V and three -V screw terminals. Each set is one node inside the supply, so use one of each. Crimp a gauge-matched insulated #6 fork terminal onto every lead that goes under a supply screw and do not tin it (snip any pre-tinned tips first and strip fresh copper): solder under a screw clamp creeps and the joint loosens — use red 22–16 AWG forks on the three 18 AWG AC mains pigtails (L, N, earth), a blue 16–14 AWG fork on the 16 AWG -V lead, and a yellow 12–10 AWG fork on the fuse holder's 12 AWG +V lead. Join the fuse holder's 12 AWG output lead to the 16 AWG red run with an inline soldered lap splice sleeved in heat-shrink. Slide heat-shrink tubing onto every lead before soldering the XT60's solder cups, then shrink it cleanly over both +V and -V cups so no bare live brass is exposed. The ratings of the supply's terminals and of the lever connectors have not been read from their makers. Every ground in the system meets at one point, the ground lever connector: the supply's -V, the forearm supply pair, board B's terminal block and the Pico's own ground wire, which also returns the rail sense divider through AGND (spec section 4.3). The logic header's ground still joins both boards to the Pico. Do not add a second ground path from the forearm back to the bench.
 
 ### 3.1 Supply current (decisions E6, L2)
 

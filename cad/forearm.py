@@ -592,11 +592,12 @@ def wrist_spool_anchors(joint: str) -> tuple[dict, dict]:
         si0 = -math.sqrt(r_groove**2 - rm_a**2)
         a0 = ((-rm_a + si0) / s2, (rm_a + si0) / s2, z_drum + 0.85)
         b0 = ((-rm_b + sb0) / s2, (rm_b + sb0) / s2, z_fl_top + 0.98)
-        # Groove 1 (P+, wraps CCW from tan=356.3 deg): -Y chordal bore (NEON-R7-3 shifted + tapered for 3D Knipex 34 22 130 jaws)
+        # Groove 1 (P+, wraps CCW from tan=356.3 deg): -Y chordal bore (NEON-R7-3 shifted + tapered for 3D Knipex 34 22 130 jaws;
+        # u_end=5.90 per NEON-R12-3 clears coaxial Ø1.50 mm ream drill & straight Ø0.80 mm wire past bay exit with >= 3.02 mm pilot wall)
         y1_in = -7.55
         a1 = (-math.sqrt(r_groove**2 - y1_in**2), y1_in, grooves_z[1])
         b1 = (-2.35, -7.25, z_fl_top + 0.92)
-        specs = ((a0, b0, 2.25, 2.75, 5.05, 0.60), (a1, b1, 2.20, 2.70, 4.65, 0.60))
+        specs = ((a0, b0, 2.25, 2.75, 5.05, 0.60), (a1, b1, 2.20, 2.70, 5.90, 0.60))
     elif joint == "wrist_yaw":
         # Groove 0 (Y+, wraps CW from tan=327.5 deg): 45 deg diagonal corridor (NEON-R5-4, NEON-R7-3 tapered inner wall)
         rm_a, rm_b, sb0 = 3.80, 4.75, 5.30

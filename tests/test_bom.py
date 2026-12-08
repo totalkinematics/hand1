@@ -316,3 +316,36 @@ def test_wrist_rope_bom_matches_guide_cuts_and_assembly_spare():
     assert f"about {wrist_total_m:.2f} m needed with {spare_mm} mm spare each" in note, (
         f"BOM 0.8 mm rope note drifts from guide cuts ({wrist_total_m:.2f} m, {spare_mm} mm spare): {note}"
     )
+
+
+def test_fork_terminals_cover_all_psu_screw_wire_gauges():
+    """NEON-R12-2 / OPUS-R12-1 / OPUS-R12-5: the BOM's insulated fork terminals and the guide's
+    crimper row must cover every wire gauge clamped under the PSU's screw terminals (12 AWG fuse-holder
+    +V lead, 16 AWG DC -V lead, and 18 AWG AC mains pigtails), and the heat-shrink note must reflect
+    actual heat-shrink joints (no stale 'switch joints')."""
+    from tools.guide import book
+
+    fuse_awg = int(number(r"(\d+)\s*AWG", one(r"fuse holder").part))
+    dc_awg = int(number(r"(\d+)\s*AWG", one(r"silicone wire").part))
+    mains_awg = int(number(r"(\d+)\s*AWG", one(r"AC power cord").part))
+    assert (fuse_awg, dc_awg, mains_awg) == (12, 16, 18)
+
+    forks = one(r"fork terminals")
+    m = re.search(r"(\d+)-(\d+)\s*AWG", forks.part)
+    assert m, f"fork terminal BOM line missing AWG range: {forks.part!r}"
+    awg_lo, awg_hi = sorted((int(m.group(1)), int(m.group(2))))
+    for label, awg in (("fuse holder +V", fuse_awg), ("DC -V", dc_awg), ("AC mains", mains_awg)):
+        assert awg_lo <= awg <= awg_hi, f"{label} ({awg} AWG) outside BOM fork range {awg_lo}-{awg_hi} AWG"
+
+    wiring_s3 = (ROOT / "docs" / "wiring.md").read_text()
+    wiring_s3 = wiring_s3[wiring_s3.index("## 3. Power wiring") : wiring_s3.index("### 3.1 ")]
+    for awg in (fuse_awg, dc_awg, mains_awg):
+        assert f"{awg} AWG" in wiring_s3, f"docs/wiring.md §3 missing {awg} AWG"
+
+    crimper_row = " ".join(book.TOOLS["crimper"])
+    assert "22–10 AWG" in crimper_row and "18" in crimper_row and "16" in crimper_row and "12 AWG" in crimper_row, crimper_row
+
+    shrink = one(r"Heat shrink")
+    assert "switch joints" not in shrink.note.lower(), f"OPUS-R12-5: stale 'switch joints' in BOM heat-shrink note: {shrink.note}"
+    for needle in ("ribbon-to-jumper", "fuse-lead splice", "XT60"):
+        assert needle.lower() in shrink.note.lower(), f"BOM heat-shrink note missing {needle!r}: {shrink.note}"

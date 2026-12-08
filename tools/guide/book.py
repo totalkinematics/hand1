@@ -179,17 +179,20 @@ TOOLS = {
     "rotary": ("Rotary tool, cut-off disc and file", "cutting dowels to length"),
     "press": ("Small arbor press, or a vice with soft jaws", "seating bearings and dowels"),
     "punch": (f"{fmt(P.BEARING_AXLE_D)} mm punch", "driving dowels and stubs"),
-    "drills": (f"{fmt(P.BEARING_AXLE_D)}, {fmt(P.PIVOT_PIN_DIAMETER)} & {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm hand drills (DIN 338 ~30 mm)", "0.8 mm bores (pin vise, no 1/8\" PCB)"),
+    "drills": (
+        f"{fmt(P.BEARING_AXLE_D)} & {fmt(P.PIVOT_PIN_DIAMETER)} mm hand drills; {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm DIN 338 wire drill (~30 mm)",
+        f"binding dowel bores; {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm bores (pin vise, no 1/8\" PCB)",
+    ),
     "iron": ("Soldering iron with M2 and M3 insert tips", "heat-set inserts and wiring"),
     "hex": (f"Hex keys for {_and([f'M{fmt(t)}' for t in HEX_THREADS])} socket screws", "kit socket screws"),
     "spanner": ("Small spanner or pliers", "holding an M3 or M4 nut that is not in a trap"),
     "drill": ("Drill and a bit that clears an M4 screw", "the bench board's four holes"),
-    "driver": ("Small cross-head screwdriver", "servo-bag screws"),
-    "cutters": ("Wire cutters", "rope, liners, hookup wire and servo horns"),
-    "crimper": (f"{P.CRIMPER_TOOL} pliers; fork crimper", "#1/#2 crimps; 16 AWG forks"),
+    "driver": ("Small cross-head screwdriver", "servo-bag & PSU terminal screws"),
+    "cutters": ("Wire cutters", "rope, liners, wire and servo horns"),
+    "crimper": (f"{P.CRIMPER_TOOL} pliers; 22–10 AWG fork crimper", "#1/#2 crimps; 18, 16 & 12 AWG forks"),
     "knife": ("Craft knife", "cutting the junction board's signal tracks"),
     "weight": (f"{fmt(D.PULL_TEST_KG, 0)}, {fmt(D.FINGER_PULL_TEST_KG, 1)} & {fmt(D.FINGER_STALL_KG, 1)} kg loads", "wrist #2 & finger #1 tests"),
-    "strippers": ("Wire strippers", "16 AWG ends, the logic wires and the ribbon"),
+    "strippers": ("Wire strippers", "18, 16 & 12 AWG, logic wires & ribbon"),
     "meter": ("Multimeter", f"the {N_METER} checks before power"),
     "gauge": ("Protractor or printed angle gauge", "setting and measuring joint angles"),
     "computer": ("Computer with uv, arduino-cli and the RP2040 core", "firmware, the app and calibration"),
@@ -715,10 +718,10 @@ def _wrist() -> list[Step]:
              checks=[Check(f"{fmt(D.PULL_TEST_N, 0)} N is {fmt(P.TENDON_MIN_SAFETY_FACTOR)}× yaw stall ({fmt(tens['wrist_yaw'].tension_n)} N). "
                            "No seller rates what a crimp tube holds. After unloading, confirm zero slip, cracking, or creep and flat washers; if not, do not power the wrist.")]),
         Step(4, "Yaw anchors", f"Cut two {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm yaw ropes: {_wrist_cuts('wrist_yaw')} "
-             f"(run, {_wrist_turns()[0]} turns in the {fmt(P.WRIST_SPOOL_GROOVE_W, 2)} mm groove, {_rope_spare()} mm spare). Drop {P.WRIST_WASHER_STACK} stacked backing washers ({fmt(P.WRIST_WASHER_T)} mm pair) into each Ø{fmt(w_cb)} × {fmt(P.WRIST_FERRULE_SEAT_DEPTH)} mm ear counterbore, thread down, and crimp a #2 tube flat on top ({fmt(P.WRIST_FERRULE_SEAT_DEPTH - P.WRIST_WASHER_T)} mm headroom, flush below palm).",
+             f"(run, {_wrist_turns()[0]} turns in the {fmt(P.WRIST_SPOOL_GROOVE_W, 2)} mm groove, {_rope_spare()} mm spare). Drop {P.WRIST_WASHER_STACK} stacked backing washers ({fmt(P.WRIST_WASHER_T)} mm pair) into each Ø{fmt(w_cb)} × {fmt(P.WRIST_FERRULE_SEAT_DEPTH)} mm ear counterbore, thread down, crimp a #2 tube flat on top, and trim the wire tail flush (≤ {fmt(P.FERRULE_TAIL_MAX_MM)} mm past the crimp; {fmt(P.WRIST_FERRULE_SEAT_DEPTH - P.WRIST_WASHER_T)} mm headroom, flush below palm).",
              "assembly 9 (yaw), decisions M22", printed=["wrist_hand_mount"], hw=[("crimp2", 2), ("washer_wrist", 2 * P.WRIST_WASHER_STACK)], extra=[("rope08", "2 lengths")],
              tools=["crimper", "cutters", "eyes"], fig=s4, key="yaw-anchors",
-             checks=[Check("Lay a straightedge across the top face over both ear counterbores now to confirm both washer pairs sit flat and both crimps + 0.5 mm stubs sit flush below the top face: solid palm and thumb base permanently cover them in [[mount]] (removing palm_cover does not expose them).")]),
+             checks=[Check(f"Lay a straightedge across the top face over both ear counterbores now to confirm both washer pairs sit flat and both crimps + ≤ {fmt(P.FERRULE_TAIL_MAX_MM)} mm stubs sit flush below the top face: solid palm and thumb base permanently cover them in [[mount]] (removing palm_cover does not expose them).")]),
         Step(4, "Hand mount onto the palm", f"After passing the straightedge flush check on both ear counterbores ([[yaw-anchors]]), bolt the hand mount to the palm's proximal face with four {_screw_label('mount')}s.",
              "assembly 7.3", hw=[("screw_mount", len(P.WRIST_BOLTS))], tools=["hex"], fig=s5, key="mount"),
         Step(4, "Yaw pivots (J17)", f"Lower the hand mount's cheeks over the ring and press the other two {fmt(P.BEARING_AXLE_D)} × "
@@ -1297,7 +1300,7 @@ def _tendons() -> list[Step]:
         Step(6, "Thumb tendons", f"Anchor {tj['cmc_abd'].code} in the metacarpal and {tj['mcp_flex'].code} in the proximal phalanx, as for a "
              f"finger (trim each wire tail flush, ≤ {fmt(P.FERRULE_TAIL_MAX_MM)} mm past the #1 crimp inside its {fmt(P.FERRULE_POCKET_DEPTH)} mm pocket), and run them back through the rotor's yoke. The {tj['cmc_rot'].code} pair anchors on the pinion's drum ([[rot-liners]]).",
              "assembly 9, decisions M12", hw=[("crimp1", 4)], tools=["crimper", "cutters", "eyes"], fig=s2, checks=_yoke_check()),
-        Step(6, f"Thumb rotation tendons ({tj['cmc_rot'].code})", f"Turn both {tj['cmc_rot'].code} liners ([[wrist-on]], R ≥ {fmt(P.LINER_BEND_RADIUS)} mm) into the palm-floor boss. Trim each with {liner_spare} mm spare, seat {fmt(P.LINER_SEAT_DEPTH)} mm with CA glue. Because <code>thumb_rotor</code>'s {P.THUMB_DRIVEN_TEETH}T gear overhangs the drum {fmt(j13_tb['overhang'])} mm (blocking pinion at {fmt(P.THUMB_STACK_GAP)} mm), lift <code>thumb_rotor</code> + thumb first (or both gears), then lift <code>thumb_pinion</code>. Feed each {fmt(P.TENDON_WIRE_DIAMETER)} mm wire through its pre-reamed {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm bore out the underside pocket, crimp #1 flat in open air ({from_end} mm from end, trim flush) and pull home. Re-seat <code>thumb_pinion</code> and wind one full extra turn per groove (~{j13_tb['mid_turns']:.1f} turns, ≤ 2 passes) before lowering <code>thumb_rotor</code>: clock the {j13_tb['mouth_arc']}° bore-mouth pair palmar/radial (-Y/+X) and {j13_tb['blank_arc']}° blank arc dorsal/ulnar (+Y/-X; pockets +X/+Y wrist groove, -X/-Y gear groove). Lower <code>thumb_rotor</code> into mesh at {fmt(j13_tb['mid_j13'])}° ({j13_tb['t_lo']:.2f}–{j13_tb['t_hi']:.2f} with ±{fmt(P.CAL_TRIM_LIMIT_DEG)}° trim, {j13_tb['half_lo']:.2f}–{j13_tb['half_hi']:.2f} over ±{fmt(j13_tb['half_tooth'], 2)}°, inside {j13_tb['lo_floor']:.3f}–{j13_tb['hi_ceil']:.2f}), then lead free ends up: wrist groove via ulnar side to upright seat; other via dorsal side to leaning seat.",
+        Step(6, f"Thumb rotation tendons ({tj['cmc_rot'].code})", f"Turn both {tj['cmc_rot'].code} liners ([[wrist-on]], R ≥ {fmt(P.LINER_BEND_RADIUS)} mm) into the palm-floor boss. Trim each with {liner_spare} mm spare, seat {fmt(P.LINER_SEAT_DEPTH)} mm with CA glue. Because <code>thumb_rotor</code>'s {P.THUMB_DRIVEN_TEETH}T gear overhangs the drum {fmt(j13_tb['overhang'])} mm (blocking pinion at {fmt(P.THUMB_STACK_GAP)} mm), lift <code>thumb_rotor</code> + thumb first (or both gears), then lift <code>thumb_pinion</code>. Feed each {fmt(P.TENDON_WIRE_DIAMETER)} mm wire through its pre-reamed {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm bore out the underside pocket, crimp #1 flat in open air ({from_end} mm from end, trim flush ≤ {fmt(P.FERRULE_TAIL_MAX_MM)} mm so stub clears pocket wall) and pull home. Re-seat <code>thumb_pinion</code> and wind one full extra turn per groove (~{j13_tb['mid_turns']:.1f} turns, ≤ 2 passes) before lowering <code>thumb_rotor</code>: clock the {j13_tb['mouth_arc']}° bore-mouth pair palmar/radial (-Y/+X) and {j13_tb['blank_arc']}° blank arc dorsal/ulnar (+Y/-X; pockets +X/+Y wrist groove, -X/-Y gear groove). Lower <code>thumb_rotor</code> into mesh at {fmt(j13_tb['mid_j13'])}° ({j13_tb['t_lo']:.2f}–{j13_tb['t_hi']:.2f} with ±{fmt(P.CAL_TRIM_LIMIT_DEG)}° trim, {j13_tb['half_lo']:.2f}–{j13_tb['half_hi']:.2f} over ±{fmt(j13_tb['half_tooth'], 2)}°, inside {j13_tb['lo_floor']:.3f}–{j13_tb['hi_ceil']:.2f}), then lead free ends up: wrist groove via ulnar side to upright seat; other via dorsal side to leaning seat.",
              "assembly 9.3, 9.4, decisions M20", hw=[("crimp1", 2)], extra=[("ca", "")], tools=["crimper", "cutters", "eyes", "gloves"], fig=s_rot, key="rot-liners"),
         Step(6, "Liners into the hand", "The liners already end in the forearm ([[rowcombs]]), and their free ends already come up through "
              f"the ring and the wrist tunnel ([[wrist-on]]). The two {tj['cmc_rot'].code} liners are in ([[rot-liners]]); these are the other "
@@ -1377,18 +1380,18 @@ def _roll_base() -> list[Step]:
              checks=[Check(f"Not checked on hardware: the MG996R's tab holes. The posts' inserts are {fmt(P.MG996R.hole_spacing)} mm apart "
                            f"along the tabs and {fmt(P.MG996R_HOLE_PITCH_W)} mm across. Hold your servo over the posts before you press the inserts.")]),
         Step(7, "Floor ring, supply pair and clock spring", f"Lay the floor ring on its {len(P.ROLL_COIL_LEDGE_ANGLES)} ledges, over the servo's "
-             "tab screws. Feed the forearm supply pair, 16 AWG red and black twisted together, in through the base's cable hole, under the ring and up beside "
+             "tab screws. Cut and feed the forearm supply pair, 16 AWG red and black twisted together, in through the base's cable hole, under the ring and up beside "
              f"the servo, with at least {slack} mm of slack inside the base. Wind the band of [[ribbon]] {fmt(P.RIBBON_SPRING_TURNS, 2)} turns "
              "on the ring, its lower lead out through the slot in the wall and its upper lead left free.", "assembly 10.2, 10.3, wiring 3.2, 3.4",
-             printed=["roll_coil_floor"], extra=[("wire16", "")], fig=s2, key="coil"),
+             printed=["roll_coil_floor"], extra=[("wire16", "")], tools=["cutters"], fig=s2, key="coil"),
         Step(7, "Bolt the base down and wire it", f"Mark the base's four floor holes on a {fmt(P.BENCH_BOARD_T)} mm bench board, drill them to "
              f"clear an M4 screw and bolt the base down with four {_screw_label('bench')}s and nuts through its floor. Stick the Pico, both "
              "boards and the two lever connectors onto the board beside the base with foam tape, and move the wiring of [[wire-first]] to "
-             "[[wire-last]], first done on the bench for [[rig]], onto it. Lay the supply where [[supply]] says. Put the supply pair into the "
-             "lever connectors and the band's lower lead onto the boards' PWM pins as [[ribbon]] says, then do the meter checks again ([[wire-last]]).",
+             "[[wire-last]], first done on the bench for [[rig]], onto it. Lay the supply where [[supply]] says. Strip the supply pair's lower ends, put them into the "
+             "lever connectors and push the band's lower lead onto the boards' PWM pins as [[ribbon]] says, then do the meter checks again ([[wire-last]]).",
              "assembly 10.4, wiring 3, 3.3, 4",
-             hw=[("screw_bench", len(P.BASE_MOUNT_ANGLES)), ("nut_m4", len(P.BASE_MOUNT_ANGLES))], extra=[("board", "1"), ("tape", "")],
-             tools=["hex", "spanner", "drill", "meter"], key="base-wiring"),
+             hw=[("screw_bench", len(P.BASE_MOUNT_ANGLES)), ("nut_m4", len(P.BASE_MOUNT_ANGLES))], extra=[("board", "1"), ("tape", ""), ("labels", "")],
+             tools=["hex", "spanner", "drill", "strippers", "meter"], key="base-wiring"),
         Step(7, "Hub onto the roll servo", f"Before fitting the hub onto the servo spline, set the round horn in the hub's pocket and drive four "
              f"small screws from the servo bag up from the horn's underside into the four {fmt(P.MG996R_HORN_SCREW_PILOT)} mm PETG pilots, and press "
              "an M3 insert into each post from outside. With the servo centred, feed the band's upper lead up through the "
@@ -1401,11 +1404,11 @@ def _roll_base() -> list[Step]:
                            f"four underside screws on the spline to confirm their heads clear the gear-tower boss in the {fmt(P.HORN_GAP)} mm gap (use "
                            "flat/countersunk heads or countersink the horn if pan heads rub).")]),
         Step(7, "Forearm onto the hub", "The junction board is on hold ([[junction]]): do this step once it is built to the owner's "
-             "chosen change. Reach into the forearm's open lower end: solder the band's upper lead and the supply pair to the "
+             "chosen change. Reach into the forearm's open lower end: trim and strip the band's upper lead and the supply pair, solder them to the "
              f"junction board of [[junction]], plug the {L.N_FOREARM_SERVOS} forearm servo leads onto its headers, signal wire on the signal "
              "strip, and press the board onto the spine with foam tape. Lower the forearm over the hub's four posts and fix it with "
              f"four {_screw_label('hub')}s, one through each shell wall into a post, tightened to {fmt(D.INSERT_TORQUE_NM, 2)} N·m: {_firm()}.",
-             "assembly 10.6, 3, wiring 3.4", hw=[("screw_hub", n_hub)], extra=[("tape", ""), ("solder", "")], tools=["hex", "iron"],
+             "assembly 10.6, 3, wiring 3.4", hw=[("screw_hub", n_hub)], extra=[("tape", ""), ("solder", "")], tools=["hex", "iron", "cutters", "strippers"],
              fig=s4, full=True, key="forearm-on"),
     ]  # fmt: skip
 
@@ -1432,16 +1435,21 @@ def _wiring() -> list[Step]:
              "Solder the second 10 kΩ straight across GP26 and AGND (pin 33).",
              "wiring 2", hw=[("pico", 1)], extra=[("hookup", f"{2 * n_logic + 3} short lengths"), ("resistor", "1"), ("resistor10k", "2"),
              ("shrink", ""), ("solder", "")], tools=["cutters", "iron", "strippers"]),
-        Step(7, "Mains and the supply", f"With the cord unplugged, wire the supply's L, N and earth terminals and fit the terminal cover. "
-             f"Set the 115/230 V input switch to your mains. Lay the supply flat on the bench, {fmt(P.PSU_BENCH_GAP)} mm from the roll base on the "
-             "cable-hole side.", "safety 1, wiring 1", hw=[("psu", 1)], extra=[("mains", "1")], tools=["driver"], key="supply",
+        Step(7, "Mains and the supply", f"With the cord unplugged, snip any pre-tinned tips off the three 18 AWG mains pigtails (L, N, earth), "
+             "strip fresh copper, crimp a red 22–16 AWG #6 fork terminal onto each (do not tin ends under screw clamps), wire L, N and earth, and "
+             f"fit the terminal cover. Set the 115/230 V input switch to your mains. Lay the supply flat on the bench, {fmt(P.PSU_BENCH_GAP)} mm from "
+             "the roll base on the cable-hole side.", "safety 1, wiring 1, 3", hw=[("psu", 1)], extra=[("mains", "1"), ("forks", "3 (22–16 AWG red)")],
+             tools=["driver", "cutters", "strippers", "crimper"], key="supply",
              checks=[Check("The wrong switch setting can destroy the supply. Never touch the terminals or the trimmer with the cord plugged in.")]),
         Step(7, "Power lead and the servo bus", f"Fit the fuse holder with its {fmt(P.SUPPLY_FUSE_A)} A fuse in the supply's +V lead, within {near} mm "
-             "of the terminal, and crimp a fork terminal onto each lead that goes under a supply screw: do not tin those ends. Run 16 AWG to the "
-             "XT60, through the inline switch to the +V lever connector, and ground straight from the XT60 to the ground lever connector. From "
-             "the lever connectors run 16 AWG to board B's terminal block. Board A's stays empty.", "wiring 3",
-             hw=[("fuse", 1), ("xt60", 1)], extra=[("switch", "1"), ("lever", "2"), ("forks", "2"), ("wire16", ""), ("solder", "")],
-             tools=["iron", "strippers", "crimper"],
+             "of the terminal, and crimp gauge-matched #6 fork terminals onto both DC supply leads (yellow 12–10 AWG on the fuse holder's 12 AWG +V "
+             "lead, blue 16–14 AWG on the 16 AWG −V lead; do not tin ends under screw clamps). Join the fuse holder's 12 AWG output lead to 16 AWG red "
+             "with a soldered inline lap splice. Slide heat-shrink tubing onto every lead before soldering, then shrink it cleanly over the 12-to-16 AWG "
+             "fuse splice and both +V/−V XT60 solder cups. Run 16 AWG through the inline switch to the +V lever connector, ground straight from the XT60 "
+             "to the ground lever connector, and 16 AWG from the lever connectors to board B's terminal block. Board A's stays empty.", "wiring 3",
+             hw=[("fuse", 1), ("xt60", 1)],
+             extra=[("switch", "1"), ("lever", "2"), ("forks", "1 × 12–10 AWG (+V), 1 × 16–14 AWG (−V)"), ("wire16", ""), ("solder", ""), ("shrink", "")],
+             tools=["iron", "cutters", "strippers", "crimper"],
              checks=[Check(f"Never fit a fuse larger than {fmt(P.SUPPLY_FUSE_A)} A and never bridge the holder. Every ground meets at one point, "
                            "the ground lever connector.")]),
         Step(7, "Ribbon clock spring", f"Cut a {cut} cm length off the ribbon, mark conductor 1's edge, peel two {width}-conductor bands off "
@@ -1524,7 +1532,7 @@ def _calibration() -> list[Step]:
                            f"off {P.COMMAND_TIMEOUT_MS} ms after the last <code>H</code>, <code>S</code>, <code>P</code> or <code>E</code>, so a terminal typed by hand cannot hold a pose.")]),
         Step(8, "Centre the servos", f"Command every joint to mid-range and hold it. Each servo moves to its centre, {D.SERVO_CENTRE_US} µs. "
              "While it holds, draw a paint-pen witness line across each spool's rim and its servo's case, through the shell windows." + (f" Then unplug the {unrouted} leads." if unrouted else ""), "calibration 1, 2",
-             extra=[("labels", ""), ("paint_pen", "")], tools=["computer"], code=code_blocks("calibration.md", "## 2. Centre the servos")[0]),
+             extra=[("paint_pen", "")], tools=["computer"], code=code_blocks("calibration.md", "## 2. Centre the servos")[0]),
         Step(8, "Set each tendon pair", f"One joint at a time{', all but ' + unrouted if unrouted else ''}, with the hand powered and every servo holding "
              "its centre: check the joint's witness mark lines up, set it to mid-range with the gauge, pull both tendons taut without moving "
              f"the joint or the mark, squeeze each second crimp flat straight down through the shell window using {P.CRIMPER_TOOL} ({fmt(P.CRIMPER_TIP_T)} × {fmt(P.CRIMPER_TIP_W)} mm slim-tip smooth jaws; or {P.CRIMPER_ALT_TOOL} on MG90S bays) coaxially against the bore-normal bearing wall inside the MG90S spool's open-side "
@@ -1532,7 +1540,7 @@ def _calibration() -> list[Step]:
              f"joint must then hold its angle with less than {play}° of play.", "calibration 1, 3", tools=["gauge", "crimper", "cutters", "eyes", "computer"],
              code=code_blocks("calibration.md", "## 3. Set the tendons")[0],
              checks=[Check(f"Confirm the Stage-0 <code>servo_spool_cw</code> jaw-fit check with {P.CRIMPER_TOOL}, the steel-fixture {fmt(D.FINGER_PULL_TEST_KG, 1)} kg ({fmt(D.FINGER_PULL_TEST_N, 0)} N = {fmt(P.TENDON_MIN_SAFETY_FACTOR)}× stall) #1-crimp wire-slip proof test, and the bare-PETG {fmt(D.FINGER_STALL_KG, 1)} kg ({fmt(D.FINGER_STALL_N)} N = 1× stall, 60 s) bearing checks on both flat-printed <code>servo_spool_cw</code> and a side-printed hand-end seat (<code>index_intermediate</code>, <code>index_proximal</code>, or knuckle block) all passed before crimping J01–J15."),
-                     Check("Before closing each finger's MCP extensor spool crimp, confirm the backlash spring fitted in Stage 6 sits clear mid-span inside the palm cavity with ~1–2 mm of preload once taut, and never stretch it past 10.67 mm (decisions M19).")]),
+                     Check(f"Before closing each finger's MCP extensor spool crimp, confirm the backlash spring fitted in Stage 6 sits clear mid-span inside the palm cavity with ~1–2 mm of preload once taut, and never stretch it past {fmt(P.SPRING_MAX_DEFLECTION, 2)} mm (decisions M19).")]),
         Step(8, "Trim each joint", f"Hold mid-range, measure the joint, and set its trim to minus the error times the joint's ratio (a "
              f"positive trim raises the angle on every joint), within "
              f"±{fmt(P.CAL_TRIM_LIMIT_DEG)} servo degrees, and within ±{fmt(P.WRIST_SERVO_END_MARGIN_DEG)} for a wrist joint (J18 forearm roll uses "

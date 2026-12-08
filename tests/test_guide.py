@@ -267,7 +267,7 @@ from cad import parameters as P
 P.SUPPLY_FUSE_A, P.SERVO_BUS_V, P.TENDON_MIN_SAFETY_FACTOR, P.MG90S_HORN_ARM_LEN = 30.0, 5.2, 4.0, 5.5
 P.CAL_TRIM_LIMIT_DEG, P.PINION_REAM_MIN_EXPOSURE = 15.0, 12.0
 P.SPOOL_REAM_MIN_EXPOSURE, P.PHALANX_REAM_MIN_EXPOSURE = 17.0, 24.0
-P.FERRULE_TAIL_MAX_MM, P.WRIST_PITCH_STUB_MAX_MM = 0.4, 0.8
+P.FERRULE_TAIL_MAX_MM, P.WRIST_PITCH_STUB_MAX_MM, P.SPRING_MAX_DEFLECTION = 0.4, 0.8, 9.54
 from tools import loads as L
 from tools.guide import book, data, pages
 import re, html
@@ -298,14 +298,15 @@ def test_numbers_are_read_when_the_guide_is_built():
     assert "expose ≥ 12 mm" in plain and "expose ≥ 10 mm" not in plain
     assert "expose ≥ 17 mm" in plain and "expose ≥ 15 mm" not in plain
     assert "expose ≥ 24 mm" in plain and "expose ≥ 22 mm" not in plain
-    assert "≤ 0.4 mm" in plain and "≤ 0.5 mm" not in plain
+    assert "≤ 0.4 mm" in plain and "≤ 0.5 mm" not in plain and "0.5 mm stubs" not in plain and "≤ 0.4 mm stubs" in plain
     assert "≤ 0.8 mm" in plain and "≤ 1.0 mm" not in plain
+    assert "9.54 mm" in plain and "10.67 mm" not in plain
 
 
 def test_guide_source_has_no_typed_results():
     """The spot-check values never appear as literals in the generator."""
     source = "".join(p.read_text() for p in sorted((ROOT / "tools" / "guide").glob("*.py")))
-    for literal in ("295", "5.50", "25 A", "0.74", "0.11", "36.4", "19.2", "98.4", "86.2", "373.25", "1.14–1.69", "1.12–1.69", "1.09–1.72"):
+    for literal in ("295", "5.50", "25 A", "0.74", "0.11", "36.4", "19.2", "98.4", "86.2", "373.25", "1.14–1.69", "1.12–1.69", "1.09–1.72", "10.67", "0.5 mm stubs"):
         assert literal not in source, f"{literal!r} is typed into tools/guide"
 
 
@@ -835,26 +836,85 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
     assert "eyes" in by_title["Thumb rotation tendons (J13)"].tools
     for title in ("Anchor and route the finger tendons", "Thumb tendons"):
         assert {"crimper", "cutters", "eyes"} <= set(by_title[title].tools), f"NEON-R11-1: {title} missing cutters/eyes"
-    # NEON-R11-3: every step instructing spool-rim paint-pen marking / witness lines declares paint_pen,
-    # every step instructing meter checks declares meter, and every step instructing labeling declares labels.
+    # NEON-R11-3 / OPUS-R12-4 / NEON-R12-1,2,5 / OPUS-R12-5: full 73-step tool & consumable parity
+    # across marking, paint-pen, labeling (plus no stale labels/paint_pen), heat-shrink, stripping,
+    # cutting, multimeter, and crimping.
     for s in steps:
         low = s.text.lower()
+        low_all = (s.text + " " + " ".join(c.text for c in s.checks)).lower()
+        tools = set(s.tools)
         extras = {k for k, _ in s.extra}
-        if "paint-pen" in low or "paint pen" in low or "mark the horn-arm side on the rim" in low:
-            assert "paint_pen" in extras, f"NEON-R11-3: step {s.n} ({s.title}) omits paint_pen in extra"
+        hws = {k for k, *_ in s.hw}
+        # 1. Paint-pen marking <-> paint_pen extra
+        if "paint-pen" in low or "paint pen" in low:
+            assert "paint_pen" in extras, f"step {s.n} ({s.title}) omits paint_pen in extra"
+        if "paint_pen" in extras:
+            assert "paint-pen" in low or "paint pen" in low, f"step {s.n} ({s.title}) has stale paint_pen in extra"
+        # 2. Any general marking instruction (excluding references to existing marks) -> labels or paint_pen
+        for m in re.finditer(r"\bmark\b", low):
+            ctx = low[max(0, m.start() - 20) : min(len(low), m.end() + 25)]
+            if not any(ok in ctx for ok in ("witness mark", "clock mark", "the mark")):
+                assert {"labels", "paint_pen"} & extras, f"OPUS-R12-4: step {s.n} ({s.title}) marks ({ctx!r}) without labels/paint_pen"
+        # 3. Labeling <-> labels extra (and no stale labels!)
+        if re.search(r"\blabel\b", low):
+            assert "labels" in extras, f"step {s.n} ({s.title}) instructs labeling without labels in extra"
+        if "labels" in extras:
+            assert re.search(r"\blabel\b|\bmark\b", low), f"NEON-R12-5: step {s.n} ({s.title}) has stale labels in extra"
+        # 4. Heat-shrink sleeving & XT60 / power-splice soldering -> shrink extra
+        if re.search(r"heat[- ]shrink|\bsleeve\b|lap splice|xt60 solder cup", low) or "xt60" in hws:
+            assert "shrink" in extras, f"NEON-R12-1/OPUS-R12-5: step {s.n} ({s.title}) omits shrink in extra"
+        # 5. Multimeter checks -> meter tool
         if "meter checks" in low or "read above 1 kω" in low:
-            assert "meter" in s.tools, f"NEON-R11-3: step {s.n} ({s.title}) omits meter in tools"
-        if "label each" in low or "label it" in low:
-            assert "labels" in extras, f"NEON-R11-3: step {s.n} ({s.title}) omits labels in extra"
+            assert "meter" in tools, f"step {s.n} ({s.title}) omits meter in tools"
+        # 6. Wire-termination stripping (18/16/12 AWG, hookup, ribbon, mains, supply pair) -> strippers tool
+        if re.search(r"\bstrip\b", low) or (
+            (({"wire16", "hookup", "mains"} & extras) or "ribbon" in hws or "supply pair" in low)
+            and re.search(r"\bsolder\b|lever connector|fork terminal", low)
+            and s.key != "rig"
+        ):
+            assert "strippers" in tools, f"NEON-R12-5: step {s.n} ({s.title}) terminates wire without strippers"
+        # 7. Cutting/snipping/trimming wire, rope, liners, ribbon, or servo horns -> cutters tool
+        for m in re.finditer(r"\b(cut|snip|trim)\b", low):
+            ctx = low[max(0, m.start() - 18) : min(len(low), m.end() + 28)]
+            if s.stage == 8 and m.group(1) == "trim" and "tail" not in ctx and "flush" not in ctx:
+                continue
+            if any(ok in ctx for ok in ("cut to", "dowel", "cut for", "cut the track", "piece of stripboard", "trim window", "trim(", "trims", "trimmed to")):
+                continue
+            assert "cutters" in tools, f"NEON-R12-5: step {s.n} ({s.title}) cuts/trims ({ctx!r}) without cutters"
+        # 8. Crimping crimps or fork terminals -> crimper tool
+        if ("forks" in extras or re.search(r"\bcrimp\b", low)) and "do not crimp" not in low and "already" not in low_all[:80]:
+            if re.search(r"crimp a|crimp #|crimp gauge|squeeze.*crimp|close each.*crimp|crimp tube", low):
+                assert "crimper" in tools, f"step {s.n} ({s.title}) crimps without crimper"
+    # Pin exact Stage 7/8 & BOM heat-shrink parity expectations (NEON-R12-1,2,4,5; OPUS-R12-1,4,5)
     assert any(k == "paint_pen" for k, _ in by_title["Spools onto the MG90S"].extra)
-    assert any(k == "paint_pen" for k, _ in by_title["Centre the servos"].extra)
+    centre = by_title["Centre the servos"]
+    assert any(k == "paint_pen" for k, _ in centre.extra) and not any(k == "labels" for k, _ in centre.extra)
     assert any(k == "labels" for k, _ in by_title["Ribbon clock spring"].extra)
+    s_mains = by_title["Mains and the supply"]
+    assert {"driver", "cutters", "strippers", "crimper"} <= set(s_mains.tools)
+    assert any(k == "forks" and "22–16 AWG" in v for k, v in s_mains.extra)
+    s_power = by_title["Power lead and the servo bus"]
+    assert {"iron", "cutters", "strippers", "crimper"} <= set(s_power.tools)
+    assert any(k == "shrink" for k, _ in s_power.extra)
+    assert any(k == "forks" and "12–10 AWG" in v and "16–14 AWG" in v for k, v in s_power.extra)
+    assert "heat-shrink" in s_power.text.lower() and "lap splice" in s_power.text.lower() and "xt60 solder cups" in s_power.text.lower()
+    # Every use named in bom/bom.csv's heat-shrink row maps to a step listing shrink
+    shrink_steps = [s for s in steps if any(k == "shrink" for k, _ in s.extra)]
+    shrink_text = " ".join(s.text.lower() for s in shrink_steps)
+    assert {"Logic wiring", "Power lead and the servo bus", "Ribbon clock spring"} <= {s.title for s in shrink_steps}
+    for use_needle in ("10 kω resistor", "12-to-16 awg fuse splice", "xt60 solder cups", "jumper"):
+        assert use_needle in shrink_text, f"OPUS-R12-5: heat-shrink step text missing {use_needle!r}"
+    s_coil = by_title["Floor ring, supply pair and clock spring"]
+    assert "cutters" in s_coil.tools
     sheaves = by_title["Sheaves into their forks"]
     assert "cut to" in sheaves.text and {"rotary", "eyes"} <= set(sheaves.tools)
     threads = sorted({s.thread for s in data.SCREWS.values()})
     assert threads == [2, 3, 4] and book.TOOLS["hex"][0] == "Hex keys for M2, M3 and M4 socket screws"
     base = by_title["Bolt the base down and wire it"]
-    assert {"hex", "spanner", "drill", "meter"} <= set(base.tools) and ("board", "1") in base.extra and "drill them to clear an M4 screw" in base.text
+    assert {"hex", "spanner", "drill", "strippers", "meter"} <= set(base.tools) and ("board", "1") in base.extra and "drill them to clear an M4 screw" in base.text
+    assert any(k in ("labels", "paint_pen") for k, _ in base.extra), "OPUS-R12-4: Step 64 missing marking tool"
+    s_forearm_on = by_title["Forearm onto the hub"]
+    assert {"hex", "iron", "cutters", "strippers"} <= set(s_forearm_on.tools)
     assert data.SCREWS["bench"].thread == 4 and "clears an M4 screw" in book.TOOLS["drill"][0]
     for s in steps:  # the shell ears' nuts sit in traps; the others are held
         if any(k in ("nut_m3", "nut_m4") for k, *_ in s.hw) and "nut traps" not in s.text:
