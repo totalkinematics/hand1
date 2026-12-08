@@ -282,6 +282,47 @@ def mg90s_turn_bounds() -> dict[str, float]:
     }
 
 
+@lru_cache(maxsize=None)
+def j13_pinion_turn_bounds() -> dict[str, float]:
+    """J13 thumb_pinion clocking & turn bounds at mid-range (teeth +1..+2 and across ±half-tooth step),
+    drum bore-mouth / blank-arc angles, and 24T rotor gear overhang (OPUS-R10-2, CARBON-R10-1)."""
+    from cad import thumb as TH
+
+    j13 = P.JOINT_BY_NAME["thumb_cmc_rot"]
+    mid_j13 = (j13.lo + j13.hi) / 2.0
+    base_rot = TH.PINION_PHASE_DEG + P.THUMB_GEAR_RATIO * mid_j13
+    tooth_step = 360.0 / P.THUMB_PINION_TEETH
+    half_tooth = tooth_step / 2.0
+    mids_all: list[float] = []
+    t_lo, t_hi = math.inf, -math.inf
+    half_lo, half_hi = math.inf, -math.inf
+    for tooth in (1, 2):
+        tot = base_rot + tooth * tooth_step
+        mids, _, (tl, th) = TH.pinion_turn_bounds(tot)
+        mids_all.extend(mids)
+        t_lo, t_hi = min(t_lo, tl), max(t_hi, th)
+        for dt in (-half_tooth, 0.0, half_tooth):
+            _, _, (hl, hh) = TH.pinion_turn_bounds(tot + dt)
+            half_lo, half_hi = min(half_lo, hl), max(half_hi, hh)
+    ancs = TH.thumb_pinion_anchors()
+    mouth_arc = round(2.0 * math.degrees(math.atan2(abs(ancs[0]["entry"][1]), abs(ancs[0]["entry"][0]))))
+    overhang = P.SPOOL_FLANGE_D / 2 + TH.tip_radius(P.THUMB_DRIVEN_TEETH) - P.THUMB_GEAR_CENTRES
+    return {
+        "mid_j13": mid_j13,
+        "mid_turns": sum(mids_all) / len(mids_all),
+        "t_lo": t_lo,
+        "t_hi": t_hi,
+        "half_tooth": half_tooth,
+        "half_lo": half_lo,
+        "half_hi": half_hi,
+        "lo_floor": 330.0 / 360.0,
+        "hi_ceil": 2.0,
+        "overhang": overhang,
+        "mouth_arc": mouth_arc,
+        "blank_arc": 360 - mouth_arc,
+    }
+
+
 def stall_kgcm(servo: str) -> float:
     return L.interp(L.STALL_KGCM[servo], P.SERVO_BUS_V)
 

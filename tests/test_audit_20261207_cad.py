@@ -3319,13 +3319,16 @@ def test_r9_opus_r8_3_side_printed_hand_end_seat_1x_bare_petg_bench_check():
         assert needle in cal_chk, f"OPUS-R8-3/NEON-R9-2: guide Set each tendon pair check missing {needle!r}"
 
 
-# --- R10 Blind Council Fixes (CARBON-R9-1..2, NEON-R9-1..3, OPUS-R9-1..2) ---
+# --- R10/R11 Blind Council Fixes (CARBON-R9-1..2, NEON-R9-1..3, OPUS-R9-1..2, NEON-R10-1..3, CARBON-R10-1, OPUS-R10-1..2) ---
 def test_r10_carbon_r9_1_all_080_bores_rigid_drill_and_pin_vise_clearance():
-    """CARBON-R9-1 + NEON-R9-3: Verify real 3D B-Rep rigid 0.798/0.800 mm micro-drill reachability
-    (extending 20-25 mm straight out to open air on at least one end) across EVERY 0.80 mm bore
-    in the hand — thumb_pinion G0/G1 (plus Ø5.0 mm pin-vise chuck at 8 mm stickout and committed
-    STL FCL approach), servo_spool_cw/ccw G0/G1, all 10 anchored phalanges (distal +Z pocket),
-    and all 4 knuckle blocks (proximal -Z back face clear while distal +Z is cheek-blocked)."""
+    """CARBON-R9-1 + NEON-R9-3 + NEON-R10-2 + OPUS-R10-1: Verify real 3D B-Rep rigid 0.798/0.800 mm micro-drill
+    reachability (extending 20-25 mm straight out to open air on at least one end) across EVERY 0.80 mm bore
+    in the hand — thumb_pinion G0/G1 (symmetric shallow -2.14 deg pitch with >= 0.13 mm flange margin above
+    and below, Ø5/6/8 mm pin-vise chucks at true PINION_REAM_MIN_EXPOSURE = 10.0 mm exposure from tip at
+    b + 0.25*u, negative collision check for Ø8.0 mm at 8.0 mm exposure, and committed STL FCL approach),
+    servo_spool_cw/ccw G0/G1 (open-side bay clear while groove side is flange-blocked > 0.25 mm^3, plus docs
+    stating open-side bay entry), all 10 anchored phalanges (distal +Z pocket), and all 4 knuckle blocks
+    (proximal -Z back face clear while distal +Z is cheek-blocked)."""
     from pathlib import Path
 
     import numpy as np
@@ -3338,6 +3341,7 @@ def test_r10_carbon_r9_1_all_080_bores_rigid_drill_and_pin_vise_clearance():
     from cad import palm as PL
     from cad import thumb as T
     from cad import wrist as W
+    from tools.guide import book
 
     root = Path(__file__).resolve().parents[1]
 
@@ -3345,8 +3349,11 @@ def test_r10_carbon_r9_1_all_080_bores_rigid_drill_and_pin_vise_clearance():
         return BRepExtrema_DistShapeShape(a.val().wrapped, b.val().wrapped).Value()
 
     # 1. thumb_pinion (both G0 and G1): rigid 0.798 & 0.800 mm drill 25 mm out from groove side (-u),
-    #    Ø5.0 mm pin-vise chuck at 8 mm stickout, all 3D walls >= 1.23 mm, and committed STL FCL check.
-    assert P.THUMB_PINION_ANCHOR_Z[1] == (4.60, 4.45) and P.THUMB_PINION_POCKET_Z[1] == 5.45
+    #    symmetric >= 0.13 mm drill-to-flange margins, Ø5/6/8 mm pin-vise chucks at true PINION_REAM_MIN_EXPOSURE
+    #    (10.0 mm) exposure measured from drill tip at b + 0.25*u (and negative check: Ø8 mm at 8 mm hits drum),
+    #    all 3D walls >= 1.23 mm, committed STL FCL check, and builder exposure prose in docs & Step 20.
+    assert P.PINION_REAM_MIN_EXPOSURE == pytest.approx(10.0)
+    assert P.THUMB_PINION_ANCHOR_Z == ((2.27, 2.12), (4.60, 4.45)) and P.THUMB_PINION_POCKET_Z == (3.12, 5.45)
     pin = T.thumb_pinion()
     r_drum, r_gr, gw = P.SPOOL_FLANGE_D / 2, T.DRUM_ROOT_R, P.SERVO_SPOOL_GROOVE_W
     axle = T._zcyl(P.BEARING_AXLE_D / 2, -1.0, T.AXLE_TOP)
@@ -3364,16 +3371,41 @@ def test_r10_carbon_r9_1_all_080_bores_rigid_drill_and_pin_vise_clearance():
         a, b = np.array(anc["entry"], float), np.array(anc["seat"], float)
         seg_l = float(np.linalg.norm(b - a))
         u = (b - a) / seg_l
+        # Symmetric analytic Ø0.80 mm drill-to-flange clearance across r_root..r_drum
+        zc = T.DRUM_GROOVE_Z[k]
+        t_vals = np.linspace(-6.0, 0.0, 601)
+        pts = a[None, :] + t_vals[:, None] * u[None, :]
+        rs = np.hypot(pts[:, 0], pts[:, 1])
+        mask = (rs >= r_gr - 1e-6) & (rs <= r_drum + 1e-6)
+        r_proj = 0.40 * math.hypot(u[0], u[1])
+        m_below = float(pts[mask, 2].min() - r_proj - (zc - gw / 2.0))
+        m_above = float((zc + gw / 2.0) - (pts[mask, 2].max() + r_proj))
+        assert m_below >= 0.13 and m_above >= 0.13, (
+            f"OPUS-R10-1: thumb_pinion G{k} drill flange margin asymmetric/tight: below={m_below:.4f}, above={m_above:.4f}"
+        )
         for d_drill in (0.798, 0.800):
             drill = cq.Workplane("XY").add(
-                cq.Solid.makeCylinder(d_drill / 2.0, 25.0 + seg_l, cq.Vector(*(a - 25.0 * u)), cq.Vector(*u))
+                cq.Solid.makeCylinder(d_drill / 2.0, 25.0 + seg_l + 0.25, cq.Vector(*(a - 25.0 * u)), cq.Vector(*u))
             )
             assert W._overlap(pin, drill) == pytest.approx(0.0, abs=1e-5), (
                 f"CARBON-R9-1: thumb_pinion G{k} rigid {d_drill:.3f} mm drill blocked from groove side"
             )
-        chuck = cq.Workplane("XY").add(cq.Solid.makeCylinder(2.5, 25.0, cq.Vector(*(a - 33.0 * u)), cq.Vector(*u)))
-        assert W._overlap(pin, chuck) == pytest.approx(0.0, abs=1e-5) and bdist(pin, chuck) >= 1.0, (
-            f"CARBON-R9-1: thumb_pinion G{k} pin-vise chuck hits drum at 8 mm stickout"
+        tip = b + 0.25 * u  # 118-deg drill point breaks 0.25 mm past the bearing-wall seat into the pocket
+        for d_chuck in (5.0, 6.0, 8.0):
+            chuck_face = tip - P.PINION_REAM_MIN_EXPOSURE * u
+            chuck = cq.Workplane("XY").add(
+                cq.Solid.makeCylinder(d_chuck / 2.0, 25.0, cq.Vector(*(chuck_face - 25.0 * u)), cq.Vector(*u))
+            )
+            assert W._overlap(pin, chuck) == pytest.approx(0.0, abs=1e-5) and bdist(pin, chuck) >= 0.9, (
+                f"OPUS-R10-1: thumb_pinion G{k} Ø{d_chuck:.1f} mm pin-vise chuck hits/crowds drum at "
+                f"{P.PINION_REAM_MIN_EXPOSURE:.1f} mm true exposure (bdist={bdist(pin, chuck):.3f} mm)"
+            )
+        short_face = tip - 8.0 * u
+        chuck_short = cq.Workplane("XY").add(
+            cq.Solid.makeCylinder(4.0, 25.0, cq.Vector(*(short_face - 25.0 * u)), cq.Vector(*u))
+        )
+        assert W._overlap(pin, chuck_short) > 0.0, (
+            f"OPUS-R10-1: expected thumb_pinion G{k} Ø8.0 mm chuck at 8.0 mm true exposure to collide with Ø18 drum"
         )
         # Committed STL FCL approach check outside bore mouth
         seg = trimesh.creation.cylinder(radius=0.40, segment=[a - 10.0 * u, a - 0.5 * u], sections=32)
@@ -3392,7 +3424,18 @@ def test_r10_carbon_r9_1_all_080_bores_rigid_drill_and_pin_vise_clearance():
             src = bores[k] if cname.startswith("bore") else pockets[k]
             assert bdist(src, other) >= 1.23, f"CARBON-R9-1: thumb_pinion G{k} {cname} wall = {bdist(src, other):.3f} mm < 1.23 mm"
 
+    asm = (root / "docs" / "assembly.md").read_text()
+    by_title = {s.title: s for s in book.steps()}
+    sec3_fits = asm[asm.index("## 3. Fits and hardware") : asm.index("### Screws")]
+    sec6 = asm[asm.index("## 6. Thumb") : asm.index("## 7. Wrist gimbal")]
+    sec84 = asm[asm.index("4. Ream the 0.8 mm") : asm.index("5. Wrist servos")]
+    for label, block in (("assembly.md §3", sec3_fits), ("assembly.md §6", sec6), ("guide Step 20", by_title["Pinion and rotor"].text)):
+        assert "expose ≥ 10 mm" in block and "pin-vise nose outside the Ø18 drum" in block, (
+            f"OPUS-R10-1: {label} missing minimum bit exposure / Ø18 drum clearance instruction"
+        )
+
     # 2. servo_spool_cw and servo_spool_ccw (both grooves): rigid 0.798 mm drill 20 mm out from open-side bay (+u)
+    #    clears with ~0 overlap, while groove-side entry (-u) hits the intact spool flanges (> 0.25 mm^3; NEON-R10-2).
     for parity in F.SERVO_SPOOL_PARITIES:
         sp = F.servo_spool(parity)
         for k, anc in enumerate(F.servo_spool_anchors(parity)):
@@ -3400,7 +3443,13 @@ def test_r10_carbon_r9_1_all_080_bores_rigid_drill_and_pin_vise_clearance():
             seg_l = float(np.linalg.norm(b - a))
             u = (b - a) / seg_l
             drill_seat = cq.Workplane("XY").add(cq.Solid.makeCylinder(0.798 / 2.0, seg_l + 20.0, cq.Vector(*a), cq.Vector(*u)))
+            drill_grv = cq.Workplane("XY").add(cq.Solid.makeCylinder(0.798 / 2.0, seg_l + 20.0, cq.Vector(*(a - 20.0 * u)), cq.Vector(*u)))
             assert W._overlap(sp, drill_seat) < 1e-4, f"CARBON-R9-1: servo_spool_{parity} G{k} rigid drill blocked from bay side"
+            assert W._overlap(sp, drill_grv) > 0.25, f"NEON-R10-2: expected servo_spool_{parity} G{k} groove-side entry blocked by flanges"
+    for label, block in (("assembly.md §3", sec3_fits), ("assembly.md §8.4", sec84), ("guide Step 33", by_title["Spools onto the MG90S"].text)):
+        assert "from the open-side crimper bay" in block and "groove side is blocked by the spool flanges" in block, (
+            f"NEON-R10-2: {label} missing open-side crimper bay reaming entry face"
+        )
 
     # 3. All 10 anchored phalanges (20 seats): rigid 0.798 mm drill 20 mm out from distal +Z ferrule pocket
     checked_ph = 0
@@ -3525,49 +3574,35 @@ def test_r10_opus_r9_1_thumb_pinion_vertical_lift_clearance_brep_and_fcl():
 
 
 def test_r10_neon_r9_1_thumb_pinion_clocking_at_j13_45_and_docs():
-    """NEON-R9-1: Verify thumb_pinion drop-in tooth clocking math at J13 = 45 deg across all 16 teeth
-    and continuous 0.5 deg grid (pure ±67.5 deg stroke and ±87.5 deg with ±20 deg trim), pinning the
-    exact [0.917, 2.00] turn single-layer pass window and verifying that the documented palmar/radial
-    (-Y/+X) bore-entry / dorsal/ulnar (+Y/-X) crimp-pocket orientation stays strictly inside
-    [0.917, 2.00] turns across the ±11.25 deg half-tooth step in both docs/assembly.md and book.py."""
+    """NEON-R9-1 + CARBON-R10-1 + OPUS-R10-2 + NEON-R10-3: Verify thumb_pinion drop-in tooth clocking math
+    at J13 = 45 deg using shared cad.thumb.pinion_turn_bounds & tools.guide.data.j13_pinion_turn_bounds,
+    derive EVERY landmark vector from live 3D B-Rep pocket volume centroids and bore-entry coordinates
+    (81 deg bore-mouth pair palmar/radial -Y/+X, 279 deg blank drum arc dorsal/ulnar +Y/-X, underside
+    crimp pockets straddling the dowel at +X/+Y Groove 0 and -X/-Y Groove 1), pin the exact computed
+    teeth +1..+2 and +-11.25 deg half-tooth turn envelopes in both docs/assembly.md and Step 50, and
+    verify the wind-before-lower-thumb_rotor order + eye-protection tool in Step 50."""
     from pathlib import Path
 
-    from cad import palm as PL
+    import numpy as np
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
     from cad import thumb as T
-    from tools.guide import book
+    from tools.guide import book, data
 
     anchors = T.thumb_pinion_anchors()
-    seats = PL.rot_seats()
     j13 = P.JOINT_BY_NAME["thumb_cmc_rot"]
     mid_j13 = (j13.lo + j13.hi) / 2.0
     assert mid_j13 == pytest.approx(45.0)
-    half_pure = P.THUMB_GEAR_RATIO * (j13.hi - j13.lo) / 2.0  # 67.5 deg
-    half_trim = half_pure + P.CAL_TRIM_LIMIT_DEG  # 87.5 deg
     base_rot = T.PINION_PHASE_DEG + P.THUMB_GEAR_RATIO * mid_j13  # 78.75 deg
     tooth_step = 360.0 / P.THUMB_PINION_TEETH  # 22.5 deg
     lo_floor = 330.0 / 360.0  # 0.91667 turns
 
-    def _turn_bounds(tot_rot_deg: float) -> tuple[list[float], tuple[float, float], tuple[float, float]]:
-        mids = []
-        p_lo, p_hi, t_lo, t_hi = math.inf, -math.inf, math.inf, -math.inf
-        for k, anc in enumerate(anchors):
-            a = anc["entry"]
-            anc_deg = math.degrees(math.atan2(a[1], a[0])) % 360.0
-            cx, cy, _ = T.drum_grooves()[k]
-            tx, ty = seats[k].tangent[0] - cx, seats[k].tangent[1] - cy
-            tan_hand = math.degrees(math.atan2(ty, tx)) % 360.0
-            wdir = -seats[k].sense
-            w_mid = (wdir * ((anc_deg + tot_rot_deg) - tan_hand)) % 360.0 + 360.0
-            mids.append(w_mid / 360.0)
-            p_lo, p_hi = min(p_lo, (w_mid - half_pure) / 360.0), max(p_hi, (w_mid + half_pure) / 360.0)
-            t_lo, t_hi = min(t_lo, (w_mid - half_trim) / 360.0), max(t_hi, (w_mid + half_trim) / 360.0)
-        return mids, (p_lo, p_hi), (t_lo, t_hi)
-
-    # Continuous 0.5 deg sweep around CAD J13 = 45 deg
+    # Continuous 0.5 deg sweep around CAD J13 = 45 deg via shared cad.thumb.pinion_turn_bounds
     ok_pure, ok_trim = [], []
     for i in range(-360, 361):
         d = i * 0.5
-        _, (p_lo, p_hi), (t_lo, t_hi) = _turn_bounds(base_rot + d)
+        _, (p_lo, p_hi), (t_lo, t_hi) = T.pinion_turn_bounds(base_rot + d)
         if p_lo >= lo_floor and p_hi <= 2.0:
             ok_pure.append(d)
         if t_lo >= lo_floor and t_hi <= 2.0:
@@ -3577,44 +3612,77 @@ def test_r10_neon_r9_1_thumb_pinion_clocking_at_j13_45_and_docs():
     center_delta = (min(ok_trim) + max(ok_trim)) / 2.0
     assert center_delta == pytest.approx(37.75, abs=0.5)
 
-    # Verify the documented palmar/radial (-Y/+X) bore-entry / dorsal/ulnar (+Y/-X) pocket clocking:
-    # centered at base_rot + center_delta (~116.5 deg), entries midpoint (-X_local) points (+X, -Y)
-    # and pockets side (+X_local) points (-X, +Y). Every drop-in within ±half-tooth (±11.25 deg) of
-    # teeth +1 and +2 (and even ±75 deg!) stays strictly inside [0.917, 2.00] turns with ±20 deg trim.
-    tot_center = base_rot + center_delta
-    rad = math.radians(tot_center)
-    entry_dir = (-math.cos(rad), -math.sin(rad))
-    pocket_dir = (math.cos(rad), math.sin(rad))
-    assert entry_dir[0] > 0.3 and entry_dir[1] < -0.7, f"expected entries palmar/radial (+X/-Y), got {entry_dir}"
-    assert pocket_dir[0] < -0.3 and pocket_dir[1] > 0.7, f"expected pockets dorsal/ulnar (-X/+Y), got {pocket_dir}"
+    # Live 3D B-Rep pocket volume centroids and bore-mouth / blank-arc vectors (CARBON-R10-1)
+    pkt_coms_local = []
+    for k in range(2):
+        pk = T._pinion_anchor_pocket(k)
+        props = GProp_GProps()
+        BRepGProp.VolumeProperties_s(pk.val().wrapped, props)
+        c = props.CentreOfMass()
+        pkt_coms_local.append(np.array([c.X(), c.Y()], float))
+    assert pkt_coms_local[0][0] == pytest.approx(0.0, abs=1e-4) and pkt_coms_local[0][1] == pytest.approx(-4.40, abs=1e-4)
+    assert pkt_coms_local[1][0] == pytest.approx(0.0, abs=1e-4) and pkt_coms_local[1][1] == pytest.approx(+4.40, abs=1e-4)
 
+    emid_local = 0.5 * (np.array(anchors[0]["entry"][:2], float) + np.array(anchors[1]["entry"][:2], float))
+    blank_local = -emid_local / float(np.linalg.norm(emid_local)) * (P.SPOOL_FLANGE_D / 2.0)
+
+    def _rot2(deg: float) -> np.ndarray:
+        r = math.radians(deg)
+        return np.array([[math.cos(r), -math.sin(r)], [math.sin(r), math.cos(r)]])
+
+    # Check live transformed B-Rep landmarks at window center AND at drop-in teeth +1 and +2
+    for tot in (base_rot + center_delta, base_rot + tooth_step, base_rot + 2 * tooth_step):
+        R = _rot2(tot)
+        emid_w = R @ emid_local
+        blank_w = R @ blank_local
+        pkt0_w = R @ pkt_coms_local[0]
+        pkt1_w = R @ pkt_coms_local[1]
+        assert emid_w[0] > 0.9 and emid_w[1] < -4.0, f"expected 81 deg bore-mouth pair palmar/radial (+X/-Y), got {emid_w}"
+        assert blank_w[0] < -1.5 and blank_w[1] > 7.0, f"expected 279 deg blank drum arc dorsal/ulnar (-X/+Y), got {blank_w}"
+        assert pkt0_w[0] > 3.5 and pkt0_w[1] > 0.8, f"CARBON-R10-1: expected G0 B-Rep pocket centroid (+X/+Y), got {pkt0_w}"
+        assert pkt1_w[0] < -3.5 and pkt1_w[1] < -0.8, f"CARBON-R10-1: expected G1 B-Rep pocket centroid (-X/-Y), got {pkt1_w}"
+
+    # Compute exact teeth +1..+2 and +-half-tooth envelopes and verify tools.guide.data.j13_pinion_turn_bounds agrees
+    t_lo_all, t_hi_all = math.inf, -math.inf
+    half_lo_all, half_hi_all = math.inf, -math.inf
     for tooth in (1, 2):
         tot = base_rot + tooth * tooth_step
-        mids, (p_lo, p_hi), (t_lo, t_hi) = _turn_bounds(tot)
+        mids, (p_lo, p_hi), (t_lo, t_hi) = T.pinion_turn_bounds(tot)
         assert 1.35 <= mids[0] <= 1.45 and 1.35 <= mids[1] <= 1.46
         assert lo_floor < p_lo and p_hi < 2.0
         assert 1.10 < t_lo and t_hi < 1.70
+        t_lo_all, t_hi_all = min(t_lo_all, t_lo), max(t_hi_all, t_hi)
         for dt in (-tooth_step / 2.0, 0.0, tooth_step / 2.0):
-            _, _, (tl, th) = _turn_bounds(tot + dt)
+            _, _, (tl, th) = T.pinion_turn_bounds(tot + dt)
             assert lo_floor < tl and th < 2.0, f"NEON-R9-1: tooth {tooth} dt={dt:+.2f} out of [0.917, 2.00]: [{tl:.3f}, {th:.3f}]"
+            half_lo_all, half_hi_all = min(half_lo_all, tl), max(half_hi_all, th)
 
-    # Both docs/assembly.md §9 step 4 and guide Step 50 must state the clocking
+    tb = data.j13_pinion_turn_bounds()
+    assert tb["t_lo"] == pytest.approx(t_lo_all) and tb["t_hi"] == pytest.approx(t_hi_all)
+    assert tb["half_lo"] == pytest.approx(half_lo_all) and tb["half_hi"] == pytest.approx(half_hi_all)
+    t_span = f"{t_lo_all:.2f}–{t_hi_all:.2f}"
+    half_span = f"{half_lo_all:.2f}–{half_hi_all:.2f}"
+    assert t_span == "1.12–1.69" and half_span == "1.09–1.72"
+
+    # Both docs/assembly.md §9 step 4 and guide Step 50 must carry exact computed spans, true B-Rep landmarks,
+    # and wind-before-lowering-thumb_rotor order (CARBON-R10-1, OPUS-R10-2, NEON-R10-3, NEON-R10-1).
     root = Path(__file__).resolve().parents[1]
     asm = (root / "docs" / "assembly.md").read_text()
     j13_step = asm[asm.index("4. Anchor and wind the J13 pair") : asm.index("5. Push the wire down")]
-    for needle in ("palmar/radial", "-Y/+X", "dorsal/ulnar", "+Y/-X", "45°", "0.917–2.00"):
-        assert needle in j13_step, f"NEON-R9-1: docs/assembly.md §9.4 missing clocking detail {needle!r}"
+    for stale in ("pockets facing dorsal/ulnar", "from CAD zero", "1.14–1.69"):
+        assert stale not in j13_step, f"CARBON-R10-1/OPUS-R10-2: stale prose {stale!r} remains in docs/assembly.md §9.4"
+    for needle in ("81°", "279°", "palmar/radial", "-Y/+X", "dorsal/ulnar", "+Y/-X", "+X/+Y", "-X/-Y", "45°", "0.917–2.00", t_span, half_span, "from the CAD pose at `J13 = 45°`"):
+        assert needle in j13_step, f"CARBON-R10-1/OPUS-R10-2: docs/assembly.md §9.4 missing {needle!r}"
+    assert j13_step.lower().index("wind each tendon") < j13_step.lower().index("then lower `thumb_rotor`"), (
+        "NEON-R10-3: docs/assembly.md §9.4 must wind J13 tendons before lowering thumb_rotor into mesh"
+    )
 
     s_rot = next(s for s in book.steps() if s.key == "rot-liners")
-    for needle in ("palmar/radial", "-Y/+X", "dorsal/ulnar", "+Y/-X", "45°", "0.917–2.00"):
-        assert needle in s_rot.text, f"NEON-R9-1: guide Step 50 missing clocking detail {needle!r}"
-
-
-
-
-
-
-
-
-
-
+    for stale in ("pockets dorsal/ulnar", "1.14–1.69", "Trim it with"):
+        assert stale not in s_rot.text, f"CARBON-R10-1/OPUS-R10-2/NEON-R10-3: stale prose {stale!r} remains in guide Step 50"
+    for needle in ("Trim each with", "81°", "279°", "palmar/radial", "-Y/+X", "dorsal/ulnar", "+Y/-X", "+X/+Y", "-X/-Y", "45°", "0.917–2.00", t_span, half_span):
+        assert needle in s_rot.text, f"CARBON-R10-1/OPUS-R10-2: guide Step 50 missing {needle!r}"
+    assert s_rot.text.lower().index("wind one full extra turn") < s_rot.text.lower().index("lower <code>thumb_rotor</code> into mesh"), (
+        "NEON-R10-3: guide Step 50 must wind J13 tendons before lowering thumb_rotor into mesh"
+    )
+    assert "eyes" in s_rot.tools, f"NEON-R10-1: guide Step 50 missing 'eyes' tool: {s_rot.tools}"

@@ -534,7 +534,7 @@ def _fingers() -> list[Step]:
         Step(1, "Fingertip pad, then clear the channels", f"Glue the {P.PAD_MATERIAL} pad into the recess on the distal phalanx's palmar "
              f"face. Push a spare length of {fmt(P.TENDON_WIRE_DIAMETER)} mm rope through each of the six {fmt(P.TENDON_BORE)} mm channels and pre-reamed {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm anchor throats to confirm every path is clear of stringing.",
              "assembly 4.8, 4.9", printed=every("pad"), show=[(f"{f}_pad", "fingertip pad", 1)], extra=[("ca", ""), ("rope05", "offcut")],
-             tools=["cutters", "gloves"], fig=s7, repeat=4),
+             tools=["cutters", "eyes", "gloves"], fig=s7, repeat=4),
     ]  # fmt: skip
 
 
@@ -636,7 +636,7 @@ def _thumb() -> list[Step]:
         Step(3, "Thumb base into the palm", f"Bolt the thumb base into the thenar pocket with two {_screw_label('thumb')}s from the palmar "
              f"face, tightened to {fmt(D.INSERT_TORQUE_NM, 2)} N·m. The base goes on before the gears: the rotor's hub sits in the hex key's "
              "path to both screws.", "assembly 6.2, 3", hw=[("screw_thumb", len(P.THUMB_MOUNT_Z))], tools=["hex"], fig=s2),
-        Step(3, "Pinion and rotor", f"First hand-ream both {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bores in loose <code>thumb_pinion</code> from the groove side and verify a {fmt(P.TENDON_WIRE_DIAMETER)} mm wire passes cleanly. Then press a {fmt(P.BEARING_AXLE_D)} × {fmt(S.AXLE_LEN)} mm dowel, uncut, into each gear's blind axle bore "
+        Step(3, "Pinion and rotor", f"First hand-ream both {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bores in loose <code>thumb_pinion</code> from the groove side (expose ≥ {fmt(P.PINION_REAM_MIN_EXPOSURE)} mm of the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm bit; keep the pin-vise nose outside the Ø{fmt(P.SPOOL_FLANGE_D)} drum) and verify a {fmt(P.TENDON_WIRE_DIAMETER)} mm wire passes cleanly. Then press a {fmt(P.BEARING_AXLE_D)} × {fmt(S.AXLE_LEN)} mm dowel, uncut, into each gear's blind axle bore "
              "until it stops (7 mm proud), and drop each dowel through the plate's bearings: its end sits ~0.2 mm inside the lower flange "
              f"(proud means not home). The {P.THUMB_PINION_TEETH}- and {P.THUMB_DRIVEN_TEETH}-tooth gears must mesh smoothly. "
              "Nothing holds either gear axially yet: check after every session that both sit on their bearings.",
@@ -942,7 +942,7 @@ def _forearm() -> list[Step]:
         Step(5, "MG90S into the spine", "Drop each MG90S through its cutout from its own face, so its tabs rest on that face, and fix it "
              "with two M2 self-tapping screws from the servo bag.", "assembly 8.3", hw=[("mg90s", D.N_SERVO["MG90S"])],
              extra=[("tab_screw", str(2 * D.N_SERVO["MG90S"]))], tools=["driver"], fig=s3, full=True),
-        Step(5, "Spools onto the MG90S", f"Ream the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bores by hand with a {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm micro-drill if strings print tight. "
+        Step(5, "Spools onto the MG90S", f"Ream the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bores by hand from the open-side crimper bay (the groove side is blocked by the spool flanges) with a {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm micro-drill if strings print tight. "
              f"Match each joint to its mirrored spool so every tendon enters forward tangentially: <code>servo_spool_cw</code> on {cw_csv} and "
              f"<code>servo_spool_ccw</code> on {ccw_csv}. Trim each single-arm horn to {fmt(P.MG90S_HORN_ARM_LEN)} mm from its centre, fit it in the spool's "
              "pocket (mark the horn-arm side on the rim), and clock each spool on its centred servo (wrist at 12 o'clock): on the +Y dorsal face, put "
@@ -1281,6 +1281,7 @@ def _tendons() -> list[Step]:
     tens = D.TENDONS
     metres = sum(mm for j in K.MG90S_JOINTS for _, mm in tendon_cuts()[j.name]) / 1000
     tail = fmt(P.WRIST_LINER_TAIL)
+    j13_tb = D.j13_pinion_turn_bounds()
     return [
         Step(6, "Cut the tendons", f"There are {n_all} tendons: two per joint, both from that joint's spool. Cut the {D.N_FINGER_TENDONS} "
              f"finger and thumb tendons from the {fmt(P.TENDON_WIRE_DIAMETER)} mm rope to the lengths in the table, {fmt(metres, 1)} m in "
@@ -1295,8 +1296,8 @@ def _tendons() -> list[Step]:
         Step(6, "Thumb tendons", f"Anchor {tj['cmc_abd'].code} in the metacarpal and {tj['mcp_flex'].code} in the proximal phalanx, as for a "
              f"finger, and run them back through the rotor's yoke. The {tj['cmc_rot'].code} pair anchors on the pinion's drum ([[rot-liners]]).",
              "assembly 9, decisions M12", hw=[("crimp1", 4)], tools=["crimper"], fig=s2, checks=_yoke_check()),
-        Step(6, f"Thumb rotation tendons ({tj['cmc_rot'].code})", f"Turn both {tj['cmc_rot'].code} liners ([[wrist-on]], R ≥ {fmt(P.LINER_BEND_RADIUS)} mm) into the palm-floor boss. Trim it with {liner_spare} mm spare, push {fmt(P.LINER_SEAT_DEPTH)} mm to the shoulder, and fix with CA glue. Because <code>thumb_rotor</code>'s 24T gear overhangs the drum by 3.4 mm (blocking the pinion at 1 mm), lift <code>thumb_rotor</code> with the thumb first—or both gears together—then lift <code>thumb_pinion</code>. Feed each {fmt(P.TENDON_WIRE_DIAMETER)} mm wire through its pre-reamed {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bore out the underside pocket, crimp a #1 tube flat in open air ({from_end} mm from end, trim flush), and pull home. Re-seat <code>thumb_pinion</code> with bore entries palmar/radial (-Y/+X, away from palm floor) and pockets dorsal/ulnar (+Y/-X, toward palm floor), lower <code>thumb_rotor</code> at 45° mid-range (~1.4 turns, 1.14–1.69 with ±20° trim, inside 0.917–2.00 turns), wind one full extra turn per groove (≤ 2 passes), and feed free ends straight up: wrist groove via ulnar side to upright seat; other via dorsal side to leaning seat.",
-             "assembly 9.3, 9.4, decisions M20", hw=[("crimp1", 2)], extra=[("ca", "")], tools=["crimper", "cutters", "gloves"], fig=s_rot, key="rot-liners"),
+        Step(6, f"Thumb rotation tendons ({tj['cmc_rot'].code})", f"Turn both {tj['cmc_rot'].code} liners ([[wrist-on]], R ≥ {fmt(P.LINER_BEND_RADIUS)} mm) into the palm-floor boss. Trim each with {liner_spare} mm spare, seat {fmt(P.LINER_SEAT_DEPTH)} mm with CA glue. Because <code>thumb_rotor</code>'s {P.THUMB_DRIVEN_TEETH}T gear overhangs the drum {fmt(j13_tb['overhang'])} mm (blocking pinion at {fmt(P.THUMB_STACK_GAP)} mm), lift <code>thumb_rotor</code> + thumb first (or both gears), then lift <code>thumb_pinion</code>. Feed each {fmt(P.TENDON_WIRE_DIAMETER)} mm wire through its pre-reamed {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm bore out the underside pocket, crimp #1 flat in open air ({from_end} mm from end, trim flush) and pull home. Re-seat <code>thumb_pinion</code> and wind one full extra turn per groove (~{j13_tb['mid_turns']:.1f} turns, ≤ 2 passes) before lowering <code>thumb_rotor</code>: clock the {j13_tb['mouth_arc']}° bore-mouth pair palmar/radial (-Y/+X) and {j13_tb['blank_arc']}° blank arc dorsal/ulnar (+Y/-X; pockets +X/+Y wrist groove, -X/-Y gear groove). Lower <code>thumb_rotor</code> into mesh at {fmt(j13_tb['mid_j13'])}° ({j13_tb['t_lo']:.2f}–{j13_tb['t_hi']:.2f} with ±{fmt(P.CAL_TRIM_LIMIT_DEG)}° trim, {j13_tb['half_lo']:.2f}–{j13_tb['half_hi']:.2f} over ±{fmt(j13_tb['half_tooth'], 2)}°, inside {j13_tb['lo_floor']:.3f}–{j13_tb['hi_ceil']:.2f}), then lead free ends up: wrist groove via ulnar side to upright seat; other via dorsal side to leaning seat.",
+             "assembly 9.3, 9.4, decisions M20", hw=[("crimp1", 2)], extra=[("ca", "")], tools=["crimper", "cutters", "eyes", "gloves"], fig=s_rot, key="rot-liners"),
         Step(6, "Liners into the hand", "The liners already end in the forearm ([[rowcombs]]), and their free ends already come up through "
              f"the ring and the wrist tunnel ([[wrist-on]]). The two {tj['cmc_rot'].code} liners are in ([[rot-liners]]); these are the other "
              f"{D.N_FINGER_TENDONS - 2}. A finger's liners end in the palm's comb. The four "

@@ -176,15 +176,17 @@ THUMB_PLATE_Z, THUMB_PLATE_T = 28.0, 6.0  # gear plate bottom z and thickness (t
 THUMB_PLATE_WALL = 2.5  # plate material around each bearing pocket
 THUMB_STACK_GAP = 1.0  # axial gap between plate, drum layer and gear layer
 THUMB_DRUM_H = 7.0  # tendon drum on the pinion: two grooves at SERVO_SPOOL_PCD
-# Thumb pinion (J13) open-bottom #1 crimp anchors (audit 2026-12-07, CARBON-R3-1, NEON-R7-4, CARBON-R9-1): smooth 49 deg
-# chordal 0.80 mm (SERVO_SPOOL_ANCHOR_BORE, matching the #1 crimp tube's 0.80 mm ID -> <= 43.9 MPa PETG bearing
-# stress at 27.4 N stall) through-bores into open-bottom z = 0 pockets (length x width), keeping all 3D B-Rep
-# walls >= 1.23 mm, all three drum flanges intact 360 deg, and 0.000 mm^3 rigid 0.80 mm drill + pin-vise clearance.
+# Thumb pinion (J13) open-bottom #1 crimp anchors (audit 2026-12-07, CARBON-R3-1, NEON-R7-4, CARBON-R9-1, OPUS-R10-1):
+# smooth 49 deg chordal 0.80 mm (SERVO_SPOOL_ANCHOR_BORE, matching the #1 crimp tube's 0.80 mm ID -> <= 43.9 MPa PETG
+# bearing stress at 27.4 N stall) through-bores at symmetric shallow -2.14 deg pitch (>= 0.13 mm drill-to-flange margin
+# above and below on both grooves) into open-bottom z = 0 pockets (length x width), keeping all 3D B-Rep walls >= 1.23 mm,
+# all three drum flanges intact 360 deg, and 0.000 mm^3 rigid 0.80 mm drill + Ø5-8 mm pin-vise clearance at >= PINION_REAM_MIN_EXPOSURE.
 THUMB_PINION_POCKET = (2.20, 2.00)  # (length along chord, radial width) of open-bottom #1 crimp pocket
 THUMB_PINION_POCKET_Y = (-4.40, 4.40)  # chord y-offset for groove 0 (wrist) and groove 1 (gear)
 THUMB_PINION_POCKET_X0 = -1.10  # x of vertical bearing wall (pocket spans [X0, X0 + len])
-THUMB_PINION_POCKET_Z = (2.85, 5.45)  # axial roof of open-bottom pocket (z = 0..top) for grooves 0 and 1
-THUMB_PINION_ANCHOR_Z = ((2.15, 1.85), (4.60, 4.45))  # (entry z at r_groove, exit z at bearing wall) per groove
+THUMB_PINION_POCKET_Z = (3.12, 5.45)  # axial roof of open-bottom pocket (z = 0..top) for grooves 0 and 1
+THUMB_PINION_ANCHOR_Z = ((2.27, 2.12), (4.60, 4.45))  # (entry z at r_groove, exit z at bearing wall) per groove
+PINION_REAM_MIN_EXPOSURE = 10.0  # minimum exposed 0.80 mm bit length past pin-vise nose so Ø5-8 mm chucks clear Ø18 drum
 THUMB_GEAR_FACE_W = 5.0
 THUMB_GEAR_PRESSURE_DEG, THUMB_GEAR_BACKLASH = 20.0, 0.15  # backlash in mm at the pitch circle
 THUMB_GEAR_RATIO = THUMB_DRIVEN_TEETH / THUMB_PINION_TEETH  # 1.5

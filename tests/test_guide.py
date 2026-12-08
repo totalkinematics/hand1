@@ -265,19 +265,21 @@ PROBE = """
 import json
 from cad import parameters as P
 P.SUPPLY_FUSE_A, P.SERVO_BUS_V, P.TENDON_MIN_SAFETY_FACTOR, P.MG90S_HORN_ARM_LEN = 30.0, 5.2, 4.0, 5.5
+P.CAL_TRIM_LIMIT_DEG, P.PINION_REAM_MIN_EXPOSURE = 15.0, 12.0
 from tools import loads as L
-from tools.guide import book, pages
+from tools.guide import book, data, pages
 import re, html
 steps = book.steps()
 doc = " ".join([s.text + " ".join(c.text for c in s.checks) for s in steps] + [pages.power_svg()])
 plain = html.unescape(re.sub(r"<[^>]+>", " ", doc))
 yaw = next(t for t in L.tendon_loads() if t.joint == "wrist_yaw")
-print(json.dumps({"plain": plain, "pull": 4.0 * yaw.tension_n}))
+j13_tb = data.j13_pinion_turn_bounds()
+print(json.dumps({"plain": plain, "pull": 4.0 * yaw.tension_n, "j13_t": f"{j13_tb['t_lo']:.2f}–{j13_tb['t_hi']:.2f}", "j13_half": f"{j13_tb['half_lo']:.2f}–{j13_tb['half_hi']:.2f}"}))
 """
 
 
 def test_numbers_are_read_when_the_guide_is_built():
-    """Change four parameters before the guide's modules load: the sentences must follow.
+    """Change parameters before the guide's modules load: the sentences must follow.
     A number typed into tools/guide would stay as it was."""
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
     out = subprocess.run([sys.executable, "-c", PROBE], cwd=ROOT, capture_output=True, text=True, timeout=300, env=env)
@@ -288,12 +290,16 @@ def test_numbers_are_read_when_the_guide_is_built():
     assert "trimmed to 5.20 V" in plain and "5.50 V" not in plain
     assert f"({got['pull']:.0f} N)" in plain and f"hang {got['pull'] / L.G:.0f} kg" in plain and "295 N" not in plain
     assert "horn to 5.5 mm from its centre" in plain and "horn to 4.5 mm" not in plain
+    assert "±15° trim" in plain and "±20° trim" not in plain
+    assert got["j13_t"] in plain and "1.12–1.69" not in plain
+    assert got["j13_half"] in plain and "1.09–1.72" not in plain
+    assert "expose ≥ 12 mm" in plain and "expose ≥ 10 mm" not in plain
 
 
 def test_guide_source_has_no_typed_results():
     """The spot-check values never appear as literals in the generator."""
     source = "".join(p.read_text() for p in sorted((ROOT / "tools" / "guide").glob("*.py")))
-    for literal in ("295", "5.50", "25 A", "0.74", "0.11", "36.4", "19.2", "98.4", "86.2", "373.25"):
+    for literal in ("295", "5.50", "25 A", "0.74", "0.11", "36.4", "19.2", "98.4", "86.2", "373.25", "1.14–1.69", "1.12–1.69", "1.09–1.72"):
         assert literal not in source, f"{literal!r} is typed into tools/guide"
 
 
@@ -671,7 +677,7 @@ def test_every_cross_reference_points_at_the_step_or_page_it_names(steps, commit
     assert ("stripboard", "1") in junction.extra and not any(k == "stripboard" for k, _ in on.extra) and "perfboard" not in book.EXTRAS
     # The wrist's liners are seated where their step says, and the later steps point back at it.
     rot, hand = by_key["rot-liners"], by_title["Liners into the hand"]
-    assert f"step {by_key['wrist-on'].n}" in rot.text and "Trim it" in rot.text and "CA glue" in rot.text and rot.n < hand.n
+    assert f"step {by_key['wrist-on'].n}" in rot.text and "Trim each" in rot.text and "CA glue" in rot.text and rot.n < hand.n
     assert f"step {rot.n}" in hand.text and f"step {by_key['wrist-on'].n}" in hand.text and "Lead their free ends" not in hand.text
     assert f"in step {by_key['mount'].n}" in by_key["yaw-anchors"].checks[0].text
     trouble = text_of(pages_[page_of("Troubleshooting")])
@@ -810,6 +816,17 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
     for s in steps:
         if any(k.startswith("dowel") and note and "cut" in note[0] and "uncut" not in note[0] for k, _, *note in s.hw):
             assert {"rotary", "eyes"} <= set(s.tools), f"step {s.n} cuts a dowel"
+    # NEON-R10-1: every step combining wire cutters with steel wire rope cutting/trimming must list eye protection.
+    for s in steps:
+        if "cutters" not in s.tools:
+            continue
+        has_rope = any(k in ("rope05", "rope08") for k, *_ in s.extra)
+        low = (s.text + " " + s.table).lower()
+        cuts_steel_wire = has_rope or "trim flush" in low or "trim the tail" in low or "cut the tendon" in low
+        if cuts_steel_wire:
+            assert "eyes" in s.tools, f"NEON-R10-1: step {s.n} ({s.title}) cuts/trims steel wire rope without 'eyes'"
+    assert "eyes" in by_title["Fingertip pad, then clear the channels"].tools
+    assert "eyes" in by_title["Thumb rotation tendons (J13)"].tools
     sheaves = by_title["Sheaves into their forks"]
     assert "cut to" in sheaves.text and {"rotary", "eyes"} <= set(sheaves.tools)
     threads = sorted({s.thread for s in data.SCREWS.values()})

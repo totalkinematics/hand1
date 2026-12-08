@@ -145,13 +145,14 @@ def _gear(teeth: int, z0: float) -> cq.Workplane:
 
 def thumb_pinion_anchors() -> tuple[dict, dict]:
     """Chordal 0.80 mm (SERVO_SPOOL_ANCHOR_BORE) through-bore and open-bottom z = 0 #1 crimp-pocket geometry
-    on thumb_pinion (J13 hand-end drum; audit 2026-12-07, CARBON-R3-1, NEON-R7-4, CARBON-R9-1).
+    on thumb_pinion (J13 hand-end drum; audit 2026-12-07, CARBON-R3-1, NEON-R7-4, CARBON-R9-1, OPUS-R10-1).
 
-    Both grooves enter smooth 49 deg chordal through-bores at the groove root (keeping all three
-    drum flanges intact 360 deg for the 2nd wire wrap and clearing a rigid 0.80 mm micro-drill +
-    pin-vise chuck from the groove side with 0.000 mm^3 overlap) and exit into open-bottom z = 0
-    rectangular crimp pockets (2.20 x 2.00 mm) with solid vertical bearing walls (>= 1.20 mm)
-    behind each bore exit and all 3D B-Rep walls >= 1.23 mm."""
+    Both grooves enter smooth 49 deg chordal through-bores at symmetric shallow -2.14 deg pitch
+    (>= 0.13 mm drill-to-flange margin above and below, keeping all three drum flanges intact 360 deg
+    for the 2nd wire wrap and clearing a rigid 0.80 mm micro-drill + Ø5-8 mm pin-vise chuck from the
+    groove side with 0.000 mm^3 overlap at >= PINION_REAM_MIN_EXPOSURE = 10 mm exposed bit length) and
+    exit into open-bottom z = 0 rectangular crimp pockets (2.20 x 2.00 mm) with solid vertical bearing
+    walls (>= 1.20 mm) behind each bore exit and all 3D B-Rep walls >= 1.23 mm."""
     r_gr = DRUM_ROOT_R
     pkt_len, pkt_w = P.THUMB_PINION_POCKET
     x0 = P.THUMB_PINION_POCKET_X0
@@ -178,11 +179,39 @@ def thumb_pinion_anchors() -> tuple[dict, dict]:
     return (out[0], out[1])
 
 
+def pinion_turn_bounds(tot_rot_deg: float) -> tuple[list[float], tuple[float, float], tuple[float, float]]:
+    """Per-groove J13 drum turn counts at mid-range, across the pure J13 stroke, and with +-CAL_TRIM_LIMIT_DEG
+    trim for thumb_pinion seated at total rotation `tot_rot_deg` at J13 mid-range, with one full extra turn
+    wound on each groove (OPUS-R10-2)."""
+    from cad import palm as PL
+
+    anchors = thumb_pinion_anchors()
+    seats = PL.rot_seats()
+    j13 = P.JOINT_BY_NAME["thumb_cmc_rot"]
+    half_pure = P.THUMB_GEAR_RATIO * (j13.hi - j13.lo) / 2.0
+    half_trim = half_pure + P.CAL_TRIM_LIMIT_DEG
+    mids: list[float] = []
+    p_lo, p_hi, t_lo, t_hi = math.inf, -math.inf, math.inf, -math.inf
+    for k, anc in enumerate(anchors):
+        a = anc["entry"]
+        anc_deg = math.degrees(math.atan2(a[1], a[0])) % 360.0
+        cx, cy, _ = drum_grooves()[k]
+        tx, ty = seats[k].tangent[0] - cx, seats[k].tangent[1] - cy
+        tan_hand = math.degrees(math.atan2(ty, tx)) % 360.0
+        wdir = -seats[k].sense
+        w_mid = (wdir * ((anc_deg + tot_rot_deg) - tan_hand)) % 360.0 + 360.0
+        mids.append(w_mid / 360.0)
+        p_lo, p_hi = min(p_lo, (w_mid - half_pure) / 360.0), max(p_hi, (w_mid + half_pure) / 360.0)
+        t_lo, t_hi = min(t_lo, (w_mid - half_trim) / 360.0), max(t_hi, (w_mid + half_trim) / 360.0)
+    return mids, (p_lo, p_hi), (t_lo, t_hi)
+
+
 def _pinion_anchor_bore(k: int) -> cq.Workplane:
     """Chordal SERVO_SPOOL_ANCHOR_BORE (0.80 mm) through-bore for groove k of thumb_pinion
-    (NEON-R7-4, CARBON-R9-1: matches #1 crimp tube 0.80 mm ID for <= 43.9 MPa PETG bearing stress
-    at 27.4 N stall; shallow groove-1 pitch clears a rigid 0.80 mm micro-drill + pin-vise chuck
-    from the groove side with zero flange contact and 360 deg intact flanges)."""
+    (NEON-R7-4, CARBON-R9-1, OPUS-R10-1: matches #1 crimp tube 0.80 mm ID for <= 43.9 MPa PETG bearing
+    stress at 27.4 N stall; symmetric shallow -2.14 deg pitch clears a rigid 0.80 mm micro-drill +
+    Ø5-8 mm pin-vise chuck at >= PINION_REAM_MIN_EXPOSURE = 10 mm bit exposure from the groove side
+    with zero flange contact and 360 deg intact flanges)."""
     r_drum, r_gr, gw = P.SPOOL_FLANGE_D / 2, DRUM_ROOT_R, P.SERVO_SPOOL_GROOVE_W
     zc = DRUM_GROOVE_Z[k]
     anc = thumb_pinion_anchors()[k]
