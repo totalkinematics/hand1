@@ -121,7 +121,7 @@ HW_LABEL = {
     "mg996r": "MG996R servo",
     "crimp1": "#1 crimp tube",
     "crimp2": "#2 crimp tube",
-    "washer_wrist": f"{fmt(P.WRIST_WASHER_ID)} × {fmt(P.WRIST_WASHER_OD)} × {fmt(P.WRIST_WASHER_EACH_T)} mm No. 0 316 SS backing washer",
+    "washer_wrist": f"No. 0 316 SS washer ({fmt(P.WRIST_WASHER_ID)}×{fmt(P.WRIST_WASHER_OD)}×{fmt(P.WRIST_WASHER_EACH_T)} mm)",
     "spring": "extension spring",
     "pico": "Raspberry Pi Pico",
     "pca9685": "PCA9685 board",
@@ -159,7 +159,7 @@ EXTRAS = {
     "usb": ("USB cable for the Pico", "BOM"),
     "ca": ("CA glue", "BOM"),
     "crimp2_test": ("#2 crimp tube, test piece", "BOM"),
-    "washer_wrist_test": ("No. 0 316 SS backing washer, test piece", "BOM"),
+    "washer_wrist_test": ("No. 0 316 SS washer, test", "BOM"),
     "solder": ("solder", "BOM"),
     "labels": ("labels or a marker", "not in the BOM"),
     "paint_pen": ("fine paint pen (for spool witness lines)", "not in the BOM"),
@@ -179,8 +179,7 @@ TOOLS = {
     "rotary": ("Rotary tool, cut-off disc and file", "cutting dowels to length"),
     "press": ("Small arbor press, or a vice with soft jaws", "seating bearings and dowels"),
     "punch": (f"{fmt(P.BEARING_AXLE_D)} mm punch", "driving dowels and stubs"),
-    "drills": (f"{fmt(P.BEARING_AXLE_D)} mm and {fmt(P.PIVOT_PIN_DIAMETER)} mm drills, turned by hand", "reaming a bore that binds"),
-    "microdrill": (f"{fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm hand micro-drill / pin vise", "reaming MG90S spool anchor bores"),
+    "drills": (f"{fmt(P.BEARING_AXLE_D)} mm, {fmt(P.PIVOT_PIN_DIAMETER)} mm and {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm hand drills", "reaming tight bores & MG90S spool bores"),
     "iron": ("Soldering iron with M2 and M3 insert tips", "heat-set inserts and wiring"),
     "hex": (f"Hex keys for {_and([f'M{fmt(t)}' for t in HEX_THREADS])} socket screws", "every screw but the servo bags'"),
     "spanner": ("Small spanner or pliers", "holding an M3 or M4 nut that is not in a trap"),
@@ -708,13 +707,13 @@ def _wrist() -> list[Step]:
              hw=[("dowel3", 2, f"cut to {fmt(S.WRIST_DOWEL_LEN)} mm")], tools=["rotary", "punch", "press", "eyes"], fig=s2,
              checks=[Check(f"Handle the wrist base gently: the wall between each pitch liner hole and the {fmt(P.WRIST_BASE_BORE)} mm bore is "
                            f"{fmt(ts['liner_wall'], 2)} mm at its thinnest. Check both walls printed whole.")]),
-        Step(4, "Pull-test one wrist crimp", f"Thread {P.WRIST_WASHER_STACK} stacked {fmt(P.WRIST_WASHER_ID)} × {fmt(P.WRIST_WASHER_OD)} × {fmt(P.WRIST_WASHER_EACH_T)} mm No. 0 316 SS backing washers (McMaster 90107A001; {fmt(P.WRIST_WASHER_T)} mm pair) and a #2 tube onto an offcut of {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm rope, crimp the tube flat, seat the washer pair in the perpendicular washer pocket of <code>wrist_yaw_spool</code>, and hang {fmt(D.PULL_TEST_KG, 0)} kg "
-             f"({fmt(D.PULL_TEST_N, 0)} N) for 60 s. Repeat the same 60 s test through one ear counterbore ({fmt(P.WRIST_MOUNT_T + P.WRIST_YAW_EAR_DROP - P.WRIST_FERRULE_SEAT_DEPTH)} mm floor) of <code>wrist_hand_mount</code> with a stacked pair of backing washers on the counterbore floor.", "assembly 9",
+        Step(4, "Pull-test one wrist crimp", f"Stack {P.WRIST_WASHER_STACK} No. 0 316 SS backing washers (McMaster 90107A001, {fmt(P.WRIST_WASHER_T)} mm pair) and a #2 tube on a {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm offcut, crimp flat, seat in the perpendicular pocket of <code>wrist_yaw_spool</code>, and hang {fmt(D.PULL_TEST_KG, 0)} kg "
+             f"({fmt(D.PULL_TEST_N, 0)} N) for 60 s. Repeat 60 s through one ear counterbore ({fmt(P.WRIST_MOUNT_T + P.WRIST_YAW_EAR_DROP - P.WRIST_FERRULE_SEAT_DEPTH)} mm floor) of <code>wrist_hand_mount</code> with {P.WRIST_WASHER_STACK} stacked backing washers.", "assembly 9",
              extra=[("rope08", "offcuts"), ("crimp2_test", "2"), ("washer_wrist_test", str(2 * P.WRIST_WASHER_STACK))], tools=["crimper", "weight", "cutters", "eyes"], fig=s3, key="pull",
-             checks=[Check(f"{fmt(D.PULL_TEST_N, 0)} N is {fmt(P.TENDON_MIN_SAFETY_FACTOR)} times the yaw tendon's {fmt(tens['wrist_yaw'].tension_n)} N "
-                           "at stall. No seller rates what a crimp tube holds. After unloading both parts, confirm zero crimp slip, zero PETG cracking/creep, and flat washers; if anything slips or creeps, do not power the wrist.")]),
-        Step(4, "Yaw anchors", f"Cut the two yaw ropes from the {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm rope: {_wrist_cuts('wrist_yaw')}. That is each "
-             f"rope's run in the CAD from its ear to its spool, up to {_wrist_turns()[0]} turns on the spool (one full extra turn in the {fmt(P.WRIST_SPOOL_GROOVE_W, 2)} mm groove) and {_rope_spare()} mm to spare. Drop a stacked pair of {P.WRIST_WASHER_STACK} No. 0 316 SS backing washers ({fmt(P.WRIST_WASHER_T)} mm pair) into each Ø{fmt(w_cb)} × {fmt(P.WRIST_FERRULE_SEAT_DEPTH)} mm ear counterbore, thread the rope down through washers and bore, and crimp a #2 tube flat on top of the washers (leaving {fmt(P.WRIST_FERRULE_SEAT_DEPTH - P.WRIST_WASHER_T)} mm headroom so the ≤ 2.2 mm crimp and trimmed stub sit completely flush below the palm).",
+             checks=[Check(f"{fmt(D.PULL_TEST_N, 0)} N is {fmt(P.TENDON_MIN_SAFETY_FACTOR)}× yaw stall ({fmt(tens['wrist_yaw'].tension_n)} N). "
+                           "No seller rates what a crimp tube holds. After unloading, confirm zero slip, cracking, or creep and flat washers; if not, do not power the wrist.")]),
+        Step(4, "Yaw anchors", f"Cut two {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm yaw ropes: {_wrist_cuts('wrist_yaw')} "
+             f"(run, {_wrist_turns()[0]} turns in the {fmt(P.WRIST_SPOOL_GROOVE_W, 2)} mm groove, {_rope_spare()} mm spare). Drop {P.WRIST_WASHER_STACK} stacked backing washers ({fmt(P.WRIST_WASHER_T)} mm pair) into each Ø{fmt(w_cb)} × {fmt(P.WRIST_FERRULE_SEAT_DEPTH)} mm ear counterbore, thread down, and crimp a #2 tube flat on top ({fmt(P.WRIST_FERRULE_SEAT_DEPTH - P.WRIST_WASHER_T)} mm headroom, flush below palm).",
              "assembly 9 (yaw), decisions M22", printed=["wrist_hand_mount"], hw=[("crimp2", 2), ("washer_wrist", 2 * P.WRIST_WASHER_STACK)], extra=[("rope08", "2 lengths")],
              tools=["crimper", "cutters", "eyes"], fig=s4, key="yaw-anchors",
              checks=[Check("These two crimps and washers are covered by the palm in [[mount]]. Seat them flush inside the counterbores now.")]),
@@ -941,7 +940,7 @@ def _forearm() -> list[Step]:
              printed=["servo_spool_cw", "servo_spool_ccw"],
              show=[("servo_spool_cw", "servo_spool_cw (J01/04/05/08/09/12/13)", D.PRINTED["servo_spool_cw"].qty),
                    ("servo_spool_ccw", "servo_spool_ccw (J02/03/06/07/10/11/14/15)", D.PRINTED["servo_spool_ccw"].qty)],
-             extra=[("horn", str(D.N_SERVO["MG90S"])), ("horn_screw", str(D.N_SERVO["MG90S"]))], tools=["microdrill", "cutters", "driver"], fig=s4, full=True,
+             extra=[("horn", str(D.N_SERVO["MG90S"])), ("horn_screw", str(D.N_SERVO["MG90S"]))], tools=["drills", "cutters", "driver"], fig=s4, full=True,
              checks=[Check("The horn's fit in the spool pocket has not been checked on hardware: the pocket is cut for a nominal "
                            f"{fmt(P.MG90S_HORN_HUB_D)} mm hub and a {fmt(P.MG90S_HORN_ARM_W)} mm wide arm. Try one before trimming the rest. "
                            "Re-index on the spline if post-wind turns fall outside 1.1–1.9 passes.")]),
