@@ -644,6 +644,7 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
     confirmed off or stopping within 300 ms, and raises after Enter. Ctrl-C sends X, so the outputs go off at once."""
     done = threading.Event()
     failed: list[Exception] = []
+    confirmed_off = [False]
 
     def beat() -> None:
         consecutive_drops = 0
@@ -658,6 +659,7 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
                     if not isinstance(st, Status):
                         raise HandError(f"bad status from query(): {st!r}")
                     if not st.enabled:
+                        confirmed_off[0] = True
                         msg = f"hand stopped ({st.reason}): outputs are off and the joint is limp"
                         failed.append(HandError(msg))
                         print(f"\n{msg}", flush=True)
@@ -677,6 +679,7 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
                         flush=True,
                     )
                 else:
+                    confirmed_off[0] = True
                     print(f"\nheartbeat failed ({exc}): outputs stopped (X confirmed) and the joint is limp", flush=True)
                 return
             except Exception as exc:  # noqa: BLE001 - any other failure: attempt X and report honestly (hand1-firmware-app-9)
@@ -690,12 +693,24 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
                         flush=True,
                     )
                 else:
+                    confirmed_off[0] = True
                     print(f"\nheartbeat failed ({exc}): outputs stopped (X confirmed) and the joint is limp", flush=True)
                 return
 
     enable_refused = False
-    answered = False
     thread: threading.Thread | None = None
+
+    def _stop_thread() -> None:
+        done.set()
+        if thread is not None:
+            limbo = getattr(threading, "_limbo", None)
+            if isinstance(limbo, dict) and thread in limbo:
+                started = getattr(thread, "_started", None)
+                if started is not None:
+                    started.wait(timeout=0.5)
+            if thread.is_alive():
+                thread.join()
+
     try:
         try:
             hc.enable()
@@ -703,36 +718,36 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
             if isinstance(exc, HandError) and exc.refused:
                 enable_refused = True
             raise
-        thread = threading.Thread(target=beat, daemon=True)
-        thread.start()
-        input(prompt)
-        done.set()
-        thread.join()
-        answered = True
-    finally:
         try:
-            done.set()
-            if thread is not None and thread.is_alive():
-                thread.join()
+            thread = threading.Thread(target=beat, daemon=True)
+            thread.start()
+            input(prompt)
         finally:
-            if not answered and not enable_refused:  # Ctrl-C or an error: the outputs off now, not 300 ms later
-                try:
-                    hc.stop()
-                except (HandError, LinkError, *_SERIAL_ERRORS):
-                    pass
-    if failed:
-        raise failed[0]
-    try:
+            _stop_thread()
+        if failed:
+            raise failed[0]
         st = hc.query()
         if not isinstance(st, Status):
             raise HandError(f"bad status from query(): {st!r}")
+        if not st.enabled:
+            confirmed_off[0] = True
+            msg = f"hand stopped ({st.reason}): outputs are off and the joint is limp"
+            print(f"\n{msg}", flush=True)
+            raise HandError(msg)
     except BaseException:
         try:
-            hc.stop()
-        except (HandError, LinkError, *_SERIAL_ERRORS):
-            pass
+            _stop_thread()
+        finally:
+            if not enable_refused and not confirmed_off[0]:  # Ctrl-C or an error: the outputs off now, not 300 ms later
+                for attempt in range(2):
+                    try:
+                        hc.stop()
+                        break
+                    except (HandError, LinkError, *_SERIAL_ERRORS):
+                        break
+                    except Exception:
+                        raise
+                    except BaseException:  # noqa: BLE001 - retry once on KI/SystemExit while re-raising original
+                        if attempt == 1:
+                            break
         raise
-    if not st.enabled:
-        msg = f"hand stopped ({st.reason}): outputs are off and the joint is limp"
-        print(f"\n{msg}", flush=True)
-        raise HandError(msg)

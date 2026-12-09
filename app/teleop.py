@@ -410,6 +410,8 @@ def hand_from_result(res) -> np.ndarray | None:
 
 
 def _camera_landmarks_iter(camera: int, stop: threading.Event | None) -> Iterator[np.ndarray]:
+    if stop is not None and stop.is_set():
+        return
     try:
         import cv2
         import mediapipe as mp
