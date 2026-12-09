@@ -41,8 +41,8 @@ overlap = W._overlap
 
 
 def tube(pts: np.ndarray, radius: float) -> trimesh.Trimesh:
-    """A polyline as a solid tube of the given radius."""
-    segs = [trimesh.creation.cylinder(radius=radius, segment=[a, b], sections=8) for a, b in zip(pts[:-1], pts[1:]) if np.linalg.norm(b - a) > 1e-6]
+    """A polyline as a solid tube of the given radius (64-sided so inscribed error <= 0.0012 mm on Ø2 mm liners; NEON-R18-2, OPUS-R18-4)."""
+    segs = [trimesh.creation.cylinder(radius=radius, segment=[a, b], sections=64) for a, b in zip(pts[:-1], pts[1:]) if np.linalg.norm(b - a) > 1e-6]
     return trimesh.util.concatenate(segs)
 
 
@@ -265,7 +265,7 @@ def spine_cad() -> cq.Workplane:
     return F.forearm_spine()
 
 
-OUTER_GRIP = 2.0  # mm of an outer seat's depth that the comb closes all round
+OUTER_GRIP = P.LINER_SEAT_DEPTH - 0.1  # mm of an outer seat's depth that the comb closes all round (full 3.0 mm depth since R19 NEON-R18-1)
 
 
 def xz_rod(seat: F.RowSeat, a: tuple[float, float], b: tuple[float, float], radius: float, bore: float = 0.0) -> cq.Workplane:
@@ -308,20 +308,51 @@ def test_every_rope_meets_its_spool_in_its_grooves_plane_on_a_tangent():
 
 
 def test_row_combs_seat_every_liner_and_pass_every_rope(spine_cad):
-    assert F.ROW_COMB_T == pytest.approx(2.45) and len(F.comb_rows()) == 8
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON
+
+    assert F.ROW_COMB_T == pytest.approx(2.10) and len(F.comb_rows()) == 8
     liners = together([xz_rod(s, back(s, s.shoulder, 0.05), back(s, s.opening, 4.0), LINER) for s in SEATS])
     assert overlap(spine_cad, liners) == pytest.approx(0.0, abs=1e-6), "a liner does not enter its seat"
     rings = together([xz_rod(s, back(s, s.shoulder, -0.6), back(s, s.shoulder, -0.1), LINER, bore=P.TENDON_BORE / 2 + 0.25) for s in SEATS])
     assert overlap(spine_cad, rings) == pytest.approx(volume(rings), rel=0.02), "a seat has no shoulder"
     ropes = together([xz_rod(s, back(s, s.mouth, -4.0), back(s, s.opening, 4.0), ROPE) for s in SEATS])
     assert overlap(spine_cad, ropes) == pytest.approx(0.0, abs=1e-6), "a rope does not pass its seat"
-    # The comb closes a seat all round with two perimeters: an inner seat for its whole depth, an outer one
-    # for OUTER_GRIP from its shoulder, past which it is cut back from the other face's servo.
+    # NEON-R18-1: Per-seat collar check (NEVER pool all 32 seats under rel=0.01!). Every inner AND
+    # outer seat on every row comb must keep its full 0.80 mm (ROW_COMB_WALL = 2 * NOZZLE) 360-deg
+    # solid PETG enclosure across its entire 3.0 mm depth, with zero open bores and zero < NOZZLE foil walls.
     grip = lambda s: P.LINER_SEAT_DEPTH - 0.1 if s.kind == "inner" else OUTER_GRIP  # noqa: E731
-    grips = together(
-        [xz_rod(s, back(s, s.shoulder, 0.1), back(s, s.shoulder, grip(s)), P.PTFE_BORE / 2 + P.ROW_COMB_WALL - 0.05, bore=P.PTFE_BORE / 2 + 0.05) for s in SEATS]
-    )
-    assert overlap(spine_cad, grips) == pytest.approx(volume(grips), rel=0.01), "a seat is open on one side"
+    comb_solids = {(side, z_row): F.row_comb(side, z_row) for side, z_row in F.comb_rows()}
+    r_bore = P.PTFE_BORE / 2.0
+    for s in SEATS:
+        comb_wp = comb_solids[(s.side, s.centre[1])]
+        collar = xz_rod(
+            s,
+            back(s, s.shoulder, 0.1),
+            back(s, s.shoulder, grip(s)),
+            r_bore + P.ROW_COMB_WALL - 0.05,
+            bore=r_bore + 0.05,
+        )
+        ov_c = overlap(comb_wp, collar)
+        assert ov_c == pytest.approx(collar.val().Volume(), rel=1e-3), (
+            f"NEON-R18-1: {s.joint} ({s.kind}, z={s.centre[1]:.2f}) missing collar wall ({ov_c:.4f}/{collar.val().Volume():.4f} mm^3)"
+        )
+        # Direct BRepClass3d 360-deg wall-thickness audit along s = 0.1..2.9 mm (zero open bores, zero < NOZZLE foil walls)
+        clf = BRepClass3d_SolidClassifier(comb_wp.solids().val().wrapped)
+        ux, uz = -s.d[0], -s.d[1]
+        wx, wz = -s.d[1], s.d[0]
+        for depth_s in (0.2, 1.0, 1.8, 2.4, 2.9):
+            cx, cy, cz = s.shoulder[0] + depth_s * ux, s.y, s.shoulder[1] + depth_s * uz
+            for ai in range(18):
+                ang = math.radians(ai * 20)
+                ca, sa = math.cos(ang), math.sin(ang)
+                rx, ry, rz = sa * wx, ca, sa * wz
+                for probe_w in (0.02, P.NOZZLE, P.ROW_COMB_WALL - 0.02):
+                    clf.Perform(gp_Pnt(cx + (r_bore + probe_w) * rx, cy + (r_bore + probe_w) * ry, cz + (r_bore + probe_w) * rz), 1e-6)
+                    assert clf.State() in (TopAbs_IN, TopAbs_ON), (
+                        f"NEON-R18-1: {s.joint} ({s.kind}) wall breached/thinned at s={depth_s:.1f} ang={ai*20} w={probe_w:.2f}"
+                    )
     # The liners of the rows further down pass each comb on the forearm's axis: through its gate, or over it.
     passing = []
     for side, z_row in F.comb_rows():
@@ -439,9 +470,9 @@ def test_first_row_of_servos_could_not_stay_under_the_wrist():
     outer = math.hypot(ax + r, ay + 2 * P.SPOOL_HEIGHT / 3)
     assert outer == pytest.approx(25.22, abs=0.01) and outer > P.WRIST_BASE_BORE / 2 + LINER
     gap = P.SERVO_TIER_PITCH - P.SPOOL_FLANGE_D  # between the flanges of two rows on one face
-    assert gap == pytest.approx(14.5) and gap < 2 * r + P.PTFE_TUBE_OD + 2 * P.ROUTE_CLEARANCE
-    old_margin, old_pitch = 2.5, 34.0
-    assert old_margin + P.SERVO_SIDE_OFFSET[0] * old_pitch - P.MG90S.width / 2 - (P.LINER_SEAT_DEPTH + P.LINER_SEAT_FLOOR) == pytest.approx(0.5)
+    assert gap == pytest.approx(13.8) and gap < 2 * r + P.PTFE_TUBE_OD + 2 * P.ROUTE_CLEARANCE
+    old_margin, old_pitch, old_side_offset = 2.5, 34.0, (0.25, 0.75)
+    assert old_margin + old_side_offset[0] * old_pitch - P.MG90S.width / 2 - (P.LINER_SEAT_DEPTH + P.LINER_SEAT_FLOOR) == pytest.approx(0.5)
 
 
 def test_throat_plan_is_what_the_search_finds():
@@ -473,7 +504,7 @@ def bought() -> tuple:
     MG90S slot is filled, the spare one too. The wrist liners' tails are the 15 mm of 2 x 3 mm
     liner glued in each of the wrist base's four holes."""
     out = [(f"mg90s_{tag(t, s, c)}", cq_mesh(F.mg90s_envelope(s, c, z)), "forearm") for t, s, c, z in F.slots()]
-    out.append(("mg90s_tab_screw_heads", cq_mesh(F.mg90s_tab_screw_heads()), "forearm"))
+    out.append(("mg90s_tab_screws", cq_mesh(F.mg90s_tab_screws()), "forearm"))
     out += [(f"mg996r_{name}", cq_mesh(F.wrist_servo_envelope(flip, z)), "forearm") for name, flip, z in F.wrist_servos()]
     out.append(("mg996r_wrist_yaw", cq_mesh(wrist_bay.yaw_servo_envelope()), "forearm"))
     out += [("mg996r_roll", cq_mesh(F.mg996r_envelope()), "base"), ("supply", cq_mesh(F.psu_envelope()), "base")]
@@ -529,8 +560,8 @@ def test_forearm_ropes_clear_every_spool_servo_and_shell_over_the_roll_range(mes
         gap, _ = spine.gap(None, tube(np.array([start, out[1]]), ROPE))
         assert gap >= P.ROUTE_CLEARANCE, f"{route.name} runs bare {gap:.2f} mm from the spine"
     assert worst_liner[0] >= P.CLEARANCE - 1e-3, f"the liner of {worst_liner[2]} is {worst_liner[0]:.2f} mm from {worst_liner[1]}"
-    # the figures decisions M21 quotes
-    assert worst_rope[0] == pytest.approx(1.01, abs=0.03) and worst_bare[0] == pytest.approx(2.76, abs=0.05) and worst_liner[0] == pytest.approx(0.3, abs=0.03)
+    # the figures decisions M21 quotes (64-section tubes: worst rope 1.0513, bare 2.7590, liner 0.3000)
+    assert worst_rope[0] == pytest.approx(1.05, abs=0.02) and worst_bare[0] == pytest.approx(2.76, abs=0.05) and worst_liner[0] == pytest.approx(0.30, abs=0.01)
 
 
 def test_no_two_liners_share_space_in_the_forearm(all_routes):
@@ -585,10 +616,10 @@ def test_wrist_ropes_run_clear_from_the_wrist_to_their_spools_over_the_roll_rang
             for p in at.turn.arc():
                 x, y, z = (local @ np.array([*p, 1.0]))[:3]
                 assert abs(z) < 1e-9 and math.hypot(x, y) == pytest.approx(wrist_bay.SHEAVE_R)
-    # R18 (NEON-R17-1): with all 30 conservative Ø4.5 x 2.0 mm MG90S tab screw heads modeled,
-    # symmetric Y+/Y- clear the J03/J04 outer tab screw heads by 1.03 mm (>= ROUTE_CLEARANCE = 1.00 mm)
+    # R18/R19 (NEON-R17-1, OPUS-R18-1): with all 30 conservative Ø4.5 x 2.0 mm heads + Ø2.2 x 8.0 mm shanks modeled,
+    # symmetric Y+/Y- clear the J03/J04 outer tab screw heads by 1.03 mm (and J01/J02 tips by 1.40 mm; >= ROUTE_CLEARANCE)
     # while P- in its spine slot keeps its 1.10 mm clearance.
-    assert worst[0] == pytest.approx(1.03, abs=0.02) and worst[1] == "mg90s_tab_screw_heads" and worst[2] in ("Y+", "Y-"), worst
+    assert worst[0] == pytest.approx(1.03, abs=0.02) and worst[1] == "mg90s_tab_screws" and worst[2] in ("Y+", "Y-"), worst
     assert by_rope["P-"][0] == pytest.approx(1.10, abs=0.02) and by_rope["P-"][1].startswith(("wrist_fork", "forearm_spine")), by_rope["P-"]
     # a wrist liner's tail touches nothing but its own hole and the corner cut for it
     for name in ropes:

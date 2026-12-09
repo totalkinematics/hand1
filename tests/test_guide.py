@@ -508,7 +508,7 @@ def test_tools_page_states_the_bed_the_prints_need(committed):
     square = (a + b) / 2**0.5
     assert a == max(spine.bbox) > P.PRINT_BED[0] - 2 * pages.PLATE_GAP and pages.is_diagonal(spine) and not any(pages.is_diagonal(p) for p in shells)
     assert f"at least {square:.1f} mm square" in need and f"<code>forearm_spine</code> at {a:g} mm, lies along the diagonal" in need and f"a square of {square:.1f} mm" in need
-    assert f"<code>{longest.part}</code>, {max(longest.bbox):g} mm" in need and "each forearm shell is printed in two lengths" in need
+    assert f"<code>{longest.part}</code>, {data.fmt(max(longest.bbox))} mm" in need and "each forearm shell is printed in two lengths" in need
     assert f"Everything fits {' × '.join(f'{v:g}' for v in P.PRINT_BED)} mm" in need
     assert square <= P.PRINT_BED[0] - 2 * pages.PLATE_GAP
     page = committed[committed.index("<h1>Tools and equipment</h1>") :]

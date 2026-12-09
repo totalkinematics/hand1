@@ -74,7 +74,7 @@ def disc(centre, axis, radius: float, width: float) -> trimesh.Trimesh:
 
 
 def tube(points, radius: float = ROPE) -> trimesh.Trimesh:
-    segs = [trimesh.creation.cylinder(radius=radius, segment=[a, b], sections=8) for a, b in zip(points[:-1], points[1:]) if np.linalg.norm(np.asarray(b) - np.asarray(a)) > 1e-6]
+    segs = [trimesh.creation.cylinder(radius=radius, segment=[a, b], sections=64) for a, b in zip(points[:-1], points[1:]) if np.linalg.norm(np.asarray(b) - np.asarray(a)) > 1e-6]
     return trimesh.util.concatenate(segs)
 
 
@@ -103,7 +103,7 @@ def forearm_scene() -> dict[str, trimesh.Trimesh]:
             out[i.name] = m
     for tier, side, col, z in F.slots():
         out[f"mg90s_t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"] = cq_mesh(F.mg90s_envelope(side, col, z))
-    out["mg90s_tab_screw_heads"] = cq_mesh(F.mg90s_tab_screw_heads())
+    out["mg90s_tab_screws"] = cq_mesh(F.mg90s_tab_screws())
     for name, flip, z in F.wrist_servos():
         out[f"mg996r_{name}"] = cq_mesh(F.wrist_servo_envelope(flip, z))
     for r in routes.routes():

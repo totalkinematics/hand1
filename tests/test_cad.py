@@ -196,7 +196,7 @@ LOCKED_FOLDERS = ("index", "middle", "ring", "pinky", "thumb")  # locked distal 
 # palm_cover stays byte-identical to main; the 34 updated STLs (including palm & thumb_base for
 # NEON-R16-1 counterbored M3 seats, forearm/roll_base for NEON-R16-2/3 lowered rim & 45/135/225/315 deg
 # bench mount pattern, the 14 hand-end anchored parts with stepped 0.80 mm anchor throats,
-# thumb/thumb_pinion.stl, the 4 forearm shells with widened 43 x 28 mm MG90S windows,
+# thumb/thumb_pinion.stl, the 4 forearm shells with widened 43 x 27 mm MG90S windows,
 # wrist/wrist_ring.stl, and wrist/wrist_hand_mount.stl) are explicitly listed in REDRAWN
 # (with reprint notices in README.md and docs/assembly.md section 1).
 UNTOUCHED = ("palm/palm_cover.stl",)
@@ -210,8 +210,18 @@ def _locked(names) -> list[str]:
     )
 
 
+def _main_ref() -> str:
+    """Resolve the branch-lock ref: prefer local 'main', fall back to 'origin/main',
+    and fail explicitly (never silently skip) if neither exists (OPUS-R18-3)."""
+    for ref in ("main", "origin/main"):
+        if subprocess.run(["git", "rev-parse", "--verify", "-q", ref], cwd=ROOT, capture_output=True, timeout=30).returncode == 0:
+            return ref
+    pytest.fail("branch lock needs main: run `git fetch origin main:main`")
+
+
 def _on_main(path: str) -> bytes:
-    return subprocess.run(["git", "show", f"main:stl/{path}"], cwd=ROOT, check=True, capture_output=True, timeout=60).stdout
+    ref = _main_ref()
+    return subprocess.run(["git", "show", f"{ref}:stl/{path}"], cwd=ROOT, check=True, capture_output=True, timeout=60).stdout
 
 
 def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_export):
@@ -222,7 +232,8 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
     files and what cad/build_all.py writes now are held to main."""
     import hashlib
 
-    listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main", "stl"], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60).stdout.split()
+    ref = _main_ref()
+    listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", ref, "stl"], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60).stdout.split()
     on_main = _locked(n.removeprefix("stl/") for n in listed if n.endswith(".stl"))
     here = _locked(p.relative_to(ROOT / "stl").as_posix() for p in (ROOT / "stl").rglob("*.stl"))
     out, _ = fresh_export
@@ -298,7 +309,8 @@ def test_every_stl_and_the_manifest_are_byte_identical_to_main(fresh_export):
     are held to main."""
     import hashlib
 
-    listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main", "stl"], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60).stdout.split("\n")
+    ref = _main_ref()
+    listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", ref, "stl"], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60).stdout.split("\n")
     main_all = {n.removeprefix("stl/") for n in listed if n}
     on_main = sorted(n for n in main_all if n not in REDRAWN and n not in REPLACED_ON_MAIN)
     here = sorted(p.relative_to(STL_DIR).as_posix() for p in STL_DIR.rglob("*") if p.is_file() and p.relative_to(STL_DIR).as_posix() not in REDRAWN)

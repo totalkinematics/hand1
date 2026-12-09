@@ -134,7 +134,7 @@ HW_LABEL = {
 }
 # Items a step uses that are not counted against the BOM: (label, where it comes from).
 EXTRAS = {
-    "tab_screw": ("M2 self-tapping screw", "servo bag"),
+    "tab_screw": (f"M2 self-tapping screw (≤ {fmt(P.MG90S_TAB_SCREW_MAX_L)} mm under head)", "servo bag"),
     "horn": ("single-arm horn", "servo bag"),
     "horn_screw": ("M2 horn screw (longer kit screw per Stage 0)", "BOM screw kit"),
     "round_horn": ("round horn", "servo bag"),
@@ -947,8 +947,11 @@ def _forearm() -> list[Step]:
              "assembly 8.2", tools=["computer"], code=code_blocks("assembly.md", "## 8. Forearm")[0],
              code_note="In the Python session of [[rig]]. If you closed it, start it again and paste that step's helper."),
         Step(5, "MG90S into the spine", "Drop each MG90S through its cutout from its own face, so its tabs rest on that face, and fix it "
-             "with two M2 self-tapping screws from the servo bag.", "assembly 8.3", hw=[("mg90s", D.N_SERVO["MG90S"])],
-             extra=[("tab_screw", str(2 * D.N_SERVO["MG90S"]))], tools=["driver"], fig=s3, full=True),
+             f"with two self-tapping M2, ≤ {fmt(P.MG90S_TAB_SCREW_MAX_L)} mm under the head: measure the bag screws and use or cut ≤ {fmt(P.MG90S_TAB_SCREW_MAX_L)} mm ones. "
+             "Note the intentional tab seats: J03/J04 sit in a 1.22 mm -Y recess (backed by a 1.22 mm +Y boss), J05/J06 sit on a 0.87 mm +Y riser pad, "
+             "and J07–J15 sit on 0.40 mm outward riser pads so the yaw ropes clear every tab screw and every liner seat stays fully closed.",
+             "assembly 8.3", hw=[("mg90s", D.N_SERVO["MG90S"])],
+             extra=[("tab_screw", str(2 * D.N_SERVO["MG90S"]))], tools=["driver", "calipers", "cutters", "eyes"], fig=s3, full=True),
         Step(5, "Spools onto the MG90S", f"Ream the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bores by hand from the open-side crimper bay with a straight-shank DIN 338 HSS {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm micro-drill (~30 mm wire drill; expose ≥ {fmt(P.SPOOL_REAM_MIN_EXPOSURE)} mm of the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm bit so Ø5–8 mm chucks clear the spool cap and rim — do not use 10 mm-flute 1/8\"-shank PCB carbide bits, which hit Groove 1's cap; stop advancing on Groove 0 as soon as the tip breaks into the groove, only {fmt(g0_flange_gap, 2)} mm above the bottom flange; the groove side is blocked by the spool flanges) if strings print tight. "
              f"Match each joint to its mirrored spool so every tendon enters forward tangentially: <code>servo_spool_cw</code> on {cw_csv} and "
              f"<code>servo_spool_ccw</code> on {ccw_csv}. Trim each single-arm horn to {fmt(P.MG90S_HORN_ARM_LEN)} mm from its centre, fit it in the spool's "

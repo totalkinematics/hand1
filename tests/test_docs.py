@@ -1003,3 +1003,103 @@ def test_wiring_power_leads_match_fork_gauges_splice_and_xt60_heat_shrink():
     assert "heat gun" in sec7.lower() and "hot-air station" in sec7.lower(), f"OPUS-R13-2: docs/safety.md §7 missing heat gun: {sec7}"
 
 
+def test_forearm_docs_comments_and_guide_match_live_cad():
+    """NEON-R18-3/4/5, CARBON-R18-1/2, OPUS-R18-1/2/4: Programmatically pin docs/assembly.md,
+    docs/decisions.md (M14, M17, M21, M22, L4), cad/parameters.py, cad/forearm.py, and
+    tools/guide/book.py to live forearm CAD (spine_bed, shell lengths, window bridges,
+    ROW_COMB_T, gate heights, liner/cap margins, and <= 8 mm tab screws) so docs never drift."""
+    import csv
+
+    from cad import forearm as F
+    from tools import wrist_gate as WG
+    from tools.guide import book, data
+
+    # 1. Dead SERVO_SIDE_OFFSET deleted; stale +1.06/+0.72 comments gone from cad/forearm.py
+    assert not hasattr(P, "SERVO_SIDE_OFFSET"), "CARBON-R18-2: dead SERVO_SIDE_OFFSET still in cad/parameters.py"
+    forearm_src = (ROOT / "cad" / "forearm.py").read_text()
+    assert "+1.06" not in forearm_src and "+0.72" not in forearm_src, "NEON-R18-4/OPUS-R18-2: stale draft offsets in cad/forearm.py"
+
+    # 2. docs/assembly.md §2 spine bed square & forearm shell lengths match live WG.spine_bed() and manifest/shell_pieces
+    table = {r[0]: r[1] for r in data.md_table("assembly.md", "## 2. Printing", 1)[1:]}
+    _, _, square, _ = WG.spine_bed()
+    assert f"square of {square:.1f} mm" in table["Spine"], f"NEON-R18-3/CARBON-R18-1: Spine row stale: {table['Spine']}"
+    pieces = [round(z1 - z0, 1) for z0, z1 in WG.shell_pieces().values()]
+    manifest_rows = list(csv.DictReader((ROOT / "stl" / "manifest.csv").open()))
+    stl_lens = [float(r["bbox_z"]) for r in manifest_rows if r["part"].startswith("forearm_shell_")]
+    assert f"{min(stl_lens):.1f} to {max(stl_lens):.1f} mm" in table["Forearm shells"], table["Forearm shells"]
+    assert f"{min(pieces):.1f} to {max(pieces):.1f} mm" in table["Forearm shells"], table["Forearm shells"]
+
+    # 3. docs/decisions.md M14, M17, M21, L4 pinned to live CAD
+    rows = {ln.split("|")[1].strip(): ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| ")}
+    assert f"{P.SERVO_TIER_PITCH:g} mm tier pitch" in rows["M14"] and "8.5 mm and 25.5 mm into each 34 mm tier" not in rows["M14"]
+
+    d_wins, p_wins = F.shell_windows(1), F.shell_windows(-1)
+    d_bridges = [round(d_wins[i][1] - d_wins[i + 1][2], 2) for i in range(len(d_wins) - 1)]
+    p_bridges = [round(p_wins[i][1] - p_wins[i + 1][2], 2) for i in range(len(p_wins) - 1)]
+    mg_w = round(2 * d_wins[0][0])
+    mg_h = round(d_wins[0][2] - d_wins[0][1])
+    assert f"{mg_w} × {mg_h} mm" in rows["M17"], rows["M17"]
+    assert f"{d_bridges[1]:g} mm bridge between regular row windows" in rows["M17"], rows["M17"]
+    assert f"{d_bridges[0]:.2f} mm dorsal / {p_bridges[0]:g} mm palmar" in rows["M17"], rows["M17"]
+    assert f"{d_bridges[-1]:.2f} mm below the last row's window" in rows["M17"], rows["M17"]
+    assert "6 mm bridge between windows" not in rows["M17"] and "4.75 mm below" not in rows["M17"]
+
+    d_gate_h = P.ROW_COMB_GATE_BY_SIDE[1][1] - P.ROW_COMB_GATE_BY_SIDE[1][0]
+    p_gate_h = P.ROW_COMB_GATE_BY_SIDE[-1][1] - P.ROW_COMB_GATE_BY_SIDE[-1][0]
+    assert f"{F.ROW_COMB_T:.2f} mm wall" in rows["M21"], rows["M21"]
+    assert f"2.6 × {d_gate_h:.1f} mm dorsal" in rows["M21"] and f"2.6 × {p_gate_h:.1f} mm palmar" in rows["M21"], rows["M21"]
+    assert f"PALMAR_ROW0_OUTER_EXIT_Y = {P.PALMAR_ROW0_OUTER_EXIT_Y:.1f} mm" in rows["M21"], rows["M21"]
+    assert "0.67 mm over a servo of the other face" not in rows["M21"] and "closed all round for 2.4 mm" not in rows["M21"]
+
+    # Programmatically derive live MG90S cap & crimp+tail clearance to wrist ropes (P+/P-/Y+/Y-)
+    import math
+    import numpy as np
+    from cad import wrist_bay as WB
+
+    p_pts = np.vstack([
+        np.asarray(a, float) + (np.asarray(b, float) - np.asarray(a, float)) * np.linspace(0, 1, max(int(np.linalg.norm(np.asarray(b, float) - np.asarray(a, float)) / 0.25), 2))[:, None]
+        for wr in WB.ropes().values()
+        for a, b in wr.runs()
+    ])
+    min_cap_w = math.inf
+    min_ct_w = math.inf
+    for jn, (_, side, col, z) in zip(F.slot_joints(), F.slots()):
+        if jn == "spare":
+            continue
+        ax, ay, az = F.spool_axis(side, col, z)
+        y0, y1 = sorted((ay + side * P.SPOOL_HEIGHT, ay + side * P.SERVO_SPOOL_CAP_Z))
+        dr = np.maximum(np.hypot(p_pts[:, 0] - ax, p_pts[:, 2] - az) - P.SERVO_SPOOL_CAP_R, 0.0)
+        dy = np.maximum(np.maximum(y0 - p_pts[:, 1], p_pts[:, 1] - y1), 0.0)
+        min_cap_w = min(min_cap_w, float(np.hypot(dr, dy).min()) - P.WRIST_TENDON_WIRE_DIAMETER / 2)
+        for anc in F.servo_spool_anchors(F.servo_spool_parity(side, col)):
+            b_np, d_np = np.array(anc["seat"], float), np.array(anc["d3"], float)
+            ux, uy = anc["u_xy"]
+            e1 = np.array([-uy, ux, 0.0])
+            e2 = np.cross(d_np, e1)
+            verts = [
+                b_np + s_ax * d_np + u * e1 + v * e2
+                for s_ax in (0.0, 1.50)
+                for u, v in ((0.95, 0.50), (0.95, -0.50), (-0.95, 0.50), (-0.95, -0.50), (0.50, 0.95), (0.50, -0.95), (-0.50, 0.95), (-0.50, -0.95))
+            ] + [b_np + 1.80 * d_np + u * e1 + v * e2 for u, v in ((0.275, 0.0), (-0.275, 0.0), (0.0, 0.275), (0.0, -0.275))]
+            for pt in verts:
+                r_xy = math.hypot(float(pt[0]), float(pt[1]))
+                y_w = ay + side * float(pt[2])
+                min_ct_w = min(
+                    min_ct_w,
+                    float(np.hypot(np.abs(np.hypot(p_pts[:, 0] - ax, p_pts[:, 2] - az) - r_xy), p_pts[:, 1] - y_w).min()) - P.WRIST_TENDON_WIRE_DIAMETER / 2,
+                )
+    cap_floor = math.floor(min_cap_w * 100.0) / 100.0
+    ct_floor = math.floor(min_ct_w * 100.0) / 100.0
+    assert f"`>= +{cap_floor:.2f} mm` cap at J01, `>= +{ct_floor:.2f} mm` crimp+tail" in rows["L4"], (cap_floor, ct_floor, rows["L4"])
+    assert f">= +{cap_floor:.2f} mm cap at J01, >= +{ct_floor:.2f} mm crimp+tail" in (ROOT / "cad" / "parameters.py").read_text()
+
+    # 4. OPUS-R18-1 & NEON-R18-5: <= 8 mm tab screw length and spine recess/riser note in assembly.md and guide book.py
+    asm8 = (DOCS / "assembly.md").read_text().split("## 8. Forearm")[1].split("## 9. Tendons")[0]
+    for needle in ("≤ 8 mm under the head", "measure the bag screws", "1.22 mm recessed pocket", "0.87 mm `+Y` tab riser", "0.40 mm outward tab riser"):
+        assert needle in asm8, f"docs/assembly.md §8 missing {needle!r}"
+    step_mg = next(s for s in book.steps() if s.title == "MG90S into the spine")
+    for needle in ("≤ 8 mm under the head", "measure the bag screws", "1.22 mm -Y recess", "0.87 mm +Y riser", "0.40 mm outward riser"):
+        assert needle in step_mg.text, f"tools/guide/book.py Step 'MG90S into the spine' missing {needle!r}: {step_mg.text}"
+
+
+

@@ -338,26 +338,40 @@ WRIST_YAW_PEDESTAL = 4.7  # half the pedestal's width: an insert, MIN_WALL round
 WRIST_YAW_SCREW_OFFSETS = (-1.5, 5.5)  # the two M3 insert screws along the yaw bracket's pedestal, from the dowel (7.0 mm apart)
 WRIST_ROPE_SLOT_R = 1.5  # a slot for a wrist rope through a part it does not run in: the rope and ROUTE_CLEARANCE, and 0.1 mm
 # What that bay asks of the shells (decisions M22). They are 247 mm long (FOREARM_WRIST_BAY), longer than the bed,
-# so each is printed in two lengths: where each face's shell is divided (dorsal, palmar: each in the 4.5 mm bridge
+# so each is printed in two lengths: where each face's shell is divided (dorsal, palmar: each in the 4.8 mm bridge
 # between two spool windows), how far the two lengths overlap in a half lap, and the gap left in that lap.
-FOREARM_SHELL_SPLIT_Z, FOREARM_SHELL_LAP, FOREARM_SHELL_LAP_FIT = (-148.95, -132.7), 3.0, 0.2
+FOREARM_SHELL_SPLIT_Z, FOREARM_SHELL_LAP, FOREARM_SHELL_LAP_FIT = (-149.65, -133.75), 3.0, 0.2
 FOREARM_WALL = 2.4
 FOREARM_SPLIT = 2  # shell printed as two half-shells (dorsal, palmar)
 FOREARM_START_Z = -WRIST_TO_PALM  # distal end of the forearm envelope
 SPINE_THICKNESS = 4.0  # central servo spine plate, in the XZ plane
 SERVO_TIERS, SERVO_LAYERS_PER_SIDE = 4, 2  # 4 x 2 x 2 = 16 MG90S slots (decisions M3)
-# MG90S row spacing (audit 2026-12-07 NEON-R17-1): tier-0 dorsal (J01/J02) stays at z = -62.5 mm while
-# tier-0 palmar (J03/J04) shifts down 4.45 mm to z = -83.95 mm (and the remaining 6 rows step uniformly at
-# SERVO_TIER_PITCH / 2 = 16.25 mm to J15 = -181.45 mm, with WRIST_SERVO_GAP = 20.05 mm keeping J16 at
-# -201.5 mm, pitch_body-to-spool_J15 = 1.20 mm, >= 4.05 mm shell window bridges, and FOREARM_SHELL_LENGTH
+# MG90S row spacing (audit 2026-12-07 NEON-R17-1, NEON-R18-1): tier-0 dorsal (J01/J02) stays at z = -62.5 mm,
+# tier-0 palmar (J03/J04) sits at z = -83.95 mm (21.45 mm below J01/J02), tier-1 dorsal (J05/J06) sits at
+# z = -101.95 mm (18.00 mm below J03/J04 so J05/J06's entire 3.0 mm outer liner sleeves clear J03/J04's
+# opposite-face body clearance box with zero cutback), and the remaining 5 rows step uniformly at
+# SERVO_TIER_PITCH / 2 = 15.90 mm to J15 = -181.45 mm (with WRIST_SERVO_GAP = 20.05 mm keeping J16 at
+# -201.5 mm, pitch_body-to-spool_J15 = 1.20 mm, >= 4.20 mm shell window bridges, and FOREARM_SHELL_LENGTH
 # = 247.0 mm). Combined with recessing J03/J04 +1.22 mm into the -Y spine face (backed by a +1.22 mm +Y
-# boss behind its tabs for full 4.0 mm screw engagement) and raising J05/J06 +0.87 mm on a +Y tab riser
-# pad, bare Y+/Y- wrist yaw ropes clear all 30 conservative Ø4.5 x 2.0 mm MG90S tab screw heads by
-# >= ROUTE_CLEARANCE (1.00 mm) while P+ clears all dorsal spools and seated #1 crimps+tails by >= 1.00 mm
-# and every finger/thumb liner clears every servo body by >= CLEARANCE.
-SERVO_TIER_PITCH = 32.5
-SERVO_ROW0_DORSAL_Z, SERVO_ROW0_PALMAR_Z = -62.5, -83.95
-SERVO_ROW_Y_OFFSET = {(0, -1): 1.22, (1, 1): 0.87}  # +Y shift (mm) for (tier, side): J03/J04 recess, J05/J06 riser
+# boss behind its tabs for full 4.0 mm screw engagement), raising J05/J06 +0.87 mm on a +Y tab riser pad,
+# and raising J07-J15 outward 0.40 mm on their respective spine faces (+0.40 mm +Y on J09/J10/J13/J14,
+# -0.40 mm -Y on J07/J08/J11/J12/J15/spare) so every lower outer liner sleeve clears its opposite servo
+# body in Y by >= ROW_COMB_GAP with zero cutbacks, ALL 32/32 liner seats keep full 3.0 mm x 0.80 mm
+# 360-deg closed PETG collars, bare Y+/Y- wrist yaw ropes clear all 30 conservative Ø4.5 x 2.0 mm MG90S
+# tab screw heads AND Ø2.2 x 8.0 mm shanks by >= ROUTE_CLEARANCE (1.00 mm), P+ clears all dorsal spools
+# and seated #1 crimps+tails by >= 1.04 mm, and all 30 liners clear every servo body, screw, and comb by
+# >= CLEARANCE (0.30 mm).
+SERVO_TIER_PITCH = 31.8
+SERVO_ROW0_DORSAL_Z, SERVO_ROW0_PALMAR_Z, SERVO_ROW1_DORSAL_Z = -62.5, -83.95, -101.95
+SERVO_ROW_Y_OFFSET = {
+    (0, -1): 1.22,
+    (1, 1): 0.87,
+    (1, -1): -0.40,
+    (2, 1): 0.40,
+    (2, -1): -0.40,
+    (3, 1): 0.40,
+    (3, -1): -0.40,
+}  # +Y shift (mm) for (tier, side): J03/J04 recess, J05/J06 riser, J07-J15 outward 0.40 mm risers
 # Forearm's distal end to the first tier. The liners fan out in this attic, from the throat at the wrist to the
 # row combs and their lanes (decisions M21). It was 2.5 mm; cad.routes.attic_need() gives the least that works.
 SERVO_TOP_MARGIN = 28.0
@@ -390,11 +404,13 @@ RIBBON_SPRING_TURNS = 1.25  # flat ribbon clock spring through the roll joint (d
 # Forearm layout (decisions M14)
 FOREARM_END_Z = FOREARM_START_Z - FOREARM_SHELL_LENGTH  # proximal end of the shell, z = -273
 SERVO_COLUMN_X = 16.5  # MG90S body centres at x = +/- this on each spine face
-SERVO_SIDE_OFFSET = (0.25, 0.75)  # +Y and -Y slot centres, as a fraction of the tier from its distal end
-SERVO_SCREW_PILOT = 1.6  # M2 self-tapping screws from the servo bag
-# Conservative MG90S mounting-tab screw head envelope covering BOTH servo-bag washer/pan heads
-# (Ø4.5 x 1.7 mm) and BOM kit ISO 4762 M2 socket-head cap screws (Ø3.8 x 2.0 mm; NEON-R17-1, NEON-R17-2).
+SERVO_SCREW_PILOT = 1.6  # M2 self-tapping screws from the servo bag (<= MG90S_TAB_SCREW_MAX_L under head; measure yours)
+# Conservative MG90S mounting-tab screw envelope covering BOTH servo-bag washer/pan heads
+# (Ø4.5 x 1.7 mm) and BOM kit ISO 4762 M2 socket-head cap screws (Ø3.8 x 2.0 mm), plus an ST2.2
+# Ø2.2 mm shank length-bounded to MG90S_TAB_SCREW_MAX_L = 8.0 mm under the head (measure yours;
+# NEON-R17-1, NEON-R17-2, OPUS-R18-1).
 MG90S_TAB_SCREW_HEAD_D, MG90S_TAB_SCREW_HEAD_H = 4.5, 2.0
+MG90S_TAB_SCREW_SHANK_D, MG90S_TAB_SCREW_MAX_L = 2.2, 8.0  # nominal ST2.2 OD and max under-head length (mm; measure yours)
 HORN_GAP = 0.5  # horn-driven part (spool, roll hub) sits this far above the servo gear tower
 HORN_CLEAR = 0.2  # horn pocket clearance
 MG90S_HORN_HUB_D, MG90S_HORN_HUB_H = 7.0, 4.0  # stock single-arm horn (nominal, measure yours)
@@ -438,7 +454,7 @@ SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat depth in wrist ring sector lug
 #   15 bolted forearm shell windows, all 4 wrist ropes, all 30 overhead PTFE liners, and all 30 bare finger
 #   ropes across +/-9 deg spline indexing, while seating uncrimped/horizontal/vertical #1 crimps + 0.30 mm
 #   tails with 0.0000 mm^3 interference and clearing all 30 overhead liners (>= +0.58 mm cap, >= +0.77 mm
-#   exact 3D crimp+tail) and wrist ropes (>= +1.11 mm cap, >= +1.01 mm crimp+tail) across 360 deg rotation.
+#   exact 3D crimp+tail) and wrist ropes (>= +1.11 mm cap at J01, >= +1.04 mm crimp+tail) across 360 deg rotation.
 #
 # Slim-tip smooth-jaw precision pliers for #1 and #2 tendon crimp tubes (OPUS-R6-2).
 # Primary: Knipex 34 22 130 Precision Electronics Gripping Pliers (half-round smooth flat-inside jaws,
@@ -519,7 +535,7 @@ LANE_INNER_LOW_Y = LANE_INNER_LOW_Y_BY_SIDE[1]
 LANE_INNER_SPLIT = 1.3  # a row's two inner liners pass between the spools of the row before one over the other, this far either side of their groove's plane
 LANE_INNER_HIGH_XY = ((0.0, 22.30), (-2.1, 22.30), (-4.2, 22.30))
 LANE_OUTER_XY = ((26.9, 18.80), (24.8, 23.4), (22.0, 25.0))
-PALMAR_ROW0_OUTER_EXIT_Y = -19.2  # palmar tier-0 outer liners (J03/J04) run past J01/J02 palmar bottom (-16.0 mm) at this y before C1 two-arc entry into recessed J03/J04 seats (NEON-R17-1)
+PALMAR_ROW0_OUTER_EXIT_Y = -20.4  # palmar tier-0 outer liners (J03/J04) run past J01/J02 palmar bottom (-16.0 mm) at this y before C1 two-arc entry into recessed J03/J04 seats (>= 0.301 mm exact to J01/J02 bodies; NEON-R17-1, NEON-R18-2, OPUS-R18-4)
 # Roll base (decisions M14): the MG996R turns the hub, which carries the forearm
 ROLL_HUB_T, ROLL_CLEAR = 8.0, 0.3  # hub thickness; radial running clearance in the base bore
 ROLL_BASE_WALL, ROLL_BASE_FLOOR = 2.4, 3.0
@@ -535,7 +551,8 @@ HUB_POST_DEPTH, HUB_POST_HALF_W, HUB_POST_FIT = 7.0, 5.0, 0.1  # post, radial an
 # past the tendon pitch circle across the forearm, this far past the spool's rim along it, and stopping
 # this far from the shell's ends.
 SHELL_WINDOW_SIDE, SHELL_WINDOW_REACH, SHELL_WINDOW_RIM = 1.0, 5.0, 3.0
-MG90S_WINDOW_SIDE = 3.5  # wider lateral window margin past MG90S spool PCD (half = 21.5 mm -> 43 x 28 mm windows) so Knipex 34 22 130 / 35 22 115 jaws clear bolted shells by >= CLEARANCE (0.30 mm) across +/-9 deg spline step (NEON-R7-2, OPUS-R7-4)
+MG90S_WINDOW_SIDE = 3.5  # wider lateral window margin past MG90S spool PCD (half = 21.5 mm -> 43 x 27 mm windows) so Knipex 34 22 130 / 35 22 115 jaws clear bolted shells by >= CLEARANCE (0.30 mm) across +/-9 deg spline step (NEON-R7-2, OPUS-R7-4)
+MG90S_WINDOW_REACH = 4.5  # axial margin past MG90S spool flange (43 x 27 mm windows), keeping >= 4.20 mm bridges at SERVO_TIER_PITCH = 31.8 mm while wrist windows keep SHELL_WINDOW_REACH = 5.0 mm (NEON-R18-1)
 # Clock spring (decisions E7, E10). Only the 17 servo signals cross the roll joint on the ribbon: two layers of
 # 1.27 mm ribbon stacked face to face, RIBBON_LAYER_CONDUCTORS wide, wound in the roll base between the hub's
 # skirt (which turns) and the base's wall, on a floor ring (roll_coil_floor) that rests on three ledges of the

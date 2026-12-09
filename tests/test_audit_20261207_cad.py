@@ -2352,7 +2352,7 @@ def test_r6_guide_docs_bom_and_generator_catches():
     assembly = (root / "docs" / "assembly.md").read_text()
     wiring = (root / "docs" / "wiring.md").read_text()
     assert "179 mm" not in assembly and "179 mm" not in wiring and "178 mm" in assembly and "178 mm" in wiring
-    assert "6.38 m exact / 6.46 m" in bom_txt
+    assert "6.40 m exact / 6.47 m" in bom_txt
 
     # IMPROVEMENT-2: Verify every plain-text 'guide step <N>' citation in cad/ and docs/ matches book.steps()
     by_num = {s.n: s for s in steps}
@@ -4587,6 +4587,7 @@ def test_r18_neon_r17_1_and_2_all_30_mg90s_tab_screw_heads_modeled_and_cleared()
     all 30 finger/thumb ropes (>= 1.00 mm), and all 30 PTFE liners (>= 0.30 mm, including
     thumb_cmc_abd extensor inside ROW_COMB_GATE past J01/J02 inner tab screw heads)."""
     from pathlib import Path
+    import numpy as np
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 
     from cad import forearm as FA
@@ -4602,9 +4603,9 @@ def test_r18_neon_r17_1_and_2_all_30_mg90s_tab_screw_heads_modeled_and_cleared()
     heads_32 = FA.mg90s_tab_screw_heads(include_spare=True)
     assert len(heads_30.solids().vals()) == 30
     assert len(heads_32.solids().vals()) == 32
-    assert "mg90s_tab_screw_heads" in WG.forearm_scene()
-    assert "mg90s_tab_screw_heads" in (Path(__file__).resolve().parents[1] / "cad" / "forearm.py").read_text()
-    assert "mg90s_tab_screw_heads" in (Path(__file__).resolve().parents[1] / "tests" / "test_routes.py").read_text()
+    assert "mg90s_tab_screws" in WG.forearm_scene()
+    assert "mg90s_tab_screws" in (Path(__file__).resolve().parents[1] / "cad" / "forearm.py").read_text()
+    assert "mg90s_tab_screws" in (Path(__file__).resolve().parents[1] / "tests" / "test_routes.py").read_text()
 
     def _seg_cyl(a, b, r):
         va, vb = cq.Vector(*[float(x) for x in a]), cq.Vector(*[float(x) for x in b])
@@ -4699,6 +4700,7 @@ def test_r18_carbon_r17_1_2_opus_r17_1_all_10_palm_inserts_3d_walls_and_chuck_cl
     3. Self-supporting 45 deg-ramped dorsal cavity wall bosses around the 3 non-thenar M2 cover
        inserts keep palm_cover.stl byte-identical to main with 0.000 mm^3 cover/screw clash."""
     from pathlib import Path
+    import numpy as np
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 
     from cad import palm as PM
@@ -4781,6 +4783,7 @@ def test_r18_neon_r17_3_wrist_hand_mount_m3_head_clearance():
     (24.0 mm) opens radial clearance from all four conservative Ø6.0 x 3.0 mm M3 x 8 hand-mount bolt heads
     at WRIST_BOLTS (±20, ±7) from 0.162 mm to >= 1.00 mm (1.123 mm exact) while keeping ear walls >= MIN_WALL."""
     from pathlib import Path
+    import numpy as np
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 
     from cad import wrist as W
@@ -4828,3 +4831,156 @@ def test_r18_opus_r17_2_bench_board_underside_m4_protrusion_and_feet():
     assert "bench_feet" in book.EXTRAS and "bench_feet" in book.CONSUMABLES
     step_rb = next(s for s in book.steps() if s.key == "roll-base")
     assert ("bench_feet", "4") in step_rb.extra and "rubber bumper feet" in step_rb.text and "5 mm" in step_rb.text
+
+
+# --- R19 Blind Council (NEON-R18-1..5, CARBON-R18-1..2, OPUS-R18-1..4) ---
+def test_r19_neon_r18_1_all_32_forearm_liner_seats_full_unbreached_walls():
+    """NEON-R18-1: Every single one of all 32 forearm liner seats (16 inner + 16 outer across all
+    8 row combs) keeps its full 3.0 mm x 0.80 mm (ROW_COMB_WALL = 2 * NOZZLE) 360-deg closed solid
+    PETG collar on forearm_spine.stl, with zero opposite-servo cutback overlap, zero open bores,
+    and zero sub-nozzle (< 0.40 mm) foil walls."""
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON
+
+    from cad import forearm as FA
+    from cad import wrist as W
+
+    r_bore = P.PTFE_BORE / 2.0
+    s_mg, gap = P.MG90S, P.ROW_COMB_GAP
+    for side, z_row in FA.comb_rows():
+        comb_wp = FA.row_comb(side, z_row)
+        # Verify zero opposite-servo cutback overlap on any comb
+        opp_rows = [z for _, sd, _, z in FA.slots() if sd == -side and z > z_row]
+        if opp_rows:
+            opp_z = min(opp_rows)
+            opp_dy = FA.servo_y_offset(-side, opp_z)
+            body_z = opp_z - s_mg.width / 2 - gap
+            y0, y1 = sorted((-side * FA.F_REACH, side * (s_mg.tab_height - FA.T2 + gap) + opp_dy))
+            for col in (1, -1):
+                x0, x1 = sorted((col * (P.SERVO_COLUMN_X - s_mg.length / 2 - gap), col * (P.SERVO_COLUMN_X + s_mg.length / 2 + gap)))
+                cut_box = FA._box(x0, x1, y0, y1, body_z, body_z + s_mg.width)
+                assert W._overlap(comb_wp, cut_box) == pytest.approx(0.0, abs=1e-6)
+
+        clf = BRepClass3d_SolidClassifier(comb_wp.solids().val().wrapped)
+        seats = [st for st in FA.row_seats() if st.side == side and abs(st.centre[1] - z_row) < 1e-6]
+        assert len(seats) == 4
+        for seat in seats:
+            ux, uz = -seat.d[0], -seat.d[1]
+            wx, wz = -seat.d[1], seat.d[0]
+            for depth_s in (0.1, 0.8, 1.5, 2.0, 2.5, 2.95):
+                cx, cy, cz = seat.shoulder[0] + depth_s * ux, seat.y, seat.shoulder[1] + depth_s * uz
+                for ai in range(36):
+                    ang = math.radians(ai * 10)
+                    ca, sa = math.cos(ang), math.sin(ang)
+                    rx, ry, rz = sa * wx, ca, sa * wz
+                    for probe_w in (0.02, P.NOZZLE, P.ROW_COMB_WALL - 0.02):
+                        clf.Perform(gp_Pnt(cx + (r_bore + probe_w) * rx, cy + (r_bore + probe_w) * ry, cz + (r_bore + probe_w) * rz), 1e-6)
+                        assert clf.State() in (TopAbs_IN, TopAbs_ON), (
+                            f"NEON-R18-1: {seat.joint} ({seat.kind}, z={z_row:.2f}) wall < {probe_w:.2f} mm at s={depth_s:.2f}, ang={ai*10}"
+                        )
+
+
+def test_r19_neon_r18_2_opus_r18_4_all_30_liners_exact_occt_and_64_section_tubes():
+    """NEON-R18-2 & OPUS-R18-4:
+    1. Both tests/test_routes.py and tools/wrist_gate.py use 64-section tubes (eliminating the
+       0.076 mm inscribed-octagon bias on Ø2.0 mm PTFE liners).
+    2. In exact 3D OCCT BRepExtrema (zero tessellation error), ALL 30 forearm PTFE liners clear
+       every MG90S body, every MG90S tab screw (head + 8.0 mm shank), and every row comb (including
+       dorsal inner-sleeve openings past the extended gate cut) by >= P.CLEARANCE (0.300 mm)."""
+    from pathlib import Path
+    import numpy as np
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from cad import forearm as FA
+    from cad import routes as RT
+
+    root = Path(__file__).resolve().parents[1]
+    assert P.PALMAR_ROW0_OUTER_EXIT_Y == pytest.approx(-20.4)
+    assert "sections=64" in (root / "tests" / "test_routes.py").read_text()
+    assert "sections=64" in (root / "tools" / "wrist_gate.py").read_text()
+    assert "sections=8" not in (root / "tests" / "test_routes.py").read_text()
+    assert "sections=8" not in (root / "tools" / "wrist_gate.py").read_text()
+
+    def _seg_cyl(a, b, r):
+        va, vb = cq.Vector(*[float(x) for x in a]), cq.Vector(*[float(x) for x in b])
+        d = vb - va
+        return cq.Solid.makeCylinder(r, d.Length, va, d.normalized()) if d.Length > 1e-6 else None
+
+    body_comp = cq.Compound.makeCompound([FA.mg90s_envelope(sd, col, z).val() for _, sd, col, z in FA.slots()])
+    screw_comp = cq.Compound.makeCompound(FA.mg90s_tab_screws().solids().vals())
+    comb_comp = cq.Compound.makeCompound([FA.row_comb(sd, zr).val() for sd, zr in FA.comb_rows()])
+
+    worst_body, worst_screw, worst_comb = (math.inf, ""), (math.inf, ""), (math.inf, "")
+    for rt in RT.routes():
+        lower = rt.liner[rt.forearm_from :]
+        al = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(lower, axis=0), axis=1))])
+        free = lower[(al >= P.WRIST_BASE_T + 0.5) & (al <= al[-1] - P.LINER_SEAT_DEPTH - 1.0)]
+        segs = [s for a, b in zip(free[:-1], free[1:]) if (s := _seg_cyl(a, b, RT.LINER_R)) is not None]
+        lc = cq.Compound.makeCompound(segs)
+        db = float(BRepExtrema_DistShapeShape(lc.wrapped, body_comp.wrapped).Value())
+        ds = float(BRepExtrema_DistShapeShape(lc.wrapped, screw_comp.wrapped).Value())
+        dc = float(BRepExtrema_DistShapeShape(lc.wrapped, comb_comp.wrapped).Value())
+        worst_body = min(worst_body, (db, rt.name), key=lambda w: w[0])
+        worst_screw = min(worst_screw, (ds, rt.name), key=lambda w: w[0])
+        worst_comb = min(worst_comb, (dc, rt.name), key=lambda w: w[0])
+        assert db >= P.CLEARANCE - 1e-4, f"NEON-R18-2: exact liner {rt.name} vs MG90S body = {db:.4f} mm < 0.300"
+        assert ds >= P.CLEARANCE - 1e-4, f"OPUS-R18-1: exact liner {rt.name} vs MG90S screws = {ds:.4f} mm < 0.300"
+        assert dc >= P.CLEARANCE - 1e-4, f"OPUS-R18-4: exact liner {rt.name} vs row combs = {dc:.4f} mm < 0.300"
+    assert worst_body[0] >= 0.300 and worst_screw[0] >= 0.340 and worst_comb[0] >= 0.2999
+
+
+def test_r19_opus_r18_1_mg90s_tab_screw_shanks_length_bounded_and_negative_control():
+    """OPUS-R18-1: MG90S tab screws are length-bounded to MG90S_TAB_SCREW_MAX_L = 8.0 mm under the
+    head with an ST2.2 Ø2.2 mm shank, wired into forearm_items(), tools/wrist_gate.py, and
+    tests/test_routes.py. Pin exact tip-to-Y+/Y- >= ROUTE_CLEARANCE (1.00 mm) at L = 8.0 mm AND a
+    non-vacuous negative control at L = 10.0 mm (~0.44 mm ST2.2 / ~0.54 mm Ø2.0 < 1.00 mm)."""
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from cad import forearm as FA
+    from cad import wrist_bay as WB
+
+    assert P.MG90S_TAB_SCREW_MAX_L == pytest.approx(8.0)
+    assert P.MG90S_TAB_SCREW_SHANK_D == pytest.approx(2.2)
+
+    screws_30 = FA.mg90s_tab_screws()
+    screws_32 = FA.mg90s_tab_screws(include_spare=True)
+    assert len(screws_30.solids().vals()) == 30
+    assert len(screws_32.solids().vals()) == 32
+
+    def _seg_cyl(a, b, r):
+        va, vb = cq.Vector(*[float(x) for x in a]), cq.Vector(*[float(x) for x in b])
+        d = vb - va
+        return cq.Solid.makeCylinder(r, d.Length, va, d.normalized()) if d.Length > 1e-6 else None
+
+    def _tips_compound(shank_d: float, shank_l: float) -> cq.Compound:
+        s = P.MG90S
+        tips = []
+        for (_, side, col, z), jn in zip(FA.slots(), FA.slot_joints()):
+            if jn == "spare":
+                continue
+            dy = FA.servo_y_offset(side, z)
+            xc = col * P.SERVO_COLUMN_X
+            y_base = side * (FA.T2 + s.tab_thickness) + dy
+            y_far = -side * (FA.T2 + max(0.0, -side * dy))
+            prot = side * (y_far - (y_base - side * shank_l))
+            if prot > 1e-6:
+                for d in (1, -1):
+                    tips.append(cq.Solid.makeCylinder(shank_d / 2.0, prot, cq.Vector(xc + d * s.hole_spacing / 2, y_far, z), cq.Vector(0, -side, 0)))
+        return cq.Compound.makeCompound(tips)
+
+    wropes = WB.ropes()
+    for rname in ("Y+", "Y-"):
+        pts = wropes[rname].points()
+        r_comp = cq.Compound.makeCompound([s for a, b in zip(pts[:-1], pts[1:]) if (s := _seg_cyl(a, b, P.WRIST_TENDON_WIRE_DIAMETER / 2.0)) is not None])
+        # Positive pin at L = MG90S_TAB_SCREW_MAX_L (8.0 mm): both ST2.2 Ø2.2 and nominal Ø2.0 clear >= 1.00 mm
+        d_8_22 = float(BRepExtrema_DistShapeShape(r_comp.wrapped, _tips_compound(2.2, P.MG90S_TAB_SCREW_MAX_L).wrapped).Value())
+        d_8_20 = float(BRepExtrema_DistShapeShape(r_comp.wrapped, _tips_compound(2.0, P.MG90S_TAB_SCREW_MAX_L).wrapped).Value())
+        assert d_8_22 >= P.ROUTE_CLEARANCE and d_8_22 == pytest.approx(1.405, abs=0.01), (rname, d_8_22)
+        assert d_8_20 >= P.ROUTE_CLEARANCE and d_8_20 == pytest.approx(1.455, abs=0.01), (rname, d_8_20)
+        # Non-vacuous negative control at L = 10.0 mm: tips intrude below ROUTE_CLEARANCE (0.44 / 0.54 mm)
+        d_10_22 = float(BRepExtrema_DistShapeShape(r_comp.wrapped, _tips_compound(2.2, 10.0).wrapped).Value())
+        d_10_20 = float(BRepExtrema_DistShapeShape(r_comp.wrapped, _tips_compound(2.0, 10.0).wrapped).Value())
+        assert d_10_22 < P.ROUTE_CLEARANCE and d_10_22 == pytest.approx(0.439, abs=0.01), (rname, d_10_22)
+        assert d_10_20 < P.ROUTE_CLEARANCE and d_10_20 == pytest.approx(0.539, abs=0.01), (rname, d_10_20)
+

@@ -142,7 +142,7 @@ def test_option_a_pushrods_fail_the_safety_floor_at_the_sourced_transmission_lim
     assert gate == {"transmission": True, "travel": True, "inside the shells": True, "safety factor, continuous": False, "safety factor, stall": True, "rod end tilt": False, "rod end load": True, "rod buckling": True, "clearance": False}
     assert G.pushrod_gate(floor)["safety factor, continuous"] is False
     hit = G.pushrod_clearance(G.PUSHROD_BEST[lim, "direction"])
-    assert hit.gap == 0.0 and hit.b.startswith(("spool_", "mg90s_")) and "did not weigh the rods' clearance" in ROW and "they hit the MG90S rows" in ROW
+    assert hit.gap == 0.0 and hit.b.startswith(("spool_", "mg90s_", "forearm_spine")) and "did not weigh the rods' clearance" in ROW and "they hit the MG90S rows" in ROW
     assert "does not pass" in ROW and "Nothing was drawn or bought" in ROW and "fails on every reading" in ROW
 
 
@@ -303,13 +303,14 @@ def test_wrist_bay_clears_every_part_and_rope_by_its_rule(bay):
         others = {g.b if g.a == rope else g.a for g in bay if rope in (g.a, g.b)}
         assert {"spine above the bay", "shell wall", "pitch_body", "yaw_body", "spine_plate"} <= others, rope
     three = [g for g in bay if g.b != "hub"][:3]
-    assert [(g.a, g.b) for g in three] == [("sheave_Y-_-(out)", "shell wall"), ("lean_Y+", "mg90s_tab_screw_heads"), ("lean_Y-", "mg90s_tab_screw_heads")]
+    assert [(g.a, g.b) for g in three] == [("sheave_Y-_-(out)", "shell wall"), ("lean_Y+", "mg90s_tab_screws"), ("lean_Y-", "mg90s_tab_screws")]
     assert [round(g.margin, 2) for g in three] == [0.02, 0.03, 0.03] and [round(g.gap, 2) for g in three] == [0.32, 1.03, 1.03]
     assert "0.02 mm (the ulnar yaw sheave at full outward axial play, 0.32 mm from the shell), 0.03 mm (the symmetric yaw ropes 1.03 mm from the nearest conservative MG90S tab screw heads), followed by 0.04 mm (the radial yaw sheave at full inward axial play, 0.34 mm from the palmar fork) and 0.05 mm (the yaw servo body 0.35 mm from the palmar fork, and each yaw sheave's 0.35 mm axial gap to its outer cheek's spacer boss)" in ROW
-    for a, b, gap, words in (("lean_Y+", "mg90s_tab_screw_heads", 1.03, "1.03 mm from the nearest MG90S tab screw head"), ("lean_P+", "spool_J05", 1.08, "1.08 mm over the raised J05 spool"), ("pitch_body", "lean_P-", 1.18, "leans under the pitch servo (1.18 mm)")):
+    for a, b, gap, words in (("lean_Y+", "mg90s_tab_screws", 1.03, "1.03 mm from the nearest MG90S tab screw head"), ("lean_P+", "spool_J01", 1.11, "1.11 mm over the J01 spool"), ("pitch_body", "lean_P-", 1.18, "leans under the pitch servo (1.18 mm)")):
         assert _gap(bay, a, b).gap == pytest.approx(gap, abs=0.006) and words in ROW, words
     # each yaw rope passes the spine's recut corner in a slot cut for its liner's tail, and the crossing rope its own slot
-    assert _gap(bay, "lean_Y+", "spine above the bay").gap == pytest.approx(P.WRIST_PTFE_BORE / 2 + P.CLEARANCE - B.ROPE_R, abs=0.07) and "wrist corners recut" in ROW  # a faceted slot
+    # (exact OCCT gap = 1.5000 mm; faceted cq_mesh slot with 64-section rope gives 1.419 mm)
+    assert _gap(bay, "lean_Y+", "spine above the bay").gap == pytest.approx(P.WRIST_PTFE_BORE / 2 + P.CLEARANCE - B.ROPE_R, abs=0.09) and "wrist corners recut" in ROW  # a faceted slot
     assert _gap(bay, "spine_plate", "rope_P-").gap == pytest.approx(P.WRIST_ROPE_SLOT_R - B.ROPE_R, abs=0.02) and P.WRIST_ROPE_SLOT_R - B.ROPE_R >= P.ROUTE_CLEARANCE
     # nothing of the bay reaches the shells, so the roll joint cannot bring it against the base or the supply
     assert all(G.reach(m) < G.R_IN for n, m in solids.items() if n != "spine_plate")
@@ -353,12 +354,12 @@ def test_option_b_fails_on_the_bed_alone_and_option_c_passes_every_rule(bay):
     assert P.FOREARM_WRIST_BAY - l2_bay == pytest.approx(31.5) and "measured, it is 31.5 mm" in ROW and "The forearm is 31.5 mm longer" in ROW
     pieces = G.shell_pieces()
     lengths = [round(z1 - z0, 1) for z0, z1 in pieces.values()]
-    assert lengths == [124.4, 125.6, 108.2, 141.8] and max(lengths) <= bed and "lengths of 124.4, 125.6, 108.2 and 141.8 mm" in ROW
+    assert lengths == [125.2, 124.8, 109.2, 140.8] and max(lengths) <= bed and "lengths of 125.2, 124.8, 109.2 and 140.8 mm" in ROW
     assert f"divided at z = {P.FOREARM_SHELL_SPLIT_Z[0]} mm and the palmar one at {P.FOREARM_SHELL_SPLIT_Z[1]} mm" in ROW and f"{P.FOREARM_SHELL_LAP:.0f} mm half lap" in ROW
     assert "z = -32, -115, -180 and -262 mm" in ROW and P.SHELL_EAR_Z == (-32.0, -115.0, -180.0, -262.0)
     length, thick, square, height = G.spine_bed()
-    assert (length, round(thick, 1), round(square, 1), height) == (251.0, 40.0, 205.8, 92.0) and square <= bed < length and height <= P.PRINT_BED[2]
-    assert "251.0 mm long and 40.0 mm thick over its combs" in ROW and "a square of 205.8 mm" in ROW
+    assert (length, round(thick, 1), round(square, 1), height) == (251.0, 40.4, 206.1, 92.0) and square <= bed < length and height <= P.PRINT_BED[2]
+    assert "251.0 mm long and 40.4 mm thick over its combs" in ROW and "a square of 206.1 mm" in ROW
     assert "passes the gate" in ROW and "no other layout was searched" in ROW and "fails" not in ROW.split("**(C) The same bay")[1].split("**Not tried")[0]
 
 

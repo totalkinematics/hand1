@@ -36,11 +36,11 @@ thumb,thumb_pad,thumb/thumb_pad.stl,1,TPU 95A,12.18,3.02,12.40,242
 wrist,wrist_base,wrist/wrist_base.stl,1,PETG,76.00,76.00,32.00,15986
 wrist,wrist_ring,wrist/wrist_ring.stl,1,PETG,48.00,48.00,34.09,6749
 wrist,wrist_hand_mount,wrist/wrist_hand_mount.stl,1,PETG,69.60,58.00,32.00,13853
-forearm,forearm_shell_dorsal_wrist,forearm/forearm_shell_dorsal_wrist.stl,1,PETG,92.00,36.00,124.25,25185
-forearm,forearm_shell_dorsal_hub,forearm/forearm_shell_dorsal_hub.stl,1,PETG,92.00,36.00,125.35,27321
-forearm,forearm_shell_palmar_wrist,forearm/forearm_shell_palmar_wrist.stl,1,PETG,92.00,36.00,108.00,23754
-forearm,forearm_shell_palmar_hub,forearm/forearm_shell_palmar_hub.stl,1,PETG,92.00,36.00,141.60,30105
-forearm,forearm_spine,forearm/forearm_spine.stl,1,PETG,92.00,40.00,251.00,62329
+forearm,forearm_shell_dorsal_wrist,forearm/forearm_shell_dorsal_wrist.stl,1,PETG,92.00,36.00,124.95,25703
+forearm,forearm_shell_dorsal_hub,forearm/forearm_shell_dorsal_hub.stl,1,PETG,92.00,36.00,124.65,27244
+forearm,forearm_shell_palmar_wrist,forearm/forearm_shell_palmar_wrist.stl,1,PETG,92.00,36.00,109.05,24256
+forearm,forearm_shell_palmar_hub,forearm/forearm_shell_palmar_hub.stl,1,PETG,92.00,36.00,140.55,30044
+forearm,forearm_spine,forearm/forearm_spine.stl,1,PETG,92.00,40.40,251.00,61649
 forearm,servo_spool_cw,forearm/servo_spool_cw.stl,7,PETG,18.00,18.00,7.60,1256
 forearm,servo_spool_ccw,forearm/servo_spool_ccw.stl,8,PETG,18.00,18.00,7.60,1256
 forearm,wrist_pitch_spool,forearm/wrist_pitch_spool.stl,1,PETG,26.50,26.50,13.55,4683

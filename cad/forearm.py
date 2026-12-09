@@ -86,27 +86,32 @@ def _radial(angle: float, r: float, r0: float, r1: float, z: float) -> cq.Workpl
 def slots() -> list[tuple[int, int, int, float]]:
     """(tier, side, column, z) of every MG90S slot. Side +1 hangs on the +Y face,
     column +1 is on the radial (+X) side, z is the body centre. Tier-0 dorsal (J01/J02)
-    stays at SERVO_ROW0_DORSAL_Z; tier-0 palmar (J03/J04) starts at SERVO_ROW0_PALMAR_Z
-    and the remaining rows step uniformly by SERVO_TIER_PITCH / 2 (NEON-R17-1)."""
+    stays at SERVO_ROW0_DORSAL_Z, tier-0 palmar (J03/J04) sits at SERVO_ROW0_PALMAR_Z,
+    tier-1 dorsal (J05/J06) starts at SERVO_ROW1_DORSAL_Z (18.0 mm below J03/J04 so its
+    outer liner sleeves clear J03/J04 completely), and the remaining rows step uniformly
+    by SERVO_TIER_PITCH / 2 (NEON-R17-1, NEON-R18-1)."""
     out = []
     half = P.SERVO_TIER_PITCH / 2
     for tier in range(P.SERVO_TIERS):
         for side in (1, -1):
             if tier == 0 and side > 0:
                 z = P.SERVO_ROW0_DORSAL_Z
+            elif tier == 0 and side < 0:
+                z = P.SERVO_ROW0_PALMAR_Z
             else:
-                idx = 2 * tier + (0 if side > 0 else 1) - 1  # 0 for (0,-1), 1 for (1,+1), ..., 6 for (3,-1)
-                z = round(P.SERVO_ROW0_PALMAR_Z - idx * half, 4)
+                idx = 2 * tier + (0 if side > 0 else 1) - 2  # 0 for (1,+1), 1 for (1,-1), ..., 5 for (3,-1)
+                z = round(P.SERVO_ROW1_DORSAL_Z - idx * half, 4)
             for col in (1, -1):
                 out.append((tier, side, col, z))
     return out
 
 
 def servo_y_offset(side: int, z: float) -> float:
-    """Additional +Y shift (mm) of an MG90S row relative to the nominal spine face:
-    J03/J04 (tier 0, side -1) recesses +1.06 mm into the -Y spine face so Y+/Y- clear its
-    outer tab screw heads by >= ROUTE_CLEARANCE; J05/J06 (tier 1, side +1) rises +0.72 mm
-    on a +Y tab riser pad so its outer liners clear J03/J04's dorsal body (NEON-R17-1)."""
+    """Additional +Y shift (mm) of an MG90S row relative to the nominal spine face,
+    from P.SERVO_ROW_Y_OFFSET: J03/J04 (tier 0, side -1) recesses +1.22 mm into the -Y
+    spine face (backed by a +1.22 mm +Y boss), J05/J06 (tier 1, side +1) rises +0.87 mm
+    on a +Y tab riser pad, and lower rows J07-J15 rise 0.40 mm outward on their own spine
+    faces so every outer liner sleeve clears its opposite servo body (NEON-R17-1, NEON-R18-1)."""
     for tier, sd, _, rz in slots():
         if sd == side and abs(rz - z) < 1e-3:
             return P.SERVO_ROW_Y_OFFSET.get((tier, sd), 0.0)
@@ -150,17 +155,24 @@ def mg90s_envelope(side: int, col: int, z: float) -> cq.Workplane:
     return body.union(_box(xc - s.tab_span / 2, xc + s.tab_span / 2, ya, yc, zb, zt))
 
 
-def mg90s_tab_screw_heads(
+def mg90s_tab_screws(
     head_d: float = P.MG90S_TAB_SCREW_HEAD_D,
     head_h: float = P.MG90S_TAB_SCREW_HEAD_H,
+    shank_d: float = P.MG90S_TAB_SCREW_SHANK_D,
+    shank_l: float = P.MG90S_TAB_SCREW_MAX_L,
     *,
     include_spare: bool = False,
+    protruding_only: bool = False,
 ) -> cq.Workplane:
-    """Conservative cylinders for all 30 active MG90S tab mounting screw heads (32 if include_spare),
-    covering both servo-bag Ø4.5 x 1.7 mm washer/pan heads and BOM kit Ø3.8 x 2.0 mm ISO 4762 M2 SHCS
-    (NEON-R17-1, NEON-R17-2)."""
+    """Conservative solids for all 30 active MG90S tab mounting screws (32 if include_spare):
+    head cylinder (covering both servo-bag Ø4.5 x 1.7 mm pan/washer heads and BOM kit
+    Ø3.8 x 2.0 mm ISO 4762 M2 SHCS) unioned with an ST2.2 Ø2.2 mm shank up to shank_l under
+    the head (OPUS-R18-1). With protruding_only=True (for forearm_items() clash checks against
+    spine and servo envelopes), only the head and the far-face protruding shank tip past the
+    spine's opposite face are included."""
     s = P.MG90S
-    r = head_d / 2
+    r_head = head_d / 2
+    r_shank = shank_d / 2
     out = None
     for (_, side, col, z), joint in zip(slots(), slot_joints()):
         if joint == "spare" and not include_spare:
@@ -168,11 +180,37 @@ def mg90s_tab_screw_heads(
         dy = servo_y_offset(side, z)
         xc = col * P.SERVO_COLUMN_X
         y_base = side * (T2 + s.tab_thickness) + dy
+        y_far = -side * (T2 + max(0.0, -side * dy))
+        y_tip = y_base - side * shank_l
+        protrude = side * (y_far - y_tip)
         for d in (1, -1):
             hx = xc + d * s.hole_spacing / 2
-            head = cq.Workplane("XY").add(cq.Solid.makeCylinder(r, head_h, cq.Vector(hx, y_base, z), cq.Vector(0, side, 0)))
+            head = cq.Workplane("XY").add(cq.Solid.makeCylinder(r_head, head_h, cq.Vector(hx, y_base, z), cq.Vector(0, side, 0)))
+            if shank_l > 0.0:
+                if protruding_only:
+                    if protrude > 1e-6:
+                        tip = cq.Workplane("XY").add(
+                            cq.Solid.makeCylinder(r_shank, protrude, cq.Vector(hx, y_far, z), cq.Vector(0, -side, 0))
+                        )
+                        head = head.union(tip)
+                else:
+                    shank = cq.Workplane("XY").add(
+                        cq.Solid.makeCylinder(r_shank, shank_l, cq.Vector(hx, y_base, z), cq.Vector(0, -side, 0))
+                    )
+                    head = head.union(shank)
             out = head if out is None else out.union(head)
     return out
+
+
+def mg90s_tab_screw_heads(
+    head_d: float = P.MG90S_TAB_SCREW_HEAD_D,
+    head_h: float = P.MG90S_TAB_SCREW_HEAD_H,
+    *,
+    include_spare: bool = False,
+) -> cq.Workplane:
+    """Head-only conservative cylinders for all 30 active MG90S tab mounting screws (32 if include_spare);
+    see mg90s_tab_screws() for the full head + Ø2.2 x 8.0 mm shank model (NEON-R17-1, OPUS-R18-1)."""
+    return mg90s_tab_screws(head_d, head_h, shank_l=0.0, include_spare=include_spare)
 
 
 def wrist_servos() -> list[tuple[str, int, float]]:
@@ -228,7 +266,7 @@ def shell_windows(side: int) -> list[tuple[float, float, float]]:
     """(half width in X, z0, z1) of the spool windows in a shell (decisions M17): one per
     MG90S row on that face, and one over that face's wrist spool."""
     top = Z_TOP - P.SHELL_WINDOW_RIM
-    reach = P.SPOOL_FLANGE_D / 2 + P.SHELL_WINDOW_REACH
+    reach = P.SPOOL_FLANGE_D / 2 + P.MG90S_WINDOW_REACH
     half = abs(spool_axis(1, 1, 0.0)[0]) + P.SERVO_SPOOL_PCD / 2 + P.MG90S_WINDOW_SIDE
     out = [(half, z - reach, min(z + reach, top)) for z in sorted({z for _, s, _, z in slots() if s == side}, reverse=True)]
     if side > 0:  # over the pitch spool
@@ -388,10 +426,11 @@ def row_comb(side: int, z_row: float) -> cq.Workplane:
             part = part.union(_sleeve(s))
     g0, g1 = sorted(side * g for g in P.ROW_COMB_GATE_BY_SIDE[side])
     gate = P.LINER_LANE_PITCH / 2 + P.ROW_COMB_GATE_FIT
-    part = part.cut(_box(-gate, gate, g0, g1, z0 - 1.0, z1 + 1.0))
-    # The other face's servos come through the spine just past the comb, towards the wrist. Whatever of an
-    # outer seat's sleeve would stand within ROW_COMB_GAP of one is cut away: the seat is open on that side
-    # for its last millimetre.
+    part = part.cut(_box(-gate, gate, g0, g1, z0 - 1.0, z1 + SEAT_LEN))
+    # The other face's servos come through the spine just past the comb, towards the wrist. With R19's
+    # row spacing (J05/J06 18.0 mm below J03/J04 and J07-J15 raised 0.40 mm outward), every outer seat's
+    # 3.0 mm sleeve clears the opposite servo by >= ROW_COMB_GAP with zero cutback (NEON-R18-1); keep the
+    # guarded cut so any future row shift that infringes ROW_COMB_GAP is caught by per-seat collar tests.
     s, gap = P.MG90S, P.ROW_COMB_GAP
     opp_rows = [z for _, sd, _, z in slots() if sd == -side and z > z_row]
     if opp_rows:
@@ -554,9 +593,11 @@ def shell_pieces() -> dict[str, cq.Workplane]:
 def forearm_spine() -> cq.Workplane:
     s, c = P.MG90S, P.CLEARANCE
     part = _box(-R_OUT, R_OUT, -T2, T2, Z_END, Z_TOP).union(_ears(-T2, T2))
-    # Tab recess pockets (J03/J04: -Y face recessed +1.06 mm with matching +Y backing boss behind tabs so
-    # full 4.0 mm PETG thread engagement stays intact) and riser pads (J05/J06: +Y face raised +0.72 mm;
-    # NEON-R17-1). Span across both columns so zero thin sliver forms at x = 0.
+    # Tab recess pockets and riser pads from P.SERVO_ROW_Y_OFFSET: J03/J04 (-Y face recessed +1.22 mm
+    # with matching +1.22 mm +Y backing boss behind tabs so full 4.0 mm PETG thread engagement stays
+    # intact), J05/J06 (+Y face raised +0.87 mm), and lower rows J07-J15 (raised 0.40 mm outward on
+    # their own spine faces so every outer liner sleeve clears its opposite servo body; NEON-R17-1,
+    # NEON-R18-1). Span across both columns so zero thin sliver forms at x = 0.
     tab_x_max = P.SERVO_COLUMN_X + s.tab_span / 2 + c
     max_dy = max((abs(v) for v in P.SERVO_ROW_Y_OFFSET.values()), default=0.0)
     for (tier, side), dy in P.SERVO_ROW_Y_OFFSET.items():
@@ -571,6 +612,9 @@ def forearm_spine() -> cq.Workplane:
         elif side > 0 and dy > 0:
             # Raise +Y tab seat outward by dy on a solid tab riser pad
             part = part.union(_box(-tab_x_max, tab_x_max, T2 - 0.5, T2 + dy, zb, zt))
+        elif side < 0 and dy < 0:
+            # Raise -Y tab seat outward by |dy| on a solid tab riser pad
+            part = part.union(_box(-tab_x_max, tab_x_max, -T2 + dy, -T2 + 0.5, zb, zt))
     pts = [(col * P.SERVO_COLUMN_X, z) for _, _, col, z in slots()]
     cut = cq.Workplane("XZ").pushPoints(pts).rect(s.length + 2 * c, s.width + 2 * c).extrude(T2 + max_dy + 1.0, both=True)
     part = part.cut(cut)
@@ -1203,7 +1247,7 @@ def forearm_items(parts: dict[str, cq.Workplane] | None = None) -> dict[str, cq.
     items = {k: parts[k] for k in (*shell_pieces_names(), "forearm_spine", "roll_hub")}
     items["wrist_base"] = wrist_base()
     items["hub_screw_heads"] = hub_screw_heads()
-    items["mg90s_tab_screw_heads"] = mg90s_tab_screw_heads()
+    items["mg90s_tab_screws"] = mg90s_tab_screws(protruding_only=True)
     items["junction"] = junction_envelope()
     for tier, side, col, z in slots():
         tag = f"t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"
