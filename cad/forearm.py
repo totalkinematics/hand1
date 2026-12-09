@@ -931,8 +931,8 @@ def servo_spool_anchors(parity: str = "cw") -> tuple[dict, dict]:
     with +0.20 mm opening per side, directly tested) AND full 3D pivot-joint tapered jaws of the named
     slim-tip precision pliers (Knipex 34 22 130 primary and Knipex 35 22 115 alternate, each with
     +0.25 mm/side opening + printed-fit allowance) reach the bay floor with 0.0000 mm^3 overlap against
-    spool and installed ISO 4762 M2 head and >= CLEARANCE (0.30 mm) against all 15 bolted forearm shell
-    windows, all 4 wrist ropes, all 30 overhead PTFE liners, and all 30 bare finger ropes across the
+    spool and installed ISO 4762 M2 head and >= CLEARANCE (0.30 mm) against all 8 widened 43 × 27 mm bolted forearm shell
+    windows (serving the 15 spools), all 4 wrist ropes, all 30 overhead PTFE liners, and all 30 bare finger ropes across the
     full +/-9 deg MG90S spline indexing step."""
     if parity not in SERVO_SPOOL_PARITIES:
         raise ValueError(f"unknown servo spool parity {parity!r}")
@@ -1055,8 +1055,8 @@ def servo_spool(parity: str = "cw") -> cq.Workplane:
     chordal bores ('cw' bays at -X, 'ccw' bays at +X; dorsal -X slots clocked 180 deg), C-shaped
     stepped central anchor cap (r = 5.50 mm, z = 7.60 mm), counterbored ISO 4762 M2 socket head
     (z = 5.40..7.40 mm inside the 7.60 mm cap), and wide outward-relieved open-side crimper bays
-    clearing Knipex 34 22 130 / 35 22 115 tapered jaws (+0.25 mm/side) through all 15 bolted forearm
-    shell windows with >= CLEARANCE (0.30 mm) across +/-9 deg spline indexing."""
+    clearing Knipex 34 22 130 / 35 22 115 tapered jaws (+0.25 mm/side) through all 8 widened 43 × 27 mm bolted forearm
+    shell windows (serving the 15 spools) with >= CLEARANCE (0.30 mm) across +/-9 deg spline indexing."""
     r, h, z_cap = P.SPOOL_FLANGE_D / 2, P.SPOOL_HEIGHT, P.SERVO_SPOOL_CAP_Z
     part = _zcyl(r, 0.0, h).union(_servo_spool_cap(parity))
     r_groove = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2

@@ -392,8 +392,8 @@ WRIST_SPOOL_FLANGE, WRIST_SPOOL_WEB = 1.5, 1.2  # flange above the pitch radius;
 WRIST_SPOOL_CAP_H = 3.55  # height of tapered stepped open-top crimp anchor cap above the intact top flange (audit 2026-12-07, NEON-R2-1/2/3, NEON-R3-1)
 # Per-spool tapered cap profile (r_bot, r_top, cyl_h): cylindrical base r_bot from z_fl_top to z_fl_top + cyl_h
 # (keeping all 3D B-Rep walls including cap_ext_void and blind horn pilots >= WRIST_SPOOL_WEB = 1.20 mm and 0
-# top-flange breaches), tapering cleanly to r_top at z = h (keeping pitch >= 1.12 mm clear of dorsal shell and
-# >= 0.38 mm inside R_IN, yaw >= 5.5 mm clear of palmar shell).
+# top-flange breaches), tapering cleanly to r_top at z = h (keeping pitch >= 1.04 mm clear of windowed
+# dorsal shell — 1.05 mm rounded — and >= 0.38 mm inside R_IN, yaw >= 5.5 mm clear of palmar shell).
 WRIST_SPOOL_CAP_PROFILE = {"wrist_pitch": (11.75, 8.70, 1.15), "wrist_yaw": (11.20, 10.60, 1.80)}
 WRIST_SPOOL_FLANGE_BEVEL = 0.60  # 45 deg top outer flange bevel
 WRIST_PITCH_ROOF_MIN = 1.50  # minimum 3D B-Rep roof PETG above every wrist spool chordal bore exit (actual >= 1.59 mm)
@@ -427,7 +427,7 @@ SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat depth in wrist ring sector lug
 #   clocked 180 deg about local +Z so their bays face outward -X away from liner_thumb_cmc_rot a) so
 #   ALL 30 MG90S tendons enter their 0.80 mm chordal bores in the forward winding direction (zero
 #   backward hairpins) AND every open-side crimper bay clears all 4 wrist ropes (P+/P-/Y+/Y-), all 30
-#   overhead PTFE liners, all 30 bare finger ropes, and all 15 bolted forearm shell windows by
+#   overhead PTFE liners, all 30 bare finger ropes, and all 8 widened 43 × 27 mm bolted forearm shell windows (serving the 15 spools) by
 #   >= CLEARANCE (0.30 mm) across the full +/-9 deg MG90S spline indexing step;
 # - Full 1.203 mm (>= 1.20 mm, 3 perimeters) intact 360 deg top flange above Groove 1 (z = 5.267..6.47 mm)
 #   and full 1.200 mm intact 360 deg M2 screw head floor (z = 4.20..5.40 mm; the BOM kit's ISO 4762 M2
@@ -451,7 +451,7 @@ SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat depth in wrist ring sector lug
 #   pivot-joint tapered jaws of the named purchasable slim-tip smooth-jaw pliers (Knipex 34 22 130 primary
 #   and Knipex 35 22 115 alternate, each with +0.25 mm/side opening + printed-fit allowance) with 0.0000 mm^3
 #   overlap against spool and installed ISO 4762 Ø4.4 x 2.0 mm M2 head and >= CLEARANCE (0.30 mm) against all
-#   15 bolted forearm shell windows, all 4 wrist ropes, all 30 overhead PTFE liners, and all 30 bare finger
+#   8 widened 43 × 27 mm bolted forearm shell windows (serving the 15 spools), all 4 wrist ropes, all 30 overhead PTFE liners, and all 30 bare finger
 #   ropes across +/-9 deg spline indexing, while seating uncrimped/horizontal/vertical #1 crimps + 0.30 mm
 #   tails with 0.0000 mm^3 interference and clearing all 30 overhead liners (>= +0.58 mm cap, >= +0.77 mm
 #   exact 3D crimp+tail) and wrist ropes (>= +1.11 mm cap at J01, >= +1.04 mm crimp+tail) across 360 deg rotation.
@@ -512,8 +512,8 @@ ATTIC_STEP = PTFE_TUBE_OD + 0.2  # a liner that turns under another runs straigh
 # below the throat before it turns). A liner's name is its row on its face from the wrist, its spool's column
 # (r: +X, u: -X) and its seat (i: inner, o: outer). tests/test_routes.py holds the table to the tool.
 THROAT_PLAN = {
-    1: {'0ri': (10, 0.0), '0ro': (1, 2.2), '0ui': (12, 1.1), '0uo': (6, 2.2), '1ri': (15, 0.0), '1ro': (0, 0.0), '1ui': (11, 1.1), '1uo': (7, 0.0), '2ri': (16, 0.0), '2ro': (8, 0.0), '2ui': (4, 2.2), '2uo': (14, 0.0), '3ri': (5, 2.2), '3ro': (9, 1.1), '3ui': (2, 2.2), '3uo': (13, 1.1)},
-    -1: {'0ri': (10, 1.1), '0ro': (1, 2.2), '0ui': (12, 1.1), '0uo': (6, 2.2), '1ri': (15, 0.0), '1ro': (0, 0.0), '1ui': (4, 1.1), '1uo': (7, 0.0), '2ri': (16, 0.0), '2ro': (8, 0.0), '2ui': (2, 2.2), '2uo': (13, 0.0), '3ri': (5, 2.2), '3ro': (9, 1.1)},
+    1: {'0ri': (10, 0.0), '0ro': (1, 2.2), '0ui': (12, 1.1), '0uo': (6, 2.2), '1ri': (15, 0.0), '1ro': (0, 0.0), '1ui': (11, 1.1), '1uo': (7, 1.1), '2ri': (16, 0.0), '2ro': (8, 0.0), '2ui': (4, 2.2), '2uo': (14, 0.0), '3ri': (5, 2.2), '3ro': (9, 1.1), '3ui': (2, 2.2), '3uo': (13, 1.1)},
+    -1: {'0ri': (15, 0.0), '0ro': (1, 2.2), '0ui': (5, 2.2), '0uo': (6, 2.2), '1ri': (16, 0.0), '1ro': (0, 1.1), '1ui': (10, 1.1), '1uo': (7, 0.0), '2ri': (11, 2.2), '2ro': (8, 0.0), '2ui': (2, 2.2), '2uo': (13, 0.0), '3ri': (12, 1.1), '3ro': (9, 1.1)},
 }  # fmt: skip
 ROW_COMB_GAP = 0.5  # between a row comb and the servo cutout on each side of it
 ROW_COMB_WALL = 2 * NOZZLE  # round a seat in a row comb

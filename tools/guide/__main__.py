@@ -39,12 +39,18 @@ def pdf_title(data: bytes) -> str:
 
 
 def print_pdf(html: Path, pdf: Path) -> None:
-    with tempfile.TemporaryDirectory() as profile:
-        subprocess.run(
-            [CHROME, "--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={profile}", "--no-pdf-header-footer",
-             f"--print-to-pdf={pdf}", html.as_uri()],
-            check=True, capture_output=True, timeout=600,
-        )  # fmt: skip
+    for attempt in range(2):
+        with tempfile.TemporaryDirectory() as profile:
+            res = subprocess.run(
+                [CHROME, "--headless", "--disable-gpu", "--no-first-run", "--disable-default-apps",
+                 "--disable-component-update", "--disable-background-networking", f"--user-data-dir={profile}",
+                 "--no-pdf-header-footer", f"--print-to-pdf={pdf}", html.as_uri()],
+                check=False, capture_output=True, timeout=600,
+            )  # fmt: skip
+        if res.returncode == 0 or (res.returncode == 2 and pdf.is_file() and pdf.read_bytes().rstrip().endswith(b"%%EOF")):
+            return
+        if attempt == 1:
+            res.check_returncode()
 
 
 MEASURE = """<script>
@@ -69,15 +75,26 @@ def measure(html: Path) -> list[tuple[str, float, list[float]]]:
 
     base = f'<base href="{html.parent.resolve().as_uri()}/">'
     source = html.read_text().replace("<head>", "<head>" + base, 1).replace("</body>", MEASURE + "</body>")
-    with tempfile.TemporaryDirectory() as tmp:
-        probe = Path(tmp) / "measure.html"
-        profile = Path(tmp) / "profile"
-        probe.write_text(source)
-        dom = subprocess.run(
-            [CHROME, "--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={profile}", "--virtual-time-budget=20000",
-             "--dump-dom", probe.as_uri()], check=True, capture_output=True, text=True, timeout=600,
-        ).stdout  # fmt: skip
-    return [tuple(row) for row in json.loads(re.search(r"<pre id=\"measure\">(.*?)</pre>", dom, re.S).group(1))]
+    dom = ""
+    for attempt in range(2):
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "measure.html"
+            profile = Path(tmp) / "profile"
+            probe.write_text(source)
+            res = subprocess.run(
+                [CHROME, "--headless", "--disable-gpu", "--no-first-run", "--disable-default-apps",
+                 "--disable-component-update", "--disable-background-networking", f"--user-data-dir={profile}",
+                 "--virtual-time-budget=20000", "--dump-dom", probe.as_uri()],
+                check=False, capture_output=True, text=True, timeout=600,
+            )  # fmt: skip
+            dom = res.stdout
+        m = re.search(r'<pre id="measure">(.*?)</pre>', dom, re.S)
+        if res.returncode == 0 or (res.returncode == 2 and m is not None):
+            assert m is not None, "headless Chrome DOM dump missing <pre id=\"measure\">"
+            return [tuple(row) for row in json.loads(m.group(1))]
+        if attempt == 1:
+            res.check_returncode()
+    raise RuntimeError("unreachable")
 
 
 def main(argv: list[str] | None = None) -> int:

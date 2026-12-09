@@ -475,31 +475,61 @@ def test_recorded_history_matches_git():
 
 
 def test_config_ratio_parser_is_merge_safe_across_12_and_13_field_layouts():
-    """OPUS-R20-4: Semantic joint-ratio parser passes on both HEAD's 13-field firmware/config.h and
-    a simulated 12-field firmware-app merged config.h (no coupled column, J17 = 3.1969f), while
-    rejecting a stale J17 = 3.197f ratio in either layout."""
+    """OPUS-R20-4 / OPUS-R21-1: Semantic joint-ratio parser is strictly layout-independent across
+    both 12-field (firmware-app, no coupled column) and 13-field (cad-guide, with coupled column)
+    firmware/config.h layouts, passing on either on-disk layout with J17 = 3.1969f while rejecting
+    a stale J17 = 3.197f ratio in BOTH layouts."""
     head_cfg = (ROOT / "firmware" / "config.h").read_text()
     _assert_config_ratios_match_parameters(head_cfg)
 
-    # Drop the 11th column (`coupled`) to construct the 12-field firmware-app layout with J17 = 3.1969f
-    sim_12_lines = []
-    for ln in head_cfg.splitlines():
-        if "uint8_t coupled;" in ln:
-            continue
-        m_row = re.match(r'^(\s*\{)([^{}]+)(\},?)$', ln)
-        if m_row and '"J' in m_row.group(2):
-            parts = [f.strip() for f in m_row.group(2).split(",")]
-            assert len(parts) == 13
-            parts.pop(10)
-            ln = f"{m_row.group(1)}{', '.join(parts)}{m_row.group(3)}"
-        sim_12_lines.append(ln)
-    sim_12_cfg = "\n".join(sim_12_lines) + "\n"
-    parsed_12 = _assert_config_ratios_match_parameters(sim_12_cfg)
-    assert parsed_12["wrist_yaw"] == ("J17", "3.1969f")
+    m_tbl = re.search(r"static const JointConfig JOINTS\[[^\]]*\]\s*=\s*\{(.*?)\n\};", head_cfg, re.S)
+    assert m_tbl, "firmware/config.h missing JOINTS[] table"
+    head_rows = re.findall(r"\{([^{}]+)\}", m_tbl.group(1))
+    field_counts = {len([f.strip() for f in r.split(",")]) for r in head_rows}
+    assert field_counts in ({12}, {13}), f"unexpected on-disk JointConfig field counts: {field_counts}"
+    on_disk_fields = next(iter(field_counts))
 
-    # Mutating J17 to stale 3.197f must fail in BOTH 13-field and 12-field layouts
+    if on_disk_fields == 13:
+        cfg_13 = head_cfg
+        sim_12_lines = []
+        for ln in head_cfg.splitlines():
+            if "uint8_t coupled;" in ln:
+                continue
+            m_row = re.match(r'^(\s*\{)([^{}]+)(\},?)$', ln)
+            if m_row and '"J' in m_row.group(2):
+                parts = [f.strip() for f in m_row.group(2).split(",")]
+                assert len(parts) == 13
+                parts.pop(10)
+                ln = f"{m_row.group(1)}{', '.join(parts)}{m_row.group(3)}"
+            sim_12_lines.append(ln)
+        cfg_12 = "\n".join(sim_12_lines) + "\n"
+    else:
+        cfg_12 = head_cfg
+        sim_13_lines = []
+        for ln in head_cfg.splitlines():
+            if re.match(r"^\s*float cross;", ln):
+                sim_13_lines.append("  uint8_t coupled;  // 1: PIP drives DIP, 2: thumb MCP drives IP, 0: none")
+            m_row = re.match(r'^(\s*\{)([^{}]+)(\},?)$', ln)
+            if m_row and '"J' in m_row.group(2):
+                parts = [f.strip() for f in m_row.group(2).split(",")]
+                assert len(parts) == 12
+                jname = parts[1].strip('"')
+                coupled = "1" if jname.endswith("_pip_flex") else ("2" if jname == "thumb_mcp_flex" else "0")
+                parts.insert(10, coupled)
+                ln = f"{m_row.group(1)}{', '.join(parts)}{m_row.group(3)}"
+            sim_13_lines.append(ln)
+        cfg_13 = "\n".join(sim_13_lines) + "\n"
+
+    # Both layouts must parse strictly at their own field count and pass ratio parity
+    assert _parse_config_joint_ratios(cfg_12, allowed_fields=(12,))["wrist_yaw"] == ("J17", "3.1969f")
+    assert _parse_config_joint_ratios(cfg_13, allowed_fields=(13,))["wrist_yaw"] == ("J17", "3.1969f")
+    for cfg in (cfg_12, cfg_13):
+        parsed = _assert_config_ratios_match_parameters(cfg)
+        assert parsed["wrist_yaw"] == ("J17", "3.1969f")
+
+    # Mutating J17 to stale 3.197f must fail in BOTH 12-field and 13-field layouts
     stale_lit = "3.197f"
-    for cfg in (head_cfg, sim_12_cfg):
+    for cfg in (cfg_12, cfg_13):
         mutated = re.sub(r'("J17",\s*"wrist_yaw",[^}]+?)\b3\.1969f\b', rf"\g<1>{stale_lit}", cfg, count=1)
         assert mutated != cfg
         with pytest.raises(AssertionError, match=r"J17 wrist_yaw ratio literal '3\.197f' != live '3\.1969f'"):

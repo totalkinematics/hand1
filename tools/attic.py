@@ -21,6 +21,7 @@ import itertools
 import math
 import random
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,16 +37,24 @@ from cad import routes as R  # noqa: E402
 DELAYS = (0.0, P.ATTIC_STEP / 2, P.ATTIC_STEP)
 
 
-def dense(pts: np.ndarray, step: float = 0.5) -> np.ndarray:
-    out = []
-    for a, b in zip(pts[:-1], pts[1:]):
-        n = max(int(np.ceil(np.linalg.norm(b - a) / step)), 1)
-        out += [a + (b - a) * i / n for i in range(n)]
-    return np.array(out + [pts[-1]])
-
-
 def gap(a: np.ndarray, b: np.ndarray) -> float:
-    return float(np.sqrt(((a[:, None, :] - b[None, :, :]) ** 2).sum(axis=2).min()))
+    """Exact 3D Ericson §5.1.9 minimum segment-to-segment distance between two liner polylines."""
+    return R.polyline_seg_dist(a, b)
+
+
+def floor_mm(value: float, digits: int = 2) -> float:
+    """Conservative floor to `digits` decimal places so reported gaps never overstate clearance."""
+    scale = 10**digits
+    return math.floor(value * scale) / scale
+
+
+def plan_score(side: int, plan: Mapping[str, tuple[int, float]] | None = None) -> float:
+    """Exact minimum centre-to-centre attic liner gap for `plan` (default: live P.THROAT_PLAN[side])."""
+    table = P.THROAT_PLAN[side] if plan is None else plan
+    seats = [s for s in F.row_seats() if s.side == side and s.joint != "spare"]
+    places = F.throat_slots(side)
+    runs = [R.attic_run(s, places[table[R.plan_key(s)][0]], table[R.plan_key(s)][1])[1:] for s in seats]
+    return min(gap(a, b) for a, b in itertools.combinations(runs, 2))
 
 
 def outer_plan(face: "Face") -> dict[int, tuple[int, float]]:
@@ -61,10 +70,10 @@ def outer_plan(face: "Face") -> dict[int, tuple[int, float]]:
         best = (-1.0, None)
         for order in itertools.permutations(places, len(liners)):
             for delays in itertools.product(DELAYS, repeat=len(liners)):
-                runs = [face.run(i, pl, d) for i, pl, d in zip(liners, order, delays)]
-                if any(r is None for r in runs):
+                items = [(i, pl, d) for i, pl, d in zip(liners, order, delays)]
+                if any(face.run(*it) is None for it in items):
                     continue
-                score = min(gap(a, b) for a, b in itertools.combinations(runs, 2))
+                score = min(face.pair(a, b) for a, b in itertools.combinations(items, 2))
                 if score > best[0] + 1e-9:
                     best = (score, dict(zip(liners, zip(order, delays))))
         out.update(best[1])
@@ -88,7 +97,7 @@ class Face:
         key = (liner, place, delay)
         if key not in self.cache:
             try:
-                self.cache[key] = dense(R.attic_run(self.seats[liner], self.places[place], delay)[1:])
+                self.cache[key] = R.attic_run(self.seats[liner], self.places[place], delay)[1:]
             except ValueError:
                 self.cache[key] = None
         return self.cache[key]
@@ -156,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     print("THROAT_PLAN = {")
     for side in (1, -1):
         score, plan = best_plan(side, args.seeds, args.rounds)
-        print(f"    {side}: {plan},  # liners at least {score:.2f} mm apart, centre to centre")
+        print(f"    {side}: {plan},  # liners at least {floor_mm(score):.2f} mm apart, centre to centre")
     print("}")
     return 0
 
