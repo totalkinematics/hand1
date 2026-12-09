@@ -481,25 +481,34 @@ def test_config_ratio_parser_is_merge_safe_across_12_and_13_field_layouts():
     head_cfg = (ROOT / "firmware" / "config.h").read_text()
     _assert_config_ratios_match_parameters(head_cfg)
 
-    # Drop the 11th column (`coupled`) to construct the 12-field firmware-app layout with J17 = 3.1969f
-    sim_12_lines = []
+    # Construct the complementary 12- or 13-field layout (`coupled` column absent vs present) with J17 = 3.1969f
+    has_coupled = "uint8_t coupled;" in head_cfg
+    alt_lines = []
     for ln in head_cfg.splitlines():
-        if "uint8_t coupled;" in ln:
+        if has_coupled and "uint8_t coupled;" in ln:
+            continue
+        if (not has_coupled) and "uint8_t channel;" in ln:
+            alt_lines.append(ln)
+            alt_lines.append("    uint8_t coupled;")
             continue
         m_row = re.match(r'^(\s*\{)([^{}]+)(\},?)$', ln)
         if m_row and '"J' in m_row.group(2):
             parts = [f.strip() for f in m_row.group(2).split(",")]
-            assert len(parts) == 13
-            parts.pop(10)
+            if has_coupled:
+                assert len(parts) == 13
+                parts.pop(10)
+            else:
+                assert len(parts) == 12
+                parts.insert(10, "0")
             ln = f"{m_row.group(1)}{', '.join(parts)}{m_row.group(3)}"
-        sim_12_lines.append(ln)
-    sim_12_cfg = "\n".join(sim_12_lines) + "\n"
-    parsed_12 = _assert_config_ratios_match_parameters(sim_12_cfg)
-    assert parsed_12["wrist_yaw"] == ("J17", "3.1969f")
+        alt_lines.append(ln)
+    sim_alt_cfg = "\n".join(alt_lines) + "\n"
+    parsed_alt = _assert_config_ratios_match_parameters(sim_alt_cfg)
+    assert parsed_alt["wrist_yaw"] == ("J17", "3.1969f")
 
     # Mutating J17 to stale 3.197f must fail in BOTH 13-field and 12-field layouts
     stale_lit = "3.197f"
-    for cfg in (head_cfg, sim_12_cfg):
+    for cfg in (head_cfg, sim_alt_cfg):
         mutated = re.sub(r'("J17",\s*"wrist_yaw",[^}]+?)\b3\.1969f\b', rf"\g<1>{stale_lit}", cfg, count=1)
         assert mutated != cfg
         with pytest.raises(AssertionError, match=r"J17 wrist_yaw ratio literal '3\.197f' != live '3\.1969f'"):
