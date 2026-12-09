@@ -217,47 +217,75 @@ class _GuiEntrySnapshot:
         self.refs = ()
 
 
-def _capture_gui_entry_snapshot() -> _GuiEntrySnapshot:
-    """Snapshot ``sys.last_*``, active ``sys.exc_info()``, and C-descriptor links of
-    pre-existing caller exceptions/tracebacks on entry to ``run_gui()`` using only C
-    descriptors and ``id()`` (bounded, zero user hooks). Strong references are retained in
-    ``refs`` until teardown finishes so no captured ``id()`` can be reused during the
-    session (OPUS-R32-1, NEON-R32-1, NEON-R32-2, CARBON-R32-1)."""
-    pre_last = {attr: getattr(sys, attr, _MISSING) for attr in _SYS_LAST_ATTRS}
+def _has_any_sys_last() -> bool:
+    return (
+        hasattr(sys, "last_exc")
+        or hasattr(sys, "last_value")
+        or hasattr(sys, "last_traceback")
+        or hasattr(sys, "last_type")
+    )
+
+
+def _get_protected_stack() -> list[_GuiEntrySnapshot]:
+    stack = getattr(_GUI_PROTECTED, "stack", None)
+    if stack is None:
+        stack = []
+        _GUI_PROTECTED.stack = stack
+    return stack
+
+
+def _push_protected_snapshot(snapshot: _GuiEntrySnapshot) -> tuple[_GuiEntrySnapshot, frozenset[int]]:
+    stack = _get_protected_stack()
+    prev_ids = getattr(_GUI_PROTECTED, "ids", _EMPTY_FROZENSET)
+    if not snapshot.protected_ids:
+        new_ids = prev_ids
+    elif not prev_ids:
+        new_ids = snapshot.protected_ids
+    else:
+        new_ids = prev_ids | snapshot.protected_ids
+    guard = (snapshot, prev_ids)
+    stack.append(snapshot)
+    _GUI_PROTECTED.ids = new_ids
+    return guard
+
+
+def _pop_protected_snapshot(guard: tuple[_GuiEntrySnapshot, frozenset[int]]) -> None:
+    snapshot, prev_ids = guard
+    stack = getattr(_GUI_PROTECTED, "stack", None)
+    try:
+        if stack:
+            if stack[-1] is snapshot:
+                stack.pop()
+            else:
+                for idx in range(len(stack) - 1, -1, -1):
+                    if stack[idx] is snapshot:
+                        del stack[idx]
+                        break
+    finally:
+        _GUI_PROTECTED.ids = prev_ids
+        snapshot.clear()
+
+
+def _capture_entry_snapshot(
+    *,
+    include_sys_last: bool,
+    inherit_enclosing: bool,
+) -> _GuiEntrySnapshot:
+    """Snapshot caller-owned exceptions/tracebacks and their current C-descriptor links
+    using only C descriptors and ``id()`` (bounded, zero user hooks). Strong references are
+    retained in ``refs`` until teardown finishes so no captured ``id()`` can be reused while
+    protected (OPUS-R32-1, NEON-R32-1, NEON-R32-2, CARBON-R32-1, CARBON-R33-1, NEON-R33-1)."""
+    pre_last = {attr: getattr(sys, attr, _MISSING) for attr in _SYS_LAST_ATTRS} if include_sys_last else {}
     _exc_type, active_exc, active_tb = sys.exc_info()
     exc_queue: collections.deque[BaseException] = collections.deque()
     tb_queue: collections.deque[types.TracebackType] = collections.deque()
-
-    for val in pre_last.values():
-        if val is _MISSING or val is None:
-            continue
-        if issubclass(type(val), BaseException):
-            exc_queue.append(val)
-        elif type(val) is types.TracebackType:
-            tb_queue.append(val)
-    if active_exc is not None and issubclass(type(active_exc), BaseException):
-        exc_queue.append(active_exc)
-    if type(active_tb) is types.TracebackType:
-        tb_queue.append(active_tb)
-    _exc_type = None
-    active_exc = None
-    active_tb = None
 
     protected: set[int] = set()
     refs: list[object] = []
     pre_exc_links: list[tuple[BaseException, object, object, object, bool]] = []
     pre_tb_links: list[tuple[types.TracebackType, object]] = []
 
-    exc_count = 0
-    while exc_queue and exc_count < _MAX_SNAPSHOT_EXCS:
-        exc = exc_queue.popleft()
-        exc_id = id(exc)
-        if exc_id in protected:
-            exc = None
-            continue
-        protected.add(exc_id)
-        refs.append(exc)
-        exc_count += 1
+    def _record_exc(exc: BaseException) -> None:
         tb = _EXC_TB_GET(exc)
         cause = _EXC_CAUSE_GET(exc)
         context = _EXC_CONTEXT_GET(exc)
@@ -275,10 +303,62 @@ def _capture_gui_entry_snapshot() -> _GuiEntrySnapshot:
                 for child in sub:
                     if issubclass(type(child), BaseException):
                         exc_queue.append(child)
+
+    def _record_tb(tb_node: types.TracebackType) -> None:
+        nxt = _TB_NEXT_GET(tb_node)
+        pre_tb_links.append((tb_node, nxt))
+        if type(nxt) is types.TracebackType:
+            tb_queue.append(nxt)
+
+    # Inherit every exception/traceback already protected by active enclosing snapshots so
+    # nested run_gui() always snapshots & restores links on every ID in _GUI_PROTECTED.ids
+    # even when sys.last_* was deleted/overwritten or outer exc_info is inactive (CARBON-R33-1).
+    if inherit_enclosing:
+        enclosing = getattr(_GUI_PROTECTED, "stack", None)
+        if enclosing:
+            for prev_snap in enclosing:
+                for prev_exc, _, _, _, _ in prev_snap.pre_exc_links:
+                    exc_id = id(prev_exc)
+                    if exc_id in protected:
+                        continue
+                    protected.add(exc_id)
+                    refs.append(prev_exc)
+                    _record_exc(prev_exc)
+                for prev_tb, _ in prev_snap.pre_tb_links:
+                    tb_id = id(prev_tb)
+                    if tb_id in protected:
+                        continue
+                    protected.add(tb_id)
+                    refs.append(prev_tb)
+                    _record_tb(prev_tb)
+
+    for val in pre_last.values():
+        if val is _MISSING or val is None:
+            continue
+        if issubclass(type(val), BaseException):
+            exc_queue.append(val)
+        elif type(val) is types.TracebackType:
+            tb_queue.append(val)
+    if active_exc is not None and issubclass(type(active_exc), BaseException):
+        exc_queue.append(active_exc)
+    if type(active_tb) is types.TracebackType:
+        tb_queue.append(active_tb)
+    _exc_type = None
+    active_exc = None
+    active_tb = None
+
+    exc_count = 0
+    while exc_queue and exc_count < _MAX_SNAPSHOT_EXCS:
+        exc = exc_queue.popleft()
+        exc_id = id(exc)
+        if exc_id in protected:
+            exc = None
+            continue
+        protected.add(exc_id)
+        refs.append(exc)
+        exc_count += 1
+        _record_exc(exc)
         exc = None
-        tb = None
-        cause = None
-        context = None
 
     tb_count = 0
     while tb_queue and tb_count < _MAX_SNAPSHOT_TBS:
@@ -290,12 +370,8 @@ def _capture_gui_entry_snapshot() -> _GuiEntrySnapshot:
         protected.add(tb_id)
         refs.append(tb_node)
         tb_count += 1
-        nxt = _TB_NEXT_GET(tb_node)
-        pre_tb_links.append((tb_node, nxt))
-        if type(nxt) is types.TracebackType:
-            tb_queue.append(nxt)
+        _record_tb(tb_node)
         tb_node = None
-        nxt = None
 
     return _GuiEntrySnapshot(
         pre_last=pre_last,
@@ -306,11 +382,17 @@ def _capture_gui_entry_snapshot() -> _GuiEntrySnapshot:
     )
 
 
+def _capture_gui_entry_snapshot() -> _GuiEntrySnapshot:
+    return _capture_entry_snapshot(include_sys_last=True, inherit_enclosing=True)
+
+
 def _effective_stop_ids(stop_ids: frozenset[int] | set[int] | None) -> frozenset[int] | set[int]:
     active = getattr(_GUI_PROTECTED, "ids", _EMPTY_FROZENSET)
-    if stop_ids:
-        return active | stop_ids if active else stop_ids
-    return active
+    if not stop_ids or stop_ids is active:
+        return active
+    if not active:
+        return stop_ids
+    return active | stop_ids
 
 
 def _clear_tb_frames(
@@ -496,29 +578,101 @@ def _clear_exc_frames(
         exc = None
 
 
+def _enter_app_exc_guard() -> tuple[_GuiEntrySnapshot, frozenset[int]] | None:
+    """Capture a lightweight entry stop-set on direct or in-callback ``App`` entry points
+    when an active ``sys.exc_info()`` exception/traceback (or ``sys.last_*`` outside
+    ``run_gui()``) is not already protected, with zero allocations on the common path
+    (NEON-R33-1, CARBON-R33-2)."""
+    active_stack = getattr(_GUI_PROTECTED, "stack", None)
+    active_ids = getattr(_GUI_PROTECTED, "ids", _EMPTY_FROZENSET)
+    _exc_type, active_exc, active_tb = sys.exc_info()
+    need_exc = (active_exc is not None and id(active_exc) not in active_ids) or (
+        active_tb is not None and id(active_tb) not in active_ids
+    )
+    include_sys_last = (not active_stack) and _has_any_sys_last()
+    _exc_type = None
+    active_exc = None
+    active_tb = None
+    if not need_exc and not include_sys_last:
+        return None
+    snapshot = _capture_entry_snapshot(include_sys_last=include_sys_last, inherit_enclosing=False)
+    if not snapshot.protected_ids:
+        snapshot.clear()
+        return None
+    return _push_protected_snapshot(snapshot)
+
+
+def _restore_app_exc_guard(
+    guard: tuple[_GuiEntrySnapshot, frozenset[int]] | None,
+    exc: BaseException,
+) -> None:
+    if guard is not None:
+        _restore_protected_links(guard[0])
+    active_stack = getattr(_GUI_PROTECTED, "stack", None)
+    if active_stack:
+        exc_id = id(exc)
+        for snap in reversed(active_stack):
+            if exc_id in snap.protected_ids:
+                if guard is None or snap is not guard[0]:
+                    _restore_protected_links(snap)
+                break
+
+
 def _clear_app_exc(fn):
     """Wrap App methods/properties so any escaping BaseException drops bound self/args first
     and detaches its traceback (preserving formatted frame text via PEP 678 note) before
     unwinding, preventing direct callers that destroy root without app.close() from pinning
-    App -> root -> TkappObject across threads (CARBON-R25-3, NEON-R26-2, OPUS-R26-2,
-    NEON-R27-2, CARBON-R27-3)."""
+    App -> root -> TkappObject across threads while protecting active caller exceptions
+    (CARBON-R25-3, NEON-R26-2, OPUS-R26-2, NEON-R27-2, CARBON-R27-3, NEON-R33-1, CARBON-R33-2)."""
 
     @functools.wraps(fn)
     def _wrapped(*args, **kwargs):
+        guard = _enter_app_exc_guard()
         try:
-            return fn(*args, **kwargs)
-        except BaseException as exc:
-            args = ()
-            kwargs = {}
             try:
-                _clear_exc_frames(exc)
-            finally:
+                return fn(*args, **kwargs)
+            except BaseException as exc:
                 args = ()
                 kwargs = {}
-            raise
+                try:
+                    _clear_exc_frames(exc)
+                finally:
+                    args = ()
+                    kwargs = {}
+                    _restore_app_exc_guard(guard, exc)
+                raise
+        finally:
+            if guard is not None:
+                _pop_protected_snapshot(guard)
+                guard = None
 
     _wrapped._clears_app_exc = True  # type: ignore[attr-defined]
     return _wrapped
+
+
+def _destroy_tk_root(root) -> None:
+    """Destroy *root*, tolerating already-gone TclError/Exception and retrying once if a
+    BaseException (e.g. a second SIGINT) interrupts teardown mid-destroy so Tcl commands and
+    ``tkinter._default_root`` are still cleaned up on the GUI thread before re-raising
+    (NEON-R33-2)."""
+    try:
+        try:
+            root.destroy()
+        except Exception:  # noqa: BLE001, S110 - tkinter.TclError: the window is already gone
+            pass
+        except BaseException as exc:
+            try:
+                _clear_exc_frames(exc)
+            finally:
+                try:
+                    root.destroy()
+                except Exception:  # noqa: BLE001, S110
+                    pass
+                except BaseException as retry_exc:  # noqa: BLE001 - original exc is re-raised after cleanup
+                    _clear_exc_frames(retry_exc)
+            raise
+    finally:
+        root = None
 
 
 def _import_tk():
@@ -536,46 +690,42 @@ def _import_tk():
     return tk, ttk
 
 
-def _clear_session_sys_last(snapshot: _GuiEntrySnapshot | dict[str, object]) -> None:
-    """Atomically restore all four ``sys.last_*`` attributes and any in-place mutated
-    C-descriptor links on pre-existing caller exceptions/tracebacks back to their exact
-    entry state, clearing frames on only newly created session exceptions/tracebacks
+def _restore_snapshot_state(snapshot: _GuiEntrySnapshot, *, restore_sys_last: bool) -> None:
+    """Restore any in-place mutated C-descriptor links on pre-existing caller exceptions and
+    tracebacks (and optionally all four ``sys.last_*`` attributes atomically) back to their
+    exact entry state, clearing frames on only newly created session exceptions/tracebacks
     (O(1) per entry slot/link, zero user hooks, stopping at ``protected_ids``; OPUS-R32-1,
-    NEON-R32-1, NEON-R32-2, CARBON-R32-1)."""
-    if isinstance(snapshot, _GuiEntrySnapshot):
-        pre_last = snapshot.pre_last
-        pre_exc_links = snapshot.pre_exc_links
-        pre_tb_links = snapshot.pre_tb_links
-        protected_ids = _effective_stop_ids(snapshot.protected_ids)
-    else:
-        pre_last = snapshot
-        pre_exc_links = ()
-        pre_tb_links = ()
-        protected_ids = _effective_stop_ids({id(v) for v in pre_last.values() if v is not _MISSING})
-
+    NEON-R32-1, NEON-R32-2, CARBON-R32-1, CARBON-R33-1, OPUS-R33-2)."""
+    pre_last = snapshot.pre_last
+    pre_exc_links = snapshot.pre_exc_links
+    pre_tb_links = snapshot.pre_tb_links
+    if not restore_sys_last and not pre_exc_links and not pre_tb_links:
+        return
+    protected_ids = _effective_stop_ids(snapshot.protected_ids)
     changed: list[object] = []
 
     def _restore_state() -> None:
-        # 1. Atomically restore all four sys.last_* attributes to their exact entry state
-        #    so a torn post-mortem triple (e.g. last_type without last_value) is never left.
-        for attr in _SYS_LAST_ATTRS:
-            pre_val = pre_last.get(attr, _MISSING)
-            cur = getattr(sys, attr, _MISSING)
-            if cur is pre_val:
+        if restore_sys_last:
+            # 1. Atomically restore all four sys.last_* attributes to their exact entry state
+            #    so a torn post-mortem triple (e.g. last_type without last_value) is never left.
+            for attr in _SYS_LAST_ATTRS:
+                pre_val = pre_last.get(attr, _MISSING)
+                cur = getattr(sys, attr, _MISSING)
+                if cur is pre_val:
+                    cur = None
+                    pre_val = None
+                    continue
+                if cur is not _MISSING:
+                    changed.append(cur)
                 cur = None
+                if pre_val is _MISSING:
+                    try:
+                        delattr(sys, attr)
+                    except AttributeError:
+                        pass
+                else:
+                    setattr(sys, attr, pre_val)
                 pre_val = None
-                continue
-            if cur is not _MISSING:
-                changed.append(cur)
-            cur = None
-            if pre_val is _MISSING:
-                try:
-                    delattr(sys, attr)
-                except AttributeError:
-                    pass
-            else:
-                setattr(sys, attr, pre_val)
-            pre_val = None
 
         # 2. Restore any in-place mutated C-descriptor links (__traceback__, __cause__,
         #    __context__, __suppress_context__) on pre-existing caller exceptions.
@@ -660,6 +810,14 @@ def _clear_session_sys_last(snapshot: _GuiEntrySnapshot | dict[str, object]) -> 
             _drain_changed()
 
 
+def _restore_protected_links(snapshot: _GuiEntrySnapshot) -> None:
+    _restore_snapshot_state(snapshot, restore_sys_last=False)
+
+
+def _clear_session_sys_last(snapshot: _GuiEntrySnapshot) -> None:
+    _restore_snapshot_state(snapshot, restore_sys_last=True)
+
+
 class App:
     def __init__(
         self,
@@ -689,23 +847,32 @@ class App:
         self._pending_save_pose: dict[str, float] | None = None
         self._camera_stop = threading.Event()
         self._camera_thread: threading.Thread | None = None
+        guard = _enter_app_exc_guard()
         try:
-            tk, ttk = _import_tk()
-            from app import visualizer
-
-            self.tk = tk
-            self.vis = visualizer
-            self._init_ui(root, tk, ttk, visualizer, camera, store)
-        except BaseException as exc:
             try:
-                self._camera_stop.set()
-                self._cancel_tick()
-                self._clear_tk_refs()
-            finally:
-                root = None
-                self = None
-                _clear_exc_frames(exc)
-            raise
+                tk, ttk = _import_tk()
+                from app import visualizer
+
+                self.tk = tk
+                self.vis = visualizer
+                self._init_ui(root, tk, ttk, visualizer, camera, store)
+            except BaseException as exc:
+                try:
+                    self._camera_stop.set()
+                    self._cancel_tick()
+                    self._clear_tk_refs()
+                finally:
+                    root = None
+                    self = None
+                    try:
+                        _clear_exc_frames(exc)
+                    finally:
+                        _restore_app_exc_guard(guard, exc)
+                raise
+        finally:
+            if guard is not None:
+                _pop_protected_snapshot(guard)
+                guard = None
 
     @_clear_app_exc
     def _init_ui(self, root, tk, ttk, visualizer, camera: int | None, store: PoseStore | None) -> None:
@@ -1338,10 +1505,7 @@ class App:
                         try:
                             self._cancel_tick()
                             if self.root is not None:
-                                try:
-                                    self.root.destroy()
-                                except Exception:  # noqa: BLE001, S110 - tkinter.TclError: the window is already gone
-                                    pass
+                                _destroy_tk_root(self.root)
                         finally:
                             self._clear_tk_refs()
         finally:
@@ -1371,53 +1535,58 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
       before ``run_gui()`` returns so Tk/Tcl objects created during the session finalize on
       the GUI thread."""
     snapshot = _capture_gui_entry_snapshot()
-    prev_protected = getattr(_GUI_PROTECTED, "ids", _EMPTY_FROZENSET)
-    _GUI_PROTECTED.ids = prev_protected | snapshot.protected_ids if snapshot.protected_ids else prev_protected
+    guard: tuple[_GuiEntrySnapshot, frozenset[int]] | None = None
+    unwound_exc = False
     try:
+        guard = _push_protected_snapshot(snapshot)
         return _run_gui_body(hc, link, title, camera, snapshot)
     except BaseException as exc:
-        _clear_exc_frames(exc, stop_ids=_GUI_PROTECTED.ids)
+        unwound_exc = True
+        try:
+            _clear_exc_frames(exc, stop_ids=_GUI_PROTECTED.ids)
+        finally:
+            if id(exc) in _GUI_PROTECTED.ids:
+                _restore_protected_links(snapshot)
         raise
     finally:
-        _GUI_PROTECTED.ids = prev_protected
-        snapshot.clear()
+        if guard is not None:
+            _pop_protected_snapshot(guard)
+            guard = None
+        else:
+            snapshot.clear()
         snapshot = None
+        if unwound_exc:
+            gc.collect()
 
 
 def _run_gui_body(
     hc: HandClient,
     link,
     title: str,
-    camera: int | None = None,
-    snapshot: _GuiEntrySnapshot | None = None,
+    camera: int | None,
+    snapshot: _GuiEntrySnapshot,
 ) -> int:
-    owns_snapshot = snapshot is None
-    prev_protected = _EMPTY_FROZENSET
-    if owns_snapshot:
-        snapshot = _capture_gui_entry_snapshot()
-        prev_protected = getattr(_GUI_PROTECTED, "ids", _EMPTY_FROZENSET)
-        _GUI_PROTECTED.ids = prev_protected | snapshot.protected_ids if snapshot.protected_ids else prev_protected
-    try:
-        tk, _ttk = _import_tk()
+    tk, _ttk = _import_tk()
 
-        is_main = threading.current_thread() is threading.main_thread()
-        prev_sigint = signal.getsignal(signal.SIGINT) if is_main else None
-        root = None
-        app: App | None = None
-        tk_interp = None
-        _unwind_toplevels = None
-        _report_callback_exception = None
-        fallback_closed = False
-        escaping_box: list[BaseException] = []
+    is_main = threading.current_thread() is threading.main_thread()
+    prev_sigint = signal.getsignal(signal.SIGINT) if is_main else None
+    root = None
+    app: App | None = None
+    tk_interp = None
+    _unwind_toplevels = None
+    _report_callback_exception = None
+    fallback_closed = False
+    escaping_box: list[BaseException] = []
 
-        def _teardown() -> None:
-            nonlocal fallback_closed
-            if app is not None:
-                app.close()
-                return
-            if fallback_closed:
-                return
-            fallback_closed = True
+    def _teardown() -> None:
+        nonlocal fallback_closed
+        if app is not None:
+            app.close()
+            return
+        if fallback_closed:
+            return
+        fallback_closed = True
+        try:
             try:
                 try:
                     hc.stop()
@@ -1431,34 +1600,34 @@ def _run_gui_body(
                     pass
                 finally:
                     if root is not None:
-                        try:
-                            root.destroy()
-                        except Exception:  # noqa: BLE001, S110
-                            pass
+                        _destroy_tk_root(root)
+        except BaseException as exc:
+            _clear_exc_frames(exc)
+            raise
 
+    try:
         try:
-            try:
-                root = tk.Tk()
-                if is_main:
-                    # Tk 9 on macOS installs a C-level SIGINT handler (Tcl_Exit(1)) in TkpInit that bypasses Python's
-                    # KeyboardInterrupt / finally teardown; restore default_int_handler (or keep SIG_IGN if ignored)
-                    # so Ctrl-C sends X and closes the port cleanly, then restore prev_sigint in finally (DEEP-H1FW-M7, NEON-R19-4).
-                    signal.signal(
-                        signal.SIGINT,
-                        signal.SIG_IGN if prev_sigint == signal.SIG_IGN else signal.default_int_handler,
-                    )
-                interrupted = False
-                tk_interp = getattr(root, "tk", None)
-                if tk_interp is not None and hasattr(tk_interp, "eval"):
-                    # On Python 3.12 + macOS Tk 9, SIGINT delivered on entry to tkinter.CallWrapper.__call__ raises
-                    # KeyboardInterrupt before CallWrapper's try/except, bypassing report_callback_exception: _tkinter
-                    # records errorInCmd=1 and returns TCL_ERROR with an empty message to Tcl, which invokes interp
-                    # bgerror while a nested `tkwait window` on any child Toplevel otherwise
-                    # stays blocked forever. Unwinding child Toplevels (never root itself inside a callback, which
-                    # frees Tcl_Interp under active AfterProc on Tk 9) exits tkwait immediately so mainloop raises
-                    # KeyboardInterrupt and finally sends X, closes link, and destroys root (CARBON-R19-1).
-                    tk_interp.eval(
-                        """
+            root = tk.Tk()
+            if is_main:
+                # Tk 9 on macOS installs a C-level SIGINT handler (Tcl_Exit(1)) in TkpInit that bypasses Python's
+                # KeyboardInterrupt / finally teardown; restore default_int_handler (or keep SIG_IGN if ignored)
+                # so Ctrl-C sends X and closes the port cleanly, then restore prev_sigint in finally (DEEP-H1FW-M7, NEON-R19-4).
+                signal.signal(
+                    signal.SIGINT,
+                    signal.SIG_IGN if prev_sigint == signal.SIG_IGN else signal.default_int_handler,
+                )
+            interrupted = False
+            tk_interp = getattr(root, "tk", None)
+            if tk_interp is not None and hasattr(tk_interp, "eval"):
+                # On Python 3.12 + macOS Tk 9, SIGINT delivered on entry to tkinter.CallWrapper.__call__ raises
+                # KeyboardInterrupt before CallWrapper's try/except, bypassing report_callback_exception: _tkinter
+                # records errorInCmd=1 and returns TCL_ERROR with an empty message to Tcl, which invokes interp
+                # bgerror while a nested `tkwait window` on any child Toplevel otherwise
+                # stays blocked forever. Unwinding child Toplevels (never root itself inside a callback, which
+                # frees Tcl_Interp under active AfterProc on Tk 9) exits tkwait immediately so mainloop raises
+                # KeyboardInterrupt and finally sends X, closes link, and destroys root (CARBON-R19-1).
+                tk_interp.eval(
+                    """
 set _hand1_orig_bgerror [interp bgerror {}]
 proc _hand1_unwind_toplevels {parent} {
     foreach w [winfo children $parent] {
@@ -1482,98 +1651,98 @@ proc _hand1_bgerror {msg opts} {
 }
 interp bgerror {} _hand1_bgerror
 """
-                    )
+                )
 
-                def _unwind_toplevels() -> None:
-                    if tk_interp is not None and hasattr(tk_interp, "eval"):
+            def _unwind_toplevels() -> None:
+                if tk_interp is not None and hasattr(tk_interp, "eval"):
+                    try:
+                        tk_interp.eval("_hand1_unwind_toplevels .")
+                    except Exception:  # noqa: BLE001, S110
+                        pass
+
+            def _report_callback_exception(exc, val, tb) -> None:
+                nonlocal interrupted
+                try:
+                    if isinstance(exc, type) and issubclass(exc, KeyboardInterrupt):
+                        interrupted = True
+                        # Destroy child modal Toplevels (unblocking tkwait window without destroying root mid-callback)
+                        # and quit mainloop so finally below sends X, closes link, and destroys root safely (DEEP-H1FW-M7, CARBON-R19-1).
+                        _unwind_toplevels()
                         try:
-                            tk_interp.eval("_hand1_unwind_toplevels .")
+                            root.quit()
                         except Exception:  # noqa: BLE001, S110
                             pass
-
-                def _report_callback_exception(exc, val, tb) -> None:
-                    nonlocal interrupted
+                        return
+                    if interrupted:
+                        return
+                    # Format and print directly to sys.stderr instead of calling tk.Tk.report_callback_exception,
+                    # which writes sys.last_exc/sys.last_value/sys.last_traceback pinning CallWrapper/Misc.mainloop/
+                    # callit.__closure__ -> root -> TkappObject past run_gui() (NEON-R25-1, CARBON-R25-1, OPUS-R25-1).
+                    if sys.stderr is not None:
+                        try:
+                            print("Exception in Tkinter callback", file=sys.stderr)
+                            traceback.print_exception(exc, val, tb, file=sys.stderr)
+                        except (OSError, ValueError):
+                            pass
+                finally:
                     try:
-                        if isinstance(exc, type) and issubclass(exc, KeyboardInterrupt):
-                            interrupted = True
-                            # Destroy child modal Toplevels (unblocking tkwait window without destroying root mid-callback)
-                            # and quit mainloop so finally below sends X, closes link, and destroys root safely (DEEP-H1FW-M7, CARBON-R19-1).
-                            _unwind_toplevels()
-                            try:
-                                root.quit()
-                            except Exception:  # noqa: BLE001, S110
-                                pass
-                            return
-                        if interrupted:
-                            return
-                        # Format and print directly to sys.stderr instead of calling tk.Tk.report_callback_exception,
-                        # which writes sys.last_exc/sys.last_value/sys.last_traceback pinning CallWrapper/Misc.mainloop/
-                        # callit.__closure__ -> root -> TkappObject past run_gui() (NEON-R25-1, CARBON-R25-1, OPUS-R25-1).
-                        if sys.stderr is not None:
-                            try:
-                                print("Exception in Tkinter callback", file=sys.stderr)
-                                traceback.print_exception(exc, val, tb, file=sys.stderr)
-                            except (OSError, ValueError):
-                                pass
+                        _clear_exc_frames(val, preserve_tb=False)
                     finally:
                         try:
-                            _clear_exc_frames(val, preserve_tb=False)
+                            if type(tb) is types.TracebackType:
+                                _clear_tb_frames(tb)
                         finally:
                             try:
-                                if type(tb) is types.TracebackType:
-                                    _clear_tb_frames(tb)
+                                if snapshot is not None:
+                                    _restore_protected_links(snapshot)
                             finally:
                                 exc = None
                                 val = None
                                 tb = None
 
-                root.report_callback_exception = _report_callback_exception
-                root.title(title)
-                app = App(root, hc, link, camera)
-                root.protocol("WM_DELETE_WINDOW", app.close)
-                try:
-                    root.mainloop()
-                except KeyboardInterrupt as kb_exc:
-                    _clear_exc_frames(kb_exc)
-                    interrupted = True
-                if interrupted:
-                    raise KeyboardInterrupt
-            except BaseException as body_exc:  # noqa: BLE001 - parked in escaping_box and re-raised after finally
-                # Detach traceback frames on any escaping Tk/App exception before finally runs
-                # gc.collect() so root/App references finalize strictly on the GUI thread.
-                _clear_exc_frames(body_exc)
-                escaping_box.append(body_exc)
-                body_exc = None
-        finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, restores sys.last_* & entry links in O(1), breaks Tk closure cycles, runs gc.collect() on the GUI thread, and restores SIGINT
+            root.report_callback_exception = _report_callback_exception
+            root.title(title)
+            app = App(root, hc, link, camera)
+            root.protocol("WM_DELETE_WINDOW", app.close)
             try:
+                root.mainloop()
+            except KeyboardInterrupt as kb_exc:
+                _clear_exc_frames(kb_exc)
+                interrupted = True
+            if interrupted:
+                raise KeyboardInterrupt
+        except BaseException as body_exc:  # noqa: BLE001 - parked in escaping_box and re-raised after finally
+            # Detach traceback frames on any escaping Tk/App exception before finally runs
+            # gc.collect() so root/App references finalize strictly on the GUI thread.
+            _clear_exc_frames(body_exc)
+            escaping_box.append(body_exc)
+            body_exc = None
+    finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, restores sys.last_* & entry links in O(1), breaks Tk closure cycles, runs gc.collect() on the GUI thread, and restores SIGINT
+        try:
+            try:
+                _teardown()
+            finally:
                 try:
-                    _teardown()
+                    _clear_session_sys_last(snapshot)
                 finally:
                     try:
-                        _clear_session_sys_last(snapshot)
+                        if isinstance(getattr(root, "__dict__", None), dict):
+                            root.__dict__.pop("report_callback_exception", None)
                     finally:
-                        try:
-                            if isinstance(getattr(root, "__dict__", None), dict):
-                                root.__dict__.pop("report_callback_exception", None)
-                        finally:
-                            _unwind_toplevels = None
-                            _report_callback_exception = None
-                            _teardown = None
-                            app = None
-                            root = None
-                            tk_interp = None
-                            gc.collect()
-            finally:
-                if is_main and prev_sigint is not None:
-                    signal.signal(signal.SIGINT, prev_sigint)
-        if escaping_box:
-            raise escaping_box.pop()
-        return 0
-    finally:
-        if owns_snapshot:
-            _GUI_PROTECTED.ids = prev_protected
-            snapshot.clear()
-            snapshot = None
+                        _unwind_toplevels = None
+                        _report_callback_exception = None
+                        _teardown = None
+                        app = None
+                        root = None
+                        tk_interp = None
+                        snapshot = None  # type: ignore[assignment]
+                        gc.collect()
+        finally:
+            if is_main and prev_sigint is not None:
+                signal.signal(signal.SIGINT, prev_sigint)
+    if escaping_box:
+        raise escaping_box.pop()
+    return 0
 
 
 def _non_empty_port(raw: str) -> str:
