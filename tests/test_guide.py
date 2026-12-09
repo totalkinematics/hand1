@@ -254,8 +254,16 @@ def test_tight_spots_are_measured_and_agree_with_decisions_l4(committed):
     spots = data.tight_spots()
     row = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| L4 |"))
     assert f"at {spots['ring_mount']:.2f} mm at full yaw" in row and f"is {spots['liner_wall']:.2f} mm" in row
-    assert (f"{spots['ring_mount']:.2f}", f"{spots['base_mount']:.2f}", f"{spots['liner_wall']:.2f}") == ("1.00", "0.52", "1.02")  # OPUS-R3-1 flat backing-washer lug face opened the first from 0.74; M13 opened the second from 0.11; M22 leaned the liner holes, which thickened the third from 0.40
+    assert f"at {spots['ring_spine']:.2f} mm" in row
+    assert spots["ring_spine"] >= P.CLEARANCE
+    assert (f"{spots['ring_spine']:.2f}", f"{spots['ring_mount']:.2f}", f"{spots['base_mount']:.2f}", f"{spots['liner_wall']:.2f}") == (
+        "0.35",
+        "1.00",
+        "0.52",
+        "1.02",
+    )  # OPUS-R14-2 ring pitch-sector over spine throat; OPUS-R3-1 flat backing-washer lug face opened ring-mount from 0.74; M13 opened base-mount from 0.11; M22 leaned the liner holes, which thickened the wall from 0.40
     assert "one nozzle width. Check both walls" not in plain and f"is {spots['liner_wall']:.2f} mm at its thinnest" in plain
+    assert f"at {spots['ring_spine']:.2f} mm near full pitch" in plain
     assert f"at {spots['ring_mount']:.2f} mm at full yaw" in plain
     assert f"at {spots['base_mount']:.2f} mm with both joints at their limits" in plain
     assert f"is {data.fmt(spots['liner_wall'], 2)} mm at its thinnest" in plain
@@ -865,9 +873,13 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
             assert "shrink" in extras, f"NEON-R12-1/OPUS-R12-5: step {s.n} ({s.title}) omits shrink in extra"
         if "shrink" in extras:
             assert "heatgun" in tools, f"OPUS-R13-2: step {s.n} ({s.title}) consumes heat-shrink without heatgun in tools"
-        # 5. Multimeter checks -> meter tool
-        if "meter checks" in low or "read above 1 kω" in low:
+        # 5. Multimeter checks -> meter tool; repeating/running the 10 meter checks also requires computer (and driver outside Stage-0 rig overview) (NEON-R14-3, CARBON-R14-1)
+        if "meter checks" in low or "read above 1 kω" in low or "[[wire-last]]" in low or "step 61" in low:
             assert "meter" in tools, f"step {s.n} ({s.title}) omits meter in tools"
+        if "meter checks" in low or "[[wire-last]]" in low or "step 61" in low:
+            assert "computer" in tools, f"NEON-R14-3/CARBON-R14-1: step {s.n} ({s.title}) runs meter checks without computer in tools"
+            if s.key != "rig":
+                assert "driver" in tools, f"NEON-R14-3/CARBON-R14-1: step {s.n} ({s.title}) runs meter checks without driver in tools"
         # 6. Wire-termination stripping (18/16/12 AWG, hookup, ribbon, mains, supply pair) -> strippers tool
         if re.search(r"\bstrip\b", low) or (
             (({"wire16", "hookup", "mains"} & extras) or "ribbon" in hws or "supply pair" in low)
@@ -887,9 +899,9 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
         if ("forks" in extras or re.search(r"\bcrimp\b", low)) and "do not crimp" not in low and "already" not in low_all[:80]:
             if re.search(r"crimp a|crimp #|crimp gauge|squeeze.*crimp|close each.*crimp|crimp tube", low):
                 assert "crimper" in tools, f"step {s.n} ({s.title}) crimps without crimper"
-        # 9. PSU/board screw terminals & +V ADJ. meter-check trim -> driver tool (NEON-R13-2)
-        if s.key != "rig" and re.search(r"screw clamps|terminal block|wire l, n|pass all \d+ meter checks", low):
-            assert "driver" in tools, f"NEON-R13-2: step {s.n} ({s.title}) fastens screw terminals or trims +V ADJ. without driver"
+        # 9. PSU/board screw terminals & +V ADJ. meter-check trim -> driver tool (NEON-R13-2, NEON-R14-3, CARBON-R14-1)
+        if s.key != "rig" and re.search(r"screw clamps|terminal block|wire l, n|meter checks|\[\[wire-last\]\]|step 61", low):
+            assert "driver" in tools, f"NEON-R13-2/NEON-R14-3: step {s.n} ({s.title}) fastens screw terminals or trims +V ADJ. without driver"
     # Pin exact Stage 7/8 & BOM heat-shrink / fork / driver parity expectations (NEON-R12-1,2,4,5; OPUS-R12-1,4,5; NEON-R13-1,2; OPUS-R13-2)
     assert any(k == "paint_pen" for k, _ in by_title["Spools onto the MG90S"].extra)
     centre = by_title["Centre the servos"]
@@ -919,6 +931,29 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
     fork_blob = " ".join(b for _, b in fork_rows)
     for gauge in ("22–16 AWG", "16–14 AWG", "12–10 AWG"):
         assert gauge in fork_blob, f"NEON-R13-1: Stage 7 Parts Sorting (p15) missing {gauge!r} in {fork_blob!r}"
+    # NEON-R14-2: _parse_extra_qty handles both "N (note)" and "N, note" (not cut-length specs); jumpers render 9× + "cut in half" on both p15 and Step 58, and no numeric-count extra renders a blank qty.
+    assert pages._parse_extra_qty("9 (cut in half)") == (9, "cut in half")
+    assert pages._parse_extra_qty("9, cut in half") == (9, "cut in half")
+    assert pages._parse_extra_qty("13 short lengths") == (None, "13 short lengths")
+    assert pages._parse_extra_qty("2 lengths") == (None, "2 lengths")
+    for s in steps:
+        for k, qty in s.extra:
+            if re.match(r"^\d+(?:\s*(?:\(|,)|$)", qty):
+                n_val, _ = pages._parse_extra_qty(qty)
+                assert n_val is not None and n_val > 0, f"NEON-R14-2: step {s.n} extra {(k, qty)!r} failed integer parse"
+    jumper_p15 = re.findall(r"<div class=row><span class=th></span><span class=q>([^<]*)</span><span>(female-to-female jumper(?:<small>.*?</small>)?)</span></div>", p15)
+    assert jumper_p15 == [("9×", "female-to-female jumper<small>cut in half</small>")], f"NEON-R14-2: unexpected p15 jumper row: {jumper_p15!r}"
+    p_bodies = page_bodies(committed)
+    step58_page = next(b for b in p_bodies.values() if "<h3>Ribbon clock spring</h3>" in b)
+    jumper_s58 = re.findall(r"<div class=row><span class=th></span><span class=q>([^<]*)</span><span>(female-to-female jumper(?:<small>.*?</small>)?)</span></div>", step58_page)
+    assert jumper_s58 == [("9×", "female-to-female jumper<small>cut in half</small>")], f"NEON-R14-2: unexpected Step 58 jumper row: {jumper_s58!r}"
+    # No extra row on p15 or any step page may leave <span class=q></span> blank when its text/small note begins with a discrete count
+    for pno, body in p_bodies.items():
+        for q_txt, item_txt in re.findall(r"<div class=row><span class=th></span><span class=q>([^<]*)</span><span>(.*?)</span></div>", body):
+            if q_txt == "":
+                sm = re.search(r"<small>(.*?)</small>", item_txt)
+                if sm:
+                    assert not re.match(r"^\d+(?:\s*(?:\(|,)|$)", sm.group(1)), f"NEON-R14-2: blank qty with numeric count on p{pno}: {item_txt!r}"
     # Every use named in bom/bom.csv's heat-shrink row maps to a step listing shrink
     shrink_steps = [s for s in steps if any(k == "shrink" for k, _ in s.extra)]
     shrink_text = " ".join(s.text.lower() for s in shrink_steps)
@@ -932,7 +967,7 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
     threads = sorted({s.thread for s in data.SCREWS.values()})
     assert threads == [2, 3, 4] and book.TOOLS["hex"][0] == "Hex keys for M2, M3 and M4 socket screws"
     base = by_title["Bolt the base down and wire it"]
-    assert {"hex", "spanner", "drill", "strippers", "meter"} <= set(base.tools) and ("board", "1") in base.extra and "drill them to clear an M4 screw" in base.text
+    assert {"hex", "spanner", "drill", "driver", "strippers", "meter", "computer"} <= set(base.tools) and ("board", "1") in base.extra and "drill them to clear an M4 screw" in base.text
     assert any(k in ("labels", "paint_pen") for k, _ in base.extra), "OPUS-R12-4: Step 64 missing marking tool"
     s_forearm_on = by_title["Forearm onto the hub"]
     assert {"hex", "iron", "cutters", "strippers"} <= set(s_forearm_on.tools)

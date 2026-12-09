@@ -217,7 +217,7 @@ def row(doc: Doc, thumb: Fig | None, qty: str, text: str, note: str = "") -> str
     return f'<div class=row><span class=th>{th}</span><span class=q>{qty}</span><span>{text}{small}</span></div>'
 
 
-_COUNTED_NOTE = re.compile(r"^(\d+)\s*\((.+)\)$")
+_COUNTED_NOTE = re.compile(r"^(\d+)\s*(?:\((.+)\)|,\s*(.+))$")
 
 
 def _parse_extra_qty(qty: str) -> tuple[int | None, str]:
@@ -226,7 +226,7 @@ def _parse_extra_qty(qty: str) -> tuple[int | None, str]:
         return int(qty), ""
     m = _COUNTED_NOTE.match(qty)
     if m:
-        return int(m.group(1)), m.group(2)
+        return int(m.group(1)), (m.group(2) or m.group(3)).strip()
     return None, qty
 
 
@@ -770,8 +770,11 @@ def sorting(doc: Doc, steps: list[B.Step]) -> None:
             parsed = [_parse_extra_qty(q) for q in qtys]
             if all(n is not None for n, _ in parsed):
                 count = f"{sum(n for n, _ in parsed if n is not None)}×"
-                details = [d if re.match(r"^\d+×", d) else f"{n}× {d}" for n, d in parsed if d]
-                detail_note = "; ".join(details)
+                if len(parsed) == 1:
+                    detail_note = parsed[0][1]
+                else:
+                    details = [d if re.match(r"^\d+×", d) else f"{n}× {d}" for n, d in parsed if d]
+                    detail_note = "; ".join(details)
             else:
                 count, detail_note = "", ""  # counted only where every step that uses it counts it
             origin_note = "<span class=nb>not in the BOM</span>" if origin == "not in the BOM" else origin if origin != "BOM" else ""

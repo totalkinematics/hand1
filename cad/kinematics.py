@@ -275,6 +275,8 @@ def _make_zone_pairs() -> tuple[tuple[str, str, str], ...]:
 
 
 _ZONE_PAIRS = _make_zone_pairs()
+_INSTANCE_LINK: dict[str, str] = {i.name: i.link for i in INSTANCES}
+_ZONE_LINK_PAIRS: dict[frozenset[str], str] = {frozenset((la, lb)): z for z, la, lb in _ZONE_PAIRS}
 
 
 def _triple(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
@@ -373,12 +375,13 @@ def _gjk_intersect(
 
 def self_collision_zones(q: Mapping[str, float] | None = None, *, strict: bool = True) -> tuple[str, ...]:
     """Return any coupled multi-joint self-collision zone(s) entered by pose q (empty tuple means
-    guaranteed collision-free on the real STL meshes):
+    guaranteed collision-free across the 161 documented link pairs in _ZONE_PAIRS on the real STL
+    meshes; all other link pairs are covered by the seeded full-box FCL sweep in tests/test_clash.py):
 
     Evaluates exact 3D GJK intersection on precomputed 26-direction outer convex polytopes
     (cad/_collision_hulls.py) wrapped strictly around every hand, finger, and thumb STL mesh
-    (zero runtime dependencies beyond numpy, mathematically zero false negatives against FCL,
-    100% acceptance of all built-in app presets, >92% acceptance of FCL-clear random poses):
+    (zero runtime dependencies beyond numpy, mathematically zero false negatives against FCL on
+    _ZONE_PAIRS, 100% acceptance of all built-in app presets, >92% acceptance of FCL-clear poses):
 
     - 'pinky_palm': pinky full curl into palm (onset 98.38 deg PIP at MCP 90, 88.35 deg MCP at PIP 100).
     - 'finger_adjacent': adjacent finger knuckle convergence or deeply-curled tip crossover.
@@ -433,20 +436,32 @@ def self_collision_zones(q: Mapping[str, float] | None = None, *, strict: bool =
 
 
 def self_collision_free(q: Mapping[str, float] | None = None, *, strict: bool = True) -> bool:
-    """True when pose q is guaranteed collision-free by the outer-polytope GJK self-collision guard."""
+    """True when pose q is guaranteed collision-free across _ZONE_PAIRS by the outer-polytope GJK guard."""
     return not self_collision_zones(q, strict=strict)
 
 
 def pair_in_documented_zones(a: str, b: str, q: Mapping[str, float]) -> bool:
     """True when FCL contact pair (a, b) at pose q belongs to one of the four documented multi-joint
-    self-collision zones (used by tests/test_clash.py's seeded full-joint-box exhaustiveness check)."""
+    self-collision zones (used by tests/test_clash.py's seeded full-joint-box exhaustiveness check).
+
+    Classifies strictly by exact instance->link membership in _ZONE_PAIRS rather than part-name
+    substrings so out-of-zone parts ('forearm_shell_palmar_*', 'wrist_ring', 'thumb_rotor',
+    'thumb_pinion', etc.) are never misclassified as documented zones (OPUS-R14-1)."""
+    la = _INSTANCE_LINK.get(a)
+    lb = _INSTANCE_LINK.get(b)
+    if la is None or lb is None:
+        return False
+    zone = _ZONE_LINK_PAIRS.get(frozenset((la, lb)))
+    if zone is None:
+        return False
     q_full = resolve(q, strict=False)
-    both = f"{a} {b}"
-    if "pinky" in both and "palm" in both:
+    if zone == "pinky_palm":
+        if "palm" not in (a, b):
+            return False
         return q_full["pinky_mcp_flex"] > 88.0 and q_full["pinky_pip_flex"] > 98.0
-    fa = next((f for f in P.FINGER_NAMES if f in a), None)
-    fb = next((f for f in P.FINGER_NAMES if f in b), None)
-    if fa and fb and fa != fb:
+    if zone == "finger_adjacent":
+        fa = la.split("_", 1)[0]
+        fb = lb.split("_", 1)[0]
         lo, hi = sorted((fa, fb), key=lambda f: _FINGER_INDEX[f])
         if _FINGER_INDEX[hi] - _FINGER_INDEX[lo] != 1:
             return False
@@ -459,8 +474,11 @@ def pair_in_documented_zones(a: str, b: str, q: Mapping[str, float]) -> bool:
         div_curl = both_curled and (q_full[f"{lo}_mcp_abd"] - q_full[f"{hi}_mcp_abd"] > 0.0)
         fan_curl = both_curled and q_full[f"{lo}_mcp_flex"] >= 80.0 and q_full[f"{hi}_mcp_flex"] >= 80.0 and (lo, hi) != ("ring", "pinky")
         return conv or div_curl or fan_curl
-    if "thumb" in both and ("palm" in both or "knuckle_index" in both):
+    if zone == "thumb_palm":
+        if not ({"palm", "knuckle_index"} & {a, b}):
+            return False
         return q_full["thumb_cmc_rot"] >= 9.0 and q_full["thumb_cmc_abd"] < 18.0 and q_full["thumb_mcp_flex"] > 56.0
-    if "thumb" in both and ("index" in both or "middle" in both):
-        return True
+    if zone == "thumb_finger":
+        other = lb if la.startswith("thumb_") else la
+        return other.split("_", 1)[0] in ("index", "middle")
     return False

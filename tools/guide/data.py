@@ -361,21 +361,31 @@ def reference_turn() -> str:
 
 @lru_cache(maxsize=None)
 def tight_spots() -> dict[str, float]:
-    """The three smallest clearances at the wrist (decisions L4), measured on the committed
-    STLs over the corner poses of J16 and J17, plus the thinner of the two liner-hole walls."""
+    """The three smallest moving clearances at the wrist (decisions M13, M21, L4), measured on the
+    committed STLs over J16 and J17, plus the thinner of the two pitch liner-hole walls."""
     from tools.guide.render import stl
 
     j16, j17 = P.JOINT_BY_NAME["wrist_pitch"], P.JOINT_BY_NAME["wrist_yaw"]
     files = {i.name: i.stl for i in K.INSTANCES}
-    ring_mount = base_mount = math.inf
+    ring_stl = stl(files["wrist_ring"])
+    ring_mount = base_mount = ring_spine = math.inf
     for pitch, yaw in itertools.product((j16.lo, 0.0, j16.hi), (j17.lo, 0.0, j17.hi)):
         T = K.instance_transforms({"wrist_pitch": pitch, "wrist_yaw": yaw})
         mgr = trimesh.collision.CollisionManager()
         mgr.add_object("m", stl(files["wrist_hand_mount"]), T["wrist_hand_mount"])
-        ring_mount = min(ring_mount, mgr.min_distance_single(stl(files["wrist_ring"]), T["wrist_ring"]))
+        ring_mount = min(ring_mount, mgr.min_distance_single(ring_stl, T["wrist_ring"]))
         base_mount = min(base_mount, mgr.min_distance_single(stl(files["wrist_base"]), T["wrist_base"]))
+    # Dense 0.5 deg J16 pitch sweep for ring pitch sectors over forearm_spine's throat (OPUS-R14-2)
+    T0 = K.instance_transforms()
+    spine_mgr = trimesh.collision.CollisionManager()
+    spine_mgr.add_object("s", stl(files["forearm_spine"]), T0["forearm_spine"])
+    n_steps = int(round((j16.hi - j16.lo) / 0.5))
+    for i in range(n_steps + 1):
+        pitch = j16.lo + 0.5 * i
+        T = K.instance_transforms({"wrist_pitch": pitch})
+        ring_spine = min(ring_spine, spine_mgr.min_distance_single(ring_stl, T["wrist_ring"]))
     wall = min(wrist_bay.pitch_hole_wall(rope) for rope in ("P+", "P-"))  # each hole leans along its rope (decisions M22)
-    return {"ring_mount": ring_mount, "base_mount": base_mount, "liner_wall": wall}
+    return {"ring_spine": ring_spine, "ring_mount": ring_mount, "base_mount": base_mount, "liner_wall": wall}
 
 
 # --- Screws (cad/fasteners.py computes every length; decisions M18) ------------------

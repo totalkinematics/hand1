@@ -728,9 +728,10 @@ def _wrist() -> list[Step]:
         Step(4, "Yaw pivots (J17)", f"Lower the hand mount's cheeks over the ring and press the other two {fmt(P.BEARING_AXLE_D)} × "
              f"{fmt(S.WRIST_DOWEL_LEN)} mm dowels through the cheeks into the ring bearings. Lead each yaw rope down beside its eyelet lug.",
              "assembly 7.4", hw=[("dowel3", 2, f"cut to {fmt(S.WRIST_DOWEL_LEN)} mm")], tools=["rotary", "punch", "press", "eyes"], fig=s6,
-             checks=[Check(f"Move the wrist by hand through pitch ±{fmt(j16.hi)}° and yaw ±{fmt(j17.hi)}° together. Two places come close and must "
-                           f"not rub: the ring's anchor lug passes the hand mount at {ts['ring_mount']:.2f} mm at full yaw, and the hand mount "
-                           f"passes the wrist base at {ts['base_mount']:.2f} mm with both joints at their limits."),
+             checks=[Check(f"Move the wrist by hand through pitch ±{fmt(j16.hi)}° and yaw ±{fmt(j17.hi)}° together. Three places come close and must "
+                           f"not rub: the ring's pitch sectors pass the spine's throat at {ts['ring_spine']:.2f} mm near full pitch (re-check once "
+                           f"on the forearm in [[wrist-on]]), the hand mount passes the wrist base at {ts['base_mount']:.2f} mm with both joints at "
+                           f"their limits, and the ring's anchor lug passes the hand mount at {ts['ring_mount']:.2f} mm at full yaw."),
                      Check("Yaw eyelet-lug rub limit (decisions M13): each yaw rope meets its eyelet lug edge from about 27° of pitch at 0° yaw "
                            "and from about 7° at full yaw. Keep long holds and stall tests inside ±5° yaw and ±25° pitch, or inside ±7° pitch, "
                            "and inspect both eyelet lugs for grooves and both yaw ropes for broken wires after every session.")]),
@@ -1392,7 +1393,7 @@ def _roll_base() -> list[Step]:
              "lever connectors and push the band's lower lead onto the boards' PWM pins as [[ribbon]] says, then do the meter checks again ([[wire-last]]).",
              "assembly 10.4, wiring 3, 3.3, 4",
              hw=[("screw_bench", len(P.BASE_MOUNT_ANGLES)), ("nut_m4", len(P.BASE_MOUNT_ANGLES))], extra=[("board", "1"), ("tape", ""), ("labels", "")],
-             tools=["hex", "spanner", "drill", "strippers", "meter"], key="base-wiring"),
+             tools=["hex", "spanner", "drill", "driver", "strippers", "meter", "computer"], key="base-wiring"),
         Step(7, "Hub onto the roll servo", f"Before fitting the hub onto the servo spline, set the round horn in the hub's pocket and drive four "
              f"small screws from the servo bag up from the horn's underside into the four {fmt(P.MG996R_HORN_SCREW_PILOT)} mm PETG pilots, and press "
              "an M3 insert into each post from outside. With the servo centred, feed the band's upper lead up through the "
@@ -1459,7 +1460,7 @@ def _wiring() -> list[Step]:
              "the boards' PWM pins, as the ribbon diagram gives them, when the base is bolted down ([[base-wiring]]). The band is wound in the "
              "base at [[coil]], goes up through the hub's slot ([[hub]]) and onto the junction board when the forearm goes on ([[forearm-on]]). "
              "Skip this step on the bench rig of [[rig]].", "wiring 3.2, 3.3",
-             hw=[("ribbon", 1)], extra=[("jumpers", f"{(n_fore + 1) // 2}, cut in half"), ("shrink", ""), ("solder", ""), ("labels", f"for {n_fore} leads")],
+             hw=[("ribbon", 1)], extra=[("jumpers", f"{(n_fore + 1) // 2} (cut in half)"), ("shrink", ""), ("solder", ""), ("labels", f"for {n_fore} leads")],
              tools=["cutters", "iron", "heatgun", "strippers"], key="ribbon"),
         Step(7, "Junction board", "On hold: the board as drawn does not fit (a 16 AWG link cannot pass a stripboard hole, and a straight "
              "header's plug leaves its leads no room to bend under the dorsal shell). Do not build it until the owner has chosen a change; wiring "

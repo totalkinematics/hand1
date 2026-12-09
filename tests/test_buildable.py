@@ -473,6 +473,55 @@ def test_wrist_base_clears_the_hand_mount_by_half_a_millimetre(wrist_cad):
     assert P.WRIST_YAW_CHEEK_CHAMFER < P.WRIST_CHEEK_T and P.WRIST_CHEEK_R - P.WRIST_YAW_CHEEK_CHAMFER > P.BEARING_AXLE_D / 2 + P.MIN_WALL
 
 
+def test_wrist_ring_pitch_sectors_clear_forearm_spine_throat(wrist_cad, forearm_cad):
+    """OPUS-R14-2: the wrist_ring pitch sectors over forearm_spine's throat are the tightest moving
+    gap at the wrist (0.347 mm near full pitch, >= CLEARANCE = 0.30 mm). Pin the exact B-Rep and
+    shipped-STL minimum clearances across the full J16 pitch x J17 yaw sweep."""
+    import trimesh
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from cad import kinematics as K
+
+    ring = wrist_cad["wrist_ring"]
+    spine_shape = forearm_cad["forearm_spine"].val().wrapped
+    j16, j17 = P.JOINT_BY_NAME["wrist_pitch"], P.JOINT_BY_NAME["wrist_yaw"]
+
+    # Dense OCCT B-Rep pitch sweep (0.5 deg near limits plus 5 deg across the interior; yaw does not move ring or spine)
+    pitches = sorted({
+        *(j16.lo + 0.5 * i for i in range(21)),  # -45.0 .. -35.0
+        *(j16.hi - 0.5 * i for i in range(21)),  # +35.0 .. +45.0
+        *(-30.0 + 5.0 * i for i in range(13)),   # -30.0 .. +30.0
+    })
+    brep_min = min(
+        BRepExtrema_DistShapeShape(W.pose_ring(ring, p).val().wrapped, spine_shape).Value()
+        for p in pitches
+    )
+    assert brep_min >= P.CLEARANCE, f"OPUS-R14-2: B-Rep ring-to-spine throat gap {brep_min:.4f} mm < CLEARANCE"
+    assert brep_min == pytest.approx(0.347, abs=0.005), f"OPUS-R14-2: unexpected B-Rep ring-to-spine gap {brep_min:.4f} mm"
+
+    # Shipped STL / FCL verification across full 0.5 deg pitch sweep and yaw corners
+    ring_stl = trimesh.load(ROOT / "stl" / "wrist" / "wrist_ring.stl", force="mesh")
+    spine_stl = trimesh.load(ROOT / "stl" / "forearm" / "forearm_spine.stl", force="mesh")
+    T0 = K.instance_transforms()
+    spine_mgr = trimesh.collision.CollisionManager()
+    spine_mgr.add_object("s", spine_stl, T0["forearm_spine"])
+    stl_min = min(
+        spine_mgr.min_distance_single(ring_stl, K.instance_transforms({"wrist_pitch": j16.lo + 0.5 * i})["wrist_ring"])
+        for i in range(int(round((j16.hi - j16.lo) / 0.5)) + 1)
+    )
+    assert stl_min >= P.CLEARANCE, f"OPUS-R14-2: STL ring-to-spine throat gap {stl_min:.4f} mm < CLEARANCE"
+    assert stl_min == pytest.approx(0.347, abs=0.005), f"OPUS-R14-2: unexpected STL ring-to-spine gap {stl_min:.4f} mm"
+    # Confirm yaw invariance across J17 limits at full pitch
+    for yaw in (j17.lo, 0.0, j17.hi):
+        Ty = K.instance_transforms({"wrist_pitch": j16.lo, "wrist_yaw": yaw})
+        mgr_y = trimesh.collision.CollisionManager()
+        mgr_y.add_object("s", spine_stl, Ty["forearm_spine"])
+        assert mgr_y.min_distance_single(ring_stl, Ty["wrist_ring"]) == pytest.approx(
+            spine_mgr.min_distance_single(ring_stl, K.instance_transforms({"wrist_pitch": j16.lo})["wrist_ring"]),
+            abs=1e-6,
+        )
+
+
 # --- Abduction stubs (decisions M11) ---------------------------------------------------------
 def test_abduction_stub_has_one_length_everywhere():
     flush = HT - P.NEUTRAL_AXIS_GAP / 2 - P.ABD_STUB_WALL

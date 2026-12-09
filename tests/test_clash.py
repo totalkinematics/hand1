@@ -240,6 +240,45 @@ def test_seeded_workspace_sweep_matches_documented_collision_zones_and_safe_guar
     assert n_colliding >= 100, f"expected >= 100 colliding poses in full-box sweep, saw {n_colliding}"
 
 
+def test_pair_in_documented_zones_uses_exact_link_membership():
+    """OPUS-R14-1: pair_in_documented_zones() must classify strictly by exact instance->link
+    membership in _ZONE_PAIRS rather than part-name substrings, so out-of-zone pairs whose names
+    contain 'palm' ('forearm_shell_palmar_*'), 'ring' ('wrist_ring'), or 'thumb' ('thumb_rotor',
+    'thumb_pinion') are never misclassified as documented zones."""
+    q_pinky = {"pinky_mcp_flex": 90.0, "pinky_pip_flex": 100.0}
+    q_adj = {"ring_mcp_abd": 15.0, "middle_mcp_abd": -10.0}
+    q_thumb = {"thumb_cmc_rot": 30.0, "thumb_cmc_abd": 0.0, "thumb_mcp_flex": 80.0}
+
+    # The four OPUS-R14-1 substring-spoofed out-of-zone pairs plus sub-link/gear guards must ALL return False
+    out_of_zone = [
+        ("pinky_distal", "forearm_shell_palmar_wrist", q_pinky),
+        ("wrist_ring", "middle_proximal", q_adj),
+        ("thumb_rotor", "forearm_shell_palmar_hub", q_thumb),
+        ("thumb_pinion", "palm", q_thumb),
+        ("thumb_rotor", "palm", q_thumb),
+        ("thumb_pinion", "index_distal", q_thumb),
+        ("pinky_distal", "wrist_hand_mount", q_pinky),
+        ("thumb_distal", "wrist_hand_mount", q_thumb),
+        ("thumb_distal", "ring_distal", q_thumb),
+        ("unknown_part", "palm", q_pinky),
+    ]
+    for a, b, q in out_of_zone:
+        assert not K.pair_in_documented_zones(a, b, q), f"OPUS-R14-1: out-of-zone pair {(a, b)} misclassified as True"
+        assert not K.pair_in_documented_zones(b, a, q), f"OPUS-R14-1: reversed out-of-zone pair {(b, a)} misclassified as True"
+
+    # Positive in-zone pairs across all four documented zones must return True
+    in_zone = [
+        ("palm", "pinky_distal", q_pinky),
+        ("knuckle_middle", "knuckle_ring", q_adj),
+        ("palm", "thumb_distal", q_thumb),
+        ("knuckle_index", "thumb_distal", q_thumb),
+        ("index_intermediate", "thumb_distal", q_thumb),
+    ]
+    for a, b, q in in_zone:
+        assert K.pair_in_documented_zones(a, b, q), f"OPUS-R14-1: valid in-zone pair {(a, b)} returned False"
+        assert K.pair_in_documented_zones(b, a, q), f"OPUS-R14-1: reversed valid in-zone pair {(b, a)} returned False"
+
+
 def _clip_poly_halfspace(poly: np.ndarray, normal: np.ndarray, offset: float, keep_le: bool) -> np.ndarray | None:
     """Clip a 3D convex polygon (Nx3) against normal·x + offset <= 0 (keep_le=True) or >= 0 (False)."""
     d = poly @ normal + offset
