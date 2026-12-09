@@ -642,15 +642,6 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
     timeout stop is caught immediately rather than mistaking a limp joint for one held (NEON-4). A single transient
     LinkError is retried once; on persistent heartbeat failure the thread sends X and prints whether outputs are
     confirmed off or stopping within 300 ms, and raises after Enter. Ctrl-C sends X, so the outputs go off at once."""
-    try:
-        hc.enable()
-    except BaseException as exc:
-        if not (isinstance(exc, HandError) and exc.refused):
-            try:
-                hc.stop()
-            except (HandError, LinkError, *_SERIAL_ERRORS):
-                pass
-        raise
     done = threading.Event()
     failed: list[Exception] = []
 
@@ -702,23 +693,33 @@ def hold_until_enter(hc: HandClient, prompt: str) -> None:
                     print(f"\nheartbeat failed ({exc}): outputs stopped (X confirmed) and the joint is limp", flush=True)
                 return
 
-    thread = threading.Thread(target=beat, daemon=True)
-    thread.start()
+    enable_refused = False
     answered = False
+    thread: threading.Thread | None = None
     try:
+        try:
+            hc.enable()
+        except BaseException as exc:
+            if isinstance(exc, HandError) and exc.refused:
+                enable_refused = True
+            raise
+        thread = threading.Thread(target=beat, daemon=True)
+        thread.start()
         input(prompt)
         done.set()
         thread.join()
         answered = True
     finally:
-        done.set()
-        if thread.is_alive():
-            thread.join()
-        if not answered:  # Ctrl-C or an error: the outputs off now, not 300 ms later
-            try:
-                hc.stop()
-            except (HandError, LinkError, *_SERIAL_ERRORS):
-                pass
+        try:
+            done.set()
+            if thread is not None and thread.is_alive():
+                thread.join()
+        finally:
+            if not answered and not enable_refused:  # Ctrl-C or an error: the outputs off now, not 300 ms later
+                try:
+                    hc.stop()
+                except (HandError, LinkError, *_SERIAL_ERRORS):
+                    pass
     if failed:
         raise failed[0]
     try:
