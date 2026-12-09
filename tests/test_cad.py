@@ -215,11 +215,11 @@ def _on_main(path: str) -> bytes:
 
 
 def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_export):
-    """Every locked finger, thumb, coupler, pad, palm, and palm_cover STL (17 unchanged
-    finger/thumb/coupler/pad parts — 5 distal phalanges, 5 couplers, 5 pads, thumb_base, thumb_rotor —
-    plus UNTOUCHED palm & palm_cover; excluding explicitly REDRAWN hand-end parts with stepped
-    0.80 mm #1-crimp anchor throats) must remain byte-identical to main. Both the committed files
-    and what cad/build_all.py writes now are held to main."""
+    """Every locked finger, thumb, coupler, pad, and palm_cover STL (16 unchanged
+    finger/thumb/coupler/pad parts — 5 distal phalanges, 5 couplers, 5 pads, thumb_rotor —
+    plus UNTOUCHED palm_cover; excluding explicitly REDRAWN hand-end anchored parts,
+    thumb_pinion, thumb_base, and palm) must remain byte-identical to main. Both the committed
+    files and what cad/build_all.py writes now are held to main."""
     import hashlib
 
     listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main", "stl"], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60).stdout.split()

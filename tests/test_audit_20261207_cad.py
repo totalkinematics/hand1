@@ -1267,7 +1267,9 @@ def test_bom_bearings_count_and_guide_measure_uses_tempdir():
     test_bom_src = (root / "tests" / "test_bom.py").read_text()
     assert "assert need == 34" in test_bom_src and "wrist_bay.sheaves()" in test_bom_src
     assert hasattr(test_cad, "test_every_committed_stl_and_manifest_matches_fresh_export")
-    for stale in ("forearm/roll_hub.stl", "forearm/roll_base.stl", "forearm/roll_coil_floor.stl"):
+    # roll_base.stl was intentionally redrawn in R17 (NEON-R16-2/3) and is guarded against
+    # staleness by test_cad.py's automatic main-hash inequality check; roll_hub & roll_coil_floor stay unchanged.
+    for stale in ("forearm/roll_hub.stl", "forearm/roll_coil_floor.stl"):
         assert stale not in test_cad.REDRAWN, f"stale E10 entry {stale} still in test_cad.REDRAWN"
     guide_main_src = (root / "tools" / "guide" / "__main__.py").read_text()
     assert 'html.with_name(".measure.html")' not in guide_main_src
