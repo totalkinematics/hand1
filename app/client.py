@@ -249,10 +249,13 @@ class SerialLink:
         """Read one newline-terminated non-empty reply line within the deadline, skipping bare
         CR/LF or NUL+CR/LF recovery separators emitted by ReplyTx after a TX stall when the
         partial prefix was already flushed (NEON-2, CARBON-R1-1, CARBON-R9-1). Lines containing a
-        partial payload followed by NUL+CR/LF are returned so request() rejects them with HandError.
+        partial payload followed by NUL+CR/LF (up to P.REPLY_MAX_LEN + 4 wire bytes) are returned
+        so request() rejects them with HandError; read_cap = P.REPLY_MAX_LEN + 5 leaves a 1-byte
+        sentinel to distinguish genuine read timeouts from overlong corrupt lines (CARBON-R36-2).
         Only mutates ser.timeout when a different timeout is needed so normal 20 Hz requests do
         zero port reconfigurations (NEON-R2-2, CARBON-R2-1)."""
         budget = _validate_timeout_s(self.timeout_s if timeout_s is None else timeout_s)
+        read_cap = P.REPLY_MAX_LEN + 5
         deadline = time.monotonic() + budget
         prev = self.ser.timeout
         timeout_changed = False
@@ -261,7 +264,7 @@ class SerialLink:
                 timeout_changed = True
                 self.ser.timeout = budget
             for _ in range(64):
-                raw = self.ser.read_until(b"\n", P.REPLY_MAX_LEN + 2)
+                raw = self.ser.read_until(b"\n", read_cap)
                 if not raw.endswith(b"\n"):
                     return raw
                 if raw.strip(b"\x00\r\n"):
@@ -284,8 +287,10 @@ class SerialLink:
         using b'\\x00\\n' (never bare b'\\n', which would execute valid prefixes such as E, C S,
         S J02 9, or truncated P), then send a monotonic read-only sync tag 'V <seq>\\n' and drain
         replies within timeout_s until the exact 'V hand1 ... <seq>' reply arrives (NEON-1,
-        CARBON-R1-2, NEON-R2-1, CARBON-R2-1, OPUS-3, OPUS-R4-1, NEON-R5-1, CARBON-R11-1)."""
+        CARBON-R1-2, NEON-R2-1, CARBON-R2-1, OPUS-3, OPUS-R4-1, NEON-R5-1, CARBON-R11-1,
+        CARBON-R36-2)."""
         budget = _validate_timeout_s(self.timeout_s if timeout_s is None else timeout_s)
+        read_cap = P.REPLY_MAX_LEN + 5
         self.ser.reset_input_buffer()
         self._sync_seq += 1
         seq_bytes = str(self._sync_seq).encode("ascii")
@@ -294,27 +299,33 @@ class SerialLink:
         deadline = time.monotonic() + budget
         prev = self.ser.timeout
         timeout_changed = False
+        in_overlong = False
         try:
             if budget != prev:
                 timeout_changed = True
                 self.ser.timeout = budget
             for _ in range(1024):
-                raw = self.ser.read_until(b"\n", P.REPLY_MAX_LEN + 2)
+                raw = self.ser.read_until(b"\n", read_cap)
                 if not raw.endswith(b"\n"):
-                    break
-                stripped = raw[:-2] if raw.endswith(b"\r\n") else raw[:-1]
-                if stripped and all(0x20 <= b < 0x7F for b in stripped):
-                    parts = stripped.split(b" ")
-                    if (
-                        len(parts) == 4
-                        and parts[0] == b"V"
-                        and parts[1] == v_name
-                        and _SEMVER.fullmatch(parts[2].decode("ascii"))
-                        and parts[3] == seq_bytes
-                    ):
-                        self.ser.reset_input_buffer()
-                        self._dirty_tx = False
-                        return
+                    if len(raw) < read_cap:
+                        break
+                    in_overlong = True
+                elif in_overlong:
+                    in_overlong = False
+                else:
+                    stripped = raw[:-2] if raw.endswith(b"\r\n") else raw[:-1]
+                    if stripped and all(0x20 <= b < 0x7F for b in stripped):
+                        parts = stripped.split(b" ")
+                        if (
+                            len(parts) == 4
+                            and parts[0] == b"V"
+                            and parts[1] == v_name
+                            and _SEMVER.fullmatch(parts[2].decode("ascii"))
+                            and parts[3] == seq_bytes
+                        ):
+                            self.ser.reset_input_buffer()
+                            self._dirty_tx = False
+                            return
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
                     break
@@ -366,7 +377,11 @@ class SerialLink:
             except serial_errors:
                 pass
             raise
-        if not raw.endswith(b"\n"):  # nothing, or a line the timeout cut short (reply may still be in flight)
+        max_reply = P.REPLY_MAX_LEN
+        read_cap = max_reply + 5
+        if not raw.endswith(b"\n"):  # nothing, timeout-cut line, or overlong corrupt line past cap
+            if len(raw) >= read_cap:
+                raise HandError(f"overlong reply to {line!r}")
             raise LinkError(f"no reply to {line!r}")
         if b"\x00" in raw:  # ReplyTx mid-line stall/overflow poison terminator (\x00\r\n) (CARBON-R9-1)
             raise HandError(f"truncated reply to {line!r}: {raw!r}")
@@ -375,6 +390,8 @@ class SerialLink:
         except UnicodeDecodeError as exc:
             raise HandError(f"non-ASCII reply to {line!r}: {raw!r}") from exc
         reply_body = text[:-2] if text.endswith("\r\n") else text[:-1]
+        if len(reply_body) > max_reply:
+            raise HandError(f"overlong reply to {line!r}")
         if any(ord(c) < 0x20 or ord(c) == 0x7F for c in reply_body):
             raise HandError(f"control byte in reply to {line!r}: {raw!r}")
         reply = reply_body.strip(" ")

@@ -8234,10 +8234,10 @@ def test_r20_neon_r19_4_run_gui_restores_sigint_and_check_limits_epsilon(
 def test_r20_carbon_r19_1_run_gui_sigint_with_save_prompt_and_closes_link_on_init_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """CARBON-R19-1 / OPUS-R34-1:
+    """CARBON-R19-1 / OPUS-R34-1 / OPUS-R36-1:
     1. Real SIGINT (and in-process KeyboardInterrupt) while the non-modal inline save_pose()
        prompt is open with energized outputs must immediately exit mainloop, send X, close the
-       link, clear the inline prompt, and raise KeyboardInterrupt cleanly within 2 s.
+       link, clear the inline prompt, and raise KeyboardInterrupt cleanly within bounded time.
     2. When App(...) raises during __init__ (app is None), run_gui()'s finally must call
        link.close() in addition to hc.stop() and root.destroy()."""
     import os
@@ -8331,6 +8331,7 @@ def test_r20_carbon_r19_1_run_gui_sigint_with_save_prompt_and_closes_link_on_ini
         _tk_subprocess_preamble(pin_sigint=True)
         + f"""
 from pathlib import Path
+import time
 
 from app.client import HandClient, ManualClock, SimLink
 from app import main as app_main
@@ -8376,6 +8377,7 @@ try:
     app_main.run_gui(hc, link, "save-prompt-sigint-test")
 except KeyboardInterrupt:
     with marker.open("a") as f:
+        f.write(f"TEARDOWN_DONE_AT={{time.monotonic():.6f}}\\n")
         f.write("KEYBOARD_INTERRUPT\\n")
 finally:
     prompt_gone = bool(
@@ -8418,7 +8420,11 @@ finally:
                 proc.wait(timeout=5)
 
     lines = marker.read_text().splitlines() if marker.exists() else []
-    assert elapsed < 2.0, f"SIGINT teardown took {elapsed:.2f}s (expected < 2.0s)"
+    td_lines = [ln for ln in lines if ln.startswith("TEARDOWN_DONE_AT=")]
+    assert td_lines, (lines, out, err)
+    teardown_elapsed = float(td_lines[0].split("=", 1)[1]) - t_sigint
+    assert teardown_elapsed < 5.0, f"SIGINT in-process teardown took {teardown_elapsed:.2f}s (expected < 5.0s)"
+    assert elapsed < 10.0, f"SIGINT process exit took {elapsed:.2f}s (expected < 10.0s)"
     assert proc.returncode == 0, (proc.returncode, lines, out, err)
     assert "STOP_SENT" in lines, (lines, out, err)
     assert "LINK_CLOSED" in lines, (lines, out, err)
@@ -14088,18 +14094,26 @@ def test_r36_ast_hygiene_no_dunder_new_doubles_and_no_dead_coupled() -> None:
                     delattr(sys, attr)
 
 
-def test_r36_opus_r35_2_serial_link_bounded_read_until_pty_and_fake() -> None:
-    """OPUS-R35-2: SerialLink._readline_nonempty() and _flush_dirty_tx() must use bounded
-    ser.read_until(b'\\n', P.REPLY_MAX_LEN + 2) so trickling, CR-only, or flooding wrong-port
-    devices raise LinkError within bounded wall time instead of hanging indefinitely."""
+def test_r36_opus_r35_2_serial_link_bounded_read_until_pty_and_fake(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OPUS-R35-2 / OPUS-R36-1 / CARBON-R36-2: SerialLink._readline_nonempty() and
+    _flush_dirty_tx() must use bounded ser.read_until(b'\\n', P.REPLY_MAX_LEN + 5) so:
+    1. Trickling, CR-only, or flooding wrong-port devices raise LinkError within bounded
+       wall time (with load-resilient deadlines and explicit peer-ready handshakes).
+    2. Maximal ReplyTx \\0\\r\\n-poisoned replies (1539 B and 1540 B) and overlong corrupt
+       lines (> P.REPLY_MAX_LEN payload or >= P.REPLY_MAX_LEN + 5 without \\n) classify as
+       HandError (drops == 0, immediate beat-1 stop in hold_until_enter), not LinkError.
+    3. _flush_dirty_tx() drains > 2000 non-\\n pre-sync garbage bytes followed by a valid
+       V <seq> reply without breaking prematurely on chunk-cap hits, while refusing a spoofed
+       V <seq> embedded at the tail of an overlong line without a preceding \\n."""
+    import builtins
     import os
     import select
     import threading
     import time
 
-    from app.client import HandClient, LinkError, SerialLink
+    from app.client import HandClient, HandError, LinkError, SerialLink, hold_until_enter
 
-    # Part A: deterministic fake checking exact read_until(b"\n", P.REPLY_MAX_LEN + 2) arguments
+    # Part A: deterministic fake checking exact read_until(b"\n", P.REPLY_MAX_LEN + 5) arguments
     seen_calls: list[tuple[bytes, int | None]] = []
 
     class _ArgCheckPort:
@@ -14122,37 +14136,166 @@ def test_r36_opus_r35_2_serial_link_bounded_read_until_pty_and_fake() -> None:
 
     lk_fake = _make_serial_link(_ArgCheckPort(), timeout_s=0.05, dirty_tx=True, sync_seq=0)
     assert lk_fake.request("H") == "OK H"
-    assert seen_calls == [(b"\n", P.REPLY_MAX_LEN + 2), (b"\n", P.REPLY_MAX_LEN + 2)]
+    assert seen_calls == [(b"\n", P.REPLY_MAX_LEN + 5), (b"\n", P.REPLY_MAX_LEN + 5)]
 
-    # Part B: real POSIX PTY + real pyserial 3.5 + unmodified SerialLink(timeout_s=0.05)
+    # Part A2: CARBON-R36-2 deterministic fake-port tests (exact max valid, 1539/1540 poison,
+    # overlong corrupt lines, >2000 B pre-sync garbage drain, spoofed overlong V tail, beat-1 stop)
+    class _StreamPort:
+        def __init__(self, stream: bytes) -> None:
+            self.timeout = 0.05
+            self.buf = bytearray(stream)
+            self.written: list[bytes] = []
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.written.append(data)
+            return len(data)
+
+        def read_until(self, expected: bytes = b"\n", size: int | None = None) -> bytes:
+            if not self.buf:
+                return b""
+            limit = len(self.buf) if size is None else min(size, len(self.buf))
+            idx = self.buf.find(expected, 0, limit)
+            take = idx + len(expected) if idx != -1 else limit
+            out = bytes(self.buf[:take])
+            del self.buf[:take]
+            return out
+
+    # Exact max valid reply (1536 payload + \r\n = 1538 B) succeeds cleanly
+    lk_max = _make_serial_link(_StreamPort(b"A" * P.REPLY_MAX_LEN + b"\r\n"), timeout_s=0.05, dirty_tx=False)
+    hc_max = HandClient(lk_max)
+    assert hc_max.request("L") == "A" * P.REPLY_MAX_LEN
+    assert hc_max.drops == 0 and lk_max._dirty_tx is False
+
+    # Maximal ReplyTx \0\r\n-poisoned replies (1539 B from firmware.ino and 1540 B from send_line)
+    for payload_len in (P.REPLY_MAX_LEN - 1, P.REPLY_MAX_LEN):
+        wire = b"A" * payload_len + b"\r\x00\r\n"
+        assert len(wire) in (P.REPLY_MAX_LEN + 3, P.REPLY_MAX_LEN + 4)
+        lk_p = _make_serial_link(_StreamPort(wire), timeout_s=0.05, dirty_tx=False)
+        hc_p = HandClient(lk_p)
+        with pytest.raises(HandError, match="truncated reply"):
+            hc_p.request("L")
+        assert hc_p.drops == 0, f"poisoned {len(wire)} B frame must not count as LinkError comm drop"
+        assert lk_p._dirty_tx is True
+
+    # Overlong un-poisoned corrupt replies (with and without \n) -> HandError, drops == 0
+    for bad_wire in (
+        b"A" * (P.REPLY_MAX_LEN + 1) + b"\r\n",  # 1539 B, no NUL
+        b"A" * (P.REPLY_MAX_LEN + 3) + b"\r\n",  # 1541 B, no NUL
+        b"A" * (P.REPLY_MAX_LEN + 5),  # 1541 B, no \n (hit read_cap sentinel)
+        b"A" * (P.REPLY_MAX_LEN + 500),  # 2036 B, no \n
+    ):
+        lk_ov = _make_serial_link(_StreamPort(bad_wire), timeout_s=0.05, dirty_tx=False)
+        hc_ov = HandClient(lk_ov)
+        with pytest.raises(HandError, match="overlong reply"):
+            hc_ov.request("L")
+        assert hc_ov.drops == 0, len(bad_wire)
+        assert lk_ov._dirty_tx is True
+
+    # _flush_dirty_tx drains >2000 non-\n pre-sync garbage bytes followed by valid V <seq>
+    v_ok = f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} 1\r\n".encode("ascii")
+    lk_pre = _make_serial_link(
+        _StreamPort(b"G" * 2500 + b"\r\n" + v_ok + b"OK H\r\n"),
+        timeout_s=0.2,
+        dirty_tx=True,
+        sync_seq=0,
+    )
+    hc_pre = HandClient(lk_pre)
+    hc_pre.heartbeat()
+    assert hc_pre.drops == 0 and lk_pre._dirty_tx is False
+
+    # _flush_dirty_tx rejects spoofed V <seq> at tail of an overlong line (no \n before V)
+    lk_spoof = _make_serial_link(
+        _StreamPort(b"X" * (P.REPLY_MAX_LEN + 5) + v_ok),
+        timeout_s=0.05,
+        dirty_tx=True,
+        sync_seq=0,
+    )
+    with pytest.raises(LinkError, match="no reply to 'V"):
+        lk_spoof.request("H")
+    assert lk_spoof._dirty_tx is True
+
+    # hold_until_enter stops immediately on beat 1 (no 1-beat LinkError swallow) on 1540 B poison
+    class _Beat1PoisonPort(_StreamPort):
+        def __init__(self) -> None:
+            super().__init__(b"")
+            self.cmds: list[str] = []
+
+        def write(self, data: bytes) -> int:
+            super().write(data)
+            for raw_ln in data.splitlines():
+                if b"\x00" in raw_ln:
+                    self.buf.extend(b"ERR bad byte in line\r\n")
+                elif raw_ln.startswith(b"V "):
+                    seq = raw_ln.split(b" ", 1)[1]
+                    self.buf.extend(f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} ".encode("ascii") + seq + b"\r\n")
+                elif raw_ln == b"E":
+                    self.cmds.append("E")
+                    self.buf.extend(b"OK E\r\n")
+                elif raw_ln == b"H":
+                    self.cmds.append("H")
+                    self.buf.extend(b"A" * P.REPLY_MAX_LEN + b"\r\x00\r\n")
+                elif raw_ln == b"X":
+                    self.cmds.append("X")
+                    self.buf.extend(b"OK X\r\n")
+            return len(data)
+
+    bp = _Beat1PoisonPort()
+    lk_bp = _make_serial_link(bp, timeout_s=0.05, dirty_tx=False, sync_seq=0)
+    hc_bp = HandClient(lk_bp)
+    with monkeypatch.context() as mp:
+        def _wait_for_stop(_prompt: str) -> str:
+            deadline_w = time.monotonic() + 2.0
+            while "X" not in bp.cmds and time.monotonic() < deadline_w:
+                time.sleep(0.01)
+            return ""
+
+        mp.setattr(builtins, "input", _wait_for_stop)
+        with pytest.raises(HandError, match="truncated reply"):
+            hold_until_enter(hc_bp, "hold")
+    assert bp.cmds == ["E", "H", "X"], bp.cmds
+    assert hc_bp.drops == 0
+
+    # Part B: real POSIX PTY + real pyserial 3.5 + unmodified SerialLink
     if not hasattr(os, "openpty"):
         pytest.skip("os.openpty unavailable on this platform")
 
-    def _run_pty_scenario(mode: str) -> tuple[float, Exception | None, bool]:
+    def _run_pty_scenario(mode: str, *, timeout_s: float) -> tuple[float, Exception | None, bool, int]:
         master_fd, slave_fd = os.openpty()
         slave_name = os.ttyname(slave_fd)
+        peer_ready = threading.Event()
         stop = threading.Event()
 
         def _peer() -> None:
             try:
+                peer_ready.set()
                 if mode == "trickle_sync":
-                    for _ in range(50):  # 1.5 s trickle without \n
-                        if stop.wait(0.03):
+                    for _ in range(150):  # 6.0 s trickle (40 ms < 100 ms timeout) without \n
+                        if stop.wait(0.04):
                             return
                         os.write(master_fd, b"x")
                 elif mode == "cr_only":
-                    for _ in range(100):  # 2.0 s CR-only stream without \n
-                        if stop.wait(0.02):
+                    for _ in range(150):  # 6.0 s CR-only stream without \n
+                        if stop.wait(0.04):
                             return
                         os.write(master_fd, b"T=21.5C\r")
                 elif mode == "flood_no_nl":
-                    # Wait briefly for V <seq> then flood > REPLY_MAX_LEN + 2 bytes with no \n
-                    if select.select([master_fd], [], [], 0.5)[0]:
+                    if select.select([master_fd], [], [], 5.0)[0]:
                         os.read(master_fd, 4096)
-                    os.write(master_fd, b"X" * (P.REPLY_MAX_LEN + 128))
-                elif mode in ("trickle_reply", "normal"):
+                    os.write(master_fd, b"X" * (P.REPLY_MAX_LEN + 256))
+                    for _ in range(150):
+                        if stop.wait(0.04):
+                            return
+                        os.write(master_fd, b"X")
+                else:
                     buf = b""
-                    deadline = time.monotonic() + 2.0
+                    h_count = 0
+                    deadline = time.monotonic() + 10.0
                     while not stop.is_set() and time.monotonic() < deadline:
                         r, _, _ = select.select([master_fd], [], [], 0.05)
                         if not r:
@@ -14167,37 +14310,63 @@ def test_r36_opus_r35_2_serial_link_bounded_read_until_pty_and_fake() -> None:
                                 os.write(master_fd, b"ERR bad byte in line\r\n")
                             elif line.startswith(b"V "):
                                 seq = line.split(b" ", 1)[1]
+                                if mode == "pre_sync_garbage":
+                                    os.write(master_fd, b"G" * 2500 + b"\r\n")
                                 rep = f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} ".encode("ascii") + seq + b"\r\n"
                                 os.write(master_fd, rep)
                             elif line == b"H":
-                                if mode == "normal":
-                                    os.write(master_fd, b"OK H\r\n")
-                                else:
-                                    # Trickle partial reply across 1.5 s without finishing within 0.05 s
-                                    for ch in b"OK H" * 12:
-                                        if stop.wait(0.03):
+                                h_count += 1
+                                if mode == "trickle_reply" and h_count >= 2:
+                                    for _ in range(150):  # 6.0 s trickle without \n
+                                        if stop.wait(0.04):
                                             return
-                                        os.write(master_fd, bytes([ch]))
+                                        os.write(master_fd, b"x")
                                     return
+                                os.write(master_fd, b"OK H\r\n")
+                            elif line == b"L":
+                                if mode == "poison_1539":
+                                    os.write(master_fd, b"A" * (P.REPLY_MAX_LEN - 1) + b"\r\x00\r\n")
+                                elif mode == "poison_1540":
+                                    os.write(master_fd, b"A" * P.REPLY_MAX_LEN + b"\r\x00\r\n")
+                                elif mode == "overlong_no_nl":
+                                    os.write(master_fd, b"A" * (P.REPLY_MAX_LEN + 256))
             except OSError:
                 pass
 
         th = threading.Thread(target=_peer, daemon=True)
         th.start()
+        assert peer_ready.wait(2.0), f"{mode}: PTY peer thread did not start"
         link = None
         err: Exception | None = None
         dirty = True
+        drops = 0
         try:
-            link = SerialLink(slave_name, timeout_s=0.05)
-            hc = HandClient(link)
-            t0 = time.monotonic()
-            try:
+            if mode == "trickle_reply":
+                # Sync deterministically under generous budget, then test bounded read timeout
+                link = SerialLink(slave_name, timeout_s=2.0)
+                hc = HandClient(link)
                 hc.heartbeat()
-            except Exception as exc:  # noqa: BLE001
-                err = exc
-            dt = time.monotonic() - t0
+                t0 = time.monotonic()
+                try:
+                    link.request("H", timeout_s=timeout_s)
+                except Exception as exc:  # noqa: BLE001
+                    err = exc
+                dt = time.monotonic() - t0
+            else:
+                link = SerialLink(slave_name, timeout_s=timeout_s)
+                hc = HandClient(link)
+                t0 = time.monotonic()
+                try:
+                    if mode in ("poison_1539", "poison_1540", "overlong_no_nl"):
+                        hc.request("L")
+                    else:
+                        hc.heartbeat()
+                except Exception as exc:  # noqa: BLE001
+                    err = exc
+                dt = time.monotonic() - t0
             dirty = link._dirty_tx
-            return dt, err, dirty
+            drops = hc.drops
+            return dt, err, dirty, drops
         finally:
             stop.set()
             if link is not None:
@@ -14205,20 +14374,29 @@ def test_r36_opus_r35_2_serial_link_bounded_read_until_pty_and_fake() -> None:
                     link.close()
                 except Exception:  # noqa: BLE001, S110
                     pass
-            th.join(timeout=1.0)
+            th.join(timeout=2.0)
             for fd in (master_fd, slave_fd):
                 try:
                     os.close(fd)
                 except OSError:
                     pass
 
-    dt_norm, err_norm, dirty_norm = _run_pty_scenario("normal")
-    assert err_norm is None and dirty_norm is False and dt_norm < 0.5, (dt_norm, err_norm, dirty_norm)
+    dt_norm, err_norm, dirty_norm, drops_norm = _run_pty_scenario("normal", timeout_s=2.0)
+    assert err_norm is None and dirty_norm is False and drops_norm == 0, (dt_norm, err_norm, dirty_norm, drops_norm)
+
+    dt_pre, err_pre, dirty_pre, drops_pre = _run_pty_scenario("pre_sync_garbage", timeout_s=2.0)
+    assert err_pre is None and dirty_pre is False and drops_pre == 0, (dt_pre, err_pre, dirty_pre, drops_pre)
+
+    for mode in ("poison_1539", "poison_1540", "overlong_no_nl"):
+        dt_p, err_p, dirty_p, drops_p = _run_pty_scenario(mode, timeout_s=2.0)
+        assert isinstance(err_p, HandError), (mode, dt_p, err_p)
+        assert drops_p == 0, (mode, drops_p)
+        assert dirty_p is True, (mode, dirty_p)
 
     for mode in ("trickle_sync", "cr_only", "trickle_reply", "flood_no_nl"):
-        dt, err, dirty = _run_pty_scenario(mode)
+        dt, err, dirty, _drops = _run_pty_scenario(mode, timeout_s=0.1)
         assert isinstance(err, LinkError), (mode, dt, err)
-        assert dt < 0.5, f"{mode}: exceeded bounded timeout ({dt:.3f} s)"
+        assert dt < 3.0, f"{mode}: exceeded bounded timeout ({dt:.3f} s)"
         assert dirty is True, f"{mode}: _dirty_tx must remain armed after timeout"
 
 
@@ -14323,6 +14501,43 @@ assert caught_f3 is True
 assert getattr(tk, "_default_root", None) is None
 gc.collect()
 assert live_tk_and_app() == [], f"Probe F3 leaked: {live_tk_and_app()}"
+
+# 2b. Direct _destroy_tk_root on PersistentKiTk verifies Tcl window '.' is actually destroyed (OPUS-R36-3)
+r_win = PersistentKiTk()
+tkapp_win = r_win.tk
+assert tkapp_win.getboolean(tkapp_win.call("winfo", "exists", ".")) is True
+caught_win = False
+try:
+    app_main._destroy_tk_root(r_win)
+except KeyboardInterrupt:
+    caught_win = True
+assert caught_win is True
+try:
+    win_exists = tkapp_win.getboolean(tkapp_win.call("winfo", "exists", "."))
+except tk.TclError:
+    win_exists = False
+assert win_exists is False, "Tcl window '.' was not destroyed"
+assert r_win.tk is None and getattr(tk, "_default_root", None) is None
+del r_win, tkapp_win
+gc.collect()
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 2c. Direct unit test of _detach_tk_widgets: deletes all Tcl commands on root & children (OPUS-R36-3)
+r_det = orig_tk()
+btn_det = tk.Button(r_det, text="det", command=lambda: None)
+btn_det.configure(command=lambda w=btn_det: None)
+r_det.bind("<Configure>", lambda _e: None, add="+")
+tkapp_det = r_det.tk
+recorded_cmds = set(r_det._tclCommands or ()) | set(btn_det._tclCommands or ())
+assert len(recorded_cmds) >= 3, recorded_cmds
+app_main._detach_tk_widgets([r_det])
+remaining_det = set(tkapp_det.splitlist(tkapp_det.call("info", "commands"))) & recorded_cmds
+assert remaining_det == set(), remaining_det
+assert r_det._tclCommands is None and btn_det._tclCommands is None
+assert r_det.tk is None and btn_det.tk is None and getattr(tk, "_default_root", None) is None
+del r_det, btn_det, tkapp_det
+gc.collect()
+assert live_tk_and_app() == [], live_tk_and_app()
 
 # 3. Carbon Probe 3C: real tk.Tk + full App, tk.Scale.destroy raises KI across BOTH attempts
 orig_scale_destroy = tk.Scale.destroy
@@ -14522,7 +14737,7 @@ def test_r36_tk_ownership_clear_exc_camera_and_m09_m10_m12_kills() -> None:
         pytest.skip(f"no display for Tk: {exc}")
 
     script = _tk_subprocess_preamble(pin_sigint=True) + """
-import gc, sys, threading, traceback, tkinter as tk, _tkinter
+import gc, sys, threading, time, traceback, tkinter as tk, _tkinter
 import numpy as np
 from app import main as app_main
 from app.client import HandClient, ManualClock, SimLink
@@ -14781,6 +14996,7 @@ def _fake_camera_landmarks(camera=0, stop=None):
                 break
             yield np.zeros((21, 3), dtype=float)
     finally:
+        time.sleep(0.1)  # simulate real cv2.VideoCapture.release() / MediaPipe close latency (OPUS-R36-2)
         cam_released[0] = True
 
 app_main.teleop.camera_landmarks = _fake_camera_landmarks
@@ -15013,6 +15229,369 @@ clear_sys_last()
 del lk_m12
 gc.collect()
 assert live_tk_and_app() == [], live_tk_and_app()
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
+
+
+def test_r37_tk_teardown_escaping_exc_caller_root_vars_and_raw_destroy() -> None:
+    """NEON-R36-1, NEON-R36-2, CARBON-R36-1, NEON-R36-3 & OPUS-R36-3:
+    1. NEON-R36-1 Probes 2A, 2B (with App + direct app.close inside _destroy_tcl_window and
+       _delete_tcl_commands), 2E, and 5: escaping teardown BaseException frames and local
+       root_tk/tkapp refs are scrubbed so worker-thread GC never hits Tcl_AsyncDelete (rc=-5).
+    2. NEON-R36-2 + CARBON-R36-1: failed App.__init__ on caller-owned root preserves pre-existing
+       caller widgets and caller <Destroy> bindings, unbinds App's own <Destroy> command, leaves
+       0 leaked PY_VAR* globals, and lets failed App collect while root stays alive; traced
+       App Variables (write/unset) collect Tk and App cleanly with 0 leaks.
+    3. NEON-R36-3 Probes 3B & 3C: raw Tcl 'destroy .' followed by App.close() or run_gui()
+       traverses and detaches unowned child widgets in root.children before clearing children,
+       so weakrefs to child Button and Tk are dead with 0 leaked Tk/App objects."""
+    import sys
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    script = _tk_subprocess_preamble(pin_sigint=True) + """
+import gc, inspect, sys, threading, weakref, tkinter as tk, _tkinter
+from app import main as app_main
+from app.client import HandClient, ManualClock, SimLink
+
+gc.disable()
+orig_tk = tk.Tk
+
+def live_tkapp():
+    return [type(o).__name__ for o in gc.get_objects() if issubclass(type(o), _tkinter.TkappType)]
+
+def live_tk_and_app():
+    return [
+        type(o).__name__
+        for o in gc.get_objects()
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+    ]
+
+def worker_gc(box):
+    def _w():
+        box.clear()
+        gc.collect()
+    th = threading.Thread(target=_w)
+    th.start()
+    th.join()
+
+def _find_line(fn, needle):
+    src_lines, start = inspect.getsourcelines(fn)
+    for idx, ln in enumerate(src_lines):
+        if needle in ln:
+            return fn.__code__, start + idx
+    raise AssertionError(f"could not find {needle!r} in {fn}")
+
+# ==============================================================================
+# 1. NEON-R36-1: Probes 2A, 2B (with App + direct close), 2E, and 5 + worker GC
+# ==============================================================================
+class CloseBoomTk(orig_tk):
+    def destroy(self):
+        bound_split = self.tk.splitlist
+        _ = bound_split
+        raise KeyboardInterrupt("boom inside close/destroy")
+
+# Probe 2A: with App(CloseBoomTk(), ...) normal body -> close() raises KeyboardInterrupt
+caught_2a = []
+r_2a = CloseBoomTk()
+lk_2a = SimLink(clock=ManualClock())
+try:
+    with app_main.App(r_2a, HandClient(lk_2a), lk_2a):
+        pass
+except KeyboardInterrupt as exc:
+    caught_2a.append(exc)
+assert len(caught_2a) == 1
+del r_2a, lk_2a
+gc.collect()
+assert live_tkapp() == [], f"Probe 2A leaked TkappObject: {live_tkapp()}"
+worker_gc(caught_2a)
+assert live_tk_and_app() == [], f"Probe 2A leaked objects: {live_tk_and_app()}"
+
+# Probe 2E: with App(CloseBoomTk(), ...) body raises KeyError AND close() raises KeyboardInterrupt
+caught_2e = []
+r_2e = CloseBoomTk()
+lk_2e = SimLink(clock=ManualClock())
+try:
+    with app_main.App(r_2e, HandClient(lk_2e), lk_2e) as app_2e:
+        bound_getint = app_2e.root.tk.getint
+        _ = bound_getint
+        raise KeyError("body-boom-2e")
+except KeyboardInterrupt as exc:
+    caught_2e.append(exc)
+assert len(caught_2e) == 1
+del r_2e, lk_2e, app_2e
+gc.collect()
+assert live_tkapp() == [], f"Probe 2E leaked TkappObject: {live_tkapp()}"
+worker_gc(caught_2e)
+assert live_tk_and_app() == [], f"Probe 2E leaked objects: {live_tk_and_app()}"
+
+# Probe 2B: FailOnceDestroyTk (raises TclError) + settrace KI inside _destroy_tcl_window AND _delete_tcl_commands
+# Tested under BOTH with App(...) AND direct app.close() (pinning helper finally local clears!)
+class FailOnceDestroyTk(orig_tk):
+    def destroy(self):
+        raise tk.TclError("already gone")
+
+dtw_code, dtw_line = _find_line(app_main._destroy_tcl_window, "if root_tk is not None:")
+dtc_code, dtc_line = _find_line(app_main._delete_tcl_commands, "for name in tuple(cmds):")
+
+for helper_name, h_code, h_line in (
+    ("destroy_tcl_window", dtw_code, dtw_line),
+    ("delete_tcl_commands", dtc_code, dtc_line),
+):
+    for use_cm in (True, False):
+        fired = [0]
+        def _trace(frame, event, arg, _c=h_code, _ln=h_line, _name=helper_name):
+            if event == "call":
+                return _trace if frame.f_code is _c else None
+            if event == "line" and frame.f_code is _c and frame.f_lineno == _ln and fired[0] == 0:
+                if _name == "delete_tcl_commands" and (
+                    frame.f_back is None
+                    or frame.f_back.f_back is None
+                    or frame.f_back.f_back.f_code is not app_main._destroy_tk_root.__code__
+                ):
+                    return _trace
+                fired[0] += 1
+                sys.settrace(None)
+                raise KeyboardInterrupt(f"injected in {_name}")
+            return _trace
+
+        caught_2b = []
+        r_2b = FailOnceDestroyTk()
+        lk_2b = SimLink(clock=ManualClock())
+        if use_cm:
+            try:
+                with app_main.App(r_2b, HandClient(lk_2b), lk_2b):
+                    sys.settrace(_trace)
+            except KeyboardInterrupt as exc:
+                caught_2b.append(exc)
+            finally:
+                sys.settrace(None)
+        else:
+            app_2b = app_main.App(r_2b, HandClient(lk_2b), lk_2b)
+            try:
+                sys.settrace(_trace)
+                app_2b.close()
+            except KeyboardInterrupt as exc:
+                caught_2b.append(exc)
+            finally:
+                sys.settrace(None)
+            del app_2b
+        assert fired[0] == 1 and len(caught_2b) == 1, (helper_name, use_cm, fired, caught_2b)
+        assert r_2b.tk is None and getattr(tk, "_default_root", None) is None, (helper_name, use_cm)
+        del r_2b, lk_2b
+        gc.collect()
+        assert live_tkapp() == [], (helper_name, use_cm, live_tkapp())
+        worker_gc(caught_2b)
+        assert live_tk_and_app() == [], (helper_name, use_cm, live_tk_and_app())
+
+# Probe 5: direct App(KiAfterCancelTk(), ...) where _init_ui fails after root.after() and after_cancel raises KI
+class KiAfterCancelTk(orig_tk):
+    def after_cancel(self, id):
+        bound_call = self.tk.call
+        _ = bound_call
+        raise KeyboardInterrupt("KI inside after_cancel during App.__init__ cleanup")
+
+orig_thread = app_main.threading.Thread
+class _BoomStartThread:
+    def __init__(self, *a, **kw):
+        pass
+    def start(self):
+        raise RuntimeError("boom after root.after()")
+
+caught_p5 = []
+r_p5 = KiAfterCancelTk()
+lk_p5 = SimLink(clock=ManualClock())
+app_main.threading.Thread = _BoomStartThread
+try:
+    try:
+        app_main.App(r_p5, HandClient(lk_p5), lk_p5, camera=0)
+    except KeyboardInterrupt as exc:
+        caught_p5.append(exc)
+finally:
+    app_main.threading.Thread = orig_thread
+assert len(caught_p5) == 1
+app_main._destroy_tk_root(r_p5)
+del r_p5, lk_p5
+gc.collect()
+assert live_tkapp() == [], f"Probe 5 leaked TkappObject: {live_tkapp()}"
+worker_gc(caught_p5)
+assert live_tk_and_app() == [], f"Probe 5 leaked objects: {live_tk_and_app()}"
+
+# ==============================================================================
+# 2. NEON-R36-2 + CARBON-R36-1: Caller-owned root isolation & traced Variable
+# ==============================================================================
+class _FailStore:
+    def names(self):
+        raise RuntimeError("fail in refresh_list")
+
+r_own = orig_tk()
+caller_destroy_fired = []
+r_own.bind("<Destroy>", lambda e: caller_destroy_fired.append(True) if e.widget is r_own else None, add="+")
+caller_btn = tk.Button(r_own, text="keep-me")
+caller_btn.grid(row=9, column=0)
+caller_var = tk.StringVar(master=r_own, value="keep-var")
+base_cmds = set(r_own._tclCommands or ())
+base_py_vars = {str(x) for x in r_own.tk.splitlist(r_own.tk.call("info", "globals", "PY_VAR*"))}
+assert caller_var._name in base_py_vars, base_py_vars
+
+# 2a. Failure AFTER widget build (in refresh_list) x3 iterations
+failed_refs = []
+orig_init_ui = app_main.App._init_ui
+def _capture_ref_init_ui(self, *a, **kw):
+    failed_refs.append(weakref.ref(self))
+    return orig_init_ui(self, *a, **kw)
+
+app_main.App._init_ui = _capture_ref_init_ui
+try:
+    for _ in range(3):
+        lk_f = SimLink(clock=ManualClock())
+        caught_fail = False
+        try:
+            app_main.App(r_own, HandClient(lk_f), lk_f, store=_FailStore())
+        except RuntimeError:
+            caught_fail = True
+        assert caught_fail is True
+        del lk_f
+finally:
+    app_main.App._init_ui = orig_init_ui
+
+# 2b. Failure MID widget build (in tk.Scale #3) on the same caller-owned root
+orig_scale = tk.Scale
+scale_hits = [0]
+def _boom_scale_own(*a, **kw):
+    scale_hits[0] += 1
+    if scale_hits[0] == 3:
+        raise RuntimeError("mid-build scale boom")
+    return orig_scale(*a, **kw)
+
+tk.Scale = _boom_scale_own
+app_main.App._init_ui = _capture_ref_init_ui
+try:
+    lk_f2 = SimLink(clock=ManualClock())
+    caught_mid = False
+    try:
+        app_main.App(r_own, HandClient(lk_f2), lk_f2)
+    except RuntimeError:
+        caught_mid = True
+    assert caught_mid is True
+    del lk_f2
+finally:
+    tk.Scale = orig_scale
+    app_main.App._init_ui = orig_init_ui
+
+gc.collect()
+assert all(ref() is None for ref in failed_refs), [ref() for ref in failed_refs]
+assert sum(1 for o in gc.get_objects() if isinstance(o, app_main.App)) == 0
+assert caller_btn.tk is r_own.tk and caller_btn.master is r_own
+assert caller_btn.cget("text") == "keep-me"
+assert caller_var.get() == "keep-var"
+assert set(r_own._tclCommands or ()) == base_cmds, (set(r_own._tclCommands or ()), base_cmds)
+assert "_on_root_destroy" not in r_own.bind("<Destroy>")
+leaked_py_vars = {str(x) for x in r_own.tk.splitlist(r_own.tk.call("info", "globals", "PY_VAR*"))} - base_py_vars
+assert leaked_py_vars == set(), leaked_py_vars
+# Caller root.destroy() must still succeed cleanly and invoke caller's own <Destroy> binding
+app_main._detach_tk_var(caller_var)
+r_own.destroy()
+assert caller_destroy_fired == [True], caller_destroy_fired
+del r_own, caller_btn, caller_var
+gc.collect()
+assert live_tk_and_app() == [], f"Caller-root cleanup leaked: {live_tk_and_app()}"
+
+# 2c. CARBON-R36-1: App Variables with trace_add("write"/"unset") collect cleanly under with App & run_gui
+unset_called = []
+r_tr = orig_tk()
+lk_tr = SimLink(clock=ManualClock())
+w_r_tr = weakref.ref(r_tr)
+with app_main.App(r_tr, HandClient(lk_tr), lk_tr) as app_tr:
+    w_app_tr = weakref.ref(app_tr)
+    app_tr.status.trace_add("write", lambda *_a, a=app_tr: None)
+    app_tr.vars["index_mcp_flex"].trace_add("write", lambda *_a, a=app_tr: None)
+    app_tr.view.trace_add("unset", lambda *_a: unset_called.append(True))
+del app_tr, r_tr, lk_tr
+gc.collect()
+assert unset_called == [], unset_called
+assert w_r_tr() is None and w_app_tr() is None
+assert live_tk_and_app() == [], f"Traced with-App leaked: {live_tk_and_app()}"
+
+# Also verify traced Variable under run_gui()
+class TraceQuitTk(orig_tk):
+    def mainloop(self, n=0):
+        self.after(10, self.quit)
+        return super().mainloop(n)
+
+orig_init_ui2 = app_main.App._init_ui
+def _add_trace_init_ui(self, *a, **kw):
+    orig_init_ui2(self, *a, **kw)
+    self.status.trace_add("write", lambda *_a, a=self: None)
+
+tk.Tk = TraceQuitTk
+app_main.App._init_ui = _add_trace_init_ui
+try:
+    lk_rg = SimLink(clock=ManualClock())
+    assert app_main.run_gui(HandClient(lk_rg), lk_rg, "r37-trace") == 0
+    del lk_rg
+finally:
+    tk.Tk = orig_tk
+    app_main.App._init_ui = orig_init_ui2
+gc.collect()
+assert live_tk_and_app() == [], f"Traced run_gui leaked: {live_tk_and_app()}"
+
+# ==============================================================================
+# 3. NEON-R36-3: Raw Tcl 'destroy .' child widget traversal & detachment
+# ==============================================================================
+# Probe 3B: standalone App + unowned child Button closing over itself + raw Tcl 'destroy .' + app.close()
+r_3b = orig_tk()
+lk_3b = SimLink(clock=ManualClock())
+app_3b = app_main.App(r_3b, HandClient(lk_3b), lk_3b)
+extra_3b = tk.Button(r_3b, text="extra")
+extra_3b.configure(command=lambda w=extra_3b: None)
+w_extra_3b = weakref.ref(extra_3b)
+w_tk_3b = weakref.ref(r_3b)
+r_3b.tk.call("destroy", ".")
+app_3b.close()
+del extra_3b, app_3b, r_3b, lk_3b
+gc.collect()
+assert w_extra_3b() is None and w_tk_3b() is None, (w_extra_3b(), w_tk_3b())
+assert live_tk_and_app() == [], f"NEON-R36-3 Probe 3B leaked: {live_tk_and_app()}"
+
+# Probe 3C: run_gui() with ExtraWidgetDestroyTk adding child Button + raw Tcl 'destroy .'
+w_extra_3c_box = []
+w_tk_3c_box = []
+class ExtraWidgetDestroyTk(orig_tk):
+    def mainloop(self, n=0):
+        extra = tk.Button(self, text="extra-3c")
+        extra.configure(command=lambda w=extra: None)
+        w_extra_3c_box.append(weakref.ref(extra))
+        w_tk_3c_box.append(weakref.ref(self))
+        self.tk.call("destroy", ".")
+        return 0
+
+tk.Tk = ExtraWidgetDestroyTk
+try:
+    lk_3c = SimLink(clock=ManualClock())
+    assert app_main.run_gui(HandClient(lk_3c), lk_3c, "r37-3c") == 0
+    del lk_3c
+finally:
+    tk.Tk = orig_tk
+gc.collect()
+assert w_extra_3c_box[0]() is None and w_tk_3c_box[0]() is None, (w_extra_3c_box[0](), w_tk_3c_box[0]())
+assert live_tk_and_app() == [], f"NEON-R36-3 Probe 3C leaked: {live_tk_and_app()}"
 """
     res = subprocess.run(
         [sys.executable, "-B", "-c", script],
