@@ -120,6 +120,15 @@ def monotonic_ms() -> int:
 
 
 SAVE_TIMEOUT_S = 1.0  # C S erases a 4 KB flash sector: up to 0.4 s on the Pico's flash, past the usual reply wait
+_REPLY_READ_CAP_EXTRA = 5
+_RECOVERY_SEPARATORS = frozenset((b"\n", b"\r\n", b"\x00\n", b"\x00\r\n", b"\r\x00\r\n"))
+
+
+def _reply_read_cap() -> int:
+    """Maximum bytes read per serial line: P.REPLY_MAX_LEN payload + up to 4-byte
+    \\r\\x00\\r\\n poison terminator + 1-byte sentinel separating timeout cuts from
+    overlong corrupt frames (CARBON-R36-2, CARBON-R37-6)."""
+    return P.REPLY_MAX_LEN + _REPLY_READ_CAP_EXTRA
 
 _SYNC_SEQ_LOCK = threading.Lock()
 _SYNC_SESSION = 0
@@ -246,16 +255,17 @@ class SerialLink:
             raise OSError(f"short serial write ({written}/{len(data)})")
 
     def _readline_nonempty(self, timeout_s: float | None = None) -> bytes:
-        """Read one newline-terminated non-empty reply line within the deadline, skipping bare
-        CR/LF or NUL+CR/LF recovery separators emitted by ReplyTx after a TX stall when the
-        partial prefix was already flushed (NEON-2, CARBON-R1-1, CARBON-R9-1). Lines containing a
-        partial payload followed by NUL+CR/LF (up to P.REPLY_MAX_LEN + 4 wire bytes) are returned
-        so request() rejects them with HandError; read_cap = P.REPLY_MAX_LEN + 5 leaves a 1-byte
-        sentinel to distinguish genuine read timeouts from overlong corrupt lines (CARBON-R36-2).
-        Only mutates ser.timeout when a different timeout is needed so normal 20 Hz requests do
-        zero port reconfigurations (NEON-R2-2, CARBON-R2-1)."""
+        """Read one newline-terminated non-empty reply line within the deadline, skipping only
+        exact documented recovery separators (b'\\n', b'\\r\\n', b'\\x00\\n', b'\\x00\\r\\n',
+        b'\\r\\x00\\r\\n') emitted by ReplyTx after a TX stall when the partial prefix was already
+        flushed (NEON-2, CARBON-R1-1, CARBON-R9-1, NEON-R37-3). Lines containing multi-NUL
+        corruption or a partial payload followed by NUL+CR/LF (up to P.REPLY_MAX_LEN + 4 wire
+        bytes) are returned so request() rejects them with HandError; read_cap = _reply_read_cap()
+        leaves a 1-byte sentinel to distinguish genuine read timeouts from overlong corrupt lines
+        (CARBON-R36-2, CARBON-R37-6). Only mutates ser.timeout when a different timeout is needed
+        so normal 20 Hz requests do zero port reconfigurations (NEON-R2-2, CARBON-R2-1)."""
         budget = _validate_timeout_s(self.timeout_s if timeout_s is None else timeout_s)
-        read_cap = P.REPLY_MAX_LEN + 5
+        read_cap = _reply_read_cap()
         deadline = time.monotonic() + budget
         prev = self.ser.timeout
         timeout_changed = False
@@ -267,7 +277,7 @@ class SerialLink:
                 raw = self.ser.read_until(b"\n", read_cap)
                 if not raw.endswith(b"\n"):
                     return raw
-                if raw.strip(b"\x00\r\n"):
+                if raw not in _RECOVERY_SEPARATORS:
                     return raw
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
@@ -290,7 +300,7 @@ class SerialLink:
         CARBON-R1-2, NEON-R2-1, CARBON-R2-1, OPUS-3, OPUS-R4-1, NEON-R5-1, CARBON-R11-1,
         CARBON-R36-2)."""
         budget = _validate_timeout_s(self.timeout_s if timeout_s is None else timeout_s)
-        read_cap = P.REPLY_MAX_LEN + 5
+        read_cap = _reply_read_cap()
         self.ser.reset_input_buffer()
         self._sync_seq += 1
         seq_bytes = str(self._sync_seq).encode("ascii")
@@ -378,7 +388,7 @@ class SerialLink:
                 pass
             raise
         max_reply = P.REPLY_MAX_LEN
-        read_cap = max_reply + 5
+        read_cap = _reply_read_cap()
         if not raw.endswith(b"\n"):  # nothing, timeout-cut line, or overlong corrupt line past cap
             if len(raw) >= read_cap:
                 raise HandError(f"overlong reply to {line!r}")

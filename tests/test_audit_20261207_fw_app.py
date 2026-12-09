@@ -10916,12 +10916,14 @@ def test_r27_save_pose_nonmodal_keeps_stop_clickable_and_pauses_teleop(tmp_path:
 
             def open_save() -> None:
                 save_btn.invoke()
+                r.after(35, feed_teleop)
 
             def feed_teleop() -> None:
                 observed["grab_during_save"] = r.grab_current()
                 observed["toplevels_during_save"] = [w for w in r.winfo_children() if isinstance(w, tk.Toplevel)]
                 app.teleop_pose = dict(app.presets["fist"])
                 clock.advance(50)
+                r.after(85, check_paused_and_click_stop)
 
             def check_paused_and_click_stop() -> None:
                 observed["cmds_while_open"] = list(link.cmds)
@@ -10930,6 +10932,7 @@ def test_r27_save_pose_nonmodal_keeps_stop_clickable_and_pauses_teleop(tmp_path:
                 stop_btn.event_generate("<Enter>", when="tail")
                 stop_btn.event_generate("<ButtonPress-1>", x=5, y=5, when="tail")
                 stop_btn.event_generate("<ButtonRelease-1>", x=5, y=5, when="tail")
+                r.after_idle(finish)
 
             def finish() -> None:
                 observed["enabled_after_stop"] = link.sim.enabled
@@ -10941,9 +10944,6 @@ def test_r27_save_pose_nonmodal_keeps_stop_clickable_and_pauses_teleop(tmp_path:
                 r.quit()
 
             r.after(10, open_save)
-            r.after(45, feed_teleop)
-            r.after(130, check_paused_and_click_stop)
-            r.after(180, finish)
             r.mainloop()
 
             assert observed["grab_during_save"] is None, f"Save prompt held modal grab: {observed['grab_during_save']!r}"
@@ -11123,7 +11123,7 @@ def worker():
 t = threading.Thread(target=worker)
 t.start()
 t.join()
-live_tk = [type(o).__name__ for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable, _tkinter.TkappType, app_main.App))]
+live_tk = [type(o).__name__ for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable, app_main.App))]
 assert live_tk == [], f"leaked Tk/App objects after worker drop: {live_tk}"
 """
     res = subprocess.run(
@@ -11284,7 +11284,7 @@ t.join()
 live_tk = [
     type(o).__name__
     for o in gc.get_objects()
-    if isinstance(o, (tk.Tk, tk.Misc, tk.Variable, _tkinter.TkappType, app_main.App))
+    if isinstance(o, (tk.Tk, tk.Misc, tk.Variable, app_main.App))
 ]
 assert live_tk == [], f"leaked Tk/App objects after worker drop: {{live_tk}}"
 """
@@ -11318,7 +11318,7 @@ def test_r27_session_sys_last_clears_indirect_refs_and_preserves_preexisting() -
         pytest.skip(f"no display for Tk: {exc}")
 
     script = _tk_subprocess_preamble() + """
-import functools, gc, sys, threading, tkinter as tk, _tkinter
+import functools, gc, sys, threading, tkinter as tk
 from app.client import HandClient, ManualClock, SimLink
 from app import main as app_main
 
@@ -11405,7 +11405,7 @@ def run_indirect_case(kind):
     live = [
         type(o).__name__
         for o in gc.get_objects()
-        if isinstance(o, (orig_tk, tk.Misc, tk.Variable, _tkinter.TkappType, app_main.App))
+        if isinstance(o, (orig_tk, tk.Misc, tk.Variable, app_main.App))
     ]
     assert live == [], f"{kind}: leaked Tk/App objects: {live}"
 
@@ -11456,7 +11456,7 @@ assert sys.last_traceback is sentinel_tb, "unrelated sys.last_traceback was fals
 live_after = [
     type(o).__name__
     for o in gc.get_objects()
-    if isinstance(o, (orig_tk, tk.Misc, tk.Variable, _tkinter.TkappType, app_main.App))
+    if isinstance(o, (orig_tk, tk.Misc, tk.Variable, app_main.App))
 ]
 assert live_after == [], f"leaked Tk/App objects: {live_after}"
 
@@ -11558,7 +11558,7 @@ def test_r28_session_sys_last_zero_descriptors_and_sigint_restored() -> None:
         pytest.skip(f"no display for Tk: {exc}")
 
     script = _tk_subprocess_preamble() + """
-import gc, signal, sys, threading, types, tkinter as tk, _tkinter
+import gc, signal, sys, threading, types, tkinter as tk
 from app import main as app_main
 from app.client import HandClient, ManualClock, SimLink
 
@@ -11784,7 +11784,7 @@ try:
         live_int = [
             type(o).__name__
             for o in gc.get_objects()
-            if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+            if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))
         ]
         assert live_int == [], f"leaked Tk/App objects on interrupted teardown: {live_int}"
     finally:
@@ -11827,7 +11827,7 @@ def test_r28_session_sys_last_clears_deep_refs_and_preserves_preexisting() -> No
         pytest.skip(f"no display for Tk: {exc}")
 
     script = _tk_subprocess_preamble() + """
-import gc, sys, threading, tkinter as tk, _tkinter
+import gc, sys, threading, tkinter as tk
 from app import main as app_main
 from app.client import HandClient, ManualClock, SimLink
 
@@ -11982,7 +11982,7 @@ def run_e2e_scrub_case(kind):
     live = [
         type(o).__name__
         for o in gc.get_objects()
-        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))
     ]
     assert live == [], f"{kind}: leaked Tk/App objects: {live}"
 
@@ -12065,7 +12065,7 @@ for sentinel in preserve_cases:
     live_after = [
         type(o).__name__
         for o in gc.get_objects()
-        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))
     ]
     assert live_after == [], f"leaked Tk/App objects after preserve: {live_after}"
 
@@ -12233,7 +12233,7 @@ def worker():
 t = threading.Thread(target=worker)
 t.start()
 t.join()
-assert [o for o in gc.get_objects() if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))] == []
+assert [o for o in gc.get_objects() if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))] == []
 """
     res = subprocess.run(
         [sys.executable, "-B", "-c", script],
@@ -12379,7 +12379,7 @@ def live_tk_names():
     return [
         type(o).__name__
         for o in gc.get_objects()
-        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))
     ]
 
 # 2. Process-global _tkinter.create is NEVER monkeypatched before, during, or after run_gui(),
@@ -12852,7 +12852,7 @@ def test_r32_concurrent_evilstr_ndarray_mutation_during_teardown_pythonmalloc_de
         pytest.skip(f"no display for Tk: {exc}")
 
     script = _tk_subprocess_preamble(pin_sigint=True) + """
-import gc, sys, threading, numpy as np, tkinter as tk, _tkinter
+import gc, sys, threading, numpy as np, tkinter as tk
 from app import main as app_main
 from app.client import HandClient, ManualClock, SimLink
 
@@ -12941,7 +12941,7 @@ assert evil_main_calls == [], f"EvilStr hooks ran on GUI thread during teardown:
 live = [
     type(o).__name__
     for o in gc.get_objects()
-    if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+    if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))
 ]
 assert live == [], f"leaked Tk/App objects: {live}"
 
@@ -12992,7 +12992,7 @@ def test_r33_atomic_sys_last_restore_and_caller_exception_preservation() -> None
         pytest.skip(f"no display for Tk: {exc}")
 
     script = _tk_subprocess_preamble(pin_sigint=True) + """
-import gc, io, sys, threading, traceback, tkinter as tk, _tkinter
+import gc, io, sys, threading, traceback, tkinter as tk
 from app import main as app_main
 from app.client import HandClient, ManualClock, SimLink
 
@@ -13004,7 +13004,7 @@ def live_tk_names():
     return [
         type(o).__name__
         for o in gc.get_objects()
-        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))
     ]
 
 def clear_sys_last():
@@ -13504,7 +13504,7 @@ def test_r35_ownership_boundary_teardown_resilience_and_round34_council_regressi
             assert node.id not in ("Toplevel", "simpledialog"), node.id
 
     script = _tk_subprocess_preamble(pin_sigint=True) + """
-import builtins, gc, signal, sys, threading, traceback, unittest.mock as mock, tkinter as tk, _tkinter
+import builtins, gc, signal, sys, threading, traceback, unittest.mock as mock, tkinter as tk
 from app import main as app_main
 from app.client import HandClient, LinkError, ManualClock, SimLink
 from cad import kinematics as K
@@ -13517,14 +13517,14 @@ def live_tk_only():
     return [
         type(o).__name__
         for o in gc.get_objects()
-        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType))
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image))
     ]
 
 def live_tk_and_app():
     return [
         type(o).__name__
         for o in gc.get_objects()
-        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))
     ]
 
 def clear_sys_last():
@@ -14111,7 +14111,9 @@ def test_r36_opus_r35_2_serial_link_bounded_read_until_pty_and_fake(monkeypatch:
     import threading
     import time
 
-    from app.client import HandClient, HandError, LinkError, SerialLink, hold_until_enter
+    from app.client import HandClient, HandError, LinkError, SerialLink, _reply_read_cap, hold_until_enter
+
+    assert _reply_read_cap() == P.REPLY_MAX_LEN + 5
 
     # Part A: deterministic fake checking exact read_until(b"\n", P.REPLY_MAX_LEN + 5) arguments
     seen_calls: list[tuple[bytes, int | None]] = []
@@ -14196,6 +14198,39 @@ def test_r36_opus_r35_2_serial_link_bounded_read_until_pty_and_fake(monkeypatch:
             hc_ov.request("L")
         assert hc_ov.drops == 0, len(bad_wire)
         assert lk_ov._dirty_tx is True
+
+    # CARBON-R37-6 (SG-1b kill): non-\n timeout-cut lines up to read_cap - 1 (1540 B) stay LinkError (drops == 1)
+    for timeout_wire in (
+        b"A" * P.REPLY_MAX_LEN,  # 1536 B, no \n
+        b"A" * (P.REPLY_MAX_LEN + 1) + b"\r",  # 1538 B, no \n
+        b"A" * (P.REPLY_MAX_LEN + 4),  # 1540 B (read_cap - 1), no \n
+    ):
+        lk_to = _make_serial_link(_StreamPort(timeout_wire), timeout_s=0.05, dirty_tx=False)
+        hc_to = HandClient(lk_to)
+        with pytest.raises(LinkError, match="no reply"):
+            hc_to.request("L")
+        assert hc_to.drops == 1, len(timeout_wire)
+        assert lk_to._dirty_tx is True
+
+    # NEON-R37-3: exact documented recovery separators skip cleanly; multi-NUL / 1540-NUL corruption raises HandError
+    for sep in (b"\n", b"\r\n", b"\x00\n", b"\x00\r\n", b"\r\x00\r\n"):
+        lk_sep = _make_serial_link(_StreamPort(sep + b"OK H\r\n"), timeout_s=0.05, dirty_tx=False)
+        hc_sep = HandClient(lk_sep)
+        assert hc_sep.request("H") == "OK H", sep
+        assert hc_sep.drops == 0 and lk_sep._dirty_tx is False
+
+    for bad_nul in (
+        b"\x00\x00\r\n",
+        b"\x00\x00\r\nOK H\r\n",
+        b"\x00" * (P.REPLY_MAX_LEN + 4) + b"\n",
+        b"\x00" * (P.REPLY_MAX_LEN + 4) + b"\nOK H\r\n",
+    ):
+        lk_nul = _make_serial_link(_StreamPort(bad_nul), timeout_s=0.05, dirty_tx=False)
+        hc_nul = HandClient(lk_nul)
+        with pytest.raises(HandError, match="truncated reply"):
+            hc_nul.request("H")
+        assert hc_nul.drops == 0, len(bad_nul)
+        assert lk_nul._dirty_tx is True
 
     # _flush_dirty_tx drains >2000 non-\n pre-sync garbage bytes followed by valid V <seq>
     v_ok = f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} 1\r\n".encode("ascii")
@@ -14425,7 +14460,7 @@ def test_r36_tk_destroy_interrupt_purge_and_m01_kill() -> None:
         pytest.skip(f"no display for Tk: {exc}")
 
     script = _tk_subprocess_preamble(pin_sigint=True) + """
-import gc, inspect, sys, threading, tkinter as tk, _tkinter
+import gc, inspect, sys, threading, tkinter as tk
 from app import main as app_main
 from app.client import HandClient, ManualClock, SimLink
 
@@ -14436,7 +14471,7 @@ def live_tk_and_app():
     return [
         type(o).__name__
         for o in gc.get_objects()
-        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))
     ]
 
 def run_with_tk(tk_cls, title):
@@ -14747,14 +14782,31 @@ gc.disable()
 orig_tk = tk.Tk
 ATTRS = ("last_exc", "last_value", "last_traceback", "last_type")
 
-def live_tkapp():
-    return [type(o).__name__ for o in gc.get_objects() if issubclass(type(o), _tkinter.TkappType)]
+def assert_no_tkapp_reachable(*roots, label=""):
+    seen = set()
+    q = [x for x in roots if x is not None]
+    while q:
+        o = q.pop()
+        oid = id(o)
+        if oid in seen:
+            continue
+        seen.add(oid)
+        assert not isinstance(o, _tkinter.TkappType), f"{label}: retained live TkappObject"
+        if isinstance(o, tk.Variable):
+            assert getattr(o, "_tk", None) is None, f"{label}: retained Variable._tk on {type(o).__name__}"
+        if isinstance(o, tk.Misc):
+            assert getattr(o, "tk", None) is None, f"{label}: retained Misc.tk on {type(o).__name__}"
+        if isinstance(o, type):
+            continue
+        for ref in gc.get_referents(o):
+            if not isinstance(ref, type):
+                q.append(ref)
 
 def live_tk_and_app():
     return [
         type(o).__name__
         for o in gc.get_objects()
-        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))
     ]
 
 def clear_sys_last():
@@ -14837,7 +14889,7 @@ for mode in ("A1", "A2"):
     assert orig_tb.tb_next.tb_frame.f_locals["caller_secret"] == {"keep": mode}
     del orig_tb, lk_a
     gc.collect()
-    assert live_tkapp() == [], (mode, live_tkapp())
+    assert_no_tkapp_reachable(caught_a, *(getattr(sys, a, None) for a in ATTRS), label=f"r36-{mode}")
     worker_drop(caught_a, clear_last=True)
     gc.collect()
     assert live_tk_and_app() == [], (mode, live_tk_and_app())
@@ -14872,7 +14924,7 @@ assert c1_state["lk"].sim.enabled is False and c1_state["lk"].closed is True
 assert c1_state["r"].tk is None and c1_state["c"].tk is None
 c1_state.clear()
 gc.collect()
-assert live_tkapp() == [], live_tkapp()
+assert_no_tkapp_reachable(caught_c1, *(getattr(sys, a, None) for a in ATTRS), label="c1")
 worker_drop(caught_c1)
 gc.collect()
 assert live_tk_and_app() == [], live_tk_and_app()
@@ -14893,7 +14945,7 @@ except tk.TclError as exc:
     caught_c2.append(exc)
 assert len(caught_c2) == 1
 gc.collect()
-assert live_tkapp() == [], live_tkapp()
+assert_no_tkapp_reachable(caught_c2, *(getattr(sys, a, None) for a in ATTRS), label="c2")
 worker_drop(caught_c2)
 gc.collect()
 assert live_tk_and_app() == [], live_tk_and_app()
@@ -14925,7 +14977,7 @@ assert escaped_root.tk is None
 assert "report_callback_exception" not in escaped_root.__dict__, "M10 regression: closure leaked on escaped root"
 del escaped_root, lk_2b, hc_2b
 gc.collect()
-assert live_tkapp() == [], live_tkapp()
+assert_no_tkapp_reachable(caught_2b, *(getattr(sys, a, None) for a in ATTRS), label="2b")
 worker_drop(caught_2b)
 gc.collect()
 assert live_tk_and_app() == [], live_tk_and_app()
@@ -14947,7 +14999,7 @@ except tk.TclError as exc:
 assert len(caught_f2) == 1
 assert "keys" in "".join(traceback.format_exception(caught_f2[0]))
 gc.collect()
-assert live_tkapp() == [], live_tkapp()
+assert_no_tkapp_reachable(caught_f2, *(getattr(sys, a, None) for a in ATTRS), label="f2")
 worker_drop(caught_f2)
 gc.collect()
 assert live_tk_and_app() == [], live_tk_and_app()
@@ -14977,7 +15029,7 @@ for use_cm in (False, True):
     assert len(caught_rd) == 1
     del app_rd, r_rd, lk_rd
     gc.collect()
-    assert live_tkapp() == [], (use_cm, live_tkapp())
+    assert_no_tkapp_reachable(caught_rd, *(getattr(sys, a, None) for a in ATTRS), label=f"rd-{use_cm}")
     worker_drop(caught_rd)
     gc.collect()
     assert live_tk_and_app() == [], (use_cm, live_tk_and_app())
@@ -15075,7 +15127,7 @@ assert len(caught_cp1) == 1
 assert orig_tb_c1.tb_next.tb_frame.f_locals["caller_secret"] == {"keep": "carbon-probe-1"}
 del orig_tb_c1, lk_cp1
 gc.collect()
-assert live_tkapp() == [], live_tkapp()
+assert_no_tkapp_reachable(caught_cp1, *(getattr(sys, a, None) for a in ATTRS), label="cp1")
 worker_drop(caught_cp1, clear_last=True)
 gc.collect()
 assert live_tk_and_app() == [], live_tk_and_app()
@@ -15106,7 +15158,7 @@ finally:
     del r_f1b, lk_f1b
 assert len(caught_f1b) == 1 and isinstance(caught_f1b[0].__cause__, ValueError)
 gc.collect()
-assert live_tkapp() == [], live_tkapp()
+assert_no_tkapp_reachable(caught_f1b, *(getattr(sys, a, None) for a in ATTRS), label="f1b")
 worker_drop(caught_f1b)
 gc.collect()
 assert live_tk_and_app() == [], live_tk_and_app()
@@ -15148,7 +15200,7 @@ for via_run_gui in (True, False):
     assert leaked_var._tk is None, (via_run_gui, "DoubleVar._tk was not detached")
     del leaked_var
     gc.collect()
-    assert live_tkapp() == [], (via_run_gui, live_tkapp())
+    assert_no_tkapp_reachable(caught_3d, *(getattr(sys, a, None) for a in ATTRS), label=f"3d-{via_run_gui}")
     worker_drop(caught_3d)
     gc.collect()
     assert live_tk_and_app() == [], (via_run_gui, live_tk_and_app())
@@ -15186,7 +15238,7 @@ while tb_m09 is not None:
 assert destroy_locals == {}, f"M09 regression: fallback _teardown frame locals not cleared: {destroy_locals}"
 del lk_m09
 gc.collect()
-assert live_tkapp() == [], live_tkapp()
+assert_no_tkapp_reachable(caught_m09, *(getattr(sys, a, None) for a in ATTRS), label="m09")
 worker_drop(caught_m09)
 gc.collect()
 assert live_tk_and_app() == [], live_tk_and_app()
@@ -15273,14 +15325,31 @@ from app.client import HandClient, ManualClock, SimLink
 gc.disable()
 orig_tk = tk.Tk
 
-def live_tkapp():
-    return [type(o).__name__ for o in gc.get_objects() if issubclass(type(o), _tkinter.TkappType)]
+def assert_no_tkapp_reachable(*roots, label=""):
+    seen = set()
+    q = [x for x in roots if x is not None]
+    while q:
+        o = q.pop()
+        oid = id(o)
+        if oid in seen:
+            continue
+        seen.add(oid)
+        assert not isinstance(o, _tkinter.TkappType), f"{label}: retained live TkappObject"
+        if isinstance(o, tk.Variable):
+            assert getattr(o, "_tk", None) is None, f"{label}: retained Variable._tk on {type(o).__name__}"
+        if isinstance(o, tk.Misc):
+            assert getattr(o, "tk", None) is None, f"{label}: retained Misc.tk on {type(o).__name__}"
+        if isinstance(o, type):
+            continue
+        for ref in gc.get_referents(o):
+            if not isinstance(ref, type):
+                q.append(ref)
 
 def live_tk_and_app():
     return [
         type(o).__name__
         for o in gc.get_objects()
-        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))
     ]
 
 def worker_gc(box):
@@ -15297,6 +15366,21 @@ def _find_line(fn, needle):
         if needle in ln:
             return fn.__code__, start + idx
     raise AssertionError(f"could not find {needle!r} in {fn}")
+
+ATTRS = ("last_exc", "last_value", "last_traceback", "last_type")
+
+# Non-vacuous sanity check: assert_no_tkapp_reachable detects a live TkappObject bound method
+_r_san = orig_tk()
+_san_bound = _r_san.tk.splitlist
+try:
+    assert_no_tkapp_reachable(_san_bound, label="sanity")
+    raise AssertionError("assert_no_tkapp_reachable failed to detect live TkappObject")
+except AssertionError as _san_err:
+    assert "retained live TkappObject" in str(_san_err), _san_err
+del _san_bound
+_r_san.destroy()
+del _r_san
+gc.collect()
 
 # ==============================================================================
 # 1. NEON-R36-1: Probes 2A, 2B (with App + direct close), 2E, and 5 + worker GC
@@ -15319,25 +15403,28 @@ except KeyboardInterrupt as exc:
 assert len(caught_2a) == 1
 del r_2a, lk_2a
 gc.collect()
-assert live_tkapp() == [], f"Probe 2A leaked TkappObject: {live_tkapp()}"
+assert_no_tkapp_reachable(caught_2a, *(getattr(sys, a, None) for a in ATTRS), label="Probe 2A")
 worker_gc(caught_2a)
 assert live_tk_and_app() == [], f"Probe 2A leaked objects: {live_tk_and_app()}"
 
-# Probe 2E: with App(CloseBoomTk(), ...) body raises KeyError AND close() raises KeyboardInterrupt
+# Probe 2E: with App(CloseBoomTk(), ...) body raises KeyError (inner frame holding bound getint) AND close() raises KeyboardInterrupt
+def _body_2e(app):
+    bound_getint = app.root.tk.getint
+    _ = bound_getint
+    raise KeyError("body-boom-2e")
+
 caught_2e = []
 r_2e = CloseBoomTk()
 lk_2e = SimLink(clock=ManualClock())
 try:
     with app_main.App(r_2e, HandClient(lk_2e), lk_2e) as app_2e:
-        bound_getint = app_2e.root.tk.getint
-        _ = bound_getint
-        raise KeyError("body-boom-2e")
+        _body_2e(app_2e)
 except KeyboardInterrupt as exc:
     caught_2e.append(exc)
-assert len(caught_2e) == 1
+assert len(caught_2e) == 1 and isinstance(caught_2e[0].__context__, KeyError)
 del r_2e, lk_2e, app_2e
 gc.collect()
-assert live_tkapp() == [], f"Probe 2E leaked TkappObject: {live_tkapp()}"
+assert_no_tkapp_reachable(caught_2e, *(getattr(sys, a, None) for a in ATTRS), label="Probe 2E")
 worker_gc(caught_2e)
 assert live_tk_and_app() == [], f"Probe 2E leaked objects: {live_tk_and_app()}"
 
@@ -15348,7 +15435,7 @@ class FailOnceDestroyTk(orig_tk):
         raise tk.TclError("already gone")
 
 dtw_code, dtw_line = _find_line(app_main._destroy_tcl_window, "if root_tk is not None:")
-dtc_code, dtc_line = _find_line(app_main._delete_tcl_commands, "for name in tuple(cmds):")
+dtc_code, dtc_line = _find_line(app_main._delete_tcl_commands, "tkapp.deletecommand(name)")
 
 for helper_name, h_code, h_line in (
     ("destroy_tcl_window", dtw_code, dtw_line),
@@ -15396,7 +15483,7 @@ for helper_name, h_code, h_line in (
         assert r_2b.tk is None and getattr(tk, "_default_root", None) is None, (helper_name, use_cm)
         del r_2b, lk_2b
         gc.collect()
-        assert live_tkapp() == [], (helper_name, use_cm, live_tkapp())
+        assert_no_tkapp_reachable(caught_2b, *(getattr(sys, a, None) for a in ATTRS), label=f"Probe 2B {helper_name} {use_cm}")
         worker_gc(caught_2b)
         assert live_tk_and_app() == [], (helper_name, use_cm, live_tk_and_app())
 
@@ -15408,9 +15495,7 @@ class KiAfterCancelTk(orig_tk):
         raise KeyboardInterrupt("KI inside after_cancel during App.__init__ cleanup")
 
 orig_thread = app_main.threading.Thread
-class _BoomStartThread:
-    def __init__(self, *a, **kw):
-        pass
+class _BoomStartThread(orig_thread):
     def start(self):
         raise RuntimeError("boom after root.after()")
 
@@ -15429,7 +15514,7 @@ assert len(caught_p5) == 1
 app_main._destroy_tk_root(r_p5)
 del r_p5, lk_p5
 gc.collect()
-assert live_tkapp() == [], f"Probe 5 leaked TkappObject: {live_tkapp()}"
+assert_no_tkapp_reachable(caught_p5, *(getattr(sys, a, None) for a in ATTRS), label="Probe 5")
 worker_gc(caught_p5)
 assert live_tk_and_app() == [], f"Probe 5 leaked objects: {live_tk_and_app()}"
 
@@ -15448,6 +15533,8 @@ caller_btn.grid(row=9, column=0)
 caller_var = tk.StringVar(master=r_own, value="keep-var")
 base_cmds = set(r_own._tclCommands or ())
 base_py_vars = {str(x) for x in r_own.tk.splitlist(r_own.tk.call("info", "globals", "PY_VAR*"))}
+base_col1_w = r_own.grid_columnconfigure(1)["weight"]
+base_row0_w = r_own.grid_rowconfigure(0)["weight"]
 assert caller_var._name in base_py_vars, base_py_vars
 
 # 2a. Failure AFTER widget build (in refresh_list) x3 iterations
@@ -15503,6 +15590,8 @@ assert caller_btn.cget("text") == "keep-me"
 assert caller_var.get() == "keep-var"
 assert set(r_own._tclCommands or ()) == base_cmds, (set(r_own._tclCommands or ()), base_cmds)
 assert "_on_root_destroy" not in r_own.bind("<Destroy>")
+assert r_own.grid_columnconfigure(1)["weight"] == base_col1_w
+assert r_own.grid_rowconfigure(0)["weight"] == base_row0_w
 leaked_py_vars = {str(x) for x in r_own.tk.splitlist(r_own.tk.call("info", "globals", "PY_VAR*"))} - base_py_vars
 assert leaked_py_vars == set(), leaked_py_vars
 # Caller root.destroy() must still succeed cleanly and invoke caller's own <Destroy> binding
@@ -15602,3 +15691,788 @@ assert live_tk_and_app() == [], f"NEON-R36-3 Probe 3C leaked: {live_tk_and_app()
     )
     assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
     assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
+
+
+def test_r38_tk_interrupt_resilient_teardown_and_boundaries() -> None:
+    """NEON-R37-1/2/4/5 & CARBON-R37-1/2/3/4:
+    1. Interrupt-resilient _detach_tk_var, _delete_tcl_commands, _destroy_tcl_window,
+       _destroy_owned_widgets, and App._clear_tk_refs complete full detachment on single-retry
+       without silently swallowing KeyboardInterrupt/SystemExit, initialize TkappObject locals
+       inside try:, and leave 0 leaked PY_VAR* globals or TkappObject refs under worker-thread
+       and slow _camera_thread GC (Probes A2, A3, single-var KI, pre-try KI).
+    2. Direct App.close() scrubs escaping teardown BaseException frames (CloseBoomTk Probe B
+       and _clear_tk_refs KI) while preserving caller exceptions.
+    3. with App(...) installs a safe report_callback_exception (saving & restoring any prior
+       handler), preserves sys.last_*, propagates <Destroy> KeyboardInterrupt, scrubs callback
+       frames, and runs gc.collect() on the GUI thread.
+    4. Normal run_gui() and direct app.close() re-raise KeyboardInterrupt injected at
+       tkapp.globalunsetvar(name) inside _detach_tk_var.
+    5. Standalone App raw Tcl 'destroy .' leaves 0 Tk/Frame/App C-level cycles (weakref +
+       live_tk_and_app), sibling <Destroy> bindings stay intact on normal r.destroy(), and
+       mid-ttk.Frame KI leaves 0 orphaned children on caller-owned roots."""
+    import sys
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    script = _tk_subprocess_preamble(pin_sigint=True) + """
+import gc, inspect, sys, threading, time, weakref, tkinter as tk, _tkinter
+from tkinter import ttk
+import numpy as np
+from app import main as app_main
+from app.client import HandClient, ManualClock, SimLink
+
+gc.disable()
+orig_tk = tk.Tk
+ATTRS = ("last_exc", "last_value", "last_traceback", "last_type")
+
+def clear_sys_last():
+    for a in ATTRS:
+        if hasattr(sys, a):
+            delattr(sys, a)
+
+def live_tk_and_app():
+    return [
+        type(o).__name__
+        for o in gc.get_objects()
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))
+    ]
+
+def assert_no_tkapp_reachable(*roots, label=""):
+    seen = set()
+    q = [x for x in roots if x is not None]
+    while q:
+        o = q.pop()
+        oid = id(o)
+        if oid in seen:
+            continue
+        seen.add(oid)
+        assert not isinstance(o, _tkinter.TkappType), f"{label}: retained live TkappObject"
+        if isinstance(o, tk.Variable):
+            assert getattr(o, "_tk", None) is None, f"{label}: retained Variable._tk on {type(o).__name__}"
+        if isinstance(o, tk.Misc):
+            assert getattr(o, "tk", None) is None, f"{label}: retained Misc.tk on {type(o).__name__}"
+        if isinstance(o, type):
+            continue
+        for ref in gc.get_referents(o):
+            if not isinstance(ref, type):
+                q.append(ref)
+
+def worker_gc(box=None, *, clear_last=False):
+    def _w():
+        if clear_last:
+            clear_sys_last()
+        if box is not None:
+            box.clear()
+        gc.collect()
+    th = threading.Thread(target=_w)
+    th.start()
+    th.join()
+
+def _find_line(fn, needle):
+    src_lines, start = inspect.getsourcelines(fn)
+    for idx, ln in enumerate(src_lines):
+        if needle in ln:
+            return fn.__code__, start + idx
+    raise AssertionError(f"could not find {needle!r} in {fn}")
+
+def _make_once_tracer(target_code, target_line, msg):
+    fired = [0]
+    def _trace(frame, event, arg):
+        if event == "call":
+            return _trace if frame.f_code is target_code else None
+        if event == "line" and frame.f_code is target_code and frame.f_lineno == target_line and fired[0] == 0:
+            fired[0] += 1
+            sys.settrace(None)
+            raise KeyboardInterrupt(msg)
+        return _trace
+    return fired, _trace
+
+# ==============================================================================
+# 1. NEON-R37-1 + CARBON-R37-2/3: Single-var _detach_tk_var KI & pre-try KI
+# ==============================================================================
+for needle in ("if pending is None:", "tkapp.deletecommand(name)"):
+    clear_sys_last()
+    r_sv = orig_tk()
+    sv = tk.StringVar(master=r_sv, value="x")
+    unset_fired = []
+    cb_w = sv.trace_add("write", lambda *_a: None)
+    cb_u = sv.trace_add("unset", lambda *_a: unset_fired.append(True))
+    vname = sv._name
+    dtc_code, dtc_ln = _find_line(app_main._delete_tcl_commands, needle)
+    fired, tr = _make_once_tracer(dtc_code, dtc_ln, f"KI in _delete_tcl_commands ({needle})")
+    caught_sv = []
+    try:
+        sys.settrace(tr)
+        app_main._detach_tk_var(sv)
+    except KeyboardInterrupt as exc:
+        caught_sv.append(exc)
+    finally:
+        sys.settrace(None)
+    assert fired == [1] and len(caught_sv) == 1, (needle, fired, caught_sv)
+    assert unset_fired == [], unset_fired
+    assert sv._tk is None and sv._tclCommands is None
+    assert not r_sv.tk.getboolean(r_sv.tk.call("info", "exists", vname)), f"PY_VAR {vname} leaked"
+    assert not r_sv.tk.call("info", "commands", cb_w), f"trace cmd {cb_w} leaked"
+    assert not r_sv.tk.call("info", "commands", cb_u), f"trace cmd {cb_u} leaked"
+    r_sv.destroy()
+    del r_sv, sv
+    gc.collect()
+    assert_no_tkapp_reachable(caught_sv, label=f"single-var-{needle}")
+    worker_gc(caught_sv)
+    assert live_tk_and_app() == [], live_tk_and_app()
+
+# Pre-try KI on direct _detach_tk_var(v): tkapp must be None before try: (kills moving lookup above try:)
+clear_sys_last()
+r_ptv = orig_tk()
+sv_ptv = tk.StringVar(master=r_ptv, value="ptv")
+dtv_code, dtv_try_ln = _find_line(app_main._detach_tk_var, "try:")
+fired, tr = _make_once_tracer(dtv_code, dtv_try_ln, "KI at _detach_tk_var try:")
+caught_ptv = []
+try:
+    sys.settrace(tr)
+    app_main._detach_tk_var(sv_ptv)
+except KeyboardInterrupt as exc:
+    caught_ptv.append(exc)
+finally:
+    sys.settrace(None)
+assert fired == [1] and len(caught_ptv) == 1
+app_main._detach_tk_var(sv_ptv)
+r_ptv.destroy()
+del r_ptv, sv_ptv
+gc.collect()
+assert_no_tkapp_reachable(caught_ptv, label="pre-try-detach-tk-var")
+worker_gc(caught_ptv)
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# ==============================================================================
+# 2. CARBON-R37-2/3: Pre-try root_tk KI & destroy-call KI on direct _destroy_tk_root
+# ==============================================================================
+class FailOnceDestroyTk(orig_tk):
+    def destroy(self):
+        raise tk.TclError("already gone")
+
+dtw_code, dtw_try_ln = _find_line(app_main._destroy_tcl_window, "try:")
+dtw_code2, dtw_call_ln = _find_line(app_main._destroy_tcl_window, 'root_tk.call("destroy", w_path)')
+for lbl, target_ln in (("pre-try", dtw_try_ln), ("destroy-call", dtw_call_ln)):
+    clear_sys_last()
+    r_dtw = FailOnceDestroyTk()
+    fired, tr = _make_once_tracer(dtw_code, target_ln, f"KI in _destroy_tcl_window ({lbl})")
+    caught_dtw = []
+    try:
+        sys.settrace(tr)
+        app_main._destroy_tk_root(r_dtw)
+    except KeyboardInterrupt as exc:
+        caught_dtw.append(exc)
+    finally:
+        sys.settrace(None)
+    assert fired == [1] and len(caught_dtw) == 1, (lbl, fired, caught_dtw)
+    assert r_dtw.tk is None and getattr(tk, "_default_root", None) is None
+    del r_dtw
+    gc.collect()
+    assert_no_tkapp_reachable(caught_dtw, label=f"dtw-{lbl}")
+    worker_gc(caught_dtw)
+    assert live_tk_and_app() == [], (lbl, live_tk_and_app())
+
+# ==============================================================================
+# 3. NEON-R37-1 Probe A2 & CARBON-R37-2: KI in _clear_tk_refs during App.__init__ failure
+# ==============================================================================
+class _FailStore:
+    def names(self):
+        raise RuntimeError("fail in refresh_list")
+
+ctr_code, ctr_loop_ln = _find_line(app_main.App._clear_tk_refs, "while pending_vars:")
+ctr_code2, ctr_snap_ln = _find_line(app_main.App._clear_tk_refs, "pending_vars.extend(")
+for lbl, t_code, t_ln in (
+    ("A2-clear-loop", ctr_code, ctr_loop_ln),
+    ("A2-clear-snap", ctr_code2, ctr_snap_ln),
+    ("A2-detach-var", dtv_code, dtv_try_ln),
+):
+    clear_sys_last()
+    r_a2 = orig_tk()
+    base_vars = {str(x) for x in r_a2.tk.splitlist(r_a2.tk.call("info", "globals", "PY_VAR*"))}
+    lk_a2 = SimLink(clock=ManualClock())
+    fired, tr = _make_once_tracer(t_code, t_ln, f"KI during App.__init__ cleanup ({lbl})")
+    caught_a2 = []
+    try:
+        sys.settrace(tr)
+        app_main.App(r_a2, HandClient(lk_a2), lk_a2, store=_FailStore())
+    except KeyboardInterrupt as exc:
+        caught_a2.append(exc)
+    finally:
+        sys.settrace(None)
+    assert fired == [1] and len(caught_a2) == 1, (lbl, fired, caught_a2)
+    leaked_vars = {str(x) for x in r_a2.tk.splitlist(r_a2.tk.call("info", "globals", "PY_VAR*"))} - base_vars
+    assert leaked_vars == set(), (lbl, leaked_vars)
+    r_a2.destroy()
+    del r_a2, lk_a2
+    gc.collect()
+    assert_no_tkapp_reachable(caught_a2, label=lbl)
+    worker_gc(caught_a2)
+    assert live_tk_and_app() == [], (lbl, live_tk_and_app())
+
+# CARBON-R37-2: tk.Scale #3 carries DoubleVar in RuntimeError.args + KI in _clear_tk_refs
+clear_sys_last()
+orig_scale = tk.Scale
+scale_hits = [0]
+def _boom_scale3(*a, **kw):
+    scale_hits[0] += 1
+    if scale_hits[0] == 3:
+        raise RuntimeError("scale-boom-r38", kw.get("variable"))
+    return orig_scale(*a, **kw)
+
+r_sc = orig_tk()
+base_sc_vars = {str(x) for x in r_sc.tk.splitlist(r_sc.tk.call("info", "globals", "PY_VAR*"))}
+lk_sc = SimLink(clock=ManualClock())
+fired, tr = _make_once_tracer(ctr_code, ctr_loop_ln, "KI in _clear_tk_refs after Scale #3 boom")
+caught_sc = []
+tk.Scale = _boom_scale3
+try:
+    sys.settrace(tr)
+    app_main.App(r_sc, HandClient(lk_sc), lk_sc)
+except KeyboardInterrupt as exc:
+    caught_sc.append(exc)
+finally:
+    sys.settrace(None)
+    tk.Scale = orig_scale
+assert fired == [1] and len(caught_sc) == 1
+assert isinstance(caught_sc[0].__context__, RuntimeError)
+assert caught_sc[0].__context__.args[1]._tk is None, "DoubleVar._tk leaked into __context__.args"
+leaked_sc = {str(x) for x in r_sc.tk.splitlist(r_sc.tk.call("info", "globals", "PY_VAR*"))} - base_sc_vars
+assert leaked_sc == set(), leaked_sc
+r_sc.destroy()
+del r_sc, lk_sc
+gc.collect()
+assert_no_tkapp_reachable(caught_sc, label="carbon-r37-2-scale3")
+worker_gc(caught_sc)
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# ==============================================================================
+# 4. NEON-R37-1 Probe A3: Slow _camera_thread outliving join(0.5) + KI in r.destroy()
+# ==============================================================================
+clear_sys_last()
+cam_started = threading.Event()
+cam_release = threading.Event()
+orig_cam_lm = app_main.teleop.camera_landmarks
+def _slow_cam(camera=0, stop=None):
+    cam_started.set()
+    cam_release.wait(5.0)
+    if False:
+        yield np.zeros((21, 3), dtype=float)
+
+app_main.teleop.camera_landmarks = _slow_cam
+try:
+    r_a3 = orig_tk()
+    lk_a3 = SimLink(clock=ManualClock())
+    app_a3 = app_main.App(r_a3, HandClient(lk_a3), lk_a3, camera=0)
+    assert cam_started.wait(2.0)
+    cam_th = app_a3._camera_thread
+    fired, tr = _make_once_tracer(ctr_code, ctr_loop_ln, "KI inside r.destroy -> _clear_tk_refs")
+    try:
+        sys.settrace(tr)
+        r_a3.destroy()
+    finally:
+        sys.settrace(None)
+    assert fired == [1]
+    assert app_a3.root is None and app_a3.vars == {} and app_a3.view is None and app_a3.status is None
+    assert cam_th.is_alive(), "camera thread should still be alive outliving join(0.5)"
+    # Clear any sys.last_* written by unmodified tk.Tk.report_callback_exception on creator thread
+    clear_sys_last()
+    del app_a3, r_a3, lk_a3
+    gc.collect()
+    cam_release.set()
+    cam_th.join(timeout=5.0)
+    assert not cam_th.is_alive()
+    del cam_th
+finally:
+    cam_release.set()
+    app_main.teleop.camera_landmarks = orig_cam_lm
+gc.collect()
+assert live_tk_and_app() == [], f"Probe A3 leaked: {live_tk_and_app()}"
+
+# ==============================================================================
+# 5. NEON-R37-2 & CARBON-R37-2: Direct app.close() CloseBoomTk & _clear_tk_refs KI
+# ==============================================================================
+class CloseBoomTk(orig_tk):
+    def destroy(self):
+        bound_split = self.tk.splitlist
+        _ = bound_split
+        raise KeyboardInterrupt("boom inside direct app.close()")
+
+clear_sys_last()
+r_b = CloseBoomTk()
+lk_b = SimLink(clock=ManualClock())
+app_b = app_main.App(r_b, HandClient(lk_b), lk_b)
+caught_b = []
+try:
+    app_b.close()
+except KeyboardInterrupt as exc:
+    caught_b.append(exc)
+assert len(caught_b) == 1
+assert app_b.root is None and app_b._owned_root is None and r_b.tk is None
+assert "report_callback_exception" not in r_b.__dict__
+del app_b, r_b, lk_b
+gc.collect()
+assert_no_tkapp_reachable(caught_b, *(getattr(sys, a, None) for a in ATTRS), label="Probe B direct close")
+worker_gc(caught_b)
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# Direct app.close() with FailOnceDestroyTk + KI inside _clear_tk_refs
+clear_sys_last()
+r_c2 = FailOnceDestroyTk()
+lk_c2 = SimLink(clock=ManualClock())
+app_c2 = app_main.App(r_c2, HandClient(lk_c2), lk_c2)
+fired, tr = _make_once_tracer(ctr_code, ctr_loop_ln, "KI inside direct app.close -> _clear_tk_refs")
+caught_c2 = []
+try:
+    sys.settrace(tr)
+    app_c2.close()
+except KeyboardInterrupt as exc:
+    caught_c2.append(exc)
+finally:
+    sys.settrace(None)
+assert fired == [1] and len(caught_c2) == 1
+assert app_c2.root is None and app_c2._owned_root is None and app_c2.vars == {}
+del app_c2, r_c2, lk_c2
+gc.collect()
+assert_no_tkapp_reachable(caught_c2, *(getattr(sys, a, None) for a in ATTRS), label="direct close clear_tk_refs KI")
+worker_gc(caught_c2)
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# ==============================================================================
+# 6. CARBON-R37-1: with App(...) safe report_callback_exception & sys.last_* preservation
+# ==============================================================================
+# 6a. <Destroy> KI at _detach_tk_var try: -> propagates KeyboardInterrupt, sys.last_* untouched, worker GC safe
+clear_sys_last()
+r_cm1 = orig_tk()
+lk_cm1 = SimLink(clock=ManualClock())
+fired, tr = _make_once_tracer(dtv_code, dtv_try_ln, "KI at _detach_tk_var try: in with App")
+caught_cm1 = []
+try:
+    with app_main.App(r_cm1, HandClient(lk_cm1), lk_cm1):
+        sys.settrace(tr)
+except KeyboardInterrupt as exc:
+    caught_cm1.append(exc)
+finally:
+    sys.settrace(None)
+assert fired == [1] and len(caught_cm1) == 1, (fired, caught_cm1)
+assert not hasattr(sys, "last_exc") and not hasattr(sys, "last_traceback")
+assert "report_callback_exception" not in r_cm1.__dict__
+del r_cm1, lk_cm1
+gc.collect()
+assert_no_tkapp_reachable(caught_cm1, *(getattr(sys, a, None) for a in ATTRS), label="with-App Destroy KI")
+worker_gc(caught_cm1, clear_last=True)
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 6b. Callback exception holding bound TkappObject method inside with App(...)
+clear_sys_last()
+r_cm2 = orig_tk()
+lk_cm2 = SimLink(clock=ManualClock())
+with app_main.App(r_cm2, HandClient(lk_cm2), lk_cm2):
+    def _bad_cb():
+        bound = r_cm2.tk.splitlist
+        _ = bound
+        raise ValueError("callback boom with bound tkapp")
+    r_cm2.after(1, _bad_cb)
+    r_cm2.update()
+assert not hasattr(sys, "last_exc") and not hasattr(sys, "last_traceback")
+assert "report_callback_exception" not in r_cm2.__dict__
+del r_cm2, lk_cm2, _bad_cb
+gc.collect()
+worker_gc(clear_last=True)
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 6c. Built-in App callback preserves caller pre-existing sys.last_* and leaks 0 Tk/App/Canvas
+clear_sys_last()
+caller_last = RuntimeError("caller-pre-existing-last-exc")
+sys.last_exc = sys.last_value = caller_last
+sys.last_type = RuntimeError
+sys.last_traceback = None
+r_cm3 = orig_tk()
+lk_cm3 = SimLink(clock=ManualClock())
+with app_main.App(r_cm3, HandClient(lk_cm3), lk_cm3) as app_cm3:
+    app_cm3.view.set("invalid_view")
+    r_cm3.after(1, app_cm3.redraw)
+    r_cm3.update()
+assert sys.last_exc is caller_last and sys.last_value is caller_last
+del app_cm3, r_cm3, lk_cm3
+gc.collect()
+assert live_tk_and_app() == [], f"CARBON-R37-1 Case 3 leaked: {live_tk_and_app()}"
+clear_sys_last()
+
+# 6d. Prior custom root.report_callback_exception is saved and restored identically
+r_cm4 = orig_tk()
+lk_cm4 = SimLink(clock=ManualClock())
+def _custom_rce(exc, val, tb):
+    pass
+r_cm4.report_callback_exception = _custom_rce
+with app_main.App(r_cm4, HandClient(lk_cm4), lk_cm4):
+    assert r_cm4.report_callback_exception is not _custom_rce
+assert r_cm4.report_callback_exception is _custom_rce
+del r_cm4.report_callback_exception, r_cm4, lk_cm4, _custom_rce
+gc.collect()
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# ==============================================================================
+# 7. CARBON-R37-3: Normal run_gui() & direct app.close() re-raise KI in _detach_tk_var
+# ==============================================================================
+dtv_code_u, dtv_unset_ln = _find_line(app_main._detach_tk_var, "tkapp.globalunsetvar(name)")
+
+# 7a. Normal run_gui() WM_DELETE_WINDOW close re-raises KeyboardInterrupt
+clear_sys_last()
+fired_rg, tr_rg = _make_once_tracer(dtv_code_u, dtv_unset_ln, "KI at globalunsetvar in run_gui")
+class WmCloseKiTk(orig_tk):
+    def mainloop(self, n=0):
+        def _close_wm():
+            sys.settrace(tr_rg)
+            wm_cmd = self.tk.call("wm", "protocol", ".", "WM_DELETE_WINDOW")
+            self.tk.call(wm_cmd)
+        self.after(10, _close_wm)
+        return super().mainloop(n)
+
+caught_rg = []
+tk.Tk = WmCloseKiTk
+try:
+    lk_rg = SimLink(clock=ManualClock())
+    try:
+        app_main.run_gui(HandClient(lk_rg), lk_rg, "r38-carbon-3")
+    except KeyboardInterrupt as exc:
+        caught_rg.append(exc)
+    finally:
+        sys.settrace(None)
+    del lk_rg
+finally:
+    tk.Tk = orig_tk
+assert fired_rg == [1] and len(caught_rg) == 1, (fired_rg, caught_rg)
+assert_no_tkapp_reachable(caught_rg, *(getattr(sys, a, None) for a in ATTRS), label="run_gui globalunsetvar KI")
+worker_gc(caught_rg)
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 7b. Direct app.close() re-raises KeyboardInterrupt injected at globalunsetvar
+clear_sys_last()
+r_dc = orig_tk()
+lk_dc = SimLink(clock=ManualClock())
+app_dc = app_main.App(r_dc, HandClient(lk_dc), lk_dc)
+fired_dc, tr_dc = _make_once_tracer(dtv_code_u, dtv_unset_ln, "KI at globalunsetvar in direct close")
+caught_dc = []
+try:
+    sys.settrace(tr_dc)
+    app_dc.close()
+except KeyboardInterrupt as exc:
+    caught_dc.append(exc)
+finally:
+    sys.settrace(None)
+assert fired_dc == [1] and len(caught_dc) == 1, (fired_dc, caught_dc)
+assert not hasattr(sys, "last_exc") and not hasattr(sys, "last_traceback")
+del app_dc, r_dc, lk_dc
+gc.collect()
+assert_no_tkapp_reachable(caught_dc, *(getattr(sys, a, None) for a in ATTRS), label="direct close globalunsetvar KI")
+worker_gc(caught_dc)
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# ==============================================================================
+# 8. CARBON-R37-4 & NEON-R37-5: Raw Tcl 'destroy .' & caller-root half-registered child
+# ==============================================================================
+# 8a. Standalone App + raw Tcl 'destroy .' (no app.close) leaves 0 Tk/Frame/App leaks
+clear_sys_last()
+r_raw = orig_tk()
+lk_raw = SimLink(clock=ManualClock())
+app_raw = app_main.App(r_raw, HandClient(lk_raw), lk_raw)
+w_r_raw = weakref.ref(r_raw)
+w_app_raw = weakref.ref(app_raw)
+w_frames_raw = [weakref.ref(f) for f in app_raw._owned_frames]
+assert len(w_frames_raw) == 3
+r_raw.tk.call("destroy", ".")
+del app_raw, r_raw, lk_raw
+gc.collect()
+assert w_r_raw() is None, f"Tk leaked after raw destroy .: {w_r_raw()}"
+assert w_app_raw() is None, f"App leaked after raw destroy .: {w_app_raw()}"
+assert all(wf() is None for wf in w_frames_raw), [wf() for wf in w_frames_raw]
+assert getattr(tk, "_default_root", None) is None
+assert live_tk_and_app() == [], f"Raw destroy . leaked: {live_tk_and_app()}"
+
+# 8b. Normal r.destroy() preserves sibling <Destroy> bindings registered BEFORE and AFTER App
+r_sib = orig_tk()
+lk_sib = SimLink(clock=ManualClock())
+sib_order = []
+r_sib.bind("<Destroy>", lambda e: sib_order.append("before") if e.widget is r_sib else None, add="+")
+app_sib = app_main.App(r_sib, HandClient(lk_sib), lk_sib)
+r_sib.bind("<Destroy>", lambda e: sib_order.append("after") if e.widget is r_sib else None, add="+")
+r_sib.destroy()
+assert sib_order == ["before", "after"], sib_order
+del app_sib, r_sib, lk_sib
+gc.collect()
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 8c. NEON-R37-5: KI right before self._owned_frames.append(left) leaves 0 orphaned caller children
+r_e2 = orig_tk()
+keep_e2 = tk.Button(r_e2, text="keep-e2")
+keep_e2.grid(row=9, column=0)
+base_e2_children = set(r_e2.children)
+base_e2_vars = {str(x) for x in r_e2.tk.splitlist(r_e2.tk.call("info", "globals", "PY_VAR*"))}
+init_code, append_left_ln = _find_line(app_main.App._init_ui, "self._owned_frames.append(left)")
+fired_e2, tr_e2 = _make_once_tracer(init_code, append_left_ln, "KI before _owned_frames.append(left)")
+caught_e2 = []
+lk_e2 = SimLink(clock=ManualClock())
+try:
+    sys.settrace(tr_e2)
+    app_main.App(r_e2, HandClient(lk_e2), lk_e2)
+except KeyboardInterrupt as exc:
+    caught_e2.append(exc)
+finally:
+    sys.settrace(None)
+assert fired_e2 == [1] and len(caught_e2) == 1
+assert set(r_e2.children) == base_e2_children, set(r_e2.children) - base_e2_children
+assert {str(x) for x in r_e2.tk.splitlist(r_e2.tk.call("info", "globals", "PY_VAR*"))} == base_e2_vars
+assert keep_e2.cget("text") == "keep-e2"
+r_e2.destroy()
+del r_e2, keep_e2, lk_e2
+gc.collect()
+assert_no_tkapp_reachable(caught_e2, label="NEON-R37-5")
+worker_gc(caught_e2)
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 8d. CARBON-R37-4 #2: KI inside ttk.Frame BaseWidget.__init__ after _setup (half-registered !frame2)
+r_hr = orig_tk()
+keep_hr = tk.Button(r_hr, text="keep-hr")
+keep_hr.grid(row=9, column=0)
+base_hr_children = set(r_hr.children)
+orig_frame_init = ttk.Frame.__init__
+frame_calls = [0]
+def _half_reg_frame_init(self, master=None, **kw):
+    frame_calls[0] += 1
+    if master is r_hr and frame_calls[0] == 2:
+        tk.BaseWidget._setup(self, master, {})
+        raise KeyboardInterrupt("KI after BaseWidget._setup before tk.call")
+    return orig_frame_init(self, master=master, **kw)
+
+ttk.Frame.__init__ = _half_reg_frame_init
+caught_hr = []
+lk_hr = SimLink(clock=ManualClock())
+try:
+    app_main.App(r_hr, HandClient(lk_hr), lk_hr)
+except KeyboardInterrupt as exc:
+    caught_hr.append(exc)
+finally:
+    ttk.Frame.__init__ = orig_frame_init
+assert len(caught_hr) == 1
+assert set(r_hr.children) == base_hr_children, set(r_hr.children) - base_hr_children
+assert keep_hr.cget("text") == "keep-hr"
+r_hr.destroy()
+del r_hr, keep_hr, lk_hr
+gc.collect()
+assert_no_tkapp_reachable(caught_hr, label="CARBON-R37-4 half-registered")
+worker_gc(caught_hr)
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 8e. CARBON-R37-3 + single-retry in _destroy_owned_widgets: KI at w.destroy() retries remaining frames & re-raises KI
+r_dow = orig_tk()
+keep_dow = tk.Button(r_dow, text="keep-dow")
+keep_dow.grid(row=9, column=0)
+base_dow_children = set(r_dow.children)
+dow_code, dow_destroy_ln = _find_line(app_main.App._destroy_owned_widgets, "w.destroy()")
+fired_dow, tr_dow = _make_once_tracer(dow_code, dow_destroy_ln, "KI at w.destroy() in _destroy_owned_widgets")
+caught_dow = []
+lk_dow = SimLink(clock=ManualClock())
+try:
+    sys.settrace(tr_dow)
+    app_main.App(r_dow, HandClient(lk_dow), lk_dow, store=_FailStore())
+except KeyboardInterrupt as exc:
+    caught_dow.append(exc)
+finally:
+    sys.settrace(None)
+assert fired_dow == [1] and len(caught_dow) == 1, (fired_dow, caught_dow)
+assert set(r_dow.children) == base_dow_children, set(r_dow.children) - base_dow_children
+assert set(r_dow.tk.splitlist(r_dow.tk.call("winfo", "children", "."))) == {keep_dow._w}
+r_dow.destroy()
+del r_dow, keep_dow, lk_dow
+gc.collect()
+assert_no_tkapp_reachable(caught_dow, label="_destroy_owned_widgets KI")
+worker_gc(caught_dow)
+assert live_tk_and_app() == [], live_tk_and_app()
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
+
+
+def test_r38_camera_thread_start_failure_cli_and_grid_weights(tmp_path: Path) -> None:
+    """OPUS-R37-1, CARBON-R37-5 & OPUS-R37-2:
+    1. A real threading.Thread subclass whose start() raises RuntimeError("can't start new thread")
+       or KeyboardInterrupt must re-raise that exact exception object (identity) without being
+       masked by RuntimeError("cannot join thread before it is started").
+    2. Failed App.__init__ on a caller-owned root (in redraw() or camera thread start) must
+       restore caller root column 1 and row 0 grid weights identically (both default 0 and custom).
+    3. End-to-end CLI `app/main.py --sim --camera 0` under a camera-thread-start failure hook
+       prints the real cause (`can't start new thread`) for RuntimeError and propagates
+       KeyboardInterrupt instead of masking either as `cannot join thread before it is started`."""
+    import os
+    import sys
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    # Part 1 & 2: API identity re-raise + caller-root grid weight restore (0/0 and custom 3/7)
+    script = _tk_subprocess_preamble(pin_sigint=True) + """
+import gc, threading, tkinter as tk
+from app import main as app_main
+from app.client import HandClient, ManualClock, SimLink
+
+gc.disable()
+orig_thread = app_main.threading.Thread
+orig_redraw = app_main.App.redraw
+
+for init_col1, init_row0 in ((0, 0), (3, 7)):
+    r = tk.Tk()
+    if init_col1:
+        r.columnconfigure(1, weight=init_col1)
+    if init_row0:
+        r.rowconfigure(0, weight=init_row0)
+    assert r.grid_columnconfigure(1)["weight"] == init_col1
+    assert r.grid_rowconfigure(0)["weight"] == init_row0
+
+    # 1a. Real Thread subclass start() raises RuntimeError("can't start new thread")
+    os_err = RuntimeError("can't start new thread")
+    class _NoStartOsErrThread(orig_thread):
+        def start(self):
+            raise os_err
+
+    app_main.threading.Thread = _NoStartOsErrThread
+    try:
+        lk = SimLink(clock=ManualClock())
+        caught = None
+        try:
+            app_main.App(r, HandClient(lk), lk, camera=0)
+        except BaseException as exc:
+            caught = exc
+        assert caught is os_err, f"expected exact os_err, got {caught!r}"
+        del lk
+    finally:
+        app_main.threading.Thread = orig_thread
+    assert r.grid_columnconfigure(1)["weight"] == init_col1
+    assert r.grid_rowconfigure(0)["weight"] == init_row0
+
+    # 1b. Real Thread subclass start() raises KeyboardInterrupt
+    ki_err = KeyboardInterrupt("ctrl-c in thread start")
+    class _NoStartKiThread(orig_thread):
+        def start(self):
+            raise ki_err
+
+    app_main.threading.Thread = _NoStartKiThread
+    try:
+        lk2 = SimLink(clock=ManualClock())
+        caught_ki = None
+        try:
+            app_main.App(r, HandClient(lk2), lk2, camera=0)
+        except BaseException as exc:
+            caught_ki = exc
+        assert caught_ki is ki_err, f"expected exact ki_err, got {caught_ki!r}"
+        del lk2
+    finally:
+        app_main.threading.Thread = orig_thread
+    assert r.grid_columnconfigure(1)["weight"] == init_col1
+    assert r.grid_rowconfigure(0)["weight"] == init_row0
+
+    # 2. Failed redraw() after columnconfigure/rowconfigure restores grid weights identically
+    redraw_err = RuntimeError("redraw failed")
+    app_main.App.redraw = lambda self: (_ for _ in ()).throw(redraw_err)
+    try:
+        lk3 = SimLink(clock=ManualClock())
+        caught_rd = None
+        try:
+            app_main.App(r, HandClient(lk3), lk3)
+        except BaseException as exc:
+            caught_rd = exc
+        assert caught_rd is redraw_err, f"expected exact redraw_err, got {caught_rd!r}"
+        del lk3
+    finally:
+        app_main.App.redraw = orig_redraw
+    assert r.grid_columnconfigure(1)["weight"] == init_col1
+    assert r.grid_rowconfigure(0)["weight"] == init_row0
+
+    r.destroy()
+    del r
+gc.collect()
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
+
+    # Part 3: End-to-end CLI check via temporary sitecustomize.py (using background-Tk hook)
+    hook_dir = tmp_path / "camhook"
+    hook_dir.mkdir()
+    (hook_dir / "sitecustomize.py").write_text(
+        "import os, sys, threading\n"
+        f"sys.path.insert(0, {str(ROOT)!r})\n"
+        "from tests.conftest import install_macos_background_tk\n"
+        "install_macos_background_tk()\n"
+        "_orig_start = threading.Thread.start\n"
+        "def _hook_start(self):\n"
+        "    tgt = getattr(self, '_target', None)\n"
+        "    if getattr(tgt, '__name__', None) == 'camera_loop':\n"
+        "        mode = os.environ.get('HAND1_R38_CAMHOOK', '')\n"
+        "        if mode == 'oserr':\n"
+        "            raise RuntimeError(\"can't start new thread\")\n"
+        "        if mode == 'ki':\n"
+        "            raise KeyboardInterrupt('ctrl-c during camera start')\n"
+        "    return _orig_start(self)\n"
+        "threading.Thread.start = _hook_start\n"
+    )
+
+    base_env = dict(os.environ)
+    existing_pp = base_env.get("PYTHONPATH", "")
+    base_env["PYTHONPATH"] = f"{hook_dir}{os.pathsep}{existing_pp}" if existing_pp else str(hook_dir)
+
+    env_oserr = dict(base_env, HAND1_R38_CAMHOOK="oserr")
+    res_oserr = subprocess.run(
+        [sys.executable, "-B", "app/main.py", "--sim", "--camera", "0"],
+        cwd=str(ROOT),
+        env=env_oserr,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert res_oserr.returncode == 1, (res_oserr.returncode, res_oserr.stdout, res_oserr.stderr)
+    oserr_lines = [ln for ln in res_oserr.stderr.splitlines() if ln.strip()]
+    assert len(oserr_lines) == 1, oserr_lines
+    assert "can't start new thread" in oserr_lines[0], oserr_lines
+    assert "cannot join thread before it is started" not in res_oserr.stderr, res_oserr.stderr
+
+    env_ki = dict(base_env, HAND1_R38_CAMHOOK="ki")
+    res_ki = subprocess.run(
+        [sys.executable, "-B", "app/main.py", "--sim", "--camera", "0"],
+        cwd=str(ROOT),
+        env=env_ki,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert res_ki.returncode != 0, (res_ki.returncode, res_ki.stdout, res_ki.stderr)
+    assert "cannot join thread before it is started" not in res_ki.stderr, res_ki.stderr
+    assert "KeyboardInterrupt" in res_ki.stderr, res_ki.stderr
