@@ -80,6 +80,51 @@ def length(pts: np.ndarray) -> float:
     return float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
 
 
+def seg_seg_dist_3d(p1: np.ndarray, q1: np.ndarray, p2: np.ndarray, q2: np.ndarray) -> float:
+    """Exact 3D minimum Euclidean distance between two line segments [p1, q1] and [p2, q2]
+    using Ericson, Real-Time Collision Detection §5.1.9 (NEON-R21-2 / CARBON-R21-2)."""
+    return polyline_seg_dist(np.asarray([p1, q1], dtype=float), np.asarray([p2, q2], dtype=float))
+
+
+def polyline_seg_dist(a: np.ndarray, b: np.ndarray) -> float:
+    """Exact 3D minimum Euclidean distance between two polylines `a` and `b` using vectorized
+    Ericson §5.1.9 segment-to-segment distance (eliminates vertex-sampling upward bias;
+    OPUS-R20-2 / NEON-R21-2 / CARBON-R21-2)."""
+    a = np.atleast_2d(np.asarray(a, dtype=float))
+    b = np.atleast_2d(np.asarray(b, dtype=float))
+    if len(a) == 1:
+        a = np.vstack([a, a])
+    if len(b) == 1:
+        b = np.vstack([b, b])
+    p1 = a[:-1, None, :]
+    d1 = a[1:, None, :] - p1
+    p2 = b[None, :-1, :]
+    d2 = b[None, 1:, :] - p2
+    r = p1 - p2
+    aa = np.sum(d1 * d1, axis=-1)
+    ee = np.sum(d2 * d2, axis=-1)
+    ff = np.sum(d2 * r, axis=-1)
+    cc = np.sum(d1 * r, axis=-1)
+    bb = np.sum(d1 * d2, axis=-1)
+    eps = 1e-12
+    safe_a = np.where(aa > eps, aa, 1.0)
+    safe_e = np.where(ee > eps, ee, 1.0)
+    denom = aa * ee - bb * bb
+    non_par = denom > eps * safe_a * safe_e
+    s = np.where(non_par, np.clip((bb * ff - cc * ee) / np.where(non_par, denom, 1.0), 0.0, 1.0), 0.0)
+    t = (bb * s + ff) / safe_e
+    s = np.where(t < 0.0, np.clip(-cc / safe_a, 0.0, 1.0), s)
+    t = np.where(t < 0.0, 0.0, t)
+    s = np.where(t > 1.0, np.clip((bb - cc) / safe_a, 0.0, 1.0), s)
+    t = np.where(t > 1.0, 1.0, t)
+    s = np.where(ee <= eps, np.clip(-cc / safe_a, 0.0, 1.0), s)
+    t = np.where(ee <= eps, 0.0, t)
+    s = np.where(aa <= eps, 0.0, s)
+    t = np.where(aa <= eps, np.where(ee <= eps, 0.0, np.clip(ff / safe_e, 0.0, 1.0)), t)
+    diff = (p1 + d1 * s[..., None]) - (p2 + d2 * t[..., None])
+    return float(np.sqrt(np.min(np.sum(diff * diff, axis=-1))))
+
+
 def apply(m: np.ndarray, pts) -> np.ndarray:
     """Points (n, 3) through a 4x4 transform."""
     pts = np.atleast_2d(np.asarray(pts, dtype=float))

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
 from pathlib import Path
 
 import cadquery as cq
@@ -567,17 +568,67 @@ def test_forearm_ropes_clear_every_spool_servo_and_shell_over_the_roll_range(mes
 
 
 def test_no_two_liners_share_space_in_the_forearm(all_routes):
-    def dense(pts: np.ndarray) -> np.ndarray:
-        return np.array([a + (b - a) * t for a, b in zip(pts[:-1], pts[1:]) for t in np.linspace(0.0, 1.0, max(int(np.linalg.norm(b - a) / 0.25), 1), endpoint=False)] + [pts[-1]])
-
-    runs = {r.name: dense(forearm_part(r)) for r in all_routes}
+    """NEON-R21-2 / CARBON-R21-2: Every same-face pair of forearm liners clears PTFE_TUBE_OD
+    under exact Ericson §5.1.9 segment-to-segment polyline distance (no vertex-sampling bias)."""
+    runs = {r.name: forearm_part(r) for r in all_routes}
     worst = (math.inf, "", "")
     for a, b in itertools.combinations(runs, 2):
         if abs(np.sign(runs[a][-1][1]) - np.sign(runs[b][-1][1])) > 0:  # the spine is between the two faces' liners
             continue
-        d = float(np.sqrt(((runs[a][:, None, :] - runs[b][None, :, :]) ** 2).sum(axis=2).min()))
+        d = routes.polyline_seg_dist(runs[a], runs[b])
         worst = min(worst, (d, a, b), key=lambda w: w[0])
     assert worst[0] >= P.PTFE_TUBE_OD - 1e-6, f"{worst[1]} and {worst[2]} are {worst[0]:.2f} mm apart, centre to centre"
+
+
+def test_attic_exact_seg_seg_distance_matches_m21_and_catches_oblique_crossings(monkeypatch, capsys):
+    """NEON-R21-2 / CARBON-R21-2: tools/attic.py uses shared exact Ericson §5.1.9 polyline
+    segment-to-segment distance (`cad.routes.polyline_seg_dist`), its conservatively floored
+    +Y/-Y scores and CLI summary match docs/decisions.md M21 verbatim, and exact segment distance
+    catches an oblique < 2.00 mm crossing that 0.25 mm and 0.50 mm vertex-sampled grids miss."""
+    row_m21 = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| M21 |"))
+    m = re.search(
+        r"no two liners come nearer than (\d+\.\d+) mm, centre to centre, on the \+Y face and (\d+\.\d+) mm on the -Y face",
+        row_m21,
+    )
+    assert m, f"docs/decisions.md M21 missing attic spacing figures: {row_m21}"
+    m21_plus, m21_minus = float(m.group(1)), float(m.group(2))
+
+    # 1. Exact scores from tools/attic.py and CLI main() output match M21 verbatim after floor_mm()
+    score_plus = attic.plan_score(1)
+    score_minus = attic.plan_score(-1)
+    assert attic.floor_mm(score_plus) == pytest.approx(m21_plus, abs=1e-9) == pytest.approx(2.03, abs=1e-9)
+    assert attic.floor_mm(score_minus) == pytest.approx(m21_minus, abs=1e-9) == pytest.approx(2.06, abs=1e-9)
+    assert score_plus >= P.PTFE_TUBE_OD and score_minus >= P.PTFE_TUBE_OD
+    assert attic.floor_mm(2.037986) == 2.03 and attic.floor_mm(2.065572) == 2.06
+    monkeypatch.setattr(attic, "best_plan", lambda side, *_a, **_kw: (attic.plan_score(side), P.THROAT_PLAN[side]))
+    assert attic.main([]) == 0
+    cli_out = capsys.readouterr().out
+    assert f"1: {P.THROAT_PLAN[1]},  # liners at least {m21_plus:.2f} mm apart, centre to centre" in cli_out
+    assert f"-1: {P.THROAT_PLAN[-1]},  # liners at least {m21_minus:.2f} mm apart, centre to centre" in cli_out
+
+    # 2. Synthetic oblique crossing at exact perpendicular clearance 1.995 mm (< PTFE_TUBE_OD = 2.00 mm)
+    #    whose mid-segment crossing falls halfway between vertices on both 0.25 mm and 0.50 mm grids:
+    #    vertex sampling overestimates >= 2.00 mm while exact Ericson §5.1.9 catches 1.995 mm < 2.00 mm.
+    seg_a = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.25]])
+    seg_b = np.array([[1.995, -0.625, 0.625], [1.995, 0.625, 0.625]])
+    exact = attic.gap(seg_a, seg_b)
+    assert exact == pytest.approx(routes.polyline_seg_dist(seg_a, seg_b), abs=1e-12)
+    assert exact == pytest.approx(routes.seg_seg_dist_3d(seg_a[0], seg_a[1], seg_b[0], seg_b[1]), abs=1e-12)
+    assert exact == pytest.approx(1.995, abs=1e-12) and exact < P.PTFE_TUBE_OD
+
+    for step in (0.25, 0.50):
+        def _sample(pts: np.ndarray, st: float = step) -> np.ndarray:
+            n = max(int(math.ceil(float(np.linalg.norm(pts[1] - pts[0])) / st)), 1)
+            return np.array([pts[0] + (pts[1] - pts[0]) * i / n for i in range(n + 1)])
+
+        sa, sb = _sample(seg_a), _sample(seg_b)
+        sampled_dist = float(np.sqrt(((sa[:, None, :] - sb[None, :, :]) ** 2).sum(axis=2).min()))
+        assert sampled_dist >= P.PTFE_TUBE_OD, f"step={step} expected to overestimate >= 2.00 mm, got {sampled_dist:.6f}"
+
+    # 3. Degenerate, parallel, and overlapping segment edge cases
+    assert routes.seg_seg_dist_3d([0, 0, 0], [1, 0, 0], [0, 2, 0], [1, 2, 0]) == pytest.approx(2.0, abs=1e-12)
+    assert routes.seg_seg_dist_3d([0, 0, 0], [2, 0, 0], [1, 0, 0], [3, 0, 0]) == pytest.approx(0.0, abs=1e-12)
+    assert routes.polyline_seg_dist(np.array([[1.0, 2.0, 3.0]]), np.array([[1.0, 5.0, 3.0]])) == pytest.approx(3.0, abs=1e-12)
 
 
 # --- The four wrist ropes (decisions M22) ------------------------------------------------------

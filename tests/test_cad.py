@@ -202,11 +202,11 @@ LOCKED_FOLDERS = ("index", "middle", "ring", "pinky", "thumb")  # locked distal 
 UNTOUCHED = ("palm/palm_cover.stl",)
 
 
-def _locked(names) -> list[str]:
+def _locked(names, *, redrawn: tuple[str, ...] = ()) -> list[str]:
     return sorted(
         n for n in names
         if (n.split("/")[0] in LOCKED_FOLDERS or "coupler" in n or "pad" in n or n in UNTOUCHED)
-        and n not in REDRAWN
+        and n not in redrawn
     )
 
 
@@ -234,16 +234,18 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
 
     ref = _main_ref()
     listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", ref, "stl"], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60).stdout.split()
-    on_main = _locked(n.removeprefix("stl/") for n in listed if n.endswith(".stl"))
-    here = _locked(p.relative_to(ROOT / "stl").as_posix() for p in (ROOT / "stl").rglob("*.stl"))
+    main_stls = {n.removeprefix("stl/") for n in listed if n.endswith(".stl")}
+    pre_audit_main = any(old in main_stls for old in REPLACED_ON_MAIN)
+    active_redrawn = REDRAWN if pre_audit_main else ()
+    on_main = _locked(main_stls, redrawn=active_redrawn)
+    here = _locked((p.relative_to(ROOT / "stl").as_posix() for p in (ROOT / "stl").rglob("*.stl")), redrawn=active_redrawn)
     out, _ = fresh_export
-    fresh = _locked(p.relative_to(out).as_posix() for p in out.rglob("*.stl"))
+    fresh = _locked((p.relative_to(out).as_posix() for p in out.rglob("*.stl")), redrawn=active_redrawn)
     assert on_main == here == fresh, "a locked part was added, removed or renamed"
-    # CARBON-R3-1 redrew thumb/thumb_pinion.stl, NEON-R7-4 stepped the 14 hand-end anchored
-    # finger/thumb phalanges and knuckle blocks to 0.80 mm anchor throats, and NEON-R16-1 redrew
-    # thumb/thumb_base.stl & palm/palm.stl (all in REDRAWN); all 16 other finger/thumb/coupler/pad
-    # STLs + UNTOUCHED (palm_cover) stay byte-identical to main.
-    assert len(on_main) == 16 + len(UNTOUCHED) and sum(1 for n in on_main if "coupler" in n) == 5 and sum(1 for n in on_main if "pad" in n) == 5
+    # Pre-audit main (ef18ba1): 16 unchanged finger/thumb/coupler/pad STLs + UNTOUCHED (palm_cover).
+    # Post-merge main (already carries Audit 2026-12-07 STLs): ALL 32 finger/thumb/coupler/pad STLs + UNTOUCHED.
+    want_locked = (16 if pre_audit_main else 32) + len(UNTOUCHED)
+    assert len(on_main) == want_locked and sum(1 for n in on_main if "coupler" in n) == 5 and sum(1 for n in on_main if "pad" in n) == 5
     for name in on_main:
         want = hashlib.sha256(_on_main(name)).hexdigest()
         assert hashlib.sha256((ROOT / "stl" / name).read_bytes()).hexdigest() == want, f"stl/{name} differs from main"
@@ -312,20 +314,25 @@ def test_every_stl_and_the_manifest_are_byte_identical_to_main(fresh_export):
     ref = _main_ref()
     listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", ref, "stl"], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60).stdout.split("\n")
     main_all = {n.removeprefix("stl/") for n in listed if n}
-    on_main = sorted(n for n in main_all if n not in REDRAWN and n not in REPLACED_ON_MAIN)
-    here = sorted(p.relative_to(STL_DIR).as_posix() for p in STL_DIR.rglob("*") if p.is_file() and p.relative_to(STL_DIR).as_posix() not in REDRAWN)
+    pre_audit_main = any(old in main_all for old in REPLACED_ON_MAIN)
+    active_redrawn = REDRAWN if pre_audit_main else ()
+    active_replaced = REPLACED_ON_MAIN if pre_audit_main else ()
+    on_main = sorted(n for n in main_all if n not in active_redrawn and n not in active_replaced)
+    here = sorted(p.relative_to(STL_DIR).as_posix() for p in STL_DIR.rglob("*") if p.is_file() and p.relative_to(STL_DIR).as_posix() not in active_redrawn)
     out, _ = fresh_export
-    fresh = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file() and p.relative_to(out).as_posix() not in REDRAWN)
+    fresh = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file() and p.relative_to(out).as_posix() not in active_redrawn)
     assert on_main == here == fresh, "a file under stl/ was added, removed or renamed"
-    for old in REPLACED_ON_MAIN:
+    for old in active_replaced:
         assert old in main_all and not (STL_DIR / old).exists() and not (out / old).exists(), f"replaced file {old} still present or not on main"
-    assert ("manifest.csv" in on_main) == ("manifest.csv" not in REDRAWN) and sum(n.endswith(".stl") for n in on_main) == len(STL_FILES) - sum(n.endswith(".stl") for n in REDRAWN) >= 21
+    assert ("manifest.csv" in on_main) == ("manifest.csv" not in active_redrawn) and sum(n.endswith(".stl") for n in on_main) == len(STL_FILES) - sum(n.endswith(".stl") for n in active_redrawn) >= 21
     for name in on_main:
         want = hashlib.sha256(_on_main(name)).hexdigest()
         assert hashlib.sha256((STL_DIR / name).read_bytes()).hexdigest() == want, f"stl/{name} differs from main"
         assert hashlib.sha256((out / name).read_bytes()).hexdigest() == want, f"cad/build_all.py no longer writes main's {name}"
-    # OPUS-R2-4: REDRAWN must never carry stale exemptions after merge to main
-    for name in REDRAWN:
+    # OPUS-R2-4: REDRAWN must never carry stale exemptions relative to a pre-audit main; once main
+    # has already merged Audit 2026-12-07 (all 55 STLs live on main), active_redrawn is () so ALL
+    # 55 STLs + manifest.csv are held byte-identical to main above with zero exclusions.
+    for name in active_redrawn:
         assert (STL_DIR / name).is_file(), f"stl/{name} in REDRAWN does not exist"
         if name in main_all:
             assert hashlib.sha256((STL_DIR / name).read_bytes()).hexdigest() != hashlib.sha256(_on_main(name)).hexdigest(), (

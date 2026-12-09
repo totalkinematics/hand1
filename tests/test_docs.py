@@ -1056,7 +1056,6 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     <= 8 mm tab screws) so docs and guide never drift."""
     import csv
     import html as html_lib
-    import itertools
     import math
     import zlib
 
@@ -1065,8 +1064,8 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 
     from cad import forearm as F
-    from cad import routes as R
     from cad import wrist_bay as WB
+    from tools import attic
     from tools import loads as L
     from tools import wrist_gate as WG
     from tools.guide import book, data
@@ -1074,6 +1073,7 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     # 1. Dead SERVO_SIDE_OFFSET deleted; stale +1.06/+0.72 comments gone from cad/forearm.py
     assert not hasattr(P, "SERVO_SIDE_OFFSET"), "CARBON-R18-2: dead SERVO_SIDE_OFFSET still in cad/parameters.py"
     forearm_src = (ROOT / "cad" / "forearm.py").read_text()
+    params_src = (ROOT / "cad" / "parameters.py").read_text()
     assert "+1.06" not in forearm_src and "+0.72" not in forearm_src, "NEON-R18-4/OPUS-R18-2: stale draft offsets in cad/forearm.py"
 
     # 2. docs/assembly.md §2 spine bed square, shell lengths & spool headroom match live CAD
@@ -1105,11 +1105,25 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
         if jn != "spare"
     )
     _, pitch_flip, pitch_z = next(w for w in F.wrist_servos() if w[0] == "wrist_pitch")
+    pitch_spool_placed = F.place_wrist_spool(F.wrist_spool("wrist_pitch"), pitch_flip, pitch_z)
     pitch_headroom = float(
         BRepExtrema_DistShapeShape(
-            F.place_wrist_spool(F.wrist_spool("wrist_pitch"), pitch_flip, pitch_z).val().wrapped,
+            pitch_spool_placed.val().wrapped,
             r_in_tube.wrapped,
         ).Value()
+    )
+    # NEON-R21-3: Pin wrist_pitch_spool clearance to live windowed dorsal shell in cad/parameters.py & decisions.md L2
+    shell_parts = F.shell_pieces()
+    pitch_dorsal_shell_gap = min(
+        float(BRepExtrema_DistShapeShape(pitch_spool_placed.val().wrapped, shell_parts[nm].val().wrapped).Value())
+        for nm in ("forearm_shell_dorsal_hub", "forearm_shell_dorsal_wrist")
+    )
+    pitch_dorsal_floor = math.floor(pitch_dorsal_shell_gap * 100.0) / 100.0
+    pitch_dorsal_round = round(pitch_dorsal_shell_gap, 2)
+    params_prose = re.sub(r"\s+", " ", re.sub(r"[ \t]*#[ \t]*", " ", params_src))
+    assert "1.12 mm clear of" not in params_prose, "NEON-R21-3: stale 1.12 mm dorsal-shell clearance in cad/parameters.py"
+    assert f"keeping pitch >= {pitch_dorsal_floor:.2f} mm clear of windowed dorsal shell" in params_prose, (
+        f"NEON-R21-3: cad/parameters.py missing live floored pitch-to-dorsal-shell clearance {pitch_dorsal_floor:.2f} mm (live {pitch_dorsal_shell_gap:.4f} mm)"
     )
     mg_hr_floor = math.floor(min_mg_headroom * 100.0) / 100.0
     pitch_hr_floor = math.floor(pitch_headroom * 100.0) / 100.0
@@ -1205,8 +1219,11 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     assert "wrist_pitch_spool" in pdf_decoded_text, "PDF ToUnicode decode failed to read Print Plan text"
     assert "`" not in pdf_decoded_text, f"NEON-R20-2: literal backtick(s) leaked into rendered PDF text ({pdf_decoded_text.count('`')})"
 
-    # 3. docs/decisions.md M14, M17, M21, L4 and docs/calibration.md pinned to live CAD
+    # 3. docs/decisions.md M14, M17, M21, L2, L4 and docs/calibration.md pinned to live CAD
     rows = {ln.split("|")[1].strip(): ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| ")}
+    assert f"keeps {pitch_dorsal_round:.2f} mm from the windowed dorsal shell" in rows["L2"], (
+        f"NEON-R21-3: docs/decisions.md L2 pitch dorsal-shell clearance != live {pitch_dorsal_round:.2f} mm: {rows['L2']}"
+    )
     assert f"{P.SERVO_TIER_PITCH:g} mm tier pitch" in rows["M14"] and "8.5 mm and 25.5 mm into each 34 mm tier" not in rows["M14"]
 
     d_wins, p_wins = F.shell_windows(1), F.shell_windows(-1)
@@ -1235,22 +1252,36 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     bad_guide_wins = [m.group(0) for m in re.finditer(rf"{mg_w}\s*[×x]\s*(\d+)\s*mm", guide_text) if int(m.group(1)) != mg_h]
     assert not bad_guide_wins, f"NEON-R19-1: stale MG90S shell window in guide HTML: {bad_guide_wins}"
 
-    # OPUS-R20-3: Pin exact count of MG90S 43 x 27 mm shell windows (8, serving 15 spools) from F.shell_windows()
-    # and L4 live sheaved yaw SF (4.21/2.11) from L.wrist_load('wrist_yaw', sheaves=1).
+    # OPUS-R20-3 / NEON-R21-1 / CARBON-R21-1 / OPUS-R21-2: Pin exact count of MG90S 43 x 27 mm shell
+    # windows (8, serving 15 spools) from F.shell_windows() across docs, guide, cad/*.py, tools/**/*.py,
+    # and tests (normalizing `#` comment prefixes and wrapped lines), and L4 live sheaved yaw SF (4.21/2.11).
+    def _norm_prose(text: str) -> str:
+        return re.sub(r"\s+", " ", re.sub(r"[ \t]*#[ \t]*", " ", text))
+
     n_mg_wins = sum(1 for w in (*d_wins, *p_wins) if round(2 * w[0]) == mg_w and round(w[2] - w[1]) == mg_h)
     n_mg_spools = sum(1 for j in P.JOINTS if j.servo == "MG90S")
     assert n_mg_wins == 8 and n_mg_spools == 15, (n_mg_wins, n_mg_spools)
     assert f"all {n_mg_wins} widened `{mg_w} × {mg_h} mm` bolted forearm shell windows (serving the {n_mg_spools} spools)" in rows["L4"], rows["L4"]
     assert f"all {n_mg_wins} widened `{mg_w} × {mg_h} mm` shell windows (serving the {n_mg_spools} spools)" in asm_text
     assert f"all {n_mg_wins} shell windows (serving the {n_mg_spools} spools)" in cal_text
+    cad_win_phrase = f"all {n_mg_wins} widened {mg_w} × {mg_h} mm bolted forearm shell windows (serving the {n_mg_spools} spools)"
+    assert _norm_prose(params_src).count(cad_win_phrase) >= 2, "NEON-R21-1: cad/parameters.py missing live 8-window wording"
+    assert _norm_prose(forearm_src).count(cad_win_phrase) >= 2, "NEON-R21-1: cad/forearm.py missing live 8-window wording"
     stale_win_count_pat = re.compile(
-        rf"\b{n_mg_spools}\b[^.\n]{{0,45}}(?:shell\s+windows?|{mg_w}\s*[×x]\s*{mg_h}\s*mm[^.\n]{{0,30}}windows?)",
+        rf"\b{n_mg_spools}\b(?![^.]{{0,30}}\bspools?\b)[^.]{{0,65}}(?:shell\s+windows?|{mg_w}\s*[×x]\s*{mg_h}\s*mm[^.]{{0,30}}windows?)",
         re.I,
     )
-    for check_path in (*sorted(DOCS.glob("*.md")), ROOT / "README.md", ROOT / "tests" / "test_audit_20261207_cad.py"):
-        stale_hits = [m.group(0) for m in stale_win_count_pat.finditer(check_path.read_text())]
-        assert not stale_hits, f"OPUS-R20-3: stale {n_mg_spools}-window count in {check_path.name}: {stale_hits}"
-    assert not stale_win_count_pat.search(guide_text), "OPUS-R20-3: stale 15-window count in guide HTML"
+    scan_paths = (
+        *sorted(DOCS.glob("*.md")),
+        ROOT / "README.md",
+        ROOT / "tests" / "test_audit_20261207_cad.py",
+        *sorted((ROOT / "cad").glob("*.py")),
+        *sorted((ROOT / "tools").rglob("*.py")),
+    )
+    for check_path in scan_paths:
+        stale_hits = [m.group(0) for m in stale_win_count_pat.finditer(_norm_prose(check_path.read_text()))]
+        assert not stale_hits, f"OPUS-R20-3/OPUS-R21-2: stale {n_mg_spools}-window count in {check_path.relative_to(ROOT)}: {stale_hits}"
+    assert not stale_win_count_pat.search(_norm_prose(guide_text)), "OPUS-R20-3/OPUS-R21-2: stale 15-window count in guide HTML"
 
     wy = L.wrist_load("wrist_yaw", sheaves=1)
     yaw_sf_compact = f"{wy.sf_stall:.2f}/{wy.sf_cont:.2f}"
@@ -1267,46 +1298,9 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     assert f"PALMAR_ROW0_OUTER_EXIT_Y = {P.PALMAR_ROW0_OUTER_EXIT_Y:.1f} mm" in rows["M21"], rows["M21"]
     assert "0.67 mm over a servo of the other face" not in rows["M21"] and "closed all round for 2.4 mm" not in rows["M21"]
 
-    # NEON-R19-2 / OPUS-R20-2: Pin M21 +Y and -Y attic minimum liner centre-to-centre spacing directly to
-    # live THROAT_PLAN using exact Ericson (5.1.9) segment-to-segment polyline distance (no 0.5 mm sampling bias).
-    def _polyline_seg_dist(a: np.ndarray, b: np.ndarray) -> float:
-        p1 = a[:-1, None, :]
-        d1 = a[1:, None, :] - p1
-        p2 = b[None, :-1, :]
-        d2 = b[None, 1:, :] - p2
-        r = p1 - p2
-        aa = np.sum(d1 * d1, axis=-1)
-        ee = np.sum(d2 * d2, axis=-1)
-        ff = np.sum(d2 * r, axis=-1)
-        cc = np.sum(d1 * r, axis=-1)
-        bb = np.sum(d1 * d2, axis=-1)
-        eps = 1e-12
-        safe_a = np.where(aa > eps, aa, 1.0)
-        safe_e = np.where(ee > eps, ee, 1.0)
-        denom = aa * ee - bb * bb
-        s = np.where(denom > eps, np.clip((bb * ff - cc * ee) / np.where(denom > eps, denom, 1.0), 0.0, 1.0), 0.0)
-        t = (bb * s + ff) / safe_e
-        s = np.where(t < 0.0, np.clip(-cc / safe_a, 0.0, 1.0), s)
-        t = np.where(t < 0.0, 0.0, t)
-        s = np.where(t > 1.0, np.clip((bb - cc) / safe_a, 0.0, 1.0), s)
-        t = np.where(t > 1.0, 1.0, t)
-        s = np.where(ee <= eps, np.clip(-cc / safe_a, 0.0, 1.0), s)
-        t = np.where(ee <= eps, 0.0, t)
-        s = np.where(aa <= eps, 0.0, s)
-        t = np.where(aa <= eps, np.where(ee <= eps, 0.0, np.clip(ff / safe_e, 0.0, 1.0)), t)
-        diff = (p1 + d1 * s[..., None]) - (p2 + d2 * t[..., None])
-        return float(np.sqrt(np.min(np.sum(diff * diff, axis=-1))))
-
-    attic_floors = {}
-    for side in (1, -1):
-        seats = [s for s in F.row_seats() if s.side == side and s.joint != "spare"]
-        places = F.throat_slots(side)
-        runs = [
-            R.attic_run(s, places[P.THROAT_PLAN[side][R.plan_key(s)][0]], P.THROAT_PLAN[side][R.plan_key(s)][1])[1:]
-            for s in seats
-        ]
-        score = min(_polyline_seg_dist(a, b) for a, b in itertools.combinations(runs, 2))
-        attic_floors[side] = math.floor(score * 100.0) / 100.0
+    # NEON-R19-2 / OPUS-R20-2 / NEON-R21-2 / CARBON-R21-2: Pin M21 +Y and -Y attic minimum liner
+    # centre-to-centre spacing directly to live THROAT_PLAN via shared exact Ericson §5.1.9 helper.
+    attic_floors = {side: attic.floor_mm(attic.plan_score(side)) for side in (1, -1)}
     m_attic = re.search(
         r"no two liners come nearer than (\d+\.\d+) mm, centre to centre, on the \+Y face and (\d+\.\d+) mm on the -Y face",
         rows["M21"],
