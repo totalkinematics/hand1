@@ -376,13 +376,110 @@ def _is_root_destroy_in_progress(root: object) -> bool:
         root = root_dict = root_tk = None
 
 
+def _quit_tk_root(root: object) -> None:
+    """Best-effort quit of *root*'s Tk event loop via live ``root.tk.quit()`` (or ``root.quit()``)."""
+    if root is None:
+        return
+    try:
+        rtk = getattr(root, "tk", None)
+        if _is_live_tkapp(rtk):
+            rtk.quit()
+        else:
+            quit_fn = getattr(root, "quit", None)
+            if callable(quit_fn):
+                quit_fn()
+    except Exception:  # noqa: BLE001, S110
+        pass
+
+
+def _delete_post_destroy_binding(root: object, tag: str | None, cmd: str | None, *, remove_tag: bool = False) -> None:
+    """Remove trailing ``<Destroy>`` bindtag *tag* (optionally from ``root.bindtags()``) and
+    delete its Tcl command *cmd* from *root* without holding ``TkappObject`` in locals."""
+    try:
+        if remove_tag and tag and callable(getattr(root, "bindtags", None)):
+            try:
+                tags = root.bindtags()
+                if tag in tags:
+                    root.bindtags(tuple(t for t in tags if t != tag))
+            except Exception:  # noqa: BLE001, S110
+                pass
+        root_dict = getattr(root, "__dict__", None)
+        root_tk = root_dict.get("tk") if type(root_dict) is dict else getattr(root, "tk", None)
+        if _is_live_tkapp(root_tk):
+            if tag:
+                try:
+                    root_tk.call("bind", tag, "<Destroy>", "")
+                except Exception:  # noqa: BLE001, S110
+                    pass
+            if cmd:
+                tkapp_box: list[object] = [root_tk]
+                try:
+                    _delete_tcl_commands([cmd], tkapp_box)
+                finally:
+                    tkapp_box.clear()
+                root_cmds = getattr(root, "_tclCommands", None)
+                if isinstance(root_cmds, list):
+                    try:
+                        root_cmds.remove(cmd)
+                    except ValueError:
+                        pass
+    finally:
+        root = root_dict = root_tk = root_cmds = None
+
+
+def _run_post_destroy(
+    event: object,
+    app_ref: weakref.ReferenceType[object],
+    root_ref: weakref.ReferenceType[object],
+    tag: str,
+    detach_box: list[bool],
+    cmd_box: list[str | None],
+) -> None:
+    """Trailing ``<Destroy>`` bindtag handler running synchronously on the GUI thread AFTER
+    every ``<Destroy>`` binding on ``root``. Unbinds *tag* and either detaches ``root.tk`` +
+    all remaining Tcl commands (when ``app.close()`` ran during ``<Destroy>``) or deletes its
+    own Tcl command cleanly (CARBON-R41-1, NEON-R41-3)."""
+    try:
+        root = root_ref()
+        if root is None or (event is not None and getattr(event, "widget", None) is not root):
+            return
+        app = app_ref()
+        cmd = cmd_box[0] if cmd_box else None
+        detach = bool(detach_box[0]) if detach_box else False
+        if detach_box:
+            detach_box[0] = False
+        if cmd_box:
+            cmd_box[0] = None
+        if app is not None:
+            app._post_destroy_tag = None  # type: ignore[attr-defined]
+            app._post_destroy_cmd = None  # type: ignore[attr-defined]
+        if detach:
+            _delete_post_destroy_binding(root, tag, None)
+            if app is not None:
+                app._owned_root = None  # type: ignore[attr-defined]
+            _detach_tk_widgets([root])
+        else:
+            _delete_post_destroy_binding(root, tag, cmd)
+    finally:
+        root = app = event = None
+
+
 def _teardown_app_root(app: object, root: object, owned: list[object] | tuple[object, ...] = ()) -> None:
     destroyed = bool(getattr(app, "_root_destroyed", False))
     if not _needs_root_teardown(root, destroyed):
         return
     if _is_root_destroy_in_progress(root):
         app._root_destroyed = True  # type: ignore[attr-defined]
-        _cleanup_destroyed_root(root, None, getattr(app, "_pre_existing_children", None))
+        detach_box = getattr(app, "_detach_after_destroy_box", None)
+        if isinstance(detach_box, list) and detach_box:
+            detach_box[0] = True
+        post_cmd = getattr(app, "_post_destroy_cmd", None)
+        _cleanup_destroyed_root(
+            root,
+            None,
+            getattr(app, "_pre_existing_children", None),
+            skip_cmds=(post_cmd,) if post_cmd else (),
+        )
         if owned:
             _detach_tk_widgets(list(owned))
     elif not destroyed:
@@ -401,29 +498,120 @@ _TERM_SIGNALS = tuple(s for s in (getattr(signal, n, None) for n in ("SIGINT", "
 _DEFER_STACK: list[_DeferSignals] = []
 
 
-def _terminate_signal_handler(signum: int, _frame: object) -> None:
-    raise SystemExit(128 + signum)
+def _deliver_signal(sig_num: int, target_map: dict[int, object] | None) -> None:
+    """Deliver *sig_num* according to its restored disposition in *target_map*."""
+    disp = target_map.get(sig_num) if target_map is not None else None
+    if disp == signal.SIG_IGN:
+        return
+    if callable(disp):
+        frame: object = None
+        try:
+            frame = sys._getframe(2)
+        except ValueError:
+            pass
+        try:
+            disp(sig_num, frame)
+        finally:
+            frame = None
+    elif sig_num == signal.SIGINT:
+        raise KeyboardInterrupt
+    else:
+        raise SystemExit(128 + sig_num)
 
 
-def _reassert_gui_signals(prev_signals: dict[int, object]) -> None:
-    """Re-assert Python / SIG_IGN handlers over macOS Tk 9's C Tcl_Exit(1) handlers installed in TkpInit."""
+def _make_gui_signal_handler(
+    session_sig: list[int | None],
+    root_ref_box: list[weakref.ReferenceType[object] | None],
+):
+    """Build a record-only main-thread signal handler for ``run_gui()`` that records the first
+    received OS signal and requests ``root.quit()`` without raising asynchronously mid-session
+    or mid-teardown (OPUS-R41-2)."""
+
+    def _gui_signal_handler(signum: int, _frame: object) -> None:
+        if session_sig[0] is None:
+            session_sig[0] = signum
+        ref = root_ref_box[0]
+        _quit_tk_root(ref() if ref is not None else None)
+
+    _gui_signal_handler._hand1_gui_sig = True  # type: ignore[attr-defined]
+    return _gui_signal_handler
+
+
+def _block_sigset(sigs: set[int], box: list[frozenset[int]]) -> None:
+    """POSIX C-level ``pthread_sigmask(SIG_BLOCK)`` for signals in *sigs* not already masked,
+    recording the newly blocked set in 1-element *box* BEFORE calling ``SIG_BLOCK`` so any
+    interrupt leaves *box* safe to unblock idempotently."""
+    if sigs and hasattr(signal, "pthread_sigmask"):
+        cur_mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+        to_block = frozenset(sigs - set(cur_mask))
+        if to_block:
+            box[0] = to_block
+            signal.pthread_sigmask(signal.SIG_BLOCK, to_block)
+
+
+def _unblock_sigset(box: list[frozenset[int]]) -> None:
+    """Idempotently unblock any signals stored in 1-element *box* via ``pthread_sigmask``,
+    retrying once on ``BaseException`` so an interrupt can never leave signals masked."""
+    try:
+        blocked = box[0] if box else frozenset()
+        if blocked and hasattr(signal, "pthread_sigmask"):
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, blocked)
+            box[0] = frozenset()
+    except BaseException:
+        blocked = box[0] if box else frozenset()
+        if blocked and hasattr(signal, "pthread_sigmask"):
+            _try_ignore(lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, blocked))
+            box[0] = frozenset()
+        raise
+
+
+def _reassert_gui_signals(prev_signals: dict[int, object], gui_handler: object) -> None:
+    """Re-assert Python / SIG_IGN / outer-deferral handlers over macOS Tk 9's C Tcl_Exit(1)
+    handlers installed in TkpInit without clobbering an enclosing ``_DeferSignals`` handler
+    (CARBON-R41-3, OPUS-R41-2)."""
     for sig_num, prev_handler in prev_signals.items():
         if prev_handler == signal.SIG_IGN:
             signal.signal(sig_num, signal.SIG_IGN)
-        elif sig_num == signal.SIGINT:
-            signal.signal(sig_num, signal.default_int_handler)
-        elif callable(prev_handler):
-            signal.signal(sig_num, prev_handler)
+        elif getattr(prev_handler, "_hand1_defer_owner", None) is not None:
+            signal.signal(sig_num, prev_handler)  # type: ignore[arg-type]
         else:
-            signal.signal(sig_num, _terminate_signal_handler)
+            signal.signal(sig_num, gui_handler)  # type: ignore[arg-type]
+
+
+def _restore_signal_map(target_map: dict[int, object]) -> tuple[BaseException | None, dict[int, object]]:
+    """Restore every ``(sig_num, handler)`` in *target_map* (reverse insertion order so
+    ``SIGHUP`` restores first and ``SIGINT`` restores last), retrying each failed signal once
+    and always continuing to remaining signals so a repeated fault on one signal can never
+    abandon other signals on ``_record`` (NEON-R41-2)."""
+    first_exc: BaseException | None = None
+    failed: dict[int, object] = {}
+    for sig_num, handler in reversed(list(target_map.items())):
+        if handler is None:
+            continue
+        ok = False
+        for attempt in range(2):
+            try:
+                signal.signal(sig_num, handler)  # type: ignore[arg-type]
+                ok = True
+                break
+            except BaseException as exc:  # noqa: BLE001
+                if first_exc is None:
+                    first_exc = exc
+                if attempt == 1:
+                    break
+        if not ok:
+            failed[sig_num] = handler
+    return first_exc, failed
 
 
 class _DeferSignals:
     """Re-entrant main-thread context manager deferring SIGINT/SIGTERM/SIGHUP (preserving SIG_IGN)
-    so teardown runs uninterrupted by OS signals; restores handlers and delivers the first recorded
-    signal on outermost exit when no primary exception is escaping."""
+    using POSIX C-level ``pthread_sigmask(SIG_BLOCK)`` (when available) together with a record-only
+    Python handler so teardown runs structurally uninterruptible by OS signals; unblocks, restores
+    handlers, and delivers the first recorded signal on outermost exit when no primary exception
+    is escaping."""
 
-    __slots__ = ("_active", "_saved", "_restore", "_pending", "_suppress")
+    __slots__ = ("_active", "_saved", "_restore", "_pending", "_suppress", "_record_fn", "_blocked_box")
 
     def __init__(
         self,
@@ -436,30 +624,49 @@ class _DeferSignals:
         self._restore: dict[int, object] | None = dict(restore_handlers) if restore_handlers is not None else None
         self._pending: int | None = None
         self._suppress = suppress_delivery
+        self._record_fn: object = None
+        self._blocked_box: list[frozenset[int]] = [frozenset()]
 
     def _merge_to_outer(self, handlers: dict[int, object] | None) -> bool:
-        """If nested under an outer deferrer, merge *handlers* onto the outermost deferrer and return True."""
+        """If nested under an outer deferrer, merge caller *handlers* onto the outermost deferrer
+        (excluding the outer's own ``_record`` handler, which is instead re-asserted immediately
+        so nested ``run_gui()`` can never hijack outer handlers with a dead ``_record`` closure,
+        CARBON-R41-3) and return True."""
         if _DEFER_STACK and _DEFER_STACK[0] is not self:
             if handlers is not None:
                 outer = _DEFER_STACK[0]
-                outer._restore = {**outer._restore, **handlers} if outer._restore is not None else dict(handlers)
+                is_main = threading.current_thread() is threading.main_thread()
+                filtered: dict[int, object] = {}
+                for sig_num, handler in handlers.items():
+                    if getattr(handler, "_hand1_defer_owner", None) is outer:
+                        if is_main and signal.getsignal(sig_num) is not handler:
+                            signal.signal(sig_num, handler)  # type: ignore[arg-type]
+                    else:
+                        filtered[sig_num] = handler
+                if filtered:
+                    outer._restore = {**outer._restore, **filtered} if outer._restore is not None else filtered
             return True
         return False
 
     def set_restore(self, restore_handlers: dict[int, object] | None) -> None:
         if restore_handlers is not None and not self._merge_to_outer(restore_handlers):
-            self._restore = dict(restore_handlers)
+            self._restore = (
+                {**self._restore, **restore_handlers} if self._restore is not None else dict(restore_handlers)
+            )
 
     def _force_restore_and_pop(self) -> None:
         try:
-            if not self._merge_to_outer(self._restore) and threading.current_thread() is threading.main_thread():
+            is_main = threading.current_thread() is threading.main_thread()
+            if is_main:
+                _try_ignore(lambda: _unblock_sigset(self._blocked_box))
+            if not self._merge_to_outer(self._restore) and is_main:
                 tmap = {**self._saved, **self._restore} if self._restore is not None else self._saved
-                for sig_num, handler in list(tmap.items()):
-                    if handler is not None:
-                        signal.signal(sig_num, handler)
+                if tmap:
+                    _restore_signal_map(tmap)
         finally:
             self._active = False
             self._pending = None
+            self._record_fn = None
             if self in _DEFER_STACK:
                 _DEFER_STACK.remove(self)
             self._saved = {}
@@ -479,11 +686,25 @@ class _DeferSignals:
                 if self._pending is None:
                     self._pending = signum
 
+            _record._hand1_defer_owner = self  # type: ignore[attr-defined]
+            self._record_fn = _record
+
+            block_candidates = {
+                sig_num
+                for sig_num in _TERM_SIGNALS
+                if (cur := signal.getsignal(sig_num)) != signal.SIG_IGN and cur is not None
+            }
+            _block_sigset(block_candidates, self._blocked_box)
             for sig_num in _TERM_SIGNALS:
                 cur = signal.getsignal(sig_num)
                 if cur != signal.SIG_IGN and cur is not None:
                     self._saved[sig_num] = cur
                     signal.signal(sig_num, _record)
+            # Unblock POSIX sigmask now that record-only _record is installed on every signal:
+            # signals arriving during the swap drain synchronously into self._pending, and keeping
+            # the main thread unblocked with _record avoids cross-thread routing delays to macOS
+            # AppKit/Tcl background threads while remaining structurally uninterruptible.
+            _unblock_sigset(self._blocked_box)
             return self
         except BaseException:
             self._cleanup(deliver=False)
@@ -494,27 +715,20 @@ class _DeferSignals:
             restore_exc: BaseException | None = None
             pending_sig: int | None = None
             target_map: dict[int, object] | None = None
+            failed_map: dict[int, object] = {}
             active = self._active
             is_main = threading.current_thread() is threading.main_thread()
             try:
                 if self._merge_to_outer(self._restore):
                     self._restore = None
-                elif is_main and (active or self._saved or self._restore is not None):
+                elif is_main and (active or self._saved or self._restore is not None or self._blocked_box[0]):
+                    _unblock_sigset(self._blocked_box)
                     target_map = {**self._saved, **self._restore} if self._restore is not None else dict(self._saved)
-                    pending_items = list(target_map.items())
-                    for attempt in range(2):
-                        try:
-                            while pending_items:
-                                sig_num, handler = pending_items[-1]
-                                if handler is not None:
-                                    signal.signal(sig_num, handler)
-                                pending_items.pop()
-                            break
-                        except BaseException as exc:  # noqa: BLE001 - retry remaining restores once
-                            if attempt == 0:
-                                restore_exc = exc
-                            else:
-                                break
+                    restore_exc, failed_map = _restore_signal_map(target_map)
+                    if failed_map:
+                        exc2, failed_map = _restore_signal_map(failed_map)
+                        if restore_exc is None:
+                            restore_exc = exc2
                     self._active = False
                     pending_sig, self._pending = self._pending, None
             except BaseException as exc:  # noqa: BLE001 - ensure signals restored and stack popped before re-raising
@@ -531,28 +745,17 @@ class _DeferSignals:
                     _try_ignore(lambda: _DEFER_STACK.remove(self) if self in _DEFER_STACK else None)
                 finally:
                     self._active = False
-                    self._saved = {}
-                    self._restore = None
+                    self._record_fn = None
+                    if failed_map:
+                        self._saved = failed_map
+                        self._restore = None
+                    else:
+                        self._saved = {}
+                        self._restore = None
             if restore_exc is not None:
                 raise restore_exc
             if active and deliver and pending_sig is not None and not self._suppress:
-                disp = target_map.get(pending_sig) if target_map is not None else None
-                if disp == signal.SIG_IGN:
-                    return
-                if callable(disp):
-                    frame: object = None
-                    try:
-                        frame = sys._getframe(2)
-                    except ValueError:
-                        pass
-                    try:
-                        disp(pending_sig, frame)
-                    finally:
-                        frame = None
-                elif pending_sig == signal.SIGINT:
-                    raise KeyboardInterrupt
-                else:
-                    raise SystemExit(128 + pending_sig)
+                _deliver_signal(pending_sig, target_map)
         except BaseException:
             _try_ignore(self._force_restore_and_pop)
             raise
@@ -561,11 +764,25 @@ class _DeferSignals:
         self._cleanup(deliver=(exc_type is None))
 
 
+def _ensure_defer(st: dict[str, object]) -> None:
+    """Ensure *st* holds an active ``_DeferSignals(suppress_delivery=True)`` deferrer."""
+    if st.get("defer") is None:
+        d = _DeferSignals(suppress_delivery=True)
+        st["defer"] = d
+        d.__enter__()
+
+
 def _release_defer(defer: object, st: dict[str, object] | None = None) -> None:
-    """Idempotently clean up *defer* (or ``st.pop('defer', None)``) without delivering signals."""
-    d = defer if defer is not None else (st.pop("defer", None) if st is not None else None)
+    """Idempotently clean up *defer* (or ``st.get('defer')``) without delivering signals,
+    keeping ``st['defer']`` intact until cleanup finishes so a non-deferred interrupt at
+    lookup can never orphan a live deferrer (OPUS-R41-3)."""
+    d = defer if defer is not None else (st.get("defer") if st is not None else None)
     if d is not None:
-        _try_ignore(lambda: d._cleanup(deliver=False))  # type: ignore[union-attr]
+        try:
+            _try_ignore(lambda: d._cleanup(deliver=False))  # type: ignore[union-attr]
+        finally:
+            if st is not None and st.get("defer") is d:
+                st.pop("defer", None)
 
 
 def _try_ignore(fn) -> None:
@@ -668,12 +885,12 @@ def _collect_tk_widgets(root: object, out: list[object] | None = None) -> list[o
     return widgets
 
 
-def _delete_tcl_commands(cmds: object, tkapp_box: list[object]) -> None:
+def _delete_tcl_commands(cmds: object, tkapp_box: list[object], *, _again: bool = True) -> None:
     """Delete each Tcl command in *cmds* on *tkapp_box[0]*, retrying once if a
-    ``BaseException`` interrupts the loop before re-raising, and clearing locals in
-    ``finally``. Takes a 1-element mutable box (cleared by the caller in ``finally``)
-    instead of a raw ``TkappType`` parameter so an interrupt at entry cannot pin
-    ``TkappObject`` in the escaping frame."""
+    ``BaseException`` interrupts anywhere (including pre-loop setup) before re-raising,
+    and clearing locals in ``finally``. Takes a 1-element mutable box (cleared by the caller
+    in ``finally``) instead of a raw ``TkappType`` parameter so an interrupt at entry cannot
+    pin ``TkappObject`` in the escaping frame (NEON-R41-4)."""
     try:
         tkapp: object = tkapp_box[0] if tkapp_box else None
         pending: list[object] | None = None
@@ -703,6 +920,15 @@ def _delete_tcl_commands(cmds: object, tkapp_box: list[object]) -> None:
                         break
         if first_exc is not None:
             raise first_exc
+    except BaseException:
+        if _again and cmds and tkapp_box:
+            try:
+                rem = list(pending) if pending is not None else list(cmds)  # type: ignore[arg-type]
+            except UnboundLocalError:
+                rem = list(cmds)  # type: ignore[arg-type]
+            if rem:
+                _try_ignore(lambda: _delete_tcl_commands(rem, tkapp_box, _again=False))
+        raise
     finally:
         try:
             if pending is not None:
@@ -736,19 +962,19 @@ def _destroy_tcl_window(root: object, entered: list[bool] | None = None, *, _aga
         root = root_dict = root_tk = w_path = entered = None
 
 
-def _detach_tk_widgets(widgets: list[object]) -> None:
+def _detach_tk_widgets(widgets: list[object], *, _again: bool = True) -> None:
     """Delete any leftover Tcl commands and detach ``tk`` (``TkappObject``) and parent/child
     links from destroyed Tkinter widgets (and any remaining ``children`` descendants) on the
     creator thread so neither C-level Tcl command cycles nor surviving Python frames/closures
     can pin or deallocate ``TkappObject`` off-thread. Replaces ``d['tk']`` with inert
     ``_DETACHED_TK`` (no ``TkappObject`` ref) so active stdlib ``after()`` ``finally``
     ``deletecommand()`` calls catch ``TclError`` cleanly instead of printing ``AttributeError``.
-    Retries once if a ``BaseException`` interrupts detachment mid-loop before re-raising."""
+    Retries once if a ``BaseException`` interrupts anywhere (including pre-loop setup) before
+    re-raising (NEON-R41-4)."""
     try:
         tk_mod = sys.modules.get("tkinter")
         seen: set[int] = set()
         stack: list[object] = list(widgets)
-        widgets.clear()
         tkapp_box: list[object] = []
         w: object = None
         d: object = None
@@ -811,7 +1037,20 @@ def _detach_tk_widgets(widgets: list[object]) -> None:
                     break
         if first_exc is not None:
             raise first_exc
+    except BaseException:
+        if _again:
+            try:
+                rem = list(stack) if stack else []
+            except UnboundLocalError:
+                rem = list(widgets)
+            if rem:
+                _try_ignore(lambda: _detach_tk_widgets(rem, _again=False))
+        raise
     finally:
+        try:
+            widgets.clear()
+        except Exception:  # noqa: BLE001, S110
+            pass
         try:
             stack.clear()
             tkapp_box.clear()
@@ -820,43 +1059,59 @@ def _detach_tk_widgets(widgets: list[object]) -> None:
         stack = tkapp_box = w = d = tkapp = children = master = master_children = first_exc = widgets = None  # type: ignore[assignment]
 
 
-def _in_tk_event_loop() -> bool:
-    """Return True if a Tkinter ``mainloop()`` or ``CallWrapper.__call__()`` callback
-    is currently active on the Python call stack."""
+def _tk_stack_state() -> tuple[bool, bool]:
+    """Return ``(in_mainloop_or_non_update_cb, in_call_wrapper)`` by walking active frames.
+    Treats ``CallWrapper.__call__`` driven by ``Misc.update()`` / ``update_idletasks()``
+    with no enclosing ``mainloop()`` as NOT in an event loop so ``_drain_tk_pending_exc()``
+    still drains ``errorInCmd`` cleanly (NEON-R41-5)."""
     tk_mod = sys.modules.get("tkinter")
     if tk_mod is None:
-        return False
+        return False, False
     misc = getattr(tk_mod, "Misc", None)
     cw = getattr(tk_mod, "CallWrapper", None)
-    codes = {
+    mainloop_codes = {
         fn.__code__
-        for fn in (
-            getattr(misc, "mainloop", None),
-            getattr(tk_mod, "mainloop", None),
-            getattr(cw, "__call__", None),
-        )
+        for fn in (getattr(misc, "mainloop", None), getattr(tk_mod, "mainloop", None))
         if hasattr(fn, "__code__")
     }
-    if not codes:
-        return False
+    update_codes = {
+        fn.__code__
+        for fn in (getattr(misc, "update", None), getattr(misc, "update_idletasks", None))
+        if hasattr(fn, "__code__")
+    }
+    cw_fn = getattr(cw, "__call__", None)
+    cw_code = cw_fn.__code__ if hasattr(cw_fn, "__code__") else None
+    if not mainloop_codes and cw_code is None:
+        return False, False
+    cw_seen = update_seen = mainloop_seen = False
     frame: object = None
     try:
         frame = sys._getframe(1)
         while frame is not None:
-            if frame.f_code in codes:  # type: ignore[union-attr]
-                return True
+            code = frame.f_code  # type: ignore[union-attr]
+            if code in mainloop_codes:
+                mainloop_seen = True
+            elif cw_code is not None and code is cw_code:
+                cw_seen = True
+            elif code in update_codes:
+                update_seen = True
             frame = frame.f_back  # type: ignore[union-attr]
-        return False
+        return mainloop_seen or (cw_seen and not update_seen), cw_seen
     finally:
         frame = None
+
+
+def _in_tk_event_loop() -> bool:
+    """Return True if a Tkinter ``mainloop()`` (or non-``update()`` callback) is active."""
+    return _tk_stack_state()[0]
 
 
 def _drain_tk_pending_exc(root: object) -> None:
     """Drain any ``SystemExit`` (or ``KeyboardInterrupt``) parked in ``_tkinter``'s global
     ``errorInCmd`` slot during ``root.destroy()`` without entering the Tcl event loop
     (threshold ``0x7FFFFFFF`` skips ``Tcl_DoOneEvent`` even if other Tk roots exist),
-    ONLY when no Tk ``mainloop()`` or callback is active on the Python call stack so an
-    active sibling root's ``quit()`` flag is never consumed."""
+    ONLY when no Tk ``mainloop()`` is active on the Python call stack so an active sibling
+    root's ``quit()`` flag is never consumed."""
     try:
         if _in_tk_event_loop():
             return
@@ -867,7 +1122,15 @@ def _drain_tk_pending_exc(root: object) -> None:
             if callable(mainloop):
                 try:
                     mainloop(0x7FFFFFFF)
-                except Exception:  # noqa: BLE001, S110 - ignore mock signature/TclError; propagate SystemExit/KI
+                except SystemExit as exc:
+                    if _tk_stack_state()[1]:
+                        # Re-raising SystemExit into CallWrapper under root.update() would
+                        # immediately re-park it in _tkinter's global errorInCmd slot and
+                        # poison the next unrelated Tk.mainloop() (NEON-R41-5).
+                        _clear_exc_locals(exc)
+                        return
+                    raise
+                except Exception:  # noqa: BLE001, S110 - ignore mock signature/TclError; propagate KI
                     pass
     finally:
         root = root_dict = root_tk = mainloop = None
@@ -960,14 +1223,15 @@ def _cleanup_destroyed_root(
     bind_id: str | None,
     pre_existing: frozenset[str] | None,
     *,
+    skip_cmds: tuple[str, ...] = (),
     _again: bool = True,
 ) -> None:
     """Remove App-owned entries from ``root.children`` and delete App's ``<Destroy>`` plus
     all dead protocol/event Tcl commands on *root* during ``<Destroy>`` (preserving
-    ``tkerror``, ``exit``, and sibling ``<Destroy>`` bindings) so raw Tcl ``destroy .``
-    leaves zero immortal ``Tk``/``Frame``/``App`` C-level cycles without disrupting an
-    in-progress ``Tk.destroy()`` or sibling ``<Destroy>`` callbacks. Retries once on
-    ``BaseException`` before re-raising."""
+    ``tkerror``, ``exit``, *skip_cmds*, and sibling ``<Destroy>`` bindings) so raw Tcl
+    ``destroy .`` leaves zero immortal ``Tk``/``Frame``/``App`` C-level cycles without
+    disrupting an in-progress ``Tk.destroy()`` or sibling ``<Destroy>`` callbacks. Retries
+    once on ``BaseException`` before re-raising."""
     try:
         if root is None:
             return
@@ -1002,6 +1266,7 @@ def _cleanup_destroyed_root(
                         isinstance(cmd_name, str)
                         and cmd_name
                         and cmd_name not in ("tkerror", "exit")
+                        and cmd_name not in skip_cmds
                         and cmd_name != bind_id
                         and cmd_name not in destroy_script
                     ):
@@ -1023,7 +1288,9 @@ def _cleanup_destroyed_root(
             tk_mod._default_root = None
     except BaseException:
         if _again:
-            _try_ignore(lambda: _cleanup_destroyed_root(root, bind_id, pre_existing, _again=False))
+            _try_ignore(
+                lambda: _cleanup_destroyed_root(root, bind_id, pre_existing, skip_cmds=skip_cmds, _again=False)
+            )
         raise
     finally:
         try:
@@ -1200,6 +1467,11 @@ class App:
         try:
             s: dict[str, object] = {}
             self.root = self._owned_root = self._destroy_bind_id = None
+            self._pending_destroy_bind_id: str | None = None
+            self._post_destroy_tag: str | None = None
+            self._post_destroy_cmd: str | None = None
+            self._detach_after_destroy_box: list[bool] = [False]
+            self._post_destroy_cmd_box: list[str | None] = [None]
             self._pre_existing_children: frozenset[str] | None = None
             self._saved_grid_weights: tuple[int, int] | None = None
             self._owned_frames: list[object] = []
@@ -1234,20 +1506,14 @@ class App:
                 self.tk, self.vis = tk, visualizer
                 self._init_ui(root, tk, ttk, visualizer, camera, store)
             except BaseException as exc:
-                s["init_exc"] = exc
-                cleanup_err = _run_all(
-                    self._camera_stop.set,
-                    self._join_camera_thread,
-                    self._cancel_tick,
-                    self._unbind_root_destroy,
-                    self._restore_grid_weights,
-                    self._destroy_owned_widgets,
-                    self._clear_tk_refs,
-                )
-                self._owned_root = None
-                if cleanup_err is not None:
-                    s["cleanup_exc"] = cleanup_err
-                    raise cleanup_err
+                try:
+                    s["init_exc"] = exc
+                    self._cleanup_failed_init(s)
+                except BaseException as exc2:
+                    s["cleanup_exc"] = exc2
+                    if not s.get("cleanup_done"):
+                        _try_ignore(lambda: self._cleanup_failed_init(s))
+                    raise
                 raise
         finally:
             try:
@@ -1265,11 +1531,91 @@ class App:
                 if isinstance(refs, list):
                     refs.clear()
                 st.clear()
-                root = s = st = refs = None  # type: ignore[assignment]
+                self = root = s = st = refs = None  # type: ignore[assignment]
+
+    def _cleanup_failed_init(self, st: dict[str, object]) -> None:
+        """Idempotently clean up partially-built UI state and camera thread on ``App.__init__``
+        failure under ``_DeferSignals`` so double interrupts can never leak frames, ``PY_VAR*``
+        globals, or worker threads (CARBON-R41-2)."""
+        try:
+            defer: object = None
+            try:
+                defer = _DeferSignals(suppress_delivery=True)
+                defer.__enter__()
+                cleanup_err = _run_all(
+                    self._camera_stop.set,
+                    self._join_camera_thread,
+                    self._cancel_tick,
+                    self._unbind_root_destroy,
+                    self._restore_grid_weights,
+                    self._destroy_owned_widgets,
+                    self._clear_tk_refs,
+                )
+                self._owned_root = None
+                st["cleanup_done"] = True
+                if cleanup_err is not None:
+                    st["cleanup_exc"] = cleanup_err
+                    raise cleanup_err
+            finally:
+                _release_defer(defer)
+        finally:
+            self = defer = cleanup_err = None  # type: ignore[assignment]
+
+    def _finish_failed_enter(self, d: dict[str, object], exc: BaseException | None) -> None:
+        """Idempotently roll back a failed/interrupted ``App.__enter__()`` under ``_DeferSignals``
+        so double interrupts can never leave servos energized, camera threads running, or caller
+        ``report_callback_exception`` / ``sys.last_*`` un-restored (CARBON-R41-2)."""
+        try:
+            defer: object = None
+            try:
+                _ensure_defer(d)
+                defer = d.get("defer")
+                try:
+                    entry = d.get("entry")
+                    if entry is not None and self._enter_stack and self._enter_stack[-1] is entry:
+                        self._enter_stack.pop()
+                finally:
+                    try:
+                        if not d.get("rce_restored"):
+                            _restore_safe_rce(
+                                bool(d.get("owns_rce", False)),
+                                d.get("root_ref"),  # type: ignore[arg-type]
+                                d.get("prev_rce", _MISSING),
+                            )
+                            d["rce_restored"] = True
+                    finally:
+                        try:
+                            if self._needs_close_finish():
+                                _try_ignore(self.close)
+                        finally:
+                            pl = d.get("pre_last")
+                            try:
+                                if isinstance(pl, dict) and pl:
+                                    _restore_sys_last(pl)
+                            finally:
+                                sids = d.get("stop_ids", frozenset())
+                                if exc is not None:
+                                    _clear_exc_locals(exc, sids)  # type: ignore[arg-type]
+                                if isinstance(pl, dict):
+                                    pl.clear()
+                                refs = d.get("stop_refs")
+                                if isinstance(refs, list):
+                                    refs.clear()
+                                defer = d.get("defer")
+                                d.clear()
+                                d["done"] = True
+                                gc.collect()
+            finally:
+                _release_defer(defer, d)
+        finally:
+            self = defer = entry = pl = refs = exc = None  # type: ignore[assignment]
 
     def __enter__(self) -> App:
         try:
             st: dict[str, object] = {}
+            defer = _DeferSignals()
+            st["defer"] = defer
+            defer.__enter__()
             pre_last = {attr: getattr(sys, attr, _MISSING) for attr in _SYS_LAST_ATTRS}
             st["pre_last"] = pre_last
             stop_ids, stop_refs = _snapshot_caller_exc_ids(pre_last)
@@ -1289,55 +1635,55 @@ class App:
             )
             st["entry"] = entry
             self._enter_stack.append(entry)
+            defer._cleanup(deliver=True)
+            st.pop("defer", None)
             return self
         except BaseException as exc:
             try:
-                d = st
-            except UnboundLocalError:
-                d = {}
-            try:
-                if self._enter_stack and self._enter_stack[-1] is d.get("entry"):
-                    self._enter_stack.pop()
-            finally:
                 try:
-                    _restore_safe_rce(
-                        bool(d.get("owns_rce", False)),
-                        d.get("root_ref"),  # type: ignore[arg-type]
-                        d.get("prev_rce", _MISSING),
-                    )
+                    self._finish_failed_enter(st, exc)
+                except UnboundLocalError:
+                    self._finish_failed_enter({}, exc)
+            except BaseException as exc2:
+                try:
+                    d2 = st
+                except UnboundLocalError:
+                    d2 = {}
+                sids2 = d2.get("stop_ids", frozenset())
+                try:
+                    if not d2.get("done"):
+                        self._finish_failed_enter(d2, exc)
                 finally:
-                    try:
-                        _try_ignore(self.close)
-                    finally:
-                        pl = d.get("pre_last")
-                        try:
-                            if isinstance(pl, dict) and pl:
-                                _restore_sys_last(pl)
-                        finally:
-                            sids = d.get("stop_ids", frozenset())
-                            _clear_exc_locals(exc, sids)  # type: ignore[arg-type]
-                            if isinstance(pl, dict):
-                                pl.clear()
-                            refs = d.get("stop_refs")
-                            if isinstance(refs, list):
-                                refs.clear()
-                            d.clear()
-                            self = st = d = pre_last = stop_refs = entry = pl = refs = None  # type: ignore[assignment]
-                            gc.collect()
+                    _clear_exc_locals(exc2, sids2)  # type: ignore[arg-type]
+                    exc2 = None
+                raise
+            finally:
+                self = st = defer = pre_last = stop_refs = entry = None  # type: ignore[assignment]
             raise
+
+    def _needs_close_finish(self) -> bool:
+        return (
+            not self.closing
+            or (not self._hw_stopped and not self._hw_stop_failed)
+            or (not self._link_closed and not self._link_close_failed)
+            or self.root is not None
+            or self._owned_root is not None
+        )
 
     def __exit__(self, _exc_type, exc, tb) -> None:
         try:
-            s: dict[str, object] = {"had_exc": exc is not None}
+            s: dict[str, object] = {
+                "had_exc": exc is not None,
+                "entry": self._enter_stack[-1] if self._enter_stack else None,
+            }
             defer = _DeferSignals(suppress_delivery=bool(s["had_exc"]))
             s["defer"] = defer
             defer.__enter__()
             self.close()
-            if self._enter_stack:
-                entry = self._enter_stack[-1]
-                if entry[3] and not s["had_exc"] and entry[6]["interrupted"]:  # type: ignore[index]
-                    entry[6]["interrupted"] = False  # type: ignore[index]
-                    raise KeyboardInterrupt
+            entry = s.get("entry")
+            if entry is not None and entry[3] and not s["had_exc"] and entry[6]["interrupted"]:  # type: ignore[index]
+                entry[6]["interrupted"] = False  # type: ignore[index]
+                raise KeyboardInterrupt
         except BaseException as err:
             try:
                 s["close_exc"], s["had_exc"] = err, True
@@ -1346,23 +1692,38 @@ class App:
             raise
         finally:
             try:
-                self._finish_exit(s, exc, tb)
-            except UnboundLocalError:
-                self._finish_exit({"had_exc": True}, exc, tb)
-            finally:
                 try:
-                    if self._enter_stack or s:
-                        s["had_exc"] = True
-                        self._finish_exit(s, exc, tb)
+                    self._finish_exit(s, exc, tb)
                 except UnboundLocalError:
-                    if self._enter_stack:
-                        self._finish_exit({"had_exc": True}, exc, tb)
+                    self._finish_exit(
+                        {"had_exc": True, "entry": self._enter_stack[-1] if self._enter_stack else None},
+                        exc,
+                        tb,
+                    )
+            except BaseException as fin_exc:
+                try:
+                    st2: dict[str, object] = s
+                except UnboundLocalError:
+                    st2 = {"had_exc": True, "entry": self._enter_stack[-1] if self._enter_stack else None}
+                sids = st2.get("stop_ids", frozenset())
+                try:
+                    if st2:
+                        st2["had_exc"] = True
+                        self._finish_exit(st2, exc, tb)
+                finally:
+                    _clear_exc_locals(fin_exc, sids)  # type: ignore[arg-type]
+                    fin_exc = None
+                raise
+            finally:
                 self = s = defer = entry = _exc_type = exc = tb = None  # type: ignore[assignment]
 
     def _finish_exit(self, st: dict[str, object], exc: BaseException | None, tb: object) -> None:
         try:
             defer: object = None
-            entry = self._enter_stack[-1] if self._enter_stack else None
+            _ensure_defer(st)
+            if "entry" not in st:
+                st["entry"] = self._enter_stack[-1] if self._enter_stack else None
+            entry = st.get("entry")
             pre_last, stop_ids, stop_refs, owns_rce, root_ref, prev_rce, cb_state = (
                 entry
                 if entry is not None
@@ -1374,13 +1735,7 @@ class App:
                     st["owns_rce"] = True
             body_done = False
             try:
-                if (
-                    not self.closing
-                    or (not self._hw_stopped and not self._hw_stop_failed)
-                    or (not self._link_closed and not self._link_close_failed)
-                    or self.root is not None
-                    or self._owned_root is not None
-                ):
+                if self._needs_close_finish():
                     try:
                         self.close()
                     except BaseException as err:  # noqa: BLE001
@@ -1400,7 +1755,7 @@ class App:
                                 self._enter_stack.pop()
                             deliver = False
                             try:
-                                defer = st.pop("defer", None)
+                                defer = st.get("defer")
                                 deliver = not st.get("had_exc")
                                 ce = st.get("close_exc")
                                 if isinstance(ce, BaseException):
@@ -1426,58 +1781,75 @@ class App:
                             if defer is not None:
                                 defer._cleanup(deliver=deliver)  # type: ignore[union-attr]
         except BaseException:
-            _release_defer(locals().get("defer"), st)
+            try:
+                d_cur = defer
+            except UnboundLocalError:
+                d_cur = None
+            _release_defer(d_cur, st)
+            d_cur = None
             raise
         finally:
-            self = defer = entry = ce = exc = tb = root_ref = prev_rce = pre_last = stop_refs = cb_state = None  # type: ignore[assignment]
+            self = defer = d_cur = entry = ce = exc = tb = root_ref = prev_rce = pre_last = stop_refs = cb_state = None  # type: ignore[assignment]
 
-    def _on_root_destroy(self, event=None) -> None:
+    def _on_root_destroy(self, event=None, *, _again: bool = True) -> None:
         try:
             root: object = None
             rce: object = None
             cb_state: object = None
-            entered = False
-            try:
-                if event is not None and getattr(event, "widget", None) is not self.root:
-                    return
-                entered = True
+            done = False
+            owned = self._owned_root() if self._owned_root is not None else None
+            target_root = self.root if self.root is not None else owned
+            if event is None or getattr(event, "widget", None) is target_root:
                 self._root_destroyed = True
                 was_closing = self.closing
                 self.closing = True
-                root, bind_id, pre_existing = self.root, self._destroy_bind_id, self._pre_existing_children
+                root = target_root
+                bind_id = self._destroy_bind_id or self._pending_destroy_bind_id
+                post_cmd = self._post_destroy_cmd
+                pre_existing = self._pre_existing_children
+                self._pending_destroy_bind_id = None
                 step_err = _run_all(
                     self._camera_stop.set,
                     *([] if was_closing else [self._join_camera_thread]),
                     self._cancel_tick,
                     self._clear_tk_refs,
-                    lambda: _cleanup_destroyed_root(root, bind_id, pre_existing),
+                    lambda: _cleanup_destroyed_root(
+                        root, bind_id, pre_existing, skip_cmds=(post_cmd,) if post_cmd else ()
+                    ),
                 )
+                done = True
                 if step_err is not None:
                     raise step_err
-            except BaseException as exc:
-                if not entered and (event is None or getattr(event, "widget", None) is self.root):
-                    _try_ignore(lambda: self._on_root_destroy(event=None))
-                if root is None:
-                    root = self.root if self.root is not None else (self._owned_root() if self._owned_root is not None else None)
-                rce = getattr(root, "report_callback_exception", None) if root is not None else None
-                cb_state = getattr(rce, "_hand1_cb_state", None)
-                if isinstance(cb_state, dict):
-                    if cb_state.get("destroy_exc") is None:
-                        cb_state["destroy_exc"] = exc
-                    if isinstance(exc, KeyboardInterrupt):
-                        cb_state["interrupted"] = True
-                    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                        rtk = getattr(root, "tk", None)
-                        if _is_live_tkapp(rtk):
-                            try:
-                                rtk.quit()
-                            except Exception:  # noqa: BLE001, S110
-                                pass
-                        rtk = None
-                    return
-                raise
+        except BaseException as exc:
+            try:
+                did_done = done
+            except UnboundLocalError:
+                did_done = False
+            try:
+                cur_root = root
+            except UnboundLocalError:
+                cur_root = None
+            if cur_root is None:
+                cur_root = (
+                    self.root
+                    if self.root is not None
+                    else (self._owned_root() if self._owned_root is not None else None)
+                )
+            if _again and not did_done and (event is None or getattr(event, "widget", None) is cur_root):
+                _try_ignore(lambda: self._on_root_destroy(event=None, _again=False))
+            rce = getattr(cur_root, "report_callback_exception", None) if cur_root is not None else None
+            cb_state = getattr(rce, "_hand1_cb_state", None)
+            if isinstance(cb_state, dict):
+                if cb_state.get("destroy_exc") is None:
+                    cb_state["destroy_exc"] = exc
+                if isinstance(exc, KeyboardInterrupt):
+                    cb_state["interrupted"] = True
+                if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                    _quit_tk_root(cur_root)
+                return
+            raise
         finally:
-            root = event = rce = cb_state = None
+            self = root = cur_root = owned = target_root = event = rce = cb_state = None  # type: ignore[assignment]
 
     def _new_tk_var(self, var_cls, root, value):
         """Allocate and register a ``tkinter.Variable`` before calling ``__init__`` so a
@@ -1514,6 +1886,30 @@ class App:
         self.root = root
         self._owned_root = weakref.ref(root)
         self._destroy_bind_id = root.bind("<Destroy>", self._on_root_destroy, add="+")
+        if callable(getattr(root, "bindtags", None)) and callable(getattr(root, "bind_class", None)):
+            post_tag = f"_hand1_post_destroy_{id(root)}_{id(self)}"
+            app_ref = weakref.ref(self)
+            root_ref = self._owned_root
+            detach_box = self._detach_after_destroy_box
+            cmd_box = self._post_destroy_cmd_box
+
+            def _post_destroy(
+                event=None,
+                _ar=app_ref,
+                _rr=root_ref,
+                _tag=post_tag,
+                _db=detach_box,
+                _cb=cmd_box,
+            ) -> None:
+                _run_post_destroy(event, _ar, _rr, _tag, _db, _cb)
+
+            post_cmd = root.bind_class(post_tag, "<Destroy>", _post_destroy)
+            self._post_destroy_tag = post_tag
+            self._post_destroy_cmd = post_cmd
+            cmd_box[0] = post_cmd
+            cur_tags = root.bindtags()
+            if post_tag not in cur_tags:
+                root.bindtags((*cur_tags, post_tag))
         self.pose = dict(home)
         self.shown = dict(home)
         self.dirty = True
@@ -1682,19 +2078,27 @@ class App:
     def _unbind_root_destroy(self, *, _again: bool = True) -> None:
         try:
             bind_id, root = self._destroy_bind_id, self.root
+            post_tag, post_cmd = self._post_destroy_tag, self._post_destroy_cmd
             if bind_id and root is not None:
                 try:
                     root.unbind("<Destroy>", bind_id)
                 except Exception:  # noqa: BLE001, S110 - root already gone
                     pass
             self._destroy_bind_id = None
+            if (post_tag or post_cmd) and root is not None:
+                _delete_post_destroy_binding(root, post_tag, post_cmd, remove_tag=True)
+            self._post_destroy_tag = self._post_destroy_cmd = None
+            if self._post_destroy_cmd_box:
+                self._post_destroy_cmd_box[0] = None
         except BaseException:
             if _again:
                 _try_ignore(lambda: self._unbind_root_destroy(_again=False))
-            self._destroy_bind_id = None
+            self._destroy_bind_id = self._post_destroy_tag = self._post_destroy_cmd = None
+            if self._post_destroy_cmd_box:
+                self._post_destroy_cmd_box[0] = None
             raise
         finally:
-            bind_id = root = None
+            bind_id = post_tag = post_cmd = root = None
 
     def _restore_grid_weights(self, *, _again: bool = True) -> None:
         try:
@@ -1817,13 +2221,18 @@ class App:
                                 step
                                 for active, step in (
                                     (self._tick_after_id is not None, self._cancel_tick),
-                                    (bool(self._destroy_bind_id), self._unbind_root_destroy),
+                                    (
+                                        bool(self._destroy_bind_id or self._post_destroy_tag or self._post_destroy_cmd),
+                                        self._unbind_root_destroy,
+                                    ),
                                     (self._saved_grid_weights is not None, self._restore_grid_weights),
                                 )
                                 if active
                             )
                         )
                         first_exc = first_exc or err
+                    if self._root_destroyed and self._destroy_bind_id and self._pending_destroy_bind_id is None:
+                        self._pending_destroy_bind_id = self._destroy_bind_id
                     self._tick_after_id = self._destroy_bind_id = self._saved_grid_weights = self._pending_save_pose = None
                     if (
                         self._owned_vars
@@ -1897,6 +2306,8 @@ class App:
                 _try_ignore(lambda: self._clear_tk_refs(_again=False))
             raise
         finally:
+            if self._root_destroyed and self._destroy_bind_id and self._pending_destroy_bind_id is None:
+                self._pending_destroy_bind_id = self._destroy_bind_id
             self._tick_after_id = self._destroy_bind_id = self._saved_grid_weights = self._pending_save_pose = None
             self._owned_vars.clear()
             self.vars.clear()
@@ -2321,9 +2732,10 @@ class App:
 
     def _stop_hardware_and_link(self, *, _again: bool = True) -> None:
         """Stop camera, send hardware stop (X) before closing link, close link, and join camera.
-        Completes ``hc.stop()`` attempts (tolerating double interrupts) BEFORE closing ``self.link``,
+        Completes ``hc.stop()`` attempts (tolerating double interrupts) BEFORE closing the link,
+        retries link close once on ``BaseException`` before latching ``_link_close_failed``,
         never latches ``_hw_stopped = True`` on a closed-link error, and never re-retries plain
-        Exceptions across teardown layers."""
+        Exceptions across teardown layers (NEON-R41-6, CARBON-R41-4)."""
         try:
             first_exc: BaseException | None = None
             err: BaseException | None = None
@@ -2350,6 +2762,7 @@ class App:
                         except BaseException as exc:  # noqa: BLE001
                             first_exc = first_exc or exc
                             if attempt == 2:
+                                self._hw_stop_failed = True
                                 break
                 finally:
                     try:
@@ -2357,17 +2770,25 @@ class App:
                             _try_ignore(lambda: self._stop_hardware_and_link(_again=False))
                     finally:
                         try:
-                            if not self._link_closed and not self._link_close_failed:
+                            for attempt in range(2):
                                 try:
+                                    if self._link_closed or self._link_close_failed:
+                                        break
                                     self.link.close()
                                     self._link_closed = True
+                                    break
                                 except (LinkError, *_SERIAL_ERRORS):
                                     self._link_closed = True
+                                    break
                                 except Exception as exc:  # noqa: BLE001
                                     self._link_close_failed = True
                                     first_exc = first_exc or exc
+                                    break
                                 except BaseException as exc:  # noqa: BLE001
                                     first_exc = first_exc or exc
+                                    if attempt == 1:
+                                        self._link_close_failed = True
+                                        break
                         finally:
                             err = _retry_ki(self._join_camera_thread)
                             first_exc = first_exc or err
@@ -2414,21 +2835,31 @@ class App:
             raise
         finally:
             try:
-                self._finish_close(s)
-            except UnboundLocalError:
-                self._finish_close({})
-            finally:
                 try:
-                    if s:
-                        s["had_exc"] = True
-                        self._finish_close(s)
+                    self._finish_close(s)
                 except UnboundLocalError:
-                    pass
+                    self._finish_close({"had_exc": True})
+            except BaseException as fin_exc:
+                try:
+                    st2: dict[str, object] = s
+                except UnboundLocalError:
+                    st2 = {}
+                sids = st2.get("stop_ids", frozenset())
+                try:
+                    if st2 or self._needs_close_finish():
+                        st2["had_exc"] = True
+                        self._finish_close(st2)
+                finally:
+                    _clear_exc_locals(fin_exc, sids)  # type: ignore[arg-type]
+                    fin_exc = None
+                raise
+            finally:
                 self = s = defer = root = d_exc = pre_last = stop_ids = stop_refs = cb_state = None  # type: ignore[assignment]
 
     def _finish_close(self, st: dict[str, object]) -> None:
         try:
             defer: object = None
+            _ensure_defer(st)
             close_exc = st.get("close_exc")
             cleanup_exc: BaseException | None = None
             root = st.get("root")
@@ -2491,7 +2922,7 @@ class App:
                         finally:
                             had_exc = True
                             try:
-                                defer = st.pop("defer", None)
+                                defer = st.get("defer")
                                 if cleanup_exc is not None:
                                     _clear_exc_locals(cleanup_exc, sids)  # type: ignore[arg-type]
                                 if isinstance(close_exc, BaseException):
@@ -2518,24 +2949,41 @@ class App:
                             if defer is not None:
                                 defer._cleanup(deliver=not had_exc)  # type: ignore[union-attr]
         except BaseException:
-            _release_defer(locals().get("defer"), st)
+            try:
+                d_cur = defer
+            except UnboundLocalError:
+                d_cur = None
+            _release_defer(d_cur, st)
+            d_cur = None
             raise
         finally:
-            self = defer = close_exc = cleanup_exc = root = owned = pre_last_d = cb_st = refs = steps = None  # type: ignore[assignment]
+            self = defer = d_cur = close_exc = cleanup_exc = root = owned = pre_last_d = cb_st = refs = steps = None  # type: ignore[assignment]
 
 
-def _stop_hw_and_close_link(hc: HandClient, link, *, _again: bool = True) -> BaseException | None:
+def _stop_hw_and_close_link(
+    hc: HandClient,
+    link,
+    *,
+    _again: bool = True,
+    suppress_recovered_ki: bool = False,
+    ran_box: list[bool] | None = None,
+) -> None:
     """Send hardware stop (X) with up to 3 attempts on KeyboardInterrupt/SystemExit BEFORE
-    closing *link*, matching ``App._stop_hardware_and_link()``'s stop-before-close guarantee."""
+    closing *link*, matching ``App._stop_hardware_and_link()``'s stop-before-close guarantee,
+    and propagate *first_exc* unless a primary exception is already escaping and only a
+    recovered ``KeyboardInterrupt`` occurred (CARBON-R41-4)."""
     try:
         first_exc: BaseException | None = None
         hw_tried = False
+        hw_stopped = False
+        link_closed = link is None
         done = False
         try:
             for attempt in range(3):
                 try:
                     hw_tried = True
                     hc.stop()
+                    hw_stopped = True
                     break
                 except (HandError, LinkError, *_SERIAL_ERRORS):
                     break
@@ -2555,8 +3003,10 @@ def _stop_hw_and_close_link(hc: HandClient, link, *, _again: bool = True) -> Bas
                     for attempt in range(2):
                         try:
                             link.close()
+                            link_closed = True
                             break
                         except (LinkError, *_SERIAL_ERRORS):
+                            link_closed = True
                             break
                         except Exception as exc:  # noqa: BLE001
                             first_exc = first_exc or exc
@@ -2566,15 +3016,20 @@ def _stop_hw_and_close_link(hc: HandClient, link, *, _again: bool = True) -> Bas
                             if attempt == 1:
                                 break
                 done = True
-        return first_exc
-    except BaseException as exc:  # noqa: BLE001 - retry once on pre-loop interrupt
+                if ran_box is not None:
+                    ran_box[0] = True
+        if first_exc is not None and not (
+            suppress_recovered_ki and isinstance(first_exc, KeyboardInterrupt) and hw_stopped and link_closed
+        ):
+            raise first_exc
+    except BaseException:  # retry once on pre-loop interrupt then propagate
         try:
             already_done = done
         except UnboundLocalError:
             already_done = False
         if _again and not already_done:
-            _try_ignore(lambda: _stop_hw_and_close_link(hc, link, _again=False))
-        return exc
+            _try_ignore(lambda: _stop_hw_and_close_link(hc, link, _again=False, ran_box=ran_box))
+        raise
 
 
 def _finish_run_gui(
@@ -2586,8 +3041,8 @@ def _finish_run_gui(
 ) -> None:
     """Non-interruptible GUI teardown helper for ``_run_gui_body()``'s ``finally`` block.
     Enters ``_DeferSignals`` as its first guarded action so OS signals arriving during
-    teardown are deferred, runs hardware stop/link close/Tk teardown unconditionally even
-    if signal deferral entry fails, restores caller signal handlers and ``sys.last_*``,
+    teardown are blocked/deferred, runs hardware stop/link close/Tk teardown unconditionally
+    even if signal deferral entry fails, restores caller signal handlers and ``sys.last_*``,
     and cleans up ``_DeferSignals`` unconditionally."""
     try:
         defer: _DeferSignals | None = None
@@ -2597,6 +3052,9 @@ def _finish_run_gui(
         has_primary = True
         defer_entered = False
         try:
+            tib = st.get("tk_init_blocked")
+            if isinstance(tib, list):
+                _try_ignore(lambda: _unblock_sigset(tib))
             defer = _DeferSignals(suppress_delivery=True)
             try:
                 defer.__enter__()
@@ -2610,9 +3068,11 @@ def _finish_run_gui(
                 _root = st.get("root")
                 eb = st.get("escaping_box")
                 cb_st = st.get("cb_state")
+                ss = st.get("session_sig")
                 has_primary = (
                     bool(eb)
                     or (isinstance(cb_st, dict) and bool(cb_st.get("interrupted")))
+                    or (isinstance(ss, list) and bool(ss) and ss[0] is not None)
                     or not st
                     or bool(st.get("force_suppress"))
                 )
@@ -2626,20 +3086,27 @@ def _finish_run_gui(
                                 try:
                                     _teardown_app_root(_app, _root, getattr(_app, "_owned_widgets", ()))
                                 finally:
-                                    if (
-                                        (getattr(_app, "_hw_stopped", False) or getattr(_app, "_hw_stop_failed", False))
-                                        and (
-                                            getattr(_app, "_link_closed", False)
-                                            or getattr(_app, "_link_close_failed", False)
-                                        )
-                                        and not _needs_root_teardown(_root, bool(getattr(_app, "_root_destroyed", False)))
+                                    hw_done = not hasattr(_app, "_hw_stopped") or (
+                                        getattr(_app, "_hw_stopped", False) or getattr(_app, "_hw_stop_failed", False)
+                                    )
+                                    link_done = not hasattr(_app, "_link_closed") or (
+                                        getattr(_app, "_link_closed", False) or getattr(_app, "_link_close_failed", False)
+                                    )
+                                    if hw_done and link_done and not _needs_root_teardown(
+                                        _root, bool(getattr(_app, "_root_destroyed", False))
                                     ):
                                         st["teardown_ran"] = True
                         else:
                             try:
                                 if not st.get("hw_stopped"):
-                                    _stop_hw_and_close_link(hc, link)
-                                    st["hw_stopped"] = True
+                                    hw_ran = [False]
+                                    try:
+                                        _stop_hw_and_close_link(
+                                            hc, link, suppress_recovered_ki=bool(eb), ran_box=hw_ran
+                                        )
+                                    finally:
+                                        if hw_ran[0]:
+                                            st["hw_stopped"] = True
                             finally:
                                 try:
                                     if _root is not None and _needs_root_teardown(
@@ -2668,12 +3135,20 @@ def _finish_run_gui(
                             finally:
                                 if isinstance(cb_st, dict):
                                     cb_st["destroy_exc"] = None
-                                for k in ("app", "root", "escaping_box", "cb_state", "prev_signals"):
+                                for k in (
+                                    "app",
+                                    "root",
+                                    "escaping_box",
+                                    "cb_state",
+                                    "prev_signals",
+                                    "session_sig",
+                                    "tk_init_blocked",
+                                ):
                                     st.pop(k, None)
                                 if isinstance(run_state, dict):
                                     run_state["teardown_done"] = True
                                 st["done"] = True
-                                _app = _root = cb_st = eb = prev_sigs = restore_sigs = None
+                                _app = _root = cb_st = eb = ss = prev_sigs = restore_sigs = None
                                 gc.collect()
         except BaseException:
             _release_defer(defer)
@@ -2681,10 +3156,15 @@ def _finish_run_gui(
         if defer is not None:
             defer._cleanup(deliver=defer_entered and not has_primary)
     except BaseException:
-        _release_defer(locals().get("defer"))
+        try:
+            d_cur = defer
+        except UnboundLocalError:
+            d_cur = None
+        _release_defer(d_cur)
+        d_cur = None
         raise
     finally:
-        defer = _app = _root = cb_st = None  # type: ignore[assignment]
+        defer = d_cur = _app = _root = cb_st = None  # type: ignore[assignment]
 
 
 def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
@@ -2721,14 +3201,26 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
             st = {}
         try:
             if not st.get("teardown_done"):
-                defer = _DeferSignals(suppress_delivery=True)
-                try:
-                    defer.__enter__()
-                finally:
+                body_st = st.get("body_state")
+                pre_last_f = st.get("pre_last")
+                if isinstance(body_st, dict) and not body_st.get("done"):
+                    body_st["force_suppress"] = True
+                    _finish_run_gui(
+                        body_st,
+                        hc,
+                        link,
+                        pre_last_f if isinstance(pre_last_f, dict) else {},
+                        st,
+                    )
+                else:
+                    defer = _DeferSignals(suppress_delivery=True)
                     try:
-                        _stop_hw_and_close_link(hc, link)
+                        defer.__enter__()
                     finally:
-                        _try_ignore(lambda: defer._cleanup(deliver=False))
+                        try:
+                            _stop_hw_and_close_link(hc, link, suppress_recovered_ki=bool(st.get("unwound")))
+                        finally:
+                            _try_ignore(lambda: defer._cleanup(deliver=False))
         finally:
             pre_last_d = st.get("pre_last")
             try:
@@ -2736,13 +3228,16 @@ def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
                     _restore_sys_last(pre_last_d)
             finally:
                 unwound = bool(st.get("unwound"))
+                body_st = st.pop("body_state", None)
+                if isinstance(body_st, dict):
+                    body_st.clear()
                 if isinstance(pre_last_d, dict):
                     pre_last_d.clear()
                 refs = st.get("stop_refs")
                 if isinstance(refs, list):
                     refs.clear()
                 st.clear()
-                s = st = pre_last_d = refs = pre_last = None  # type: ignore[assignment]
+                s = st = pre_last_d = refs = pre_last = body_st = None  # type: ignore[assignment]
                 if unwound:
                     gc.collect()
 
@@ -2758,6 +3253,8 @@ def _run_gui_body(
 ) -> int:
     try:
         s: dict[str, object] = {}
+        if isinstance(run_state, dict):
+            run_state["body_state"] = s
         is_main = threading.current_thread() is threading.main_thread()
         prev_signals: dict[int, object] = {}
         if is_main:
@@ -2766,12 +3263,26 @@ def _run_gui_body(
         s["prev_signals"] = prev_signals
         escaping_box: list[BaseException] = []
         cb_state: dict[str, object] = {"interrupted": False, "had_exc": False, "destroy_exc": None}
-        s["escaping_box"], s["cb_state"] = escaping_box, cb_state
+        session_sig: list[int | None] = [None]
+        root_ref_box: list[weakref.ReferenceType[object] | None] = [None]
+        gui_handler = _make_gui_signal_handler(session_sig, root_ref_box)
+        s["escaping_box"], s["cb_state"], s["session_sig"] = escaping_box, cb_state, session_sig
         try:
             tk, _ttk = _import_tk()
             tk_cls = tk.Tk
             root: object = None
+            tk_init_blocked: list[frozenset[int]] = [frozenset()]
+            s["tk_init_blocked"] = tk_init_blocked
             try:
+                if is_main and prev_signals:
+                    non_ign = {
+                        sig_num
+                        for sig_num, h in prev_signals.items()
+                        if h != signal.SIG_IGN
+                        and h is not None
+                        and getattr(h, "_hand1_defer_owner", None) is None
+                    }
+                    _block_sigset(non_ign, tk_init_blocked)
                 if isinstance(tk_cls, type) and hasattr(tk_cls, "_loadtk"):
                     root = tk_cls.__new__(tk_cls)
                     root.master, root.children, root._tkloaded, root.tk = None, {}, False, None
@@ -2781,11 +3292,18 @@ def _run_gui_body(
                     root = tk_cls()
                     s["root"] = root
             finally:
-                if is_main and prev_signals:
-                    # Tk 9 on macOS installs C-level SIGINT/SIGTERM/SIGHUP handlers (Tcl_Exit(1)) in TkpInit;
-                    # re-assert Python / SIG_IGN handlers immediately even on mid-Tk.__init__ failure
-                    # so teardown is protected and all prior handlers are restored in finally (CARBON-R39-3).
-                    _reassert_gui_signals(prev_signals)
+                try:
+                    if is_main and prev_signals:
+                        # Tk 9 on macOS installs C-level SIGINT/SIGTERM/SIGHUP handlers (Tcl_Exit(1)) in TkpInit;
+                        # re-assert record-only / SIG_IGN / outer-deferral handlers immediately before unblocking
+                        # so neither Tk 9's C handler nor async exceptions can interrupt teardown (OPUS-R41-2).
+                        _reassert_gui_signals(prev_signals, gui_handler)
+                finally:
+                    _unblock_sigset(tk_init_blocked)
+            try:
+                root_ref_box[0] = weakref.ref(root)
+            except TypeError:
+                pass
             root.report_callback_exception = _make_safe_callback_exception_handler(weakref.ref(root), stop_ids, cb_state)
             root.title(title)
             with App(root, hc, link, camera) as app:
@@ -2801,11 +3319,23 @@ def _run_gui_body(
                         app.close()
 
                 root.protocol("WM_DELETE_WINDOW", _on_wm_delete)
-                try:
-                    root.mainloop()
-                except KeyboardInterrupt as kb_exc:
-                    _clear_exc_locals(kb_exc, stop_ids)
-                    cb_state["interrupted"] = True
+                if session_sig[0] is None:
+                    after_idle = getattr(root, "after_idle", None)
+                    if callable(after_idle):
+                        def _check_early_sig(_ss=session_sig, _rrb=root_ref_box) -> None:
+                            if _ss[0] is not None:
+                                ref = _rrb[0]
+                                _quit_tk_root(ref() if ref is not None else None)
+
+                        try:
+                            after_idle(_check_early_sig)
+                        except Exception:  # noqa: BLE001, S110
+                            pass
+                    try:
+                        root.mainloop()
+                    except KeyboardInterrupt as kb_exc:
+                        _clear_exc_locals(kb_exc, stop_ids)
+                        cb_state["interrupted"] = True
             if cb_state["interrupted"]:
                 raise KeyboardInterrupt
         except BaseException as body_exc:  # noqa: BLE001 - parked in escaping_box and re-raised after finally
@@ -2828,7 +3358,15 @@ def _run_gui_body(
                     if run_state is None or not run_state.get("teardown_done"):
                         _finish_run_gui({}, hc, link, pre_last, run_state)
             finally:
-                _on_wm_delete = app = root = s = None  # type: ignore[assignment]
+                try:
+                    root_ref_box[0] = None
+                except UnboundLocalError:
+                    pass
+                _on_wm_delete = app = root = s = gui_handler = root_ref_box = None  # type: ignore[assignment]
+    sig = session_sig[0]
+    if sig is not None and not (escaping_box and isinstance(escaping_box[0], (KeyboardInterrupt, SystemExit))):
+        session_sig[0] = None
+        _deliver_signal(sig, prev_signals)
     if escaping_box:
         raise escaping_box.pop()
     if cb_state["interrupted"]:
