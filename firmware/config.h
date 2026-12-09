@@ -52,28 +52,27 @@ struct JointConfig {
   int8_t sign;  // +1: a rising joint angle lengthens the pulse, -1: shortens it (decisions E9)
   float speed;  // the servo model's no-load speed at the bus voltage, servo degrees per second (decisions E8)
   uint8_t board, channel;  // PCA9685 index and output (decisions E1)
-  uint8_t coupled;  // 1: PIP drives DIP, 2: thumb MCP drives IP, 0: none
   float cross;  // servo degrees per degree of joint cross_from, signed (decisions L5)
   int8_t cross_from;  // the joint whose angle adds cross x (angle - its mid-range) to this servo, -1 for none
 };
 
 static const JointConfig JOINTS[NUM_JOINTS] = {
-    {"J01", "index_mcp_abd", -15.0f, 15.0f, 0.0f, 0.9f, -1, 687.5f, 0, 0, 0, 0.0f, -1},
-    {"J02", "index_mcp_flex", 0.0f, 90.0f, 0.0f, 0.6803f, -1, 687.5f, 0, 1, 0, 0.0f, -1},
-    {"J03", "index_pip_flex", 0.0f, 100.0f, 0.0f, 0.623f, -1, 687.5f, 0, 2, 1, 0.6803f, 1},
-    {"J04", "middle_mcp_abd", -10.0f, 10.0f, 0.0f, 0.9357f, -1, 687.5f, 0, 3, 0, 0.0f, -1},
-    {"J05", "middle_mcp_flex", 0.0f, 90.0f, 0.0f, 0.7138f, +1, 687.5f, 0, 4, 0, 0.0f, -1},
-    {"J06", "middle_pip_flex", 0.0f, 100.0f, 0.0f, 0.6524f, -1, 687.5f, 0, 5, 1, 0.7138f, 4},
-    {"J07", "ring_mcp_abd", -15.0f, 15.0f, 0.0f, 0.9f, +1, 687.5f, 0, 6, 0, 0.0f, -1},
-    {"J08", "ring_mcp_flex", 0.0f, 90.0f, 0.0f, 0.6817f, +1, 687.5f, 0, 7, 0, 0.0f, -1},
-    {"J09", "ring_pip_flex", 0.0f, 100.0f, 0.0f, 0.6237f, +1, 687.5f, 0, 8, 1, 0.6817f, 7},
-    {"J10", "pinky_mcp_abd", -20.0f, 20.0f, 0.0f, 0.7571f, +1, 687.5f, 0, 9, 0, 0.0f, -1},
-    {"J11", "pinky_mcp_flex", 0.0f, 90.0f, 0.0f, 0.5859f, -1, 687.5f, 0, 10, 0, 0.0f, -1},
-    {"J12", "pinky_pip_flex", 0.0f, 100.0f, 0.0f, 0.5352f, +1, 687.5f, 0, 11, 1, 0.5859f, 10},
-    {"J13", "thumb_cmc_rot", 0.0f, 90.0f, 0.0f, 1.5f, +1, 687.5f, 0, 12, 0, 0.0f, -1},
-    {"J14", "thumb_cmc_abd", 0.0f, 60.0f, 0.0f, 0.834f, +1, 687.5f, 0, 13, 0, 0.0f, -1},
-    {"J15", "thumb_mcp_flex", 0.0f, 80.0f, 0.0f, 0.7569f, -1, 687.5f, 0, 14, 2, -0.834f, 13},
-    {"J16", "wrist_pitch", -45.0f, 45.0f, 0.0f, 1.775f, -1, 364.9f, 0, 15, 0, 0.0f, -1},
-    {"J17", "wrist_yaw", -25.0f, 25.0f, 0.0f, 3.197f, -1, 364.9f, 1, 0, 0, 0.0f, -1},
-    {"J18", "forearm_roll", -90.0f, 90.0f, 0.0f, 1.0f, +1, 364.9f, 1, 1, 0, 0.0f, -1},
+    {"J01", "index_mcp_abd", -15.0f, 15.0f, 0.0f, 0.9f, -1, 687.5f, 0, 0, 0.0f, -1},
+    {"J02", "index_mcp_flex", 0.0f, 90.0f, 0.0f, 0.6803f, -1, 687.5f, 0, 1, 0.0f, -1},
+    {"J03", "index_pip_flex", 0.0f, 100.0f, 0.0f, 0.623f, -1, 687.5f, 0, 2, 0.6803f, 1},
+    {"J04", "middle_mcp_abd", -10.0f, 10.0f, 0.0f, 0.9357f, -1, 687.5f, 0, 3, 0.0f, -1},
+    {"J05", "middle_mcp_flex", 0.0f, 90.0f, 0.0f, 0.7138f, +1, 687.5f, 0, 4, 0.0f, -1},
+    {"J06", "middle_pip_flex", 0.0f, 100.0f, 0.0f, 0.6524f, -1, 687.5f, 0, 5, 0.7138f, 4},
+    {"J07", "ring_mcp_abd", -15.0f, 15.0f, 0.0f, 0.9f, +1, 687.5f, 0, 6, 0.0f, -1},
+    {"J08", "ring_mcp_flex", 0.0f, 90.0f, 0.0f, 0.6817f, +1, 687.5f, 0, 7, 0.0f, -1},
+    {"J09", "ring_pip_flex", 0.0f, 100.0f, 0.0f, 0.6237f, +1, 687.5f, 0, 8, 0.6817f, 7},
+    {"J10", "pinky_mcp_abd", -20.0f, 20.0f, 0.0f, 0.7571f, +1, 687.5f, 0, 9, 0.0f, -1},
+    {"J11", "pinky_mcp_flex", 0.0f, 90.0f, 0.0f, 0.5859f, -1, 687.5f, 0, 10, 0.0f, -1},
+    {"J12", "pinky_pip_flex", 0.0f, 100.0f, 0.0f, 0.5352f, +1, 687.5f, 0, 11, 0.5859f, 10},
+    {"J13", "thumb_cmc_rot", 0.0f, 90.0f, 0.0f, 1.5f, +1, 687.5f, 0, 12, 0.0f, -1},
+    {"J14", "thumb_cmc_abd", 0.0f, 60.0f, 0.0f, 0.834f, +1, 687.5f, 0, 13, 0.0f, -1},
+    {"J15", "thumb_mcp_flex", 0.0f, 80.0f, 0.0f, 0.7569f, -1, 687.5f, 0, 14, -0.834f, 13},
+    {"J16", "wrist_pitch", -45.0f, 45.0f, 0.0f, 1.775f, -1, 364.9f, 0, 15, 0.0f, -1},
+    {"J17", "wrist_yaw", -25.0f, 25.0f, 0.0f, 3.197f, -1, 364.9f, 1, 0, 0.0f, -1},
+    {"J18", "forearm_roll", -90.0f, 90.0f, 0.0f, 1.0f, +1, 364.9f, 1, 1, 0.0f, -1},
 };

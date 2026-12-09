@@ -33,17 +33,6 @@ uint16_t pulse_us(float s) {
   return (uint16_t)(us + 0.5f);
 }
 
-float coupled_deg(int j, float joint_deg) {
-  switch (JOINTS[j].coupled) {
-    case 1:
-      return PIP_DIP_RATIO * clamp_joint(j, joint_deg);
-    case 2:
-      return THUMB_IP_RATIO * clamp_joint(j, joint_deg);
-    default:
-      return 0.0f;
-  }
-}
-
 float approach(float from, float to, float max_step) {
   const float d = to - from;
   if (d > max_step) return from + max_step;

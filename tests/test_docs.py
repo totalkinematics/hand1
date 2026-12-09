@@ -1048,9 +1048,3 @@ def test_wiring_documents_v_sync_tag_64_char_cap():
     v_rows = [ln for ln in wiring.splitlines() if ln.startswith("| `V` |")]
     assert len(v_rows) == 1
     assert "1–64" in v_rows[0] and "ASCII alphanumeric" in v_rows[0], v_rows[0]
-
-
-
-
-
-

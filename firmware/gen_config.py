@@ -80,7 +80,7 @@ def _finite_real(name: str, v: object) -> float:
     except (OverflowError, ValueError, TypeError) as exc:
         raise ValueError(f"{name} must be a finite number, got {v!r}") from exc
     if not math.isfinite(fv):
-        raise ValueError(f"{name} must be finite, got {v!r}")
+        raise ValueError(f"{name} must be finite (got non-finite {v!r})")
     if abs(fv) > _FLOAT32_MAX:
         raise ValueError(f"{name} exceeds float32 range (+/-{_FLOAT32_MAX:g}), got {v!r}")
     if fv != 0.0 and abs(fv) < _FLOAT32_NORMAL_MIN:
@@ -90,20 +90,7 @@ def _finite_real(name: str, v: object) -> float:
 
 
 def _f(v: float) -> str:
-    if isinstance(v, bool):
-        raise ValueError(f"config float must not be bool: {v!r}")
-    if not isinstance(v, (numbers.Real, Decimal)):
-        raise ValueError(f"non-finite config float: {v!r}")
-    try:
-        fv = float(v)
-    except (OverflowError, ValueError, TypeError) as exc:
-        raise ValueError(f"non-finite config float: {v!r}") from exc
-    if not math.isfinite(fv):
-        raise ValueError(f"non-finite config float: {v!r}")
-    if abs(fv) > _FLOAT32_MAX or (fv != 0.0 and abs(fv) < _FLOAT32_NORMAL_MIN):
-        raise ValueError(f"config float out of binary32 range: {v!r}")
-    _f32(fv)
-    return f"{fv!r}f"
+    return f"{_finite_real('config float', v)!r}f"
 
 
 def _strict_int(name: str, v: object) -> int:
@@ -401,7 +388,6 @@ def render() -> str:
         "  int8_t sign;  // +1: a rising joint angle lengthens the pulse, -1: shortens it (decisions E9)",
         "  float speed;  // the servo model's no-load speed at the bus voltage, servo degrees per second (decisions E8)",
         "  uint8_t board, channel;  // PCA9685 index and output (decisions E1)",
-        "  uint8_t coupled;  // 1: PIP drives DIP, 2: thumb MCP drives IP, 0: none",
         "  float cross;  // servo degrees per degree of joint cross_from, signed (decisions L5)",
         "  int8_t cross_from;  // the joint whose angle adds cross x (angle - its mid-range) to this servo, -1 for none",
         "};",
@@ -410,11 +396,10 @@ def render() -> str:
     ]
     index_by_name = {j.name: idx for idx, j in enumerate(P.JOINTS)}
     for j in P.JOINTS:
-        coupled = 1 if j.name.endswith("_pip_flex") else 2 if j.name == "thumb_mcp_flex" else 0
         cross_from = index_by_name[j.cross_from] if j.cross_from else -1
         out.append(
             f'    {{"{j.code}", "{j.name}", {_f(j.lo)}, {_f(j.hi)}, {_f(j.home)}, {_f(j.ratio)}, {j.sign:+d}, '
-            f"{_f(P.SERVO_SPEED_DEG_PER_S[j.servo])}, {j.board}, {j.channel}, {coupled}, {_f(j.cross)}, {cross_from}}},"
+            f"{_f(P.SERVO_SPEED_DEG_PER_S[j.servo])}, {j.board}, {j.channel}, {_f(j.cross)}, {cross_from}}},"
         )
     out += ["};", ""]
     return "\n".join(out)

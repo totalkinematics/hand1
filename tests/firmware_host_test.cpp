@@ -96,9 +96,6 @@ static void test_mapping() {
   CHECK(near(sd(12, 0.0f, 0.0f), 90.0f - s13 * 67.5f));    // J13 thumb rotation, 1.5 ratio: 67.5 either side of centre
   CHECK(near(sd(12, 90.0f, 0.0f), 90.0f + s13 * 67.5f));
   CHECK(near(sd(17, 0.0f, 5.0f), 90.0f + s18 * 5.0f));     // calibration trim adds servo degrees, the way the joint rises
-  CHECK(near(coupled_deg(2, 100.0f), 70.0f));       // index PIP 100 -> DIP 70
-  CHECK(near(coupled_deg(14, 80.0f), 70.0f));       // thumb MCP 80 -> IP 70
-  CHECK(coupled_deg(1, 90.0f) == 0.0f);             // MCP flex drives nothing
 }
 
 // Decisions E9: every joint has a sign. A rising joint angle moves the pulse to the sign's side of the centre by

@@ -49,11 +49,8 @@ def _validate_command_line(line: object, *, allow_empty: bool) -> str:
     if (
         not isinstance(line, str)
         or (not allow_empty and not line)
-        or "\n" in line
-        or "\r" in line
-        or "\x00" in line
         or not line.isascii()
-        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in line)
+        or not line.isprintable()
     ):
         raise ValueError(f"not a single ASCII command line: {K._preview(line)}")
     return line
@@ -63,13 +60,7 @@ _MAX_TIMEOUT_S = 3600.0
 
 
 def _validate_port(port: object) -> str:
-    if (
-        not isinstance(port, str)
-        or not port
-        or not port.strip()
-        or not port.isprintable()
-        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in port)
-    ):
+    if not isinstance(port, str) or not port.strip() or not port.isprintable():
         raise ValueError(f"port must be a non-empty printable serial device path, got {K._preview(port)}")
     return port
 
@@ -186,12 +177,6 @@ class SimLink:
 class SerialLink:
     """USB CDC serial link to the Pico (115200 baud, one reply line per command)."""
 
-    _dirty_tx: bool = False
-    _sync_seq: int = 0
-    _closed: bool = False
-    _port_name: str | None = None
-    _serial_errors: tuple[type[BaseException], ...] = _SERIAL_ERRORS
-
     def __init__(self, port: str, baud: int | None = None, timeout_s: float = 0.05) -> None:
         port = _validate_port(port)
         baud_rate = _validate_baud(baud)
@@ -248,9 +233,6 @@ class SerialLink:
                 self.ser = None
             raise
 
-    def _errors(self) -> tuple[type[BaseException], ...]:
-        return getattr(self, "_serial_errors", _SERIAL_ERRORS)
-
     def poll(self) -> None:
         pass
 
@@ -279,7 +261,7 @@ class SerialLink:
                 timeout_changed = True
                 self.ser.timeout = budget
             for _ in range(64):
-                raw = self.ser.readline()
+                raw = self.ser.read_until(b"\n", P.REPLY_MAX_LEN + 2)
                 if not raw.endswith(b"\n"):
                     return raw
                 if raw.strip(b"\x00\r\n"):
@@ -294,7 +276,7 @@ class SerialLink:
             if timeout_changed:
                 try:
                     self.ser.timeout = prev
-                except self._errors():
+                except self._serial_errors:
                     pass
 
     def _flush_dirty_tx(self, timeout_s: float | None = None) -> None:
@@ -317,7 +299,7 @@ class SerialLink:
                 timeout_changed = True
                 self.ser.timeout = budget
             for _ in range(1024):
-                raw = self.ser.readline()
+                raw = self.ser.read_until(b"\n", P.REPLY_MAX_LEN + 2)
                 if not raw.endswith(b"\n"):
                     break
                 stripped = raw[:-2] if raw.endswith(b"\r\n") else raw[:-1]
@@ -342,11 +324,11 @@ class SerialLink:
             if timeout_changed:
                 try:
                     self.ser.timeout = prev
-                except self._errors():
+                except self._serial_errors:
                     pass
         try:
             self.ser.reset_output_buffer()
-        except self._errors():
+        except self._serial_errors:
             pass
         port = self._port_name or getattr(self.ser, "port", None)
         port_prefix = f"{port}: " if isinstance(port, str) and port else ""
@@ -359,10 +341,10 @@ class SerialLink:
         _validate_command_line(line, allow_empty=True)
         effective_timeout = _validate_timeout_s(self.timeout_s if timeout_s is None else timeout_s)
         req_timeout = None if timeout_s is None else effective_timeout
-        if self._closed or getattr(self, "ser", None) is None:
+        if self._closed or self.ser is None:
             raise LinkError("serial link is closed")
         payload = (line + "\n").encode("ascii")
-        serial_errors = self._errors()
+        serial_errors = self._serial_errors
         try:
             if self._dirty_tx:
                 self._flush_dirty_tx(req_timeout)
@@ -404,14 +386,13 @@ class SerialLink:
     def close(self) -> None:
         if self._closed:
             return
-        ser = getattr(self, "ser", None)
+        ser = self.ser
         if ser is None:
             self._closed = True
             return
-        errors = self._errors()
         try:
             ser.close()
-        except errors as exc:
+        except self._serial_errors as exc:
             raise LinkError(f"close failed: {exc}") from exc
         finally:
             self._closed = True

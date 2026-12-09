@@ -427,7 +427,7 @@ def test_empty_line_silent_in_replay_sim_and_links_matching_firmware_ino(tmp_pat
                     self.rx.append((rep + "\r\n").encode("ascii"))
             return len(data)
 
-        def readline(self) -> bytes:
+        def read_until(self, expected: bytes = b"\n", size: int | None = None) -> bytes:
             return self.rx.pop(0) if self.rx else b""
 
     ser_link = _make_serial_link(ExactBlankPort())
@@ -541,7 +541,7 @@ class _LatePort:
             elif raw_ln:
                 self.pending.append(b"OK " + raw_ln.strip() + b"\r\n")
 
-    def readline(self) -> bytes:
+    def read_until(self, expected: bytes = b"\n", size: int | None = None) -> bytes:
         if self.late:  # the timeout passes, then the reply turns up
             self.late = False
             self.inbox.extend(self.pending)
@@ -560,10 +560,20 @@ class _LatePort:
 
 
 def _make_serial_link(port: object) -> SerialLink:
-    link = SerialLink.__new__(SerialLink)
-    link.timeout_s = 0.05
+    import contextlib
+    import unittest.mock as mock
+
+    import serial
+
+    reset_cm = (
+        mock.patch.object(port, "reset_input_buffer", lambda: None)
+        if hasattr(port, "reset_input_buffer")
+        else contextlib.nullcontext()
+    )
+    with mock.patch.object(serial, "Serial", lambda *_a, **_kw: port), mock.patch("time.sleep"), reset_cm:
+        link = SerialLink("/dev/null", timeout_s=0.05)
     link._dirty_tx = False
-    link.ser = port
+    link._sync_seq = 0
     return link
 
 
@@ -577,7 +587,7 @@ def test_a_late_reply_does_not_answer_the_next_command():
 
 def test_a_reply_cut_short_by_the_timeout_is_a_comm_drop():
     class Cut(_LatePort):
-        def readline(self) -> bytes:
+        def read_until(self, expected: bytes = b"\n", size: int | None = None) -> bytes:
             return b"Q 1 no"
 
     link = _make_serial_link(Cut())
@@ -617,7 +627,7 @@ def test_in_flight_late_err_after_read_timeout_cannot_fake_enable_refusal(monkey
                     self.in_flight.append((rep + "\r\n").encode("ascii"))
             return len(data)
 
-        def readline(self) -> bytes:
+        def read_until(self, expected: bytes = b"\n", size: int | None = None) -> bytes:
             if self.delay_first:
                 self.delay_first = False
                 return b""  # read timeout while 'ERR unknown joint\r\n' is still in flight
@@ -1105,9 +1115,9 @@ def test_serial_waits_fit_inside_the_firmware_timeout(monkeypatch):
             self.waits: list[float] = []
             made.update(kw)
 
-        def readline(self) -> bytes:
+        def read_until(self, expected: bytes = b"\n", size: int | None = None) -> bytes:
             self.waits.append(self.timeout)
-            return super().readline()
+            return super().read_until(expected, size)
 
     monkeypatch.setattr(serial, "Serial", Port)
     monkeypatch.setattr("time.sleep", lambda s: None)

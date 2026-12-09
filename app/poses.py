@@ -49,7 +49,7 @@ def _validate_pose_name(name: object, *, strip: bool = False, prefix: str = "", 
     clean = name.strip() if strip else name
     if not clean or clean != clean.strip():
         raise ValueError(f"{prefix}pose name is empty or has leading/trailing whitespace: {K._preview(name)}{suffix}")
-    if not clean.isprintable() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in clean):
+    if not clean.isprintable():
         raise ValueError(f"{prefix}pose name contains control or non-printable characters: {K._preview(name)}{suffix}")
     return clean
 

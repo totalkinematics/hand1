@@ -26,9 +26,9 @@ FQBN = "rp2040:rp2040:rpipico"
 
 
 def config_rows(text: str) -> list[tuple[str, ...]]:
-    """The joint rows of a config.h: code, name, lo, hi, home, ratio, sign, speed, board, channel, coupled, cross, cross_from."""
+    """The joint rows of a config.h: code, name, lo, hi, home, ratio, sign, speed, board, channel, cross, cross_from."""
     return re.findall(
-        r'\{"(J\d\d)", "(\w+)", (-?[\d.]+)f, (-?[\d.]+)f, (-?[\d.]+)f, ([\d.]+)f, ([+-]1), ([\d.]+)f, (\d), (\d+), (\d), (-?[\d.]+)f, (-?\d+)\}',
+        r'\{"(J\d\d)", "(\w+)", (-?[\d.]+)f, (-?[\d.]+)f, (-?[\d.]+)f, ([\d.]+)f, ([+-]1), ([\d.]+)f, (\d), (\d+), (-?[\d.]+)f, (-?\d+)\}',
         text,
     )
 
@@ -85,7 +85,7 @@ def test_config_h_joint_table_matches_parameters():
     rows = config_rows(text)
     assert len(rows) == len(P.JOINTS) == 18
     for row, j in zip(rows, P.JOINTS):
-        code, name, lo, hi, home, ratio, sign, speed, board, ch, _, cross, cross_from = row
+        code, name, lo, hi, home, ratio, sign, speed, board, ch, cross, cross_from = row
         assert (code, name) == (j.code, j.name)
         assert (float(lo), float(hi), float(home), float(ratio)) == (j.lo, j.hi, j.home, j.ratio)
         assert float(ratio) > 0 and sign in ("+1", "-1"), f"{j.code}: the ratio is a magnitude and the direction is the sign's (decisions E9)"
@@ -95,7 +95,7 @@ def test_config_h_joint_table_matches_parameters():
         assert float(cross) == j.cross and int(cross_from) == ([k.name for k in P.JOINTS].index(j.cross_from) if j.cross_from else -1), f"{j.code}: the cross term (decisions L5)"
     from app import sim
 
-    assert [int(row[12]) for row in rows] == [sim._cross_from(P.JOINTS, k) for k in range(len(P.JOINTS))]
+    assert [int(row[11]) for row in rows] == [sim._cross_from(P.JOINTS, k) for k in range(len(P.JOINTS))]
     assert f"#define COMMAND_TIMEOUT_MS {P.COMMAND_TIMEOUT_MS}" in text
     assert f"#define RAIL_SENSE_PIN {P.RAIL_SENSE_PIN}" in text, "the servo rail sense (decisions E11)"
     assert f"#define RAIL_DIVIDER {float(P.RAIL_DIVIDER)!r}f" in text and f"#define RAIL_MIN_V {float(P.RAIL_MIN_V)!r}f" in text
