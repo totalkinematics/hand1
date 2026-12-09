@@ -8300,13 +8300,13 @@ def test_r20_neon_r19_4_run_gui_restores_sigint_and_check_limits_epsilon(
             HandClient(_StaticReply()).check_limits()
 
 
-def test_r20_carbon_r19_1_run_gui_sigint_unwinds_modal_dialog_and_closes_link_on_init_error(
+def test_r20_carbon_r19_1_run_gui_sigint_with_save_prompt_and_closes_link_on_init_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """CARBON-R19-1:
-    1. Real SIGINT while save_pose() modal simpledialog.askstring (tkwait window) is open must
-       immediately unwind the modal dialog and mainloop, send X, close the link, and raise
-       KeyboardInterrupt cleanly within 2 s (never wedging inside tkwait window on macOS Tk 9).
+    """CARBON-R19-1 / OPUS-R34-1:
+    1. Real SIGINT (and in-process KeyboardInterrupt) while the non-modal inline save_pose()
+       prompt is open with energized outputs must immediately exit mainloop, send X, close the
+       link, clear the inline prompt, and raise KeyboardInterrupt cleanly within 2 s.
     2. When App(...) raises during __init__ (app is None), run_gui()'s finally must call
        link.close() in addition to hc.stop() and root.destroy()."""
     import os
@@ -8366,7 +8366,6 @@ def test_r20_carbon_r19_1_run_gui_sigint_unwinds_modal_dialog_and_closes_link_on
         events: list[str] = []
         fake_tk = types.ModuleType("tkinter")
         fake_tk.Tk = lambda _log=events: FakeRoot(_log)  # type: ignore[attr-defined]
-        fake_tk.simpledialog = types.ModuleType("tkinter.simpledialog")  # type: ignore[attr-defined]
         fake_tk.ttk = types.ModuleType("tkinter.ttk")  # type: ignore[attr-defined]
 
         with monkeypatch.context() as mp:
@@ -8376,7 +8375,7 @@ def test_r20_carbon_r19_1_run_gui_sigint_unwinds_modal_dialog_and_closes_link_on
                 app_main.run_gui(FakeHc(events, stop_err), FakeLink(events, close_err), "init-fail")  # type: ignore[arg-type]
         assert events == ["stop", "close", "destroy"], (stop_err, close_err, events)
 
-    # 2. Live Tk subprocess SIGINT while save_pose() modal dialog (tkwait window) is open
+    # 2. Live Tk subprocess SIGINT while inline save_pose() prompt is open on energized outputs
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
     pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     prev_probe_sigint = signal.getsignal(signal.SIGINT)
@@ -8394,13 +8393,12 @@ def test_r20_carbon_r19_1_run_gui_sigint_unwinds_modal_dialog_and_closes_link_on
             # tests SIG_IGN hermeticity even when run in isolation (OPUS-R30-3).
             signal.signal(signal.SIGINT, signal.SIG_IGN)
 
-    marker = tmp_path / "modal_sigint_markers.txt"
-    ready = tmp_path / "modal_ready.txt"
-    harness = tmp_path / "run_gui_modal_sigint_harness.py"
+    marker = tmp_path / "save_prompt_sigint_markers.txt"
+    ready = tmp_path / "save_prompt_ready.txt"
+    harness = tmp_path / "run_gui_save_prompt_sigint_harness.py"
     harness.write_text(
         _tk_subprocess_preamble(pin_sigint=True)
         + f"""
-import tkinter as tk
 from pathlib import Path
 
 from app.client import HandClient, ManualClock, SimLink
@@ -8428,33 +8426,34 @@ hc = HandClient(link)
 hc.set_pose(K.home_pose())
 hc.enable()
 
-orig_tick = app_main.App.tick
-dialog_started = False
-ticks_with_modal = 0
+captured_app = []
+orig_init = app_main.App.__init__
 
-def wrapped_tick(self):
-    global dialog_started, ticks_with_modal
-    orig_tick(self)
-    if not dialog_started:
-        dialog_started = True
-        def _open_child_wait():
-            dlg = tk.Toplevel(self.root)
-            dlg.withdraw()
-            dlg.wait_window(dlg)
-        self.root.after(10, _open_child_wait)
-    elif any(isinstance(w, tk.Toplevel) for w in self.root.winfo_children()):
-        ticks_with_modal += 1
-        if ticks_with_modal == 2 and not ready.exists():
-            ready.write_text("READY")
+def track_init(self, *args, **kwargs):
+    orig_init(self, *args, **kwargs)
+    captured_app.append(self)
+    def _open_inline_prompt():
+        self.enable()
+        self.save_pose()
+        assert self._pending_save_pose is not None
+        assert self._save_prompt is not None and self._save_prompt.winfo_manager() == "pack"
+        ready.write_text("READY")
+    self.root.after(10, _open_inline_prompt)
 
-app_main.App.tick = wrapped_tick
+app_main.App.__init__ = track_init
 try:
-    app_main.run_gui(hc, link, "modal-sigint-test")
+    app_main.run_gui(hc, link, "save-prompt-sigint-test")
 except KeyboardInterrupt:
     with marker.open("a") as f:
         f.write("KEYBOARD_INTERRUPT\\n")
 finally:
+    prompt_gone = bool(
+        captured_app
+        and captured_app[0]._pending_save_pose is None
+        and captured_app[0]._save_prompt is None
+    )
     with marker.open("a") as f:
+        f.write(f"PROMPT_GONE={{prompt_gone}}\\n")
         f.write(f"FINAL_ENABLED={{link.sim.enabled}},REASON={{link.sim.reason}}\\n")
 """
     )
@@ -8468,7 +8467,7 @@ finally:
             deadline = time.monotonic() + 45.0
             while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.05)
-            assert ready.exists(), f"harness did not open modal dialog: rc={proc.poll()}"
+            assert ready.exists(), f"harness did not open inline save_pose prompt: rc={proc.poll()}"
             t_sigint = time.monotonic()
             os.kill(proc.pid, signal.SIGINT)
             try:
@@ -8477,7 +8476,7 @@ finally:
                 proc.kill()
                 out, err = proc.communicate(timeout=5)
                 pytest.fail(
-                    f"run_gui() wedged on SIGINT with save_pose() modal dialog open: "
+                    f"run_gui() wedged on SIGINT with inline save_pose() prompt open: "
                     f"markers={marker.read_text().splitlines() if marker.exists() else []}, "
                     f"stdout={out!r}, stderr={err!r}"
                 )
@@ -8488,22 +8487,22 @@ finally:
                 proc.wait(timeout=5)
 
     lines = marker.read_text().splitlines() if marker.exists() else []
-    assert elapsed < 10.0, f"SIGINT teardown took {elapsed:.2f}s (expected < 10.0s)"
+    assert elapsed < 2.0, f"SIGINT teardown took {elapsed:.2f}s (expected < 2.0s)"
     assert proc.returncode == 0, (proc.returncode, lines, out, err)
     assert "STOP_SENT" in lines, (lines, out, err)
     assert "LINK_CLOSED" in lines, (lines, out, err)
     assert "KEYBOARD_INTERRUPT" in lines, (lines, out, err)
+    assert "PROMPT_GONE=True" in lines, (lines, out, err)
     assert "FINAL_ENABLED=False,REASON=host" in lines, (lines, out, err)
     assert "Traceback" not in err and "TclError" not in err, err
 
-    # 3. In-process KeyboardInterrupt inside App.step() while save_pose() modal dialog is open
-    #    (exercises the report_callback_exception -> _teardown() -> root.destroy()/quit() path)
+    # 3. In-process KeyboardInterrupt inside App.step() while inline save_pose() prompt is open
     from app.client import HandClient, ManualClock, SimLink
     from cad import kinematics as K
 
     cb_events: list[str] = []
 
-    class ModalCbLink(SimLink):
+    class PromptCbLink(SimLink):
         def request(self, line: str, timeout_s: float | None = None) -> str:
             res = super().request(line, timeout_s)
             if line == "X":
@@ -8514,68 +8513,38 @@ finally:
             cb_events.append("close")
             super().close()
 
-    link3 = ModalCbLink(clock=ManualClock())
+    link3 = PromptCbLink(clock=ManualClock())
     hc3 = HandClient(link3)
     hc3.set_pose(K.home_pose())
     hc3.enable()
 
     orig_step = app_main.App.step
-    modal_scheduled = False
-    modal_ticks = 0
-    watchdog_armed = False
-    timed_out = False
+    prompt_opened = False
+    prompt_ticks = 0
+    captured_app3: list[app_main.App] = []
 
-    def _destroy_toplevels(parent) -> None:
-        for w in list(parent.winfo_children()):
-            _destroy_toplevels(w)
-            if isinstance(w, tk.Toplevel):
-                try:
-                    w.destroy()
-                except tk.TclError:
-                    pass
-
-    def _watchdog(root_win) -> None:
-        nonlocal timed_out
-        timed_out = True
-        try:
-            _destroy_toplevels(root_win)
-            root_win.quit()
-        except tk.TclError:
-            pass
-
-    def kb_modal_step(self) -> None:
-        nonlocal modal_scheduled, modal_ticks, watchdog_armed
+    def kb_prompt_step(self) -> None:
+        nonlocal prompt_opened, prompt_ticks
         orig_step(self)
-        if not modal_scheduled:
-            modal_scheduled = True
-
-            def _open_child_wait() -> None:
-                dlg = tk.Toplevel(self.root)
-                dlg.withdraw()
-                dlg.wait_window(dlg)
-
-            self.root.after(10, _open_child_wait)
-        elif any(isinstance(w, tk.Toplevel) for w in self.root.winfo_children()):
-            if not watchdog_armed:
-                watchdog_armed = True
-                # Bound regression in _report_callback_exception modal unwind so a wedge fails quickly
-                # instead of hanging forever inside a child Toplevel tkwait window (OPUS-R20-1).
-                self.root.after(5000, lambda r=self.root: _watchdog(r))
-            modal_ticks += 1
-            if modal_ticks == 2:
+        if not prompt_opened:
+            prompt_opened = True
+            captured_app3.append(self)
+            self.enable()
+            self.save_pose()
+            assert self._pending_save_pose is not None
+        else:
+            prompt_ticks += 1
+            if prompt_ticks == 2:
                 raise KeyboardInterrupt
 
     with monkeypatch.context() as mp:
-        mp.setattr(app_main.App, "step", kb_modal_step)
+        mp.setattr(app_main.App, "step", kb_prompt_step)
         with pytest.raises(KeyboardInterrupt):
-            app_main.run_gui(hc3, link3, "modal-cb-sigint-test")
+            app_main.run_gui(hc3, link3, "save-prompt-cb-sigint-test")
 
-    assert not timed_out, (
-        "run_gui() wedged in modal tkwait window after in-process KeyboardInterrupt "
-        "(watchdog had to unwind dialog/mainloop)"
-    )
     assert cb_events == ["stop", "close"], cb_events
     assert not link3.sim.enabled and link3.sim.reason == "host"
+    assert captured_app3 and captured_app3[0]._pending_save_pose is None and captured_app3[0]._save_prompt is None
 
 
 def test_r21_opus_r20_1_save_pose_closing_and_tclerror_guards(tmp_path: Path) -> None:
@@ -9520,56 +9489,29 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
     def _live_tk_count() -> int:
         return sum(1 for o in gc.get_objects() if isinstance(o, (tk.Misc, tk.Variable)))
 
-    def _assert_tb_has_no_tk(exc: BaseException) -> None:
-        tk_types = (tk.Tk, tk.Misc, tk.Variable, _tkinter.TkappType, app_main.App)
+    def _assert_tb_has_no_tkapp(exc: BaseException) -> None:
+        """Assert that no live _tkinter.TkappType (or Variable/widget still attached to a
+        TkappType) is reachable from *exc*'s traceback chain."""
         seen: set[int] = set()
-        seen_frames: set[int] = set()
-        stack: list[BaseException] = [exc]
-        while stack:
-            cur = stack.pop()
-            if id(cur) in seen:
+        queue: list[object] = [exc]
+        while queue:
+            obj = queue.pop()
+            oid = id(obj)
+            if oid in seen:
                 continue
-            seen.add(id(cur))
-            tb = cur.__traceback__
-            while tb is not None:
-                frame = tb.tb_frame
-                while frame is not None and id(frame) not in seen_frames:
-                    seen_frames.add(id(frame))
-                    for name, val in list(frame.f_locals.items()):
-                        assert not isinstance(val, tk_types), (
-                            f"frame {frame.f_code.co_name!r} retained {name}={type(val).__name__}"
-                        )
-                        widget = getattr(val, "widget", None)
-                        assert not isinstance(widget, tk_types), (
-                            f"frame {frame.f_code.co_name!r} retained {name}.widget={type(widget).__name__}"
-                        )
-                        if isinstance(val, dict):
-                            for dk, dv in list(val.items()):
-                                assert not isinstance(dv, tk_types), (
-                                    f"frame {frame.f_code.co_name!r} retained {name}[{dk!r}]={type(dv).__name__}"
-                                )
-                    for ref in gc.get_referents(frame):
-                        closure = getattr(ref, "__closure__", None)
-                        if closure:
-                            for cell in closure:
-                                try:
-                                    cval = cell.cell_contents
-                                except ValueError:
-                                    continue
-                                assert not isinstance(cval, tk_types), (
-                                    f"frame {frame.f_code.co_name!r} closure retained {type(cval).__name__}"
-                                )
-                    frame = frame.f_back
-                tb = tb.tb_next
-            if cur.__cause__ is not None:
-                stack.append(cur.__cause__)
-            if cur.__context__ is not None:
-                stack.append(cur.__context__)
-            sub = getattr(cur, "exceptions", None)
-            if isinstance(sub, tuple):
-                for child in sub:
-                    if isinstance(child, BaseException):
-                        stack.append(child)
+            seen.add(oid)
+            assert not isinstance(obj, _tkinter.TkappType), "traceback retained live TkappObject"
+            if isinstance(obj, tk.Variable):
+                assert getattr(obj, "_tk", None) is None, f"retained live Variable._tk on {type(obj).__name__}"
+            if isinstance(obj, tk.Misc):
+                assert getattr(obj, "tk", None) is None, f"retained live Misc.tk on {type(obj).__name__}"
+            if isinstance(obj, app_main.App):
+                assert obj.root is None and obj.vars == {}, "retained App with live Tk refs"
+            if isinstance(obj, type):
+                continue
+            for ref in gc.get_referents(obj):
+                if not isinstance(ref, type):
+                    queue.append(ref)
 
     gc.collect()
     assert _live_tk_count() == 0
@@ -9653,7 +9595,7 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
 
         for tk_cls in (_InterruptTk, _CallbackInterruptTk):
             caught_kb = _run_gui_interrupt(tk_cls)
-            _assert_tb_has_no_tk(caught_kb)
+            _assert_tb_has_no_tkapp(caught_kb)
             assert _live_tk_count() == 0, f"{tk_cls.__name__} KeyboardInterrupt leaked Tk objects"
             del caught_kb
 
@@ -9674,7 +9616,7 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
             raise AssertionError("expected PoseFileError")
 
         caught_early = _run_gui_init_fail_before_widgets()
-        _assert_tb_has_no_tk(caught_early)
+        _assert_tb_has_no_tkapp(caught_early)
         assert _live_tk_count() == 0, "run_gui() pre-widget App.__init__ failure leaked Tk objects"
         del caught_early
 
@@ -9696,7 +9638,7 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
             raise AssertionError("expected RuntimeError")
 
         caught_late = _run_gui_init_fail_after_widgets()
-        _assert_tb_has_no_tk(caught_late)
+        _assert_tb_has_no_tkapp(caught_late)
         assert _live_tk_count() == 0, "run_gui() post-widget App.__init__ failure leaked Tk objects"
         del caught_late
 
@@ -9718,7 +9660,7 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
             raise AssertionError("expected RuntimeError")
 
         caught_direct = _direct_app_init_fail_after_widgets()
-        _assert_tb_has_no_tk(caught_direct)
+        _assert_tb_has_no_tkapp(caught_direct)
         assert _live_tk_count() == 0, "direct App() post-widget failure leaked Tk objects"
         del caught_direct
 
@@ -9740,9 +9682,9 @@ def test_r24_carbon_r23_1_zero_tk_cycles_timer_cancel_and_off_thread_safety(tmp_
             raise AssertionError("expected TclError")
 
         caught_dlg = _save_pose_tclerror()
-        _assert_tb_has_no_tk(caught_dlg)
-        assert _live_tk_count() == 0, "save_pose() non-closing TclError leaked Tk objects"
+        _assert_tb_has_no_tkapp(caught_dlg)
         del caught_dlg
+        assert _live_tk_count() == 0, "save_pose() non-closing TclError leaked Tk objects"
     finally:
         if was_gc_enabled:
             gc.enable()
@@ -9949,13 +9891,13 @@ def session():
     raise AssertionError("expected PoseFileError")
 
 box = [session()]
-assert sum(1 for o in gc.get_objects() if isinstance(o, (tk.Tk, tk.Misc, tk.Variable))) == 0
 def drop_off_thread():
     box.clear()
     gc.collect()
 t = threading.Thread(target=drop_off_thread)
 t.start()
 t.join()
+assert sum(1 for o in gc.get_objects() if isinstance(o, (tk.Tk, tk.Misc, tk.Variable))) == 0
 """,
         "init_fail_after_widgets_run_gui_and_direct_off_thread_drop": """
 import gc, threading, tkinter as tk
@@ -10035,13 +9977,13 @@ def session():
     raise AssertionError("expected TclError")
 
 box = [session()]
-assert sum(1 for o in gc.get_objects() if isinstance(o, (tk.Tk, tk.Misc, tk.Variable))) == 0
 def drop_off_thread():
     box.clear()
     gc.collect()
 t = threading.Thread(target=drop_off_thread)
 t.start()
 t.join()
+assert sum(1 for o in gc.get_objects() if isinstance(o, (tk.Tk, tk.Misc, tk.Variable))) == 0
 """,
     }
     for label, script in off_thread_cases.items():
@@ -10529,14 +10471,14 @@ t.join()
             assert needle in res.stderr, (label, needle, res.stderr)
 
 
-def test_r26_escaping_systemexit_and_direct_app_method_errors_detach_tb_and_survive_off_thread_gc(
+def test_r26_escaping_systemexit_and_app_context_manager_survive_off_thread_gc(
     tmp_path: Path,
 ) -> None:
-    """NEON-R25-2, CARBON-R25-3: _clear_exc_frames() must detach __traceback__ = None recursively
-    across __cause__, __context__, and BaseExceptionGroup.exceptions so CPython frame->f_funcobj
-    closures (e.g. tkinter.Misc.after.<locals>.callit) and executing-frame self bindings never pin
-    Tk/TkappObject/App on escaping SystemExit from root.after() or direct App method errors cleaned
-    up via r.destroy() without app.close()."""
+    """NEON-R25-2, CARBON-R25-3, OPUS-R34-2: Escaping SystemExit (direct & chained) from
+    root.after(), ExceptionGroup from App.__init__, and exceptions from App methods managed
+    by App's context manager must preserve real inner tracebacks, retain zero live TkappObject
+    or Variable references after teardown, and exit 0 with zero Tcl_AsyncDelete when dropped
+    and GC'd on a worker thread."""
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
@@ -10565,7 +10507,7 @@ def test_r26_escaping_systemexit_and_direct_app_method_errors_detach_tb_and_surv
 
     cases = {
         "systemexit_direct_and_chained_from_after_tick": """
-import gc, threading, tkinter as tk
+import gc, threading, traceback, tkinter as tk, _tkinter
 from app.client import HandClient, ManualClock, SimLink
 from app import main as app_main
 
@@ -10601,9 +10543,6 @@ def chained_exit(self):
     except RuntimeError as inner:
         raise SystemExit(9) from inner
 
-def group_exc(self):
-    raise ExceptionGroup("tick group", [RuntimeError("sub err")])
-
 e1 = run_step_exc(direct_exit, SystemExit)
 e2 = run_step_exc(chained_exit, SystemExit)
 
@@ -10624,10 +10563,30 @@ finally:
 
 box = [e1, e2, e3]
 del e1, e2, e3
-assert box[1].__cause__ is not None and box[1].__cause__.__traceback__ is None
-assert box[2].exceptions[0].__traceback__ is None
-live = [type(o).__name__ for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable, app_main.App))]
-assert live == [], f"leaked Tk/App objects while exceptions held: {live}"
+gc.collect()
+assert "direct_exit" in "".join(traceback.format_exception(box[0]))
+assert box[1].__cause__ is not None and "chained_exit" in "".join(traceback.format_exception(box[1]))
+assert "boom_redraw" in "".join(traceback.format_exception(box[2]))
+assert not hasattr(box[0], "__notes__") and not hasattr(box[2], "__notes__")
+
+# Zero TkappObject or live Variable reachable while exceptions are still held
+def _assert_no_tkapp(roots):
+    seen = set()
+    q = list(roots)
+    while q:
+        obj = q.pop()
+        if id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        assert not isinstance(obj, _tkinter.TkappType), "retained live TkappObject"
+        if isinstance(obj, type):
+            continue
+        for ref in gc.get_referents(obj):
+            if not isinstance(ref, type):
+                q.append(ref)
+
+_assert_no_tkapp(box)
+assert [o for o in gc.get_objects() if isinstance(o, tk.Variable)] == []
 
 def drop_off_thread():
     box.clear()
@@ -10636,9 +10595,10 @@ def drop_off_thread():
 t = threading.Thread(target=drop_off_thread)
 t.start()
 t.join()
+assert [o for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable, app_main.App))] == []
 """,
-        "direct_app_methods_destroy_without_close": f"""
-import gc, threading, tkinter as tk
+        "app_context_manager_methods_survive_off_thread_gc": f"""
+import gc, threading, traceback, tkinter as tk, _tkinter
 from pathlib import Path
 from app.client import HandClient, ManualClock, SimLink
 from app import main as app_main
@@ -10651,8 +10611,7 @@ def run_method_case(name):
     r = tk.Tk()
     r.withdraw()
     link = SimLink(clock=ManualClock())
-    app = app_main.App(r, HandClient(link), link, store=PoseStore(pfile))
-    try:
+    with app_main.App(r, HandClient(link), link, store=PoseStore(pfile)) as app:
         if name == "tick":
             app.step = _raise_rt
         elif name in ("apply", "_apply_hand", "release"):
@@ -10686,10 +10645,6 @@ def run_method_case(name):
                 app.release()
         except BaseException as exc:
             return exc
-    finally:
-        # Intentionally destroy root WITHOUT calling app.close() (CARBON-R25-3)
-        r.destroy()
-        del app, r
     raise AssertionError(f"expected exception from {{name}}")
 
 def _raise_rt(*_a, **_kw):
@@ -10723,8 +10678,11 @@ method_names = (
     "release",
 )
 box = [run_method_case(name) for name in method_names]
-live = [type(o).__name__ for o in gc.get_objects() if isinstance(o, (tk.Tk, tk.Misc, tk.Variable, app_main.App))]
-assert live == [], f"leaked Tk/App objects after r.destroy() without app.close(): {{live}}"
+gc.collect()
+for name, exc in zip(method_names, box, strict=True):
+    assert name in "".join(traceback.format_tb(exc.__traceback__)), (name, traceback.format_tb(exc.__traceback__))
+del name, exc
+assert [o for o in gc.get_objects() if isinstance(o, tk.Variable)] == []
 
 def drop_off_thread():
     box.clear()
@@ -10733,6 +10691,7 @@ def drop_off_thread():
 t = threading.Thread(target=drop_off_thread)
 t.start()
 t.join()
+assert [o for o in gc.get_objects() if isinstance(o, (tk.Tk, tk.Misc, tk.Variable, app_main.App))] == []
 """,
     }
     for label, script in cases.items():
@@ -11127,10 +11086,10 @@ def test_r27_save_pose_nonmodal_keeps_stop_clickable_and_pauses_teleop(tmp_path:
 
 
 def test_r27_callback_traceback_preserves_app_and_helper_frames_without_pinning_tk() -> None:
-    """OPUS-R26-2: _clear_exc_frames must preserve the formatted traceback text via PEP 678
-    add_note() before detaching __traceback__ = None so GUI callback errors print app/main.py
-    and nested helper frames (e.g. poll_helper, tick, step) on stderr while still pinning zero
-    Tk/App objects and surviving off-thread GC."""
+    """OPUS-R26-2 / OPUS-R34-2: GUI callback errors and direct App method errors must preserve
+    real app/main.py and nested helper frames (poll_helper, tick, step, direct_helper) directly
+    in __traceback__ without __notes__ frame stripping, while pinning zero live TkappObject
+    instances and surviving off-thread GC cleanly."""
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
@@ -11144,7 +11103,7 @@ def test_r27_callback_traceback_preserves_app_and_helper_frames_without_pinning_
         pytest.skip(f"no display for Tk: {exc}")
 
     script = _tk_subprocess_preamble() + """
-import gc, sys, threading, traceback, tkinter as tk
+import gc, sys, threading, traceback, tkinter as tk, _tkinter
 from app.client import HandClient, ManualClock, SimLink
 from app import main as app_main
 
@@ -11185,37 +11144,47 @@ session()
 live = [type(o).__name__ for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable, app_main.App))]
 assert live == [], f"leaked Tk/App objects: {live}"
 
-# Also verify direct wrapped method error preserves formatted traceback note with __traceback__ detached
-def direct_helper():
-    raise ValueError("direct helper failure")
+# Direct App method error under context manager preserves real inner frames (pdb-compatible)
+# without pinning any Tk/TkappObject after teardown
+def direct_helper(now_ms=None):
+    if now_ms is None:
+        raise ValueError("direct helper failure")
 
 def run_direct():
     r = orig_tk()
     r.withdraw()
     link = SimLink(clock=ManualClock())
-    app = app_main.App(r, HandClient(link), link)
-    try:
+    with app_main.App(r, HandClient(link), link) as app:
         app.link.poll = direct_helper
         try:
             app.step()
         except ValueError as exc:
             return exc
-    finally:
-        r.destroy()
-        del app, r
     raise AssertionError("expected ValueError")
 
 direct_exc = run_direct()
 tb_only = "".join(traceback.format_tb(direct_exc.__traceback__))
-assert "app/main.py" not in tb_only and "direct_helper" not in tb_only, tb_only
-formatted = "".join(traceback.format_exception(direct_exc))
-assert "direct_helper" in formatted and "app/main.py" in formatted, formatted
-assert formatted.count("Original traceback (frames detached to prevent Tk ref pinning):") == 1, formatted
+assert "app/main.py" in tb_only and "direct_helper" in tb_only and "in step" in tb_only, tb_only
+assert not hasattr(direct_exc, "__notes__")
+gc.collect()
+def _assert_no_tkapp(roots):
+    seen = set()
+    q = list(roots)
+    while q:
+        obj = q.pop()
+        if id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        assert not isinstance(obj, _tkinter.TkappType), "retained live TkappObject"
+        if isinstance(obj, type):
+            continue
+        for ref in gc.get_referents(obj):
+            if not isinstance(ref, type):
+                q.append(ref)
 
 box = [direct_exc]
 del direct_exc
-live2 = [type(o).__name__ for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable, app_main.App))]
-assert live2 == [], f"leaked Tk/App objects on direct call: {live2}"
+_assert_no_tkapp(box)
 
 def worker():
     box.clear()
@@ -11224,6 +11193,8 @@ def worker():
 t = threading.Thread(target=worker)
 t.start()
 t.join()
+live_tk = [type(o).__name__ for o in gc.get_objects() if isinstance(o, (orig_tk, tk.Misc, tk.Variable, _tkinter.TkappType, app_main.App))]
+assert live_tk == [], f"leaked Tk/App objects after worker drop: {live_tk}"
 """
     res = subprocess.run(
         [sys.executable, "-B", "-c", script],
@@ -11239,39 +11210,30 @@ t.join()
     assert "poll_helper" in res.stderr, res.stderr
     assert "app/main.py" in res.stderr, res.stderr
     assert "in step" in res.stderr and "in tick" in res.stderr, res.stderr
-    assert res.stderr.count("Original traceback (frames detached to prevent Tk ref pinning):") == 1, res.stderr
 
 
-def test_r27_all_app_methods_and_properties_clear_exc_and_survive_off_thread_gc(tmp_path: Path) -> None:
-    """NEON-R26-2: Every method and property (fget/fset/fdel) on App (except __init__, which has
-    explicit partial-init cleanup) must be wrapped with @_clear_app_exc so escaping exceptions
-    from App.teleop_pose, _clear_teleop, _compose_status, clear_stop_note, etc. never pin Tk/App
-    objects or abort with Tcl_AsyncDelete on off-thread GC."""
-    import inspect
+def test_r27_app_methods_preserve_inner_frames_o1_speed_and_survive_off_thread_gc(tmp_path: Path) -> None:
+    """OPUS-R34-2: App methods must NOT be wrapped in @_clear_app_exc exception-surgery
+    decorators, must preserve real inner frames without __notes__ stripping, must run in O(1)
+    regardless of sys.last_exc chain depth, and must survive off-thread GC cleanly when
+    managed by App's context manager or root.destroy()."""
     import sys
 
     from app import main as app_main
 
-    # 1. Structural check: no undecorated methods or property accessors can sneak into class App
-    allowlist = {"__init__"}
-    undecorated: list[str] = []
-    for name, member in app_main.App.__dict__.items():
-        if name in allowlist or (name.startswith("__") and name.endswith("__")):
-            continue
-        if isinstance(member, property):
-            for accessor_name, fn in (("fget", member.fget), ("fset", member.fset), ("fdel", member.fdel)):
-                if fn is not None and not getattr(fn, "_clears_app_exc", False):
-                    undecorated.append(f"{name}.{accessor_name}")
-        elif isinstance(member, (staticmethod, classmethod)):
-            fn = member.__func__
-            if not getattr(fn, "_clears_app_exc", False):
-                undecorated.append(name)
-        elif inspect.isfunction(member):
-            if not getattr(member, "_clears_app_exc", False):
-                undecorated.append(name)
-    assert undecorated == [], f"Undecorated App methods/properties: {undecorated}"
+    for removed in (
+        "_clear_app_exc",
+        "_enter_app_exc_guard",
+        "_restore_app_exc_guard",
+        "_GUI_PROTECTED",
+        "_GuiEntrySnapshot",
+        "_record_detached_tb_note",
+        "_DETACHED_TB_HEADER",
+        "_restore_snapshot_state",
+        "_restore_protected_links",
+    ):
+        assert not hasattr(app_main, removed), f"obsolete exception-surgery symbol still present: {removed}"
 
-    # 2. Subprocess off-thread GC check for teleop_pose setter/getter and helpers without app.close()
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
     pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
@@ -11283,7 +11245,7 @@ def test_r27_all_app_methods_and_properties_clear_exc_and_survive_off_thread_gc(
         pytest.skip(f"no display for Tk: {exc}")
 
     script = _tk_subprocess_preamble() + f"""
-import gc, sys, threading, tkinter as tk, _tkinter
+import gc, sys, threading, time, traceback, tkinter as tk, _tkinter
 from pathlib import Path
 from app.client import HandClient, ManualClock, SimLink
 from app import main as app_main
@@ -11300,8 +11262,7 @@ def run_case(kind):
     r = tk.Tk()
     r.withdraw()
     link = SimLink(clock=ManualClock())
-    app = app_main.App(r, HandClient(link), link, store=PoseStore(pfile))
-    try:
+    with app_main.App(r, HandClient(link), link, store=PoseStore(pfile)) as app:
         try:
             if kind == "teleop_pose_set":
                 app.teleop_pose = 123
@@ -11318,10 +11279,6 @@ def run_case(kind):
                 app.clear_stop_note()
             elif kind == "commit_save_pose":
                 app.save_pose()
-                app._save_var = None
-                app.store = None
-                app._pending_save_pose = None
-                app.save_pose()
                 app._save_var = type("V", (), {{"get": lambda _s: (_ for _ in ()).throw(tk.TclError("commit boom"))}})()
                 app.commit_save_pose()
             elif kind == "cancel_save_pose":
@@ -11330,10 +11287,26 @@ def run_case(kind):
                 app.cancel_save_pose()
         except BaseException as exc:
             return exc
-    finally:
-        r.destroy()
-        del app, r
     raise AssertionError(f"expected exception for {{kind}}")
+
+# Deep sys.last_exc chain must add zero overhead to App methods
+cur = RuntimeError("0")
+for i in range(1, 400):
+    nxt = RuntimeError(str(i))
+    nxt.__context__ = cur
+    cur = nxt
+sys.last_exc = cur
+
+r_perf = tk.Tk()
+r_perf.withdraw()
+lk_perf = SimLink(clock=ManualClock())
+with app_main.App(r_perf, HandClient(lk_perf), lk_perf, store=PoseStore(pfile)) as app_perf:
+    t0 = time.perf_counter()
+    for _ in range(1000):
+        app_perf.clear_stop_note()
+    us_per_call = (time.perf_counter() - t0) * 1e6 / 1000
+    assert us_per_call < 25.0, f"unexpected per-call overhead with deep sys.last_exc: {{us_per_call:.2f}} us"
+del r_perf, lk_perf, app_perf
 
 kinds = (
     "teleop_pose_set",
@@ -11345,20 +11318,45 @@ kinds = (
     "cancel_save_pose",
 )
 box = [run_case(k) for k in kinds]
-live = [
-    type(o).__name__
-    for o in gc.get_objects()
-    if isinstance(o, (tk.Tk, tk.Misc, tk.Variable, _tkinter.TkappType, app_main.App))
-]
-assert live == [], f"leaked Tk/App objects: {{live}}"
+gc.collect()
+for k, exc in zip(kinds, box, strict=True):
+    assert not hasattr(exc, "__notes__"), k
+    assert "app/main.py" in "".join(traceback.format_tb(exc.__traceback__)), k
+del k, exc
+
+def _assert_no_tkapp(roots):
+    seen = set()
+    q = list(roots)
+    while q:
+        obj = q.pop()
+        if id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        assert not isinstance(obj, _tkinter.TkappType), "retained live TkappObject"
+        if isinstance(obj, type):
+            continue
+        for ref in gc.get_referents(obj):
+            if not isinstance(ref, type):
+                q.append(ref)
+
+_assert_no_tkapp(box)
 
 def worker():
     box.clear()
+    for a in ("last_exc", "last_value", "last_traceback", "last_type"):
+        if hasattr(sys, a):
+            delattr(sys, a)
     gc.collect()
 
 t = threading.Thread(target=worker)
 t.start()
 t.join()
+live_tk = [
+    type(o).__name__
+    for o in gc.get_objects()
+    if isinstance(o, (tk.Tk, tk.Misc, tk.Variable, _tkinter.TkappType, app_main.App))
+]
+assert live_tk == [], f"leaked Tk/App objects after worker drop: {{live_tk}}"
 """
     res = subprocess.run(
         [sys.executable, "-B", "-c", script],
@@ -11834,12 +11832,16 @@ try:
     th.join()
     tk.Tk = QuickTk
 
-    # 3. Even if _clear_session_sys_last is interrupted by KeyboardInterrupt, SIGINT is restored
+    # 3. Even if _restore_sys_last is interrupted by KeyboardInterrupt, SIGINT is restored
     #    and local Tk/App refs are still collected on the GUI thread.
-    orig_clear = app_main._clear_session_sys_last
-    def interrupted_clear(_snapshot):
-        raise KeyboardInterrupt("simulated second SIGINT during sys.last_* cleanup")
-    app_main._clear_session_sys_last = interrupted_clear
+    orig_restore = app_main._restore_sys_last
+    restore_calls = [0]
+    def interrupted_restore(pre_last):
+        restore_calls[0] += 1
+        if restore_calls[0] == 1:
+            raise KeyboardInterrupt("simulated second SIGINT during sys.last_* cleanup")
+        return orig_restore(pre_last)
+    app_main._restore_sys_last = interrupted_restore
     try:
         link = SimLink(clock=ManualClock())
         raised = False
@@ -11856,7 +11858,7 @@ try:
         ]
         assert live_int == [], f"leaked Tk/App objects on interrupted teardown: {live_int}"
     finally:
-        app_main._clear_session_sys_last = orig_clear
+        app_main._restore_sys_last = orig_restore
 finally:
     tk.Tk = orig_tk
     for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
@@ -12158,11 +12160,12 @@ t.join()
     assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
 
 
-def test_r28_record_detached_tb_note_and_clear_app_exc_resilience() -> None:
-    """NEON-R27-2, CARBON-R27-3: Non-list __notes__ (tuple/int), hostile exception properties
-    (__notes__, add_note, __traceback__, __cause__, __context__, exceptions), ExceptionGroups
-    with non-list child __notes__, or an interrupted _record_detached_tb_note must never
-    mask the original escaping BaseException or leak Tk/App references across threads."""
+def test_r28_hostile_exceptions_escaping_run_gui_trigger_zero_hooks_and_survive_off_thread_gc() -> None:
+    """NEON-R27-2, CARBON-R27-3, OPUS-R34-2: Hostile exceptions (raising properties on
+    __notes__, add_note, __traceback__, __cause__, __context__, exceptions) and exceptions
+    with non-list __notes__ or nested ExceptionGroups escaping run_gui() must trigger zero
+    user properties, preserve their real type/attributes/tracebacks, pin zero TkappObject
+    instances, and survive off-thread GC cleanly."""
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
@@ -12181,6 +12184,7 @@ from app import main as app_main
 from app.client import HandClient, ManualClock, SimLink
 
 gc.disable()
+orig_tk = tk.Tk
 hostile_calls = []
 
 class HostileExc(RuntimeError):
@@ -12214,91 +12218,52 @@ class HostileExc(RuntimeError):
         hostile_calls.append("exceptions")
         raise SystemExit(96)
 
-def trigger_app_step(make_exc):
-    r = tk.Tk()
-    r.withdraw()
-    link = SimLink(clock=ManualClock())
-    app = app_main.App(r, HandClient(link), link)
-    def bad_poll():
-        raise make_exc()
-    app.link.poll = bad_poll
+def trigger_run_gui(make_exc):
+    class BombTk(orig_tk):
+        def title(self, s=None):
+            raise make_exc()
+    tk.Tk = BombTk
     try:
+        link = SimLink(clock=ManualClock())
         try:
-            app.step()
-            raise AssertionError("app.step() did not raise")
+            app_main.run_gui(HandClient(link), link, "r28-hostile")
+            raise AssertionError("run_gui() did not raise")
         except BaseException as got:
             return got
     finally:
-        r.destroy()
-        del app, r, link, bad_poll
+        tk.Tk = orig_tk
         gc.collect()
 
-def assert_no_live_tk(label):
-    live = [
-        type(o).__name__
-        for o in gc.get_objects()
-        if issubclass(type(o), (tk.Tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
-    ]
-    assert live == [], f"{label}: leaked Tk/App objects: {live}"
+def assert_no_live_tkapp(roots, label):
+    seen = set()
+    q = list(roots)
+    while q:
+        obj = q.pop()
+        if id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        assert not isinstance(obj, _tkinter.TkappType), f"{label}: retained live TkappObject"
+        if isinstance(obj, type):
+            continue
+        for ref in gc.get_referents(obj):
+            if not isinstance(ref, type):
+                q.append(ref)
 
-def assert_no_inner_frames(exc, label):
-    tb = BaseException.__traceback__.__get__(exc)
-    names = []
-    while tb is not None:
-        names.append(tb.tb_frame.f_code.co_name)
-        if tb.tb_frame.f_code.co_name == "_wrapped":
-            assert tb.tb_frame.f_locals.get("args") == (), (label, tb.tb_frame.f_locals.get("args"))
-            assert tb.tb_frame.f_locals.get("kwargs") == {}, (label, tb.tb_frame.f_locals.get("kwargs"))
-        tb = tb.tb_next
-    assert "step" not in names and "bad_poll" not in names, (label, names)
-
-# 1. KeyboardInterrupt with tuple __notes__ propagates intact (not TypeError), zero leaked Tk.
 def make_kb():
     e = KeyboardInterrupt("ctrl-c")
     e.__notes__ = ("immutable tuple note",)
     return e
 
-kept = []
-got_kb = trigger_app_step(make_kb)
-assert type(got_kb) is KeyboardInterrupt, type(got_kb)
-assert got_kb.__notes__ == ("immutable tuple note",)
-assert_no_inner_frames(got_kb, "kb_tuple_notes")
-assert_no_live_tk("kb_tuple_notes")
-kept.append(got_kb)
-
-# 2. RuntimeError with empty tuple __notes__ and SystemExit with int __notes__.
 def make_rt():
     e = RuntimeError("bad notes")
     e.__notes__ = ()
     return e
-
-got_rt = trigger_app_step(make_rt)
-assert type(got_rt) is RuntimeError and got_rt.__notes__ == ()
-assert_no_inner_frames(got_rt, "rt_tuple_notes")
-assert_no_live_tk("rt_tuple_notes")
-kept.append(got_rt)
 
 def make_se():
     e = SystemExit(7)
     e.__notes__ = 123
     return e
 
-got_se = trigger_app_step(make_se)
-assert type(got_se) is SystemExit and got_se.code == 7 and got_se.__notes__ == 123
-assert_no_inner_frames(got_se, "se_int_notes")
-assert_no_live_tk("se_int_notes")
-kept.append(got_se)
-
-# 3. HostileExc with raising properties on every BaseException attribute: zero triggers!
-hostile_calls.clear()
-got_hostile = trigger_app_step(lambda: HostileExc("hostile"))
-assert type(got_hostile) is HostileExc, type(got_hostile)
-assert hostile_calls == [], f"HostileExc properties triggered: {hostile_calls}"
-assert_no_inner_frames(got_hostile, "hostile_exc")
-assert_no_live_tk("hostile_exc")
-kept.append(got_hostile)
-
-# 4. BaseExceptionGroup with non-list child __notes__.
 def make_eg():
     child = ValueError("child")
     child.__notes__ = ("child tuple",)
@@ -12306,96 +12271,31 @@ def make_eg():
     eg.__notes__ = ("grp tuple",)
     return eg
 
-got_eg = trigger_app_step(make_eg)
-assert type(got_eg) is ExceptionGroup
-assert_no_inner_frames(got_eg, "eg_tuple_notes")
-assert BaseException.__traceback__.__get__(got_eg.exceptions[0]) is None
-assert_no_live_tk("eg_tuple_notes")
+kept = []
+got_kb = trigger_run_gui(make_kb)
+assert type(got_kb) is KeyboardInterrupt and got_kb.__notes__ == ("immutable tuple note",)
+kept.append(got_kb)
+
+got_rt = trigger_run_gui(make_rt)
+assert type(got_rt) is RuntimeError and got_rt.__notes__ == ()
+kept.append(got_rt)
+
+got_se = trigger_run_gui(make_se)
+assert type(got_se) is SystemExit and got_se.code == 7 and got_se.__notes__ == 123
+kept.append(got_se)
+
+hostile_calls.clear()
+got_hostile = trigger_run_gui(lambda: HostileExc("hostile"))
+assert type(got_hostile) is HostileExc
+assert hostile_calls == [], f"HostileExc properties triggered: {hostile_calls}"
+kept.append(got_hostile)
+
+got_eg = trigger_run_gui(make_eg)
+assert type(got_eg) is ExceptionGroup and got_eg.__notes__ == ("grp tuple",)
 kept.append(got_eg)
 
-# 5. Interrupted _record_detached_tb_note (raises KeyboardInterrupt): frames & args STILL
-#    cleared across unchained (including closure/default-arg f_funcobj), chained
-#    (__cause__ / __context__), and nested BaseExceptionGroup exceptions (CARBON-R28-3)!
-orig_record = app_main._record_detached_tb_note
-def boom_record(_exc, _tb):
-    raise KeyboardInterrupt("interrupted note")
+assert_no_live_tkapp(kept, "hostile_kept")
 
-def trigger_app_step_with_app_poll(make_poll):
-    r = tk.Tk()
-    r.withdraw()
-    link = SimLink(clock=ManualClock())
-    app = app_main.App(r, HandClient(link), link)
-    bad_poll = make_poll(app)
-    app.link.poll = bad_poll
-    try:
-        try:
-            app.step()
-            raise AssertionError("app.step() did not raise")
-        except BaseException as got:
-            return got
-    finally:
-        app._cancel_tick()
-        r.destroy()
-        del app, r, link, bad_poll
-        gc.collect()
-
-def raise_with_local(x):
-    local_ref = x
-    _ = local_ref
-    raise ValueError("inner holding local_ref")
-
-def make_single_poll(a):
-    def bad_poll(pinned=a):
-        _ = pinned
-        raise RuntimeError("orig")
-    return bad_poll
-
-def make_chained_poll(a):
-    def bad_poll(pinned=a):
-        try:
-            raise_with_local(pinned)
-        except ValueError as inner:
-            raise RuntimeError("outer") from inner
-    return bad_poll
-
-def make_group_poll(a):
-    def bad_poll(pinned=a):
-        try:
-            raise_with_local(pinned)
-        except ValueError as child:
-            raise ExceptionGroup("grp", [ExceptionGroup("sub", [child])])
-    return bad_poll
-
-app_main._record_detached_tb_note = boom_record
-try:
-    got_int = trigger_app_step_with_app_poll(make_single_poll)
-    assert type(got_int) is KeyboardInterrupt
-    assert BaseException.__traceback__.__get__(got_int.__context__) is None
-    assert_no_inner_frames(got_int, "interrupted_record_note_single")
-    assert_no_live_tk("interrupted_record_note_single")
-    kept.append(got_int)
-
-    got_chain = trigger_app_step_with_app_poll(make_chained_poll)
-    assert type(got_chain) is KeyboardInterrupt
-    assert BaseException.__traceback__.__get__(got_chain.__context__) is None
-    assert BaseException.__traceback__.__get__(got_chain.__context__.__cause__) is None
-    assert_no_inner_frames(got_chain, "interrupted_record_note_chained")
-    assert_no_live_tk("interrupted_record_note_chained")
-    kept.append(got_chain)
-
-    got_grp = trigger_app_step_with_app_poll(make_group_poll)
-    assert type(got_grp) is KeyboardInterrupt
-    assert BaseException.__traceback__.__get__(got_grp.__context__) is None
-    sub_grp = got_grp.__context__.exceptions[0]
-    assert BaseException.__traceback__.__get__(sub_grp) is None
-    assert BaseException.__traceback__.__get__(sub_grp.exceptions[0]) is None
-    assert_no_inner_frames(got_grp, "interrupted_record_note_group")
-    assert_no_live_tk("interrupted_record_note_group")
-    kept.append(got_grp)
-finally:
-    app_main._record_detached_tb_note = orig_record
-
-# Drop all retained exceptions on a non-Tk worker thread + gc.collect() -> must exit 0!
 def worker():
     kept.clear()
     gc.collect()
@@ -12403,6 +12303,7 @@ def worker():
 t = threading.Thread(target=worker)
 t.start()
 t.join()
+assert [o for o in gc.get_objects() if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))] == []
 """
     res = subprocess.run(
         [sys.executable, "-B", "-c", script],
@@ -12921,8 +12822,8 @@ assert sys.last_type is ValueError
 assert sys.last_traceback is None
 assert live_tk_names() == [], live_tk_names()
 
-# 5. OPUS-R31-4 (K2): Zero user __eq__/__hash__ hooks in _clear_exc_frames,
-#    _record_detached_tb_note, and @_clear_app_exc on EvilKey2(str) colliding with "__notes__".
+# 5. OPUS-R31-4 (K2): Zero user __eq__/__hash__ hooks in _clear_exc_locals and run_gui()
+#    on EvilKey2(str) colliding with "__notes__".
 k2_calls = []
 k2_armed = False
 
@@ -12937,7 +12838,6 @@ class EvilKey2(str):
             k2_calls.append(("EvilKey2.__eq__", other))
         return False
 
-# 5a. Absent "__notes__" + colliding EvilKey2 (exact Opus K2 reproducer)
 try:
     raise RuntimeError("k2-absent")
 except RuntimeError as e_k2:
@@ -12945,53 +12845,37 @@ except RuntimeError as e_k2:
     k2_calls.clear()
     k2_armed = True
     try:
-        app_main._clear_exc_frames(e_k2)
+        app_main._clear_exc_locals(e_k2)
     finally:
         k2_armed = False
     assert k2_calls == [], f"OPUS-R31-4 K2 absent hook leaked: {k2_calls}"
-    assert BaseException.__traceback__.__get__(e_k2) is None
+    assert BaseException.__traceback__.__get__(e_k2) is not None
 
-# 5b. Existing exact "__notes__" list + colliding EvilKey2 -> note preserved AND zero hooks!
-try:
-    raise RuntimeError("k2-present")
-except RuntimeError as e_k2p:
-    e_k2p.__dict__["__notes__"] = ["user note"]
-    e_k2p.__dict__[EvilKey2("collide_present")] = 1
-    k2_calls.clear()
-    k2_armed = True
-    try:
-        app_main._clear_exc_frames(e_k2p)
-    finally:
-        k2_armed = False
-    assert k2_calls == [], f"OPUS-R31-4 K2 present hook leaked: {k2_calls}"
-    assert BaseException.__traceback__.__get__(e_k2p) is None
-    assert e_k2p.__notes__[0] == "user note" and len(e_k2p.__notes__) == 2
+class BombK2Tk(orig_tk):
+    def title(self, s=None):
+        global k2_armed
+        err = RuntimeError("k2-run-gui")
+        err.__dict__[EvilKey2("collide_gui")] = 1
+        k2_calls.clear()
+        k2_armed = True
+        raise err
 
-# 5c. Through @_clear_app_exc on App.step() -> zero hooks, zero leaked Tk/App!
-r_k2 = orig_tk()
-lk_k2 = SimLink(clock=ManualClock())
-app_k2 = app_main.App(r_k2, HandClient(lk_k2), lk_k2)
-err_k2_step = RuntimeError("k2-app-step")
-err_k2_step.__dict__[EvilKey2("collide_step")] = 1
-def bad_poll_k2():
-    raise err_k2_step
-app_k2.link.poll = bad_poll_k2
 k2_calls.clear()
-k2_armed = True
+k2_armed = False
 caught_k2 = None
+tk.Tk = BombK2Tk
 try:
     try:
-        app_k2.step()
+        link = SimLink(clock=ManualClock())
+        app_main.run_gui(HandClient(link), link, "r32-k2")
     except RuntimeError as got:
         caught_k2 = got
 finally:
     k2_armed = False
-    app_k2._cancel_tick()
-    r_k2.destroy()
-    del app_k2, r_k2, lk_k2, bad_poll_k2, err_k2_step
-    gc.collect()
+    tk.Tk = orig_tk
 assert caught_k2 is not None
-assert k2_calls == [], f"OPUS-R31-4 K2 App.step hook leaked: {k2_calls}"
+assert k2_calls == [], f"OPUS-R31-4 K2 run_gui hook leaked: {k2_calls}"
+gc.collect()
 assert live_tk_names() == [], live_tk_names()
 
 # Final worker-thread GC drop -> must exit 0 with zero Tcl_AsyncDelete!
@@ -13155,20 +13039,16 @@ w.join()
     assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
 
 
-def test_r33_atomic_sys_last_restore_inplace_link_snapshot_and_protected_stop_set() -> None:
-    """OPUS-R32-1, NEON-R32-1, NEON-R32-2, CARBON-R32-1:
-    1. OPUS-R32-1 & NEON-R32-2: Atomic 4-attribute sys.last_* restoration across same-class
-       second-root stock report_callback_exception overwrite (traceback.print_last() works
-       after run_gui()), same-class None-traceback overwrite, and mid-session deletion.
-    2. NEON-R32-1: O(1) C-descriptor link snapshot restores in-place mutated __traceback__,
-       __cause__, __context__, __suppress_context__, and tb_next on pre-existing caller
-       exceptions/tracebacks (including combined re-raise + overwrite and zero-hook TrapMeta /
-       TrapExc) with 0 leaked Tk/App objects and 0 Tcl_AsyncDelete on worker-thread GC.
-    3. CARBON-R32-1: Identity stop-set protects pre-existing caller exceptions and tracebacks
-       (sys.last_* and active sys.exc_info()[1]) across recoverable Tk callbacks, App.step(),
-       escaping run_gui() errors, _import_tk() failures, cross-slot sys.last_* aliasing,
-       explicit __cause__ chaining, ExceptionGroup([pre_exc, session_exc]), EvilKey2/TrapExc,
-       and nested run_gui() calls."""
+def test_r33_atomic_sys_last_restore_and_caller_exception_preservation() -> None:
+    """OPUS-R32-1, NEON-R32-2, CARBON-R32-1:
+    1. Atomic 4-attribute sys.last_* restoration across same-class second-root stock
+       report_callback_exception overwrite (traceback.print_last() works after run_gui()),
+       same-class None-traceback overwrite, and mid-session deletion.
+    2. Pre-existing caller exceptions and tracebacks (sys.last_* and active sys.exc_info()[1])
+       remain intact (tracebacks, frame locals, zero user hooks) across recoverable Tk
+       callbacks, App.step(), escaping run_gui() errors, _import_tk() failures, cross-slot
+       sys.last_* aliasing, explicit __cause__ chaining, ExceptionGroup([pre_exc, session_exc]),
+       EvilKey2/TrapExc, and nested run_gui() calls, with zero Tcl_AsyncDelete on worker GC."""
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
@@ -13182,7 +13062,7 @@ def test_r33_atomic_sys_last_restore_inplace_link_snapshot_and_protected_stop_se
         pytest.skip(f"no display for Tk: {exc}")
 
     script = _tk_subprocess_preamble(pin_sigint=True) + """
-import gc, inspect, io, signal, sys, threading, traceback, tkinter as tk, _tkinter
+import gc, io, sys, threading, traceback, tkinter as tk, _tkinter
 from app import main as app_main
 from app.client import HandClient, ManualClock, SimLink
 
@@ -13301,203 +13181,212 @@ assert sys.last_traceback is None
 assert live_tk_names() == [], live_tk_names()
 
 # ==============================================================================
-# 2. NEON-R32-1: In-place C-descriptor link mutations on pre-existing exceptions
+# 2. CARBON-R32-1: Caller exception & traceback preservation across run_gui()
 # ==============================================================================
 
-# 2a. Probe 1-CRASH: pre_exc in sys.last_exc/last_value re-raised in self.after() AND
-#     sys.last_traceback updated to e.__traceback__ (also verifies original tb0 & locals intact!).
-clear_sys_last()
-pre_1 = capture_caller_pre("neon-1-crash")
-tb_1 = pre_1.__traceback__
-sys.last_exc = sys.last_value = pre_1
-sys.last_type = RuntimeError
-sys.last_traceback = tb_1
-
-class ReraiseWithLastTbTk(orig_tk):
-    def mainloop(self, n=0):
-        def _cb():
-            _pin = self
-            try:
-                raise pre_1
-            except RuntimeError as caught:
-                sys.last_traceback = caught.__traceback__
-                _ = _pin
-        self.after(10, _cb)
-        self.after(20, self.quit)
-        return super().mainloop(n)
-
-assert run_with_tk(ReraiseWithLastTbTk, "r33-neon-1crash") == 0
-assert sys.last_exc is pre_1
-assert sys.last_value is pre_1
-assert sys.last_traceback is tb_1
-assert pre_1.__traceback__ is tb_1
-assert tb_1.tb_next is not None and tb_1.tb_next.tb_frame.f_locals["marker"]["msg"] == "neon-1-crash"
-assert live_tk_names() == [], live_tk_names()
-
-# 2b. Probe 1B-CRASH: pre_exc re-raised and caught in self.after() WITHOUT touching sys.last_traceback.
-clear_sys_last()
-pre_1b = RuntimeError("neon-1b-no-orig-tb")
-sys.last_exc = pre_1b
-
-class ReraiseOnlyTk(orig_tk):
-    def mainloop(self, n=0):
-        def _cb():
-            _pin = self
-            try:
-                raise pre_1b
-            except RuntimeError:
-                _ = _pin
-        self.after(10, _cb)
-        self.after(20, self.quit)
-        return super().mainloop(n)
-
-assert run_with_tk(ReraiseOnlyTk, "r33-neon-1bcrash") == 0
-assert sys.last_exc is pre_1b
-assert pre_1b.__traceback__ is None
-assert not hasattr(sys, "last_traceback")
-assert live_tk_names() == [], live_tk_names()
-
-# 2c. Probe B8: pre_exc.__cause__ mutated to a session exception (even with __traceback__ = None)
-#     AND __suppress_context__ restored accurately for both False and True (`from None`).
-clear_sys_last()
-pre_b8 = capture_caller_pre("neon-b8")
-tb_b8 = pre_b8.__traceback__
-sys.last_exc = pre_b8
-assert pre_b8.__suppress_context__ is False
-
-class MutateCauseTk(orig_tk):
-    def mainloop(self, n=0):
-        def _cb():
-            _pin = self
-            try:
-                raise ValueError("session cause", _pin)
-            except ValueError as inner:
-                pre_b8.__cause__ = inner
-                pre_b8.__traceback__ = None
-        self.after(10, _cb)
-        self.after(20, self.quit)
-        return super().mainloop(n)
-
-assert run_with_tk(MutateCauseTk, "r33-neon-b8") == 0
-assert sys.last_exc is pre_b8
-assert pre_b8.__cause__ is None
-assert pre_b8.__suppress_context__ is False
-assert pre_b8.__traceback__ is tb_b8
-assert tb_b8.tb_next is not None and tb_b8.tb_next.tb_frame.f_locals["marker"]["msg"] == "neon-b8"
-assert live_tk_names() == [], live_tk_names()
-
-# Preserve pre-existing __suppress_context__ == True (created via `raise ... from None`)
+# 2a. Caller invokes run_gui() inside `except` block; recoverable Tk callback raises ValueError.
 clear_sys_last()
 try:
-    raise RuntimeError("suppressed") from None
-except RuntimeError as e_sup:
-    pre_sup = e_sup
-assert pre_sup.__cause__ is None and pre_sup.__suppress_context__ is True
-sys.last_exc = pre_sup
+    raise_caller_pre("carbon-case1")
+except RuntimeError as pre1:
+    tb1 = pre1.__traceback__
+    sys.last_exc = sys.last_value = pre1
+    sys.last_type = RuntimeError
+    sys.last_traceback = tb1
+    class CbRaiseTk(orig_tk):
+        def mainloop(self, n=0):
+            def _cb():
+                raise ValueError("transient cb error")
+            self.after(5, _cb)
+            self.after(15, self.quit)
+            return super().mainloop(n)
+    assert run_with_tk(CbRaiseTk, "r33-carbon-1") == 0
+    assert sys.last_exc is pre1 and sys.last_traceback is tb1
+    assert pre1.__traceback__ is tb1
+    assert not hasattr(pre1, "__notes__")
+    assert tb1.tb_next is not None and tb1.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case1"
+    assert live_tk_names() == [], live_tk_names()
 
-class MutateSuppressTk(orig_tk):
+# 2b. Active `except` block WITHOUT sys.last_* set + App.step() raising inside run_gui().
+clear_sys_last()
+orig_step = app_main.App.step
+step_raised = [0]
+try:
+    raise_caller_pre("carbon-app-step")
+except RuntimeError as pre_step:
+    tb_step = pre_step.__traceback__
+    def failing_step(self):
+        step_raised[0] += 1
+        if step_raised[0] == 1:
+            raise ValueError("transient step error")
+        return orig_step(self)
+    class WaitTickTk(orig_tk):
+        def mainloop(self, n=0):
+            self.after(120, self.quit)
+            return super().mainloop(n)
+    app_main.App.step = failing_step
+    try:
+        assert run_with_tk(WaitTickTk, "r33-carbon-step") == 0
+    finally:
+        app_main.App.step = orig_step
+    assert step_raised[0] >= 1
+    assert pre_step.__traceback__ is tb_step
+    assert not hasattr(pre_step, "__notes__")
+    assert tb_step.tb_next is not None and tb_step.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-app-step"
+    assert live_tk_names() == [], live_tk_names()
+
+# 2c. Caller invokes run_gui() inside `except` block; escaping RuntimeError from root.title().
+clear_sys_last()
+try:
+    raise_caller_pre("carbon-case2")
+except RuntimeError as pre2:
+    tb2 = pre2.__traceback__
+    sys.last_exc = sys.last_value = pre2
+    sys.last_type = RuntimeError
+    sys.last_traceback = tb2
+    class BombTitleTk(orig_tk):
+        def title(self, string=None):
+            raise RuntimeError("boom", self.tk)
+    caught_2 = None
+    try:
+        run_with_tk(BombTitleTk, "r33-carbon-2")
+    except RuntimeError as e_esc:
+        caught_2 = e_esc
+    assert caught_2 is not None and caught_2.args[0] == "boom"
+    assert caught_2.__context__ is pre2
+    assert "title" in "".join(traceback.format_tb(caught_2.__traceback__))
+    assert sys.last_exc is pre2 and sys.last_traceback is tb2
+    assert pre2.__traceback__ is tb2
+    assert not hasattr(pre2, "__notes__")
+    assert tb2.tb_next is not None and tb2.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case2"
+    del caught_2
+    gc.collect()
+    assert live_tk_names() == [], live_tk_names()
+
+# 2d. Active `except` block when _import_tk() fails BEFORE tk.Tk().
+clear_sys_last()
+orig_import_tk = app_main._import_tk
+try:
+    raise_caller_pre("carbon-import-tk")
+except RuntimeError as pre_imp:
+    tb_imp = pre_imp.__traceback__
+    def bad_import_tk():
+        raise RuntimeError("GUI/Tk unavailable (simulated)")
+    app_main._import_tk = bad_import_tk
+    try:
+        lk = SimLink(clock=ManualClock())
+        caught_imp = None
+        try:
+            app_main.run_gui(HandClient(lk), lk, "r33-carbon-import-tk")
+        except RuntimeError as e_imp:
+            caught_imp = e_imp
+    finally:
+        app_main._import_tk = orig_import_tk
+    assert caught_imp is not None and caught_imp.__context__ is pre_imp
+    assert pre_imp.__traceback__ is tb_imp
+    assert not hasattr(pre_imp, "__notes__")
+    assert tb_imp.tb_next is not None and tb_imp.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-import-tk"
+    del caught_imp
+
+# 2e. Cross-slot sys.last_value -> sys.last_exc aliasing.
+clear_sys_last()
+pre3 = capture_caller_pre("carbon-case3")
+tb3 = pre3.__traceback__
+sys.last_type, sys.last_value, sys.last_traceback = RuntimeError, pre3, tb3
+
+class CrossSlotAliasTk(orig_tk):
     def mainloop(self, n=0):
-        def _cb():
-            pre_sup.__cause__ = ValueError("sess", self)
-            pre_sup.__suppress_context__ = False
-        self.after(10, _cb)
-        self.after(20, self.quit)
+        self.after(5, lambda: setattr(sys, "last_exc", sys.last_value))
+        self.after(15, self.quit)
         return super().mainloop(n)
 
-assert run_with_tk(MutateSuppressTk, "r33-neon-suppress") == 0
-assert pre_sup.__cause__ is None and pre_sup.__suppress_context__ is True
+assert run_with_tk(CrossSlotAliasTk, "r33-carbon-3") == 0
+assert not hasattr(sys, "last_exc")
+assert sys.last_value is pre3 and sys.last_type is RuntimeError and sys.last_traceback is tb3
+assert pre3.__traceback__ is tb3
+assert tb3.tb_next is not None and tb3.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case3"
 assert live_tk_names() == [], live_tk_names()
 
-# 2d. Probe C5: pre_exc.__context__ populated via `try: 1/0 except: raise pre_exc` + tb=None.
+# 2f. `raise SessionError() from pre_last_exc` stored in sys.last_value.
 clear_sys_last()
-pre_c5 = capture_caller_pre("neon-c5")
-tb_c5 = pre_c5.__traceback__
-sys.last_exc = pre_c5
-
-class MutateContextTk(orig_tk):
-    def mainloop(self, n=0):
-        def _cb():
-            _pin = self
-            try:
-                1 / 0
-            except ZeroDivisionError:
-                try:
-                    raise pre_c5
-                except RuntimeError:
-                    pre_c5.__traceback__ = None
-                    _ = _pin
-        self.after(10, _cb)
-        self.after(20, self.quit)
-        return super().mainloop(n)
-
-assert run_with_tk(MutateContextTk, "r33-neon-c5") == 0
-assert sys.last_exc is pre_c5
-assert pre_c5.__context__ is None
-assert pre_c5.__traceback__ is tb_c5
-assert tb_c5.tb_next is not None and tb_c5.tb_next.tb_frame.f_locals["marker"]["msg"] == "neon-c5"
-assert live_tk_names() == [], live_tk_names()
-
-# 2e. Combined mutation + overwrite: callback 1 mutates pre_exc.__traceback__, callback 2
-#     overwrites sys.last_exc with a brand-new session exception. BOTH must be cleaned/restored!
-clear_sys_last()
-pre_combo = capture_caller_pre("neon-combo")
-tb_combo = pre_combo.__traceback__
-sys.last_exc = sys.last_value = pre_combo
+pre4 = capture_caller_pre("carbon-case4")
+tb4 = pre4.__traceback__
+sys.last_exc = sys.last_value = pre4
 sys.last_type = RuntimeError
-sys.last_traceback = tb_combo
+sys.last_traceback = tb4
 
-class MutateThenOverwriteTk(orig_tk):
+class ChainFromPreTk(orig_tk):
     def mainloop(self, n=0):
-        def _cb1():
-            _pin = self
+        def _chain():
             try:
-                raise pre_combo
-            except RuntimeError:
-                _ = _pin
-        def _cb2():
-            e2 = RuntimeError("overwrite", self)
-            sys.last_exc = sys.last_value = e2
-            sys.last_type = RuntimeError
-            sys.last_traceback = None
-        self.after(5, _cb1)
-        self.after(12, _cb2)
-        self.after(22, self.quit)
+                raise ValueError("session err", self.tk) from sys.last_exc
+            except ValueError as e2:
+                sys.last_value = e2
+        self.after(5, _chain)
+        self.after(15, self.quit)
         return super().mainloop(n)
 
-assert run_with_tk(MutateThenOverwriteTk, "r33-neon-combo") == 0
-assert sys.last_exc is pre_combo and sys.last_value is pre_combo
-assert sys.last_traceback is tb_combo and pre_combo.__traceback__ is tb_combo
-assert tb_combo.tb_next is not None and tb_combo.tb_next.tb_frame.f_locals["marker"]["msg"] == "neon-combo"
+assert run_with_tk(ChainFromPreTk, "r33-carbon-4") == 0
+assert sys.last_exc is pre4 and sys.last_value is pre4 and sys.last_type is RuntimeError and sys.last_traceback is tb4
+assert pre4.__traceback__ is tb4
+assert tb4.tb_next is not None and tb4.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case4"
 assert live_tk_names() == [], live_tk_names()
 
-# 2f. In-place tb_next mutation on a pre-existing traceback chain is restored & session tail cleared.
+# 2g. ExceptionGroup("g", [pre_last_exc, session_exc]) both in sys.last_exc AND escaping run_gui().
 clear_sys_last()
-pre_tb_exc = capture_caller_pre("tb-next-mut")
-tb_head = pre_tb_exc.__traceback__
-tb_tail = tb_head.tb_next
-assert tb_tail is not None and tb_tail.tb_next is None
-sys.last_exc = pre_tb_exc
-sys.last_traceback = tb_head
+pre5 = capture_caller_pre("carbon-case5-eg")
+tb5 = pre5.__traceback__
+sys.last_exc = sys.last_value = pre5
+sys.last_type = RuntimeError
+sys.last_traceback = tb5
 
-class MutateTbNextTk(orig_tk):
+class GroupSysLastTk(orig_tk):
     def mainloop(self, n=0):
-        def _cb():
+        def _grp():
             _pin = self
             try:
-                raise ValueError("tail")
-            except ValueError as e_tail:
-                tb_tail.tb_next = e_tail.__traceback__
-                _ = _pin
-        self.after(10, _cb)
-        self.after(20, self.quit)
+                raise ValueError("sess-sub", _pin)
+            except ValueError as s_sub:
+                eg = ExceptionGroup("g", [pre5, s_sub])
+                sys.last_exc = sys.last_value = eg
+                sys.last_type = ExceptionGroup
+                sys.last_traceback = eg.__traceback__
+        self.after(5, _grp)
+        self.after(15, self.quit)
         return super().mainloop(n)
 
-assert run_with_tk(MutateTbNextTk, "r33-tb-next-mut") == 0
-assert tb_tail.tb_next is None
-assert tb_tail.tb_frame.f_locals["marker"]["msg"] == "tb-next-mut"
+assert run_with_tk(GroupSysLastTk, "r33-carbon-5a") == 0
+assert sys.last_exc is pre5 and sys.last_value is pre5 and sys.last_traceback is tb5
+assert pre5.__traceback__ is tb5 and not hasattr(pre5, "__notes__")
+assert tb5.tb_next is not None and tb5.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case5-eg"
 assert live_tk_names() == [], live_tk_names()
 
-# 2g. Zero-hook verification on TrapMeta + TrapExc (both untouched and in-place mutated!).
+class GroupEscapingTk(orig_tk):
+    def title(self, string=None):
+        _pin = self
+        try:
+            raise ValueError("sess-esc-sub")
+        except ValueError as s_sub:
+            _ = _pin
+            raise ExceptionGroup("esc-g", [pre5, s_sub])
+
+caught_eg = None
+try:
+    run_with_tk(GroupEscapingTk, "r33-carbon-5b")
+except ExceptionGroup as eg_out:
+    caught_eg = eg_out
+assert caught_eg is not None
+assert caught_eg.exceptions[0] is pre5
+assert pre5.__traceback__ is tb5 and not hasattr(pre5, "__notes__")
+assert tb5.tb_next is not None and tb5.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case5-eg"
+del caught_eg
+gc.collect()
+assert live_tk_names() == [], live_tk_names()
+
+# 2h. EvilKey2(str) colliding with "__notes__" AND TrapExc as active pre-existing exception -> zero user hooks.
+clear_sys_last()
+ek_calls = []
+ek_armed = False
 trap_hooks = []
 trap_armed = False
 
@@ -13528,258 +13417,6 @@ class TrapExc(RuntimeError, metaclass=TrapMeta):
         if trap_armed:
             trap_hooks.append("__hash__")
         return super().__hash__()
-
-clear_sys_last()
-try:
-    raise TrapExc("trapped")
-except TrapExc as te:
-    trap_exc = te
-trap_orig_tb = BaseException.__traceback__.__get__(trap_exc)
-sys.last_exc = sys.last_value = trap_exc
-sys.last_type = TrapExc
-sys.last_traceback = trap_orig_tb
-
-class MutateTrapExcTk(orig_tk):
-    def mainloop(self, n=0):
-        def _cb():
-            global trap_armed
-            trap_armed = False
-            try:
-                raise ValueError("sess-trap", self)
-            except ValueError as inner:
-                BaseException.__cause__.__set__(trap_exc, inner)
-                BaseException.__traceback__.__set__(trap_exc, inner.__traceback__)
-            trap_armed = True
-        self.after(10, _cb)
-        self.after(20, self.quit)
-        return super().mainloop(n)
-
-trap_hooks.clear()
-trap_armed = True
-try:
-    assert run_with_tk(MutateTrapExcTk, "r33-trap-exc") == 0
-finally:
-    trap_armed = False
-assert trap_hooks == [], f"TrapExc hooks triggered during teardown: {trap_hooks}"
-assert sys.last_exc is trap_exc
-assert BaseException.__traceback__.__get__(trap_exc) is trap_orig_tb
-assert BaseException.__cause__.__get__(trap_exc) is None
-assert BaseException.__suppress_context__.__get__(trap_exc) is False
-assert live_tk_names() == [], live_tk_names()
-
-# ==============================================================================
-# 3. CARBON-R32-1: Identity stop-set protecting caller exceptions & tracebacks
-# ==============================================================================
-
-# 3a. Carbon Case 1: Caller invokes run_gui() inside `except` block; recoverable Tk callback
-#     raises ValueError (implicitly chained via __context__ onto pre1).
-clear_sys_last()
-try:
-    raise_caller_pre("carbon-case1")
-except RuntimeError as pre1:
-    tb1 = pre1.__traceback__
-    sys.last_exc = sys.last_value = pre1
-    sys.last_type = RuntimeError
-    sys.last_traceback = tb1
-    class CbRaiseTk(orig_tk):
-        def mainloop(self, n=0):
-            def _cb():
-                raise ValueError("transient cb error")
-            self.after(5, _cb)
-            self.after(15, self.quit)
-            return super().mainloop(n)
-    assert run_with_tk(CbRaiseTk, "r33-carbon-1") == 0
-    assert sys.last_exc is pre1 and sys.last_traceback is tb1
-    assert pre1.__traceback__ is tb1
-    assert not hasattr(pre1, "__notes__")
-    assert tb1.tb_next is not None and tb1.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case1"
-    assert live_tk_names() == [], live_tk_names()
-
-# 3b. Active `except` block WITHOUT sys.last_* set + App.step() raising inside run_gui()
-#     (exercises @_clear_app_exc, App.tick, and _report_callback_exception).
-clear_sys_last()
-orig_step = app_main.App.step
-step_raised = [0]
-try:
-    raise_caller_pre("carbon-app-step")
-except RuntimeError as pre_step:
-    tb_step = pre_step.__traceback__
-    @app_main._clear_app_exc
-    def failing_step(self):
-        step_raised[0] += 1
-        if step_raised[0] == 1:
-            raise ValueError("transient step error")
-        return orig_step(self)
-    class WaitTickTk(orig_tk):
-        def mainloop(self, n=0):
-            self.after(120, self.quit)
-            return super().mainloop(n)
-    app_main.App.step = failing_step
-    try:
-        assert run_with_tk(WaitTickTk, "r33-carbon-step") == 0
-    finally:
-        app_main.App.step = orig_step
-    assert step_raised[0] >= 1
-    assert pre_step.__traceback__ is tb_step
-    assert not hasattr(pre_step, "__notes__")
-    assert tb_step.tb_next is not None and tb_step.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-app-step"
-    assert live_tk_names() == [], live_tk_names()
-
-# 3c. Carbon Case 2: Caller invokes run_gui() inside `except` block; escaping RuntimeError("boom", self.tk)
-clear_sys_last()
-try:
-    raise_caller_pre("carbon-case2")
-except RuntimeError as pre2:
-    tb2 = pre2.__traceback__
-    sys.last_exc = sys.last_value = pre2
-    sys.last_type = RuntimeError
-    sys.last_traceback = tb2
-    class BombTitleTk(orig_tk):
-        def title(self, string=None):
-            raise RuntimeError("boom", self.tk)
-    caught_2 = None
-    try:
-        run_with_tk(BombTitleTk, "r33-carbon-2")
-    except RuntimeError as e_esc:
-        caught_2 = e_esc
-    assert caught_2 is not None and caught_2.args[0] == "boom"
-    assert caught_2.__context__ is pre2
-    assert hasattr(caught_2, "__notes__") and any("Original traceback" in n for n in caught_2.__notes__)
-    assert sys.last_exc is pre2 and sys.last_traceback is tb2
-    assert pre2.__traceback__ is tb2
-    assert not hasattr(pre2, "__notes__")
-    assert tb2.tb_next is not None and tb2.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case2"
-    del caught_2
-    gc.collect()
-    assert live_tk_names() == [], live_tk_names()
-
-# 3d. Active `except` block when _import_tk() fails BEFORE tk.Tk()!
-clear_sys_last()
-orig_import_tk = app_main._import_tk
-try:
-    raise_caller_pre("carbon-import-tk")
-except RuntimeError as pre_imp:
-    tb_imp = pre_imp.__traceback__
-    def bad_import_tk():
-        raise RuntimeError("GUI/Tk unavailable (simulated)")
-    app_main._import_tk = bad_import_tk
-    try:
-        lk = SimLink(clock=ManualClock())
-        caught_imp = None
-        try:
-            app_main.run_gui(HandClient(lk), lk, "r33-carbon-import-tk")
-        except RuntimeError as e_imp:
-            caught_imp = e_imp
-    finally:
-        app_main._import_tk = orig_import_tk
-    assert caught_imp is not None and caught_imp.__context__ is pre_imp
-    assert pre_imp.__traceback__ is tb_imp
-    assert not hasattr(pre_imp, "__notes__")
-    assert tb_imp.tb_next is not None and tb_imp.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-import-tk"
-    del caught_imp
-
-# 3e. Carbon Case 3: Cross-slot sys.last_value -> sys.last_exc aliasing.
-clear_sys_last()
-pre3 = capture_caller_pre("carbon-case3")
-tb3 = pre3.__traceback__
-sys.last_type, sys.last_value, sys.last_traceback = RuntimeError, pre3, tb3
-
-class CrossSlotAliasTk(orig_tk):
-    def mainloop(self, n=0):
-        self.after(5, lambda: setattr(sys, "last_exc", sys.last_value))
-        self.after(15, self.quit)
-        return super().mainloop(n)
-
-assert run_with_tk(CrossSlotAliasTk, "r33-carbon-3") == 0
-assert not hasattr(sys, "last_exc")
-assert sys.last_value is pre3 and sys.last_type is RuntimeError and sys.last_traceback is tb3
-assert pre3.__traceback__ is tb3
-assert tb3.tb_next is not None and tb3.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case3"
-assert live_tk_names() == [], live_tk_names()
-
-# 3f. Carbon Case 4: `raise SessionError() from pre_last_exc` stored in sys.last_value.
-clear_sys_last()
-pre4 = capture_caller_pre("carbon-case4")
-tb4 = pre4.__traceback__
-sys.last_exc = sys.last_value = pre4
-sys.last_type = RuntimeError
-sys.last_traceback = tb4
-
-class ChainFromPreTk(orig_tk):
-    def mainloop(self, n=0):
-        def _chain():
-            try:
-                raise ValueError("session err", self.tk) from sys.last_exc
-            except ValueError as e2:
-                sys.last_value = e2
-        self.after(5, _chain)
-        self.after(15, self.quit)
-        return super().mainloop(n)
-
-assert run_with_tk(ChainFromPreTk, "r33-carbon-4") == 0
-assert sys.last_exc is pre4 and sys.last_value is pre4 and sys.last_type is RuntimeError and sys.last_traceback is tb4
-assert pre4.__traceback__ is tb4
-assert tb4.tb_next is not None and tb4.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case4"
-assert live_tk_names() == [], live_tk_names()
-
-# 3g. ExceptionGroup("g", [pre_last_exc, session_exc]) both in sys.last_exc AND escaping run_gui().
-clear_sys_last()
-pre5 = capture_caller_pre("carbon-case5-eg")
-tb5 = pre5.__traceback__
-sys.last_exc = sys.last_value = pre5
-sys.last_type = RuntimeError
-sys.last_traceback = tb5
-
-class GroupSysLastTk(orig_tk):
-    def mainloop(self, n=0):
-        def _grp():
-            _pin = self
-            try:
-                raise ValueError("sess-sub", _pin)
-            except ValueError as s_sub:
-                eg = ExceptionGroup("g", [pre5, s_sub])
-                sys.last_exc = sys.last_value = eg
-                sys.last_type = ExceptionGroup
-                sys.last_traceback = eg.__traceback__
-        self.after(5, _grp)
-        self.after(15, self.quit)
-        return super().mainloop(n)
-
-assert run_with_tk(GroupSysLastTk, "r33-carbon-5a") == 0
-assert sys.last_exc is pre5 and sys.last_value is pre5 and sys.last_traceback is tb5
-assert pre5.__traceback__ is tb5 and not hasattr(pre5, "__notes__")
-assert tb5.tb_next is not None and tb5.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case5-eg"
-assert live_tk_names() == [], live_tk_names()
-
-# Escaping ExceptionGroup containing pre5 and a session sub-exception
-class GroupEscapingTk(orig_tk):
-    def title(self, string=None):
-        _pin = self
-        try:
-            raise ValueError("sess-esc-sub")
-        except ValueError as s_sub:
-            _ = _pin
-            raise ExceptionGroup("esc-g", [pre5, s_sub])
-
-caught_eg = None
-try:
-    run_with_tk(GroupEscapingTk, "r33-carbon-5b")
-except ExceptionGroup as eg_out:
-    caught_eg = eg_out
-assert caught_eg is not None
-assert caught_eg.exceptions[0] is pre5
-assert pre5.__traceback__ is tb5 and not hasattr(pre5, "__notes__")
-assert tb5.tb_next is not None and tb5.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case5-eg"
-assert caught_eg.exceptions[1].__traceback__ is None
-del caught_eg
-gc.collect()
-assert live_tk_names() == [], live_tk_names()
-
-# 3h. EvilKey2(str) colliding with "__notes__" AND TrapExc as active pre-existing exception under
-#     `except` block + session callback error -> zero user hooks, pre-existing tb & locals intact.
-clear_sys_last()
-ek_calls = []
-ek_armed = False
 
 class EvilKey2(str):
     def __hash__(self):
@@ -13839,7 +13476,7 @@ except TrapExc as pre_ev:
     gc.collect()
     assert live_tk_names() == [], live_tk_names()
 
-# 3i. Nested run_gui() inside active `except` block composes protected stop-sets cleanly.
+# 2i. Nested run_gui() inside active `except` block composes cleanly.
 clear_sys_last()
 try:
     raise_caller_pre("carbon-nested")
@@ -13871,232 +13508,6 @@ except RuntimeError as pre_nest:
     assert tb_nest.tb_next is not None and tb_nest.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-nested"
     assert live_tk_names() == [], live_tk_names()
 
-# ==============================================================================
-# 4. OPUS-R33-1 & OPUS-R33-2: Pin all 4 load-bearing R33 restore branches & clean signatures
-# ==============================================================================
-
-# 4a. OPUS-R33-2: _run_gui_body requires snapshot (dead owns_snapshot shim removed).
-assert inspect.signature(app_main._run_gui_body).parameters["snapshot"].default is inspect.Parameter.empty
-
-# 4b. OPUS-R33-1 Mutant A: Two-phase tb_next restore on 3-node permutation A->C->B->S.
-clear_sys_last()
-def _chain_c():
-    c_local = {"node": "C"}
-    _ = c_local
-    raise RuntimeError("perm-3-node")
-
-def _chain_b():
-    b_local = {"node": "B"}
-    _ = b_local
-    _chain_c()
-
-def _chain_a():
-    a_local = {"node": "A"}
-    _ = a_local
-    try:
-        _chain_b()
-    except RuntimeError as exc:
-        return exc
-
-e_perm = _chain_a()
-tb_a = e_perm.__traceback__
-tb_b = tb_a.tb_next
-tb_c = tb_b.tb_next
-assert tb_a is not None and tb_b is not None and tb_c is not None and tb_c.tb_next is None
-sys.last_exc = sys.last_value = e_perm
-sys.last_type = RuntimeError
-sys.last_traceback = tb_a
-
-class PermTk(orig_tk):
-    def mainloop(self, n=0):
-        def _cb():
-            _pin = self
-            try:
-                raise ValueError("sess-perm-tail")
-            except ValueError as e_s:
-                s_tb = e_s.__traceback__
-                _ = _pin
-            tb_b.tb_next = None
-            tb_c.tb_next = tb_b
-            tb_a.tb_next = tb_c
-            tb_b.tb_next = s_tb
-        self.after(10, _cb)
-        self.after(20, self.quit)
-        return super().mainloop(n)
-
-assert run_with_tk(PermTk, "r34-opus-mutant-a") == 0
-assert tb_a.tb_next is tb_b and tb_b.tb_next is tb_c and tb_c.tb_next is None
-assert tb_a.tb_frame.f_locals["a_local"]["node"] == "A"
-assert tb_b.tb_frame.f_locals["b_local"]["node"] == "B"
-assert tb_c.tb_frame.f_locals["c_local"]["node"] == "C"
-assert live_tk_names() == [], live_tk_names()
-
-# 4c. OPUS-R33-1 Mutant B: Snapshot BFS over BaseExceptionGroup.exceptions when children
-#     are NOT directly referenced by sys.last_*.
-clear_sys_last()
-def _raise_group_child(tag):
-    child_local = {"tag": tag}
-    _ = child_local
-    raise ValueError(f"group-child-{tag}")
-
-def _capture_group_child(tag):
-    try:
-        _raise_group_child(tag)
-    except ValueError as e:
-        return e
-
-c1 = _capture_group_child("c1")
-c2 = _capture_group_child("c2")
-c1_tb = c1.__traceback__
-c2_tb = c2.__traceback__
-sys.last_exc = ExceptionGroup("eg0", [c1, c2])
-
-class GroupChildCallbackTk(orig_tk):
-    def mainloop(self, n=0):
-        def _cb():
-            try:
-                raise sys.last_exc.exceptions[0]
-            except ValueError:
-                raise KeyError("x", self)
-        self.after(10, _cb)
-        self.after(25, self.quit)
-        return super().mainloop(n)
-
-assert run_with_tk(GroupChildCallbackTk, "r34-opus-mutant-b") == 0
-assert c1.__traceback__ is c1_tb and not hasattr(c1, "__notes__")
-assert c1_tb.tb_next is not None and c1_tb.tb_next.tb_frame.f_locals["child_local"]["tag"] == "c1"
-assert c2.__traceback__ is c2_tb and c2_tb.tb_next.tb_frame.f_locals["child_local"]["tag"] == "c2"
-assert live_tk_names() == [], live_tk_names()
-
-# 4d. OPUS-R33-1 Mutant C: Snapshot BFS over __context__ AND __cause__ when inner exceptions
-#     are NOT directly referenced by sys.last_*.
-clear_sys_last()
-def _raise_ctx_inner():
-    ctx_local = {"kind": "context"}
-    _ = ctx_local
-    raise ValueError("ctx-inner")
-
-def _raise_cause_inner():
-    cause_local = {"kind": "cause"}
-    _ = cause_local
-    raise ValueError("cause-inner")
-
-try:
-    try:
-        _raise_ctx_inner()
-    except ValueError:
-        raise RuntimeError("ctx-head")
-except RuntimeError as _e_ctx_head:
-    e_ctx_head = _e_ctx_head
-    e_ctx = e_ctx_head.__context__
-    ctx_tb = e_ctx.__traceback__
-
-try:
-    _raise_cause_inner()
-except ValueError as _ec:
-    e_cause = _ec
-    cause_tb = e_cause.__traceback__
-try:
-    raise RuntimeError("cause-head") from e_cause
-except RuntimeError as _e_cause_head:
-    e_cause_head = _e_cause_head
-assert e_cause_head.__cause__ is e_cause and e_cause_head.__context__ is None
-
-sys.last_exc = e_ctx_head
-
-class ContextChainCallbackTk(orig_tk):
-    def mainloop(self, n=0):
-        def _cb():
-            try:
-                raise sys.last_exc.__context__
-            except ValueError:
-                raise KeyError("ctx-x", self)
-        self.after(10, _cb)
-        self.after(25, self.quit)
-        return super().mainloop(n)
-
-assert run_with_tk(ContextChainCallbackTk, "r34-opus-mutant-c-ctx") == 0
-assert e_ctx.__traceback__ is ctx_tb and not hasattr(e_ctx, "__notes__")
-assert ctx_tb.tb_next is not None and ctx_tb.tb_next.tb_frame.f_locals["ctx_local"]["kind"] == "context"
-assert live_tk_names() == [], live_tk_names()
-
-clear_sys_last()
-sys.last_exc = e_cause_head
-
-class CauseChainCallbackTk(orig_tk):
-    def mainloop(self, n=0):
-        def _cb():
-            try:
-                raise sys.last_exc.__cause__
-            except ValueError:
-                raise KeyError("cause-x", self)
-        self.after(10, _cb)
-        self.after(25, self.quit)
-        return super().mainloop(n)
-
-assert run_with_tk(CauseChainCallbackTk, "r34-opus-mutant-c-cause") == 0
-assert e_cause.__traceback__ is cause_tb and not hasattr(e_cause, "__notes__")
-assert cause_tb.tb_next is not None and cause_tb.tb_next.tb_frame.f_locals["cause_local"]["kind"] == "cause"
-assert live_tk_names() == [], live_tk_names()
-
-# 4e. OPUS-R33-1 Mutant D: Second _restore_state() pass in finally when first pass is
-#     interrupted by KeyboardInterrupt mid-_restore_state.
-clear_sys_last()
-e_d = capture_caller_pre("opus-mutant-d")
-tb_d = e_d.__traceback__
-sys.last_exc = sys.last_value = e_d
-sys.last_type = RuntimeError
-sys.last_traceback = tb_d
-
-class ReraiseInterruptTk(orig_tk):
-    def mainloop(self, n=0):
-        def _cb():
-            _pin = self
-            try:
-                raise e_d
-            except RuntimeError:
-                _ = _pin
-        self.after(5, _cb)
-        self.after(15, self.quit)
-        return super().mainloop(n)
-
-orig_clear_last = app_main._clear_session_sys_last
-orig_tb_get = app_main._EXC_TB_GET
-ki_fired = [0]
-custom_sig_d = lambda signum, frame: None
-prev_sig_d = signal.signal(signal.SIGINT, custom_sig_d)
-
-def armed_clear(snap):
-    def wrapped_tb_get(obj):
-        if ki_fired[0] == 0 and sys._getframe(1).f_code.co_name == "_restore_state":
-            ki_fired[0] += 1
-            raise KeyboardInterrupt("simulated SIGINT in first _restore_state pass")
-        return orig_tb_get(obj)
-    app_main._EXC_TB_GET = wrapped_tb_get
-    try:
-        return orig_clear_last(snap)
-    finally:
-        app_main._EXC_TB_GET = orig_tb_get
-
-app_main._clear_session_sys_last = armed_clear
-caught_ki_d = False
-try:
-    try:
-        run_with_tk(ReraiseInterruptTk, "r34-opus-mutant-d")
-    except KeyboardInterrupt:
-        caught_ki_d = True
-finally:
-    app_main._clear_session_sys_last = orig_clear_last
-    cur_sig_d = signal.getsignal(signal.SIGINT)
-    signal.signal(signal.SIGINT, prev_sig_d)
-
-assert ki_fired[0] == 1, ki_fired
-assert caught_ki_d is True
-assert cur_sig_d is custom_sig_d
-assert e_d.__traceback__ is tb_d
-assert tb_d.tb_next is not None and tb_d.tb_next.tb_frame.f_locals["marker"]["msg"] == "opus-mutant-d"
-assert live_tk_names() == [], live_tk_names()
-
 # Final worker-thread GC drop -> must exit 0 with zero Tcl_AsyncDelete!
 def worker():
     clear_sys_last()
@@ -14118,20 +13529,25 @@ gc.collect()
     assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
 
 
-def test_r34_app_entry_guard_fallback_teardown_nested_and_temp_tk() -> None:
-    """NEON-R33-1, NEON-R33-2, CARBON-R33-1, CARBON-R33-2:
-    1. NEON-R33-1 & CARBON-R33-2: Direct App.__init__, app.step(), app.apply(), app.close(),
-       and in-run_gui() callback except-block calls to app.apply() never wipe the active
-       caller exception's traceback, frame locals, or __notes__ (nor pre-existing sys.last_*),
-       while escaping App exceptions still detach Tk/App frames and collect cleanly.
-    2. NEON-R33-2: BaseException interrupting root.destroy() in run_gui()'s fallback _teardown()
-       (when app is None after widgets are created on root) detaches Tk.destroy's frame and
-       runs gc.collect() on the GUI thread so 0 Tk objects leak and worker-thread GC never
-       triggers Tcl_AsyncDelete.
-    3. CARBON-R33-1: Nested run_gui() inherits and restores links on every ID in enclosing
-       protected snapshots (even after sys.last_* deletion or outer exc_info), and
-       _report_callback_exception restores protected links mid-session so temporary Tk roots
-       destroyed before run_gui() exits never pin TkappObject via f_funcobj closures."""
+def test_r35_ownership_boundary_teardown_resilience_and_round34_council_regressions() -> None:
+    """OPUS-R34-1/2, NEON-R34-1/2/3, CARBON-R34-1/2, NEON-R33-2:
+    1. NEON-R34-1 & CARBON-R34-1: Caught-exception normal returns (Carbon P1C, Neon Probe A,
+       Carbon P2A / Neon Probe B) and different-exception escapes (Neon Probe C3, Carbon P2B
+       with App context manager) leave 0 live Tk/TkappObject instances and exit 0 with zero
+       Tcl_AsyncDelete on worker-thread GC.
+    2. NEON-R34-2: BaseException (KeyboardInterrupt) inside App._cancel_tick() during run_gui()
+       App.close() teardown (Probe D2), during WM_DELETE_WINDOW app.close() (Probe D3), and
+       during App.__init__ failure cleanup (Probe E) still destroys root, clears _default_root,
+       cancels Tcl timers, runs _clear_tk_refs(), and survives worker-thread GC.
+    3. NEON-R33-2: BaseException interrupting root.destroy() in run_gui()'s fallback _teardown()
+       (both single retry and persistent KiCycleDestroyTk) cleans up root and survives worker GC.
+    4. CARBON-R34-2: _import_tk() ImportError and KeyboardInterrupt inside run_gui() still send
+       hc.stop(), close link, and restore sys.last_*.
+    5. OPUS-R34-1 & OPUS-R34-2 & NEON-R34-3: Dead modal Toplevel unwind code and thread-local
+       _GUI_PROTECTED are deleted; direct App calls preserve active caller exc_info / sys.last_*
+       and full inner tracebacks; fresh-thread run_gui() interrupt raises no AttributeError;
+       running run_gui() on a worker thread, retaining an escaped exception on the main thread,
+       and running gc.collect() on a third thread exits 0 with printable traceback."""
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
@@ -14144,16 +13560,37 @@ def test_r34_app_entry_guard_fallback_teardown_nested_and_temp_tk() -> None:
     except tk.TclError as exc:
         pytest.skip(f"no display for Tk: {exc}")
 
+    # Static check for OPUS-R34-1 (no modal Toplevel unwind code left in app/main.py)
+    import ast
+
+    main_src = (ROOT / "app" / "main.py").read_text()
+    for dead in ("_hand1_unwind_toplevels", "_hand1_bgerror", "_unwind_toplevels", "simpledialog"):
+        assert dead not in main_src, f"dead modal symbol still in app/main.py: {dead}"
+    tree = ast.parse(main_src)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            assert node.attr not in ("Toplevel", "wait_window", "grab_set", "askstring"), node.attr
+        elif isinstance(node, ast.Name):
+            assert node.id not in ("Toplevel", "simpledialog"), node.id
+
     script = _tk_subprocess_preamble(pin_sigint=True) + """
-import gc, signal, sys, threading, tkinter as tk, _tkinter
+import builtins, gc, signal, sys, threading, traceback, unittest.mock as mock, tkinter as tk, _tkinter
 from app import main as app_main
-from app.client import HandClient, ManualClock, SimLink
+from app.client import HandClient, LinkError, ManualClock, SimLink
+from cad import kinematics as K
 
 gc.disable()
 orig_tk = tk.Tk
 ATTRS = ("last_exc", "last_value", "last_traceback", "last_type")
 
-def live_tk_names():
+def live_tk_only():
+    return [
+        type(o).__name__
+        for o in gc.get_objects()
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType))
+    ]
+
+def live_tk_and_app():
     return [
         type(o).__name__
         for o in gc.get_objects()
@@ -14173,261 +13610,279 @@ def run_with_tk(tk_cls, title):
     finally:
         tk.Tk = orig_tk
 
-def raise_caller(tag):
-    caller_secret = {"important": 42, "tag": tag}
-    _ = caller_secret
-    raise KeyError(tag)
-
 # ==============================================================================
-# 1. NEON-R33-1 & CARBON-R33-2: Per-call entry guard on App.__init__ & @_clear_app_exc
+# 1. NEON-R34-1 & CARBON-R34-1: Caught-exception & different-exception worker GC
 # ==============================================================================
 
-# 1a. Direct App.__init__ failure inside active except block outside run_gui().
+# 1a. Carbon P1C: direct App, sys.last_exc caught in app.step(), r.destroy() without app.close()
 clear_sys_last()
 try:
-    raise_caller("direct-init")
-except KeyError as caller_exc:
-    orig_tb = caller_exc.__traceback__
-    r = orig_tk()
-    lk = SimLink(clock=ManualClock())
-    inner_init = None
-    try:
-        app_main.App(r, HandClient(lk), lk, store=object())
-    except AttributeError as e:
-        inner_init = e
-    assert inner_init is not None and inner_init.__context__ is caller_exc
-    assert hasattr(inner_init, "__notes__") and any("Original traceback" in n for n in inner_init.__notes__)
-    assert caller_exc.__traceback__ is orig_tb
-    assert not hasattr(caller_exc, "__notes__")
-    assert orig_tb.tb_next is not None and orig_tb.tb_next.tb_frame.f_locals["caller_secret"]["tag"] == "direct-init"
-    r.destroy()
-    del r, lk
-    gc.collect()
-    # Even while inner_init and caller_exc are still alive, zero Tk/App objects are pinned!
-    assert live_tk_names() == [], live_tk_names()
-    del inner_init
-gc.collect()
-assert live_tk_names() == [], live_tk_names()
-
-# 1b. Direct app.apply() (caught ValueError), app.step() (raising), and app.close() (raising)
-#     inside active except blocks outside run_gui().
-clear_sys_last()
-try:
-    raise_caller("direct-apply")
-except KeyError as caller_exc:
-    orig_tb = caller_exc.__traceback__
-    r = orig_tk()
-    lk = SimLink(clock=ManualClock())
-    app = app_main.App(r, HandClient(lk), lk)
-    caught_apply = None
-    try:
-        app.apply({"not_a_joint": 1.0})
-    except ValueError as e:
-        caught_apply = e
-    assert caught_apply is not None and caught_apply.__context__ is caller_exc
-    assert hasattr(caught_apply, "__notes__") and any("Original traceback" in n for n in caught_apply.__notes__)
-    assert caller_exc.__traceback__ is orig_tb
-    assert not hasattr(caller_exc, "__notes__")
-    assert orig_tb.tb_next is not None and orig_tb.tb_next.tb_frame.f_locals["caller_secret"]["tag"] == "direct-apply"
-    app.close()
-    del app, r, lk
-    gc.collect()
-    assert live_tk_names() == [], live_tk_names()
-    del caught_apply
-gc.collect()
-assert live_tk_names() == [], live_tk_names()
-
-clear_sys_last()
-try:
-    raise_caller("direct-step-and-close")
-except KeyError as caller_exc:
-    orig_tb = caller_exc.__traceback__
-    r = orig_tk()
-    lk = SimLink(clock=ManualClock())
-    app = app_main.App(r, HandClient(lk), lk)
-
-    def boom_poll():
-        raise RuntimeError("step boom")
-    lk.poll = boom_poll
-    caught_step = None
-    try:
-        app.step()
-    except RuntimeError as e:
-        caught_step = e
-    assert caught_step is not None and caught_step.__context__ is caller_exc
-    assert hasattr(caught_step, "__notes__") and any("Original traceback" in n for n in caught_step.__notes__)
-    assert caller_exc.__traceback__ is orig_tb and not hasattr(caller_exc, "__notes__")
-    assert orig_tb.tb_next.tb_frame.f_locals["caller_secret"]["tag"] == "direct-step-and-close"
-
-    # Close failing with RuntimeError must also preserve caller_exc!
-    del lk.poll
-    def boom_close():
-        raise RuntimeError("close boom")
-    lk.close = boom_close
-    caught_close = None
-    try:
-        app.close()
-    except RuntimeError as e:
-        caught_close = e
-    assert caught_close is not None and caught_close.__context__ is caller_exc
-    assert hasattr(caught_close, "__notes__") and any("Original traceback" in n for n in caught_close.__notes__)
-    assert caller_exc.__traceback__ is orig_tb and not hasattr(caller_exc, "__notes__")
-    assert orig_tb.tb_next.tb_frame.f_locals["caller_secret"]["tag"] == "direct-step-and-close"
-    del app, r, lk
-    gc.collect()
-    assert live_tk_names() == [], live_tk_names()
-    del caught_step, caught_close
-gc.collect()
-assert live_tk_names() == [], live_tk_names()
-
-# Direct re-raising of caller_exc from app.call() must preserve orig_tb AND pin zero App/Tk!
-clear_sys_last()
-try:
-    raise_caller("direct-reraise-caller")
-except KeyError as caller_exc:
-    orig_tb = caller_exc.__traceback__
-    r = orig_tk()
-    lk = SimLink(clock=ManualClock())
-    app = app_main.App(r, HandClient(lk), lk)
-    def reraise_caller():
-        raise caller_exc
-    try:
-        app.call(reraise_caller)
-    except KeyError:
-        pass
-    assert not hasattr(caller_exc, "__notes__")
-    assert orig_tb.tb_next.tb_frame.f_locals["caller_secret"]["tag"] == "direct-reraise-caller"
-    app.close()
-    del app, r, lk
-    gc.collect()
-    assert live_tk_names() == [], live_tk_names()
-gc.collect()
-assert live_tk_names() == [], live_tk_names()
-
-# 1c. Direct app.call() outside run_gui() also protects pre-existing sys.last_exc!
-clear_sys_last()
-try:
-    raise_caller("direct-sys-last")
-except KeyError as _pre_last:
-    pre_last = _pre_last
-    pre_last_tb = pre_last.__traceback__
-sys.last_exc = sys.last_value = pre_last
-sys.last_type = KeyError
-sys.last_traceback = pre_last_tb
+    raise LinkError("p1c-outer")
+except LinkError as e:
+    sys.last_exc = sys.last_value = e
+    sys.last_type, sys.last_traceback = LinkError, e.__traceback__
+    del e
 r = orig_tk()
 lk = SimLink(clock=ManualClock())
-app = app_main.App(r, HandClient(lk), lk)
-def chain_from_last():
-    raise RuntimeError("chained") from sys.last_exc
-caught_chain = None
-try:
-    app.call(chain_from_last)
-except RuntimeError as e:
-    caught_chain = e
-assert caught_chain is not None and caught_chain.__cause__ is pre_last
-assert pre_last.__traceback__ is pre_last_tb and not hasattr(pre_last, "__notes__")
-assert pre_last_tb.tb_next.tb_frame.f_locals["caller_secret"]["tag"] == "direct-sys-last"
-app.close()
-del app, r, lk
+lk.request = mock.Mock(side_effect=sys.last_exc)
+a = app_main.App(r, HandClient(lk), lk)
+a.step()
+r.destroy()
+del a, r, lk
 gc.collect()
-assert live_tk_names() == [], live_tk_names()
-del caught_chain
-gc.collect()
-assert live_tk_names() == [], live_tk_names()
+assert live_tk_only() == [], live_tk_only()
+def _w_p1c():
+    sys.last_exc.__traceback__ = None
+    gc.collect()
+t = threading.Thread(target=_w_p1c); t.start(); t.join()
 
-# 1d. CARBON-R33-2 Probe P2B: Inside run_gui(), catching app.apply() inside a callback's
-#     own except block must NOT wipe the callback's active exception, while a subsequent
-#     uncaught callback exception is still scrubbed cleanly.
+# 1b. Neon Probe A: direct App, active sys.exc_info() LinkError caught in app.send_stop(), r.destroy()
 clear_sys_last()
-p2b_result = {}
-orig_app_init = app_main.App.__init__
-created_apps = []
+try:
+    raise LinkError("probe-a-active")
+except LinkError as active_e:
+    r = orig_tk()
+    lk = SimLink(clock=ManualClock())
+    lk.request = mock.Mock(side_effect=active_e)
+    a = app_main.App(r, HandClient(lk), lk)
+    a.send_stop()
+    r.destroy()
+    del a, r, lk
+    gc.collect()
+    assert live_tk_only() == [], live_tk_only()
+    box_a = [active_e]
+def _w_pa():
+    box_a.clear()
+    gc.collect()
+t = threading.Thread(target=_w_pa); t.start(); t.join()
 
-def track_app_init(self, *args, **kwargs):
-    orig_app_init(self, *args, **kwargs)
-    created_apps.append(self)
+# 1c. Carbon P2A / Neon Probe B: in-run_gui temp App catches sys.last_exc, destroys TempTk mid-session
+clear_sys_last()
+try:
+    raise LinkError("p2a-pre")
+except LinkError as e:
+    sys.last_exc = sys.last_value = e
+    sys.last_type, sys.last_traceback = LinkError, e.__traceback__
+    del e
 
-class InGuiCallbackExceptTk(orig_tk):
+class TempTk(orig_tk):
+    pass
+
+class OuterP2ATk(orig_tk):
     def mainloop(self, n=0):
         def _cb():
-            def _helper():
-                keep_me = {"secret": 42}
-                _ = keep_me
-                raise KeyError("cb-active")
-            try:
-                _helper()
-            except KeyError as active_err:
-                tb_before = active_err.__traceback__
-                try:
-                    created_apps[-1].apply({"bad": 1.0})
-                except ValueError:
-                    pass
-                p2b_result["tb_intact"] = active_err.__traceback__ is tb_before
-                p2b_result["locals"] = dict(tb_before.tb_next.tb_frame.f_locals.get("keep_me", {}))
-                p2b_result["has_notes"] = hasattr(active_err, "__notes__")
-            # Also verify _effective_stop_ids is O(1) identity-preserving on active set
-            active_set = app_main._GUI_PROTECTED.ids
-            p2b_result["o1_stop_id"] = app_main._effective_stop_ids(active_set) is active_set
+            other = TempTk()
+            lk_t = SimLink(clock=ManualClock())
+            lk_t.request = mock.Mock(side_effect=sys.last_exc)
+            ta = app_main.App(other, HandClient(lk_t), lk_t)
+            ta.step()
+            other.destroy()
+            del ta, other, lk_t
+            gc.collect()
+            def _w():
+                sys.last_exc.__traceback__ = None
+                gc.collect()
+            th = threading.Thread(target=_w); th.start(); th.join()
+            self.quit()
         self.after(10, _cb)
-        self.after(25, self.quit)
         return super().mainloop(n)
 
-app_main.App.__init__ = track_app_init
+assert run_with_tk(OuterP2ATk, "r35-p2a") == 0
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 1d. Neon Probe C3: in-run_gui temp App.enable() catches pre_exc then escapes with different RuntimeError
+clear_sys_last()
 try:
-    assert run_with_tk(InGuiCallbackExceptTk, "r34-p2b") == 0
-finally:
-    app_main.App.__init__ = orig_app_init
-    created_apps.clear()
-assert p2b_result == {"tb_intact": True, "locals": {"secret": 42}, "has_notes": False, "o1_stop_id": True}, p2b_result
-assert live_tk_names() == [], live_tk_names()
+    raise LinkError("probe-c3-pre")
+except LinkError as e:
+    sys.last_exc = sys.last_value = e
+    sys.last_type, sys.last_traceback = LinkError, e.__traceback__
+    del e
+
+class OuterC3Tk(orig_tk):
+    def mainloop(self, n=0):
+        def _cb():
+            other = TempTk()
+            lk_t = SimLink(clock=ManualClock())
+            lk_t.request = mock.Mock(side_effect=sys.last_exc)
+            ta = app_main.App(other, HandClient(lk_t), lk_t)
+            ta._set_status = lambda _t: (_ for _ in ()).throw(RuntimeError("diff-exc"))
+            try:
+                ta.enable()
+            except RuntimeError:
+                pass
+            other.destroy()
+            del ta, other, lk_t
+            gc.collect()
+            def _w():
+                sys.last_exc.__traceback__ = None
+                gc.collect()
+            th = threading.Thread(target=_w); th.start(); th.join()
+            self.quit()
+        self.after(10, _cb)
+        return super().mainloop(n)
+
+assert run_with_tk(OuterC3Tk, "r35-c3") == 0
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 1e. Carbon P2B with App context manager: user closure pins TempTk, raises sys.last_exc, masks with ValueError
+clear_sys_last()
+try:
+    raise RuntimeError("p2b-pre")
+except RuntimeError as e:
+    sys.last_exc = sys.last_value = e
+    sys.last_type, sys.last_traceback = RuntimeError, e.__traceback__
+    del e
+
+class OuterP2BTk(orig_tk):
+    def mainloop(self, n=0):
+        def _cb():
+            other = TempTk()
+            lk_t = SimLink(clock=ManualClock())
+            with app_main.App(other, HandClient(lk_t), lk_t) as ta:
+                def _inner():
+                    pin = other
+                    _ = pin
+                    raise sys.last_exc
+                def _fn():
+                    try:
+                        _inner()
+                    except RuntimeError:
+                        raise ValueError("masks-pre-exc")
+                try:
+                    ta.call(_fn)
+                except ValueError:
+                    pass
+            del ta, other, lk_t
+            gc.collect()
+            def _w():
+                sys.last_exc.__traceback__ = None
+                gc.collect()
+            th = threading.Thread(target=_w); th.start(); th.join()
+            self.quit()
+        self.after(10, _cb)
+        return super().mainloop(n)
+
+assert run_with_tk(OuterP2BTk, "r35-p2b") == 0
+assert live_tk_and_app() == [], live_tk_and_app()
 
 # ==============================================================================
-# 2. NEON-R33-2: Fallback _teardown() root.destroy() interrupted by BaseException
+# 2. NEON-R34-2: BaseException inside _cancel_tick() during App.close() & App.__init__()
 # ==============================================================================
-# 2a. Single second-SIGINT interrupting root.destroy() mid-way on fallback _teardown()
-#     (app is None after widgets created on root): retry finishes destroying root,
-#     KeyboardInterrupt still escapes, SIGINT restored, 0 leaked Tk before worker GC.
+
+# 2a. Probe D2: KeyboardInterrupt in after_cancel during run_gui() teardown App.close()
+clear_sys_last()
+class KiCancelTk(orig_tk):
+    def after_cancel(self, id):
+        raise KeyboardInterrupt("ki in after_cancel")
+    def mainloop(self, n=0):
+        self.after(10, self.quit)
+        return super().mainloop(n)
+
+caught_d2 = False
+try:
+    run_with_tk(KiCancelTk, "r35-d2")
+except KeyboardInterrupt:
+    caught_d2 = True
+assert caught_d2 is True
+gc.collect()
+assert getattr(tk, "_default_root", None) is None
+assert live_tk_and_app() == [], f"Probe D2 leaked: {live_tk_and_app()}"
+
+# 2b. Probe D3: Single KeyboardInterrupt in after_cancel during WM_DELETE_WINDOW app.close()
+clear_sys_last()
+ki_once = [0]
+class KiCancelOnceTk(orig_tk):
+    def after_cancel(self, id):
+        if ki_once[0] == 0:
+            ki_once[0] += 1
+            raise KeyboardInterrupt("ki during WM_DELETE_WINDOW")
+        return super().after_cancel(id)
+    def mainloop(self, n=0):
+        self.after(10, lambda: self.tk.call(self.protocol("WM_DELETE_WINDOW")))
+        return super().mainloop(n)
+
+caught_d3 = False
+try:
+    run_with_tk(KiCancelOnceTk, "r35-d3")
+except KeyboardInterrupt:
+    caught_d3 = True
+assert caught_d3 is True and ki_once[0] == 1
+gc.collect()
+assert getattr(tk, "_default_root", None) is None
+assert live_tk_and_app() == [], f"Probe D3 leaked: {live_tk_and_app()}"
+
+# 2c. Probe E: KeyboardInterrupt in after_cancel during App.__init__ failure cleanup still runs _clear_tk_refs()
+clear_sys_last()
+class KiInitCancelTk(orig_tk):
+    def after_cancel(self, id):
+        raise KeyboardInterrupt("ki in init cancel")
+
+r_e = KiInitCancelTk()
+lk_e = SimLink(clock=ManualClock())
+app_box_e = []
+orig_init_ui = app_main.App._init_ui
+def fail_after_timer(self, *args, **kwargs):
+    app_box_e.append(self)
+    orig_init_ui(self, *args, **kwargs)
+    raise RuntimeError("init boom after timer")
+
+app_main.App._init_ui = fail_after_timer
+caught_e = False
+try:
+    try:
+        app_main.App(r_e, HandClient(lk_e), lk_e)
+    except KeyboardInterrupt:
+        caught_e = True
+finally:
+    app_main.App._init_ui = orig_init_ui
+    app_main._destroy_tk_root(r_e)
+    del r_e, lk_e
+assert caught_e is True and len(app_box_e) == 1
+assert app_box_e[0].root is None and app_box_e[0].vars == {} and app_box_e[0].canvas is None
+app_box_e.clear()
+gc.collect()
+assert live_tk_and_app() == [], f"Probe E leaked: {live_tk_and_app()}"
+
+# ==============================================================================
+# 3. NEON-R33-2: Fallback _teardown() root.destroy() interrupted by BaseException
+# ==============================================================================
 clear_sys_last()
 orig_refresh = app_main.App.refresh_list
-custom_sig_n2 = lambda signum, frame: None
-prev_sig_n2 = signal.signal(signal.SIGINT, custom_sig_n2)
+custom_sig = lambda signum, frame: None
+prev_sig = signal.signal(signal.SIGINT, custom_sig)
 
 def fail_refresh(self):
     raise RuntimeError("mid-init failure after Tk widgets created")
 
-destroy_calls_2a = [0]
+destroy_calls = [0]
 class KiOnceDestroyTk(orig_tk):
     def destroy(self):
-        destroy_calls_2a[0] += 1
-        if destroy_calls_2a[0] == 1:
+        destroy_calls[0] += 1
+        if destroy_calls[0] == 1:
             raise KeyboardInterrupt("simulated second SIGINT inside fallback root.destroy()")
         return super().destroy()
 
 app_main.App.refresh_list = fail_refresh
-ki_escaped = False
+ki_2a = False
 try:
     try:
-        run_with_tk(KiOnceDestroyTk, "r34-neon-2a")
+        run_with_tk(KiOnceDestroyTk, "r35-neon-2a")
     except KeyboardInterrupt:
-        ki_escaped = True
+        ki_2a = True
 finally:
     app_main.App.refresh_list = orig_refresh
-    cur_sig_n2 = signal.getsignal(signal.SIGINT)
-    signal.signal(signal.SIGINT, prev_sig_n2)
+    cur_sig = signal.getsignal(signal.SIGINT)
+    signal.signal(signal.SIGINT, prev_sig)
+assert ki_2a is True and destroy_calls[0] == 2 and cur_sig is custom_sig
+gc.collect()
+assert live_tk_and_app() == [], live_tk_and_app()
 
-assert ki_escaped is True and destroy_calls_2a[0] == 2
-assert cur_sig_n2 is custom_sig_n2
-assert live_tk_names() == [], f"leaked Tk roots before worker gc (2a): {live_tk_names()}"
-
-# 2b. Unconditional BaseException in fallback root.destroy() leaving pure real root.children
-#     <-> child.master cyclic garbage (Neon Probe 1k): post-clear gc.collect() on the GUI
-#     thread frees the cycle BEFORE returning so worker-thread GC never triggers Tcl_AsyncDelete.
-clear_sys_last()
-prev_sig_n2b = signal.signal(signal.SIGINT, custom_sig_n2)
+prev_sig_2b = signal.signal(signal.SIGINT, custom_sig)
 class KiCycleDestroyTk(orig_tk):
     def destroy(self):
         keep_child = next(iter(self.children.values()), None)
-        for name, child in list(self.children.items()):
+        for _name, child in list(self.children.items()):
             if child is not keep_child:
                 child.destroy()
             else:
@@ -14443,160 +13898,149 @@ class KiCycleDestroyTk(orig_tk):
         raise KeyboardInterrupt("persistent KI leaving root.children <-> child.master cycle")
 
 app_main.App.refresh_list = fail_refresh
-ki_escaped_2b = False
+ki_2b = False
 try:
     try:
-        run_with_tk(KiCycleDestroyTk, "r34-neon-2b")
+        run_with_tk(KiCycleDestroyTk, "r35-neon-2b")
     except KeyboardInterrupt:
-        ki_escaped_2b = True
+        ki_2b = True
 finally:
     app_main.App.refresh_list = orig_refresh
-    cur_sig_n2b = signal.getsignal(signal.SIGINT)
-    signal.signal(signal.SIGINT, prev_sig_n2b)
-
-assert ki_escaped_2b is True
-assert cur_sig_n2b is custom_sig_n2
-assert live_tk_names() == [], f"leaked Tk roots before worker gc (2b): {live_tk_names()}"
-
-def _worker_n2():
-    gc.collect()
-th = threading.Thread(target=_worker_n2)
-th.start()
-th.join()
+    cur_sig_2b = signal.getsignal(signal.SIGINT)
+    signal.signal(signal.SIGINT, prev_sig_2b)
+assert ki_2b is True and cur_sig_2b is custom_sig
+gc.collect()
+assert live_tk_and_app() == [], live_tk_and_app()
 
 # ==============================================================================
-# 3. CARBON-R33-1: Nested run_gui() & single-session mid-session temporary Tk
+# 4. CARBON-R34-2: _import_tk() ImportError and KeyboardInterrupt run full teardown
 # ==============================================================================
+class TrackingSimLink(SimLink):
+    def __init__(self):
+        super().__init__(clock=ManualClock())
+        self.closed = False
+    def close(self):
+        self.closed = True
 
-# 3a. Carbon Repro 1a: Nested run_gui() after deleting sys.last_* inside outer callback.
-clear_sys_last()
-pre_nest_1 = RuntimeError("outer-pre-del-last")
-sys.last_exc = sys.last_value = pre_nest_1
-sys.last_type = RuntimeError
-sys.last_traceback = None
-inner_live_after = []
+orig_import = builtins.__import__
+for mode, expected_exc in (("importerror", RuntimeError), ("sigint", KeyboardInterrupt)):
+    clear_sys_last()
+    sentinel_last = KeyError("keep-me")
+    sys.last_exc = sys.last_value = sentinel_last
+    sys.last_type = KeyError
+    sys.last_traceback = None
+    lk_imp = TrackingSimLink()
+    hc_imp = HandClient(lk_imp)
+    hc_imp.set_pose(K.home_pose())
+    hc_imp.enable()
+    assert lk_imp.sim.enabled is True
 
-class InnerRaisePreTk(orig_tk):
-    def title(self, s=None):
-        _pin = self
-        raise pre_nest_1
+    def _bad_import(name, *a, _mode=mode, **kw):
+        if name == "tkinter.ttk" or (name == "tkinter" and len(a) >= 3 and a[2] and "ttk" in a[2]):
+            sys.last_value = ValueError("polluted-during-import")
+            if _mode == "importerror":
+                raise ImportError("cannot import name ttk")
+            raise KeyboardInterrupt("early sigint during _import_tk")
+        return orig_import(name, *a, **kw)
 
-class OuterDelLastTk(orig_tk):
-    def mainloop(self, n=0):
-        def _outer_cb():
-            clear_sys_last()
-            try:
-                run_with_tk(InnerRaisePreTk, "r34-carbon-inner-1a")
-            except RuntimeError:
-                pass
-            inner_live_after.append(live_tk_names())
-            def _worker():
-                pre_nest_1.__traceback__ = None
-                gc.collect()
-            t = threading.Thread(target=_worker)
-            t.start()
-            t.join()
-            self.quit()
-        self.after(10, _outer_cb)
-        return super().mainloop(n)
+    builtins.__import__ = _bad_import
+    caught_imp = None
+    try:
+        try:
+            app_main.run_gui(hc_imp, lk_imp, f"r35-import-{mode}")
+        except expected_exc as exc:
+            caught_imp = exc
+    finally:
+        builtins.__import__ = orig_import
+    assert caught_imp is not None, mode
+    assert lk_imp.sim.enabled is False, (mode, lk_imp.sim.enabled)
+    assert lk_imp.closed is True, (mode, lk_imp.closed)
+    assert sys.last_value is sentinel_last and sys.last_exc is sentinel_last, mode
 
-assert run_with_tk(OuterDelLastTk, "r34-carbon-outer-1a") == 0
-assert inner_live_after and "InnerRaisePreTk" not in inner_live_after[0], inner_live_after
-assert sys.last_exc is pre_nest_1 and pre_nest_1.__traceback__ is None
-assert live_tk_names() == [], live_tk_names()
-
-# 3b. Carbon Repro 1b: Nested run_gui() where pre_exc came ONLY from outer `except` block
-#     (never in sys.last_*; inactive inside Tcl callback).
-clear_sys_last()
-inner_live_1b = []
+# ==============================================================================
+# 5. NEON-R34-3 & OPUS-R34-2: Fresh-thread interrupt + direct App except preservation
+# ==============================================================================
+# 5a. Fresh thread interrupted before _run_gui_body raises KeyboardInterrupt (never AttributeError)
+fresh_errs = []
+orig_imp_tk = app_main._import_tk
+def ki_import_tk():
+    raise KeyboardInterrupt("fresh-thread ki")
+app_main._import_tk = ki_import_tk
+def _fresh_worker():
+    lk_f = TrackingSimLink()
+    try:
+        app_main.run_gui(HandClient(lk_f), lk_f, "fresh-thread")
+    except BaseException as exc:
+        fresh_errs.append((type(exc).__name__, lk_f.closed))
 try:
-    raise_caller("carbon-nested-exc-info")
-except KeyError as pre_nest_2:
-    tb_nest_2 = pre_nest_2.__traceback__
+    th_f = threading.Thread(target=_fresh_worker)
+    th_f.start()
+    th_f.join()
+finally:
+    app_main._import_tk = orig_imp_tk
+assert fresh_errs == [("KeyboardInterrupt", True)], fresh_errs
 
-    class InnerRaisePre2Tk(orig_tk):
-        def title(self, s=None):
-            _pin = self
-            raise pre_nest_2
-
-    class OuterExcInfoTk(orig_tk):
-        def mainloop(self, n=0):
-            def _outer_cb():
-                try:
-                    run_with_tk(InnerRaisePre2Tk, "r34-carbon-inner-1b")
-                except KeyError:
-                    pass
-                inner_live_1b.append(live_tk_names())
-                def _worker():
-                    gc.collect()
-                t = threading.Thread(target=_worker)
-                t.start()
-                t.join()
-                self.quit()
-            self.after(10, _outer_cb)
-            return super().mainloop(n)
-
-    assert run_with_tk(OuterExcInfoTk, "r34-carbon-outer-1b") == 0
-    assert inner_live_1b and "InnerRaisePre2Tk" not in inner_live_1b[0], inner_live_1b
-    assert pre_nest_2.__traceback__ is tb_nest_2
-    assert tb_nest_2.tb_next.tb_frame.f_locals["caller_secret"]["tag"] == "carbon-nested-exc-info"
-    assert live_tk_names() == [], live_tk_names()
-
-# 3c. Carbon Repro 2: Single-session mid-session temporary Tk sharing report_callback_exception
-#     raises pre_exc; after destroying temporary Tk mid-session, clearing pre_exc.__traceback__
-#     on a worker thread BEFORE run_gui() exits must NOT abort with Tcl_AsyncDelete!
+# 5b. Direct App calls inside active except block never mutate caller_exc
 clear_sys_last()
+def raise_caller(tag):
+    secret = {"tag": tag}
+    _ = secret
+    raise KeyError(tag)
+
 try:
-    raise_caller("carbon-temp-tk")
-except KeyError as _pre_temp:
-    pre_temp = _pre_temp
-    tb_temp = pre_temp.__traceback__
-sys.last_exc = sys.last_value = pre_temp
-sys.last_type = KeyError
-sys.last_traceback = tb_temp
-temp_live_mid = []
+    raise_caller("direct-preserve")
+except KeyError as caller_exc:
+    orig_tb = caller_exc.__traceback__
+    r_d = orig_tk()
+    lk_d = SimLink(clock=ManualClock())
+    with app_main.App(r_d, HandClient(lk_d), lk_d) as app_d:
+        try:
+            app_d.apply({"not_a_joint": 1.0})
+        except ValueError as e_app:
+            assert e_app.__context__ is caller_exc
+            assert "apply" in "".join(traceback.format_tb(e_app.__traceback__))
+            assert not hasattr(e_app, "__notes__")
+    assert caller_exc.__traceback__ is orig_tb and not hasattr(caller_exc, "__notes__")
+    assert orig_tb.tb_next.tb_frame.f_locals["secret"]["tag"] == "direct-preserve"
+    del app_d, r_d, lk_d
+gc.collect()
+assert live_tk_and_app() == [], live_tk_and_app()
 
-class TempOtherTk(orig_tk):
-    pass
-
-class SingleSessionTempTk(orig_tk):
+# 5c. Opus behavioral test: keep escaped exception from run_gui() alive, drop & gc on another thread
+clear_sys_last()
+orig_step = app_main.App.step
+def step_boom(self):
+    raise SystemExit(11)
+class EscapeTk(orig_tk):
     def mainloop(self, n=0):
-        def _cb():
-            other = TempOtherTk()
-            other.report_callback_exception = self.report_callback_exception
-            def _bad():
-                raise pre_temp
-            other.after(0, _bad)
-            other.update()
-            other.destroy()
-            del other
-            gc.collect()
-            temp_live_mid.append(live_tk_names())
-            def _worker():
-                pre_temp.__traceback__ = None
-                gc.collect()
-            t = threading.Thread(target=_worker)
-            t.start()
-            t.join()
-            self.quit()
-        self.after(10, _cb)
+        self.withdraw()
         return super().mainloop(n)
+tk.Tk = EscapeTk
+app_main.App.step = step_boom
+escaped_box = []
+try:
+    lk_o = SimLink(clock=ManualClock())
+    try:
+        app_main.run_gui(HandClient(lk_o), lk_o, "opus-behavior")
+    except SystemExit as exc:
+        escaped_box.append(exc)
+finally:
+    tk.Tk = orig_tk
+    app_main.App.step = orig_step
+assert len(escaped_box) == 1
+fmt_o = "".join(traceback.format_exception(escaped_box[0]))
+assert "step_boom" in fmt_o and "in tick" in fmt_o, fmt_o
 
-assert run_with_tk(SingleSessionTempTk, "r34-carbon-temp-tk") == 0
-assert temp_live_mid and "TempOtherTk" not in temp_live_mid[0], temp_live_mid
-assert pre_temp.__traceback__ is tb_temp
-assert tb_temp.tb_next.tb_frame.f_locals["caller_secret"]["tag"] == "carbon-temp-tk"
-assert live_tk_names() == [], live_tk_names()
-
-# Final worker-thread GC drop -> must exit 0 with zero Tcl_AsyncDelete!
 def final_worker():
     clear_sys_last()
+    escaped_box.clear()
     gc.collect()
 
 th_end = threading.Thread(target=final_worker)
 th_end.start()
 th_end.join()
 gc.collect()
+assert live_tk_and_app() == [], live_tk_and_app()
 """
     res = subprocess.run(
         [sys.executable, "-B", "-c", script],
