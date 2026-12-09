@@ -12889,8 +12889,9 @@ finally:
     GLOBAL_DICT = None
 gc.collect()
 
-# 4h. Partial update during run_gui(): unchanged sys.last_exc stays preserved while
-#     changed sys.last_value/last_type/last_traceback are cleared & deleted on the GUI thread.
+# 4h. Partial update during run_gui(): all four sys.last_* attributes are atomically
+#     restored to their exact entry snapshot (OPUS-R32-1, NEON-R32-2) while session
+#     exceptions/tracebacks are cleared and finalized on the GUI thread.
 sentinel_pre = ValueError("pre-existing sentinel")
 sys.last_exc = sentinel_pre
 sys.last_value = sentinel_pre
@@ -12915,8 +12916,9 @@ try:
 finally:
     tk.Tk = orig_tk
 assert sys.last_exc is sentinel_pre
-assert not hasattr(sys, "last_value")
-assert not hasattr(sys, "last_type")
+assert sys.last_value is sentinel_pre
+assert sys.last_type is ValueError
+assert sys.last_traceback is None
 assert live_tk_names() == [], live_tk_names()
 
 # 5. OPUS-R31-4 (K2): Zero user __eq__/__hash__ hooks in _clear_exc_frames,
@@ -13148,6 +13150,743 @@ w.join()
         capture_output=True,
         text=True,
         timeout=120,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
+
+
+def test_r33_atomic_sys_last_restore_inplace_link_snapshot_and_protected_stop_set() -> None:
+    """OPUS-R32-1, NEON-R32-1, NEON-R32-2, CARBON-R32-1:
+    1. OPUS-R32-1 & NEON-R32-2: Atomic 4-attribute sys.last_* restoration across same-class
+       second-root stock report_callback_exception overwrite (traceback.print_last() works
+       after run_gui()), same-class None-traceback overwrite, and mid-session deletion.
+    2. NEON-R32-1: O(1) C-descriptor link snapshot restores in-place mutated __traceback__,
+       __cause__, __context__, __suppress_context__, and tb_next on pre-existing caller
+       exceptions/tracebacks (including combined re-raise + overwrite and zero-hook TrapMeta /
+       TrapExc) with 0 leaked Tk/App objects and 0 Tcl_AsyncDelete on worker-thread GC.
+    3. CARBON-R32-1: Identity stop-set protects pre-existing caller exceptions and tracebacks
+       (sys.last_* and active sys.exc_info()[1]) across recoverable Tk callbacks, App.step(),
+       escaping run_gui() errors, _import_tk() failures, cross-slot sys.last_* aliasing,
+       explicit __cause__ chaining, ExceptionGroup([pre_exc, session_exc]), EvilKey2/TrapExc,
+       and nested run_gui() calls."""
+    import sys
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    script = _tk_subprocess_preamble(pin_sigint=True) + """
+import gc, io, sys, threading, traceback, tkinter as tk, _tkinter
+from app import main as app_main
+from app.client import HandClient, ManualClock, SimLink
+
+gc.disable()
+orig_tk = tk.Tk
+ATTRS = ("last_exc", "last_value", "last_traceback", "last_type")
+
+def live_tk_names():
+    return [
+        type(o).__name__
+        for o in gc.get_objects()
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+    ]
+
+def clear_sys_last():
+    for a in ATTRS:
+        if hasattr(sys, a):
+            delattr(sys, a)
+
+def run_with_tk(tk_cls, title):
+    tk.Tk = tk_cls
+    try:
+        lk = SimLink(clock=ManualClock())
+        return app_main.run_gui(HandClient(lk), lk, title)
+    finally:
+        tk.Tk = orig_tk
+
+def raise_caller_pre(msg="caller's pre-existing error"):
+    marker = {"caller_frame_alive": True, "msg": msg}
+    _ = marker
+    raise RuntimeError(msg)
+
+def capture_caller_pre(msg="caller's pre-existing error"):
+    try:
+        raise_caller_pre(msg)
+    except RuntimeError as e:
+        return e
+
+# ==============================================================================
+# 1. OPUS-R32-1 & NEON-R32-2: Atomic 4-attribute sys.last_* restoration
+# ==============================================================================
+
+# 1a. Opus Probe A: pre-existing RuntimeError overwritten by a second root's stock
+#     Tk.report_callback_exception raising a SAME-CLASS RuntimeError.
+clear_sys_last()
+e0 = capture_caller_pre("caller's pre-existing error")
+tb0 = e0.__traceback__
+sys.last_exc = sys.last_value = e0
+sys.last_type = RuntimeError
+sys.last_traceback = tb0
+
+class SecondRootSameClassTk(orig_tk):
+    def mainloop(self, n=0):
+        def _spawn():
+            other = orig_tk()
+            def bad():
+                raise RuntimeError("callback error on a second Tk root")
+            other.after(0, bad)
+            other.update()
+            other.destroy()
+            self.quit()
+        self.after(10, _spawn)
+        return super().mainloop(n)
+
+assert run_with_tk(SecondRootSameClassTk, "r33-opus-probeA") == 0
+assert sys.last_exc is e0
+assert sys.last_value is e0
+assert sys.last_type is RuntimeError
+assert sys.last_traceback is tb0
+assert e0.__traceback__ is tb0
+assert tb0.tb_next is not None and tb0.tb_next.tb_frame.f_locals["marker"]["caller_frame_alive"] is True
+buf = io.StringIO()
+traceback.print_last(file=buf)
+assert "caller's pre-existing error" in buf.getvalue(), buf.getvalue()
+assert live_tk_names() == [], live_tk_names()
+
+# 1b. Neon Probe A2: same-type overwrite with None traceback never leaves torn triple.
+clear_sys_last()
+e_old = RuntimeError("old")
+sys.last_exc = sys.last_value = e_old
+sys.last_type = RuntimeError
+sys.last_traceback = None
+
+class SameTypeNoneTbTk(orig_tk):
+    def mainloop(self, n=0):
+        def _cb():
+            e_sess = RuntimeError(self)
+            sys.last_exc = sys.last_value = e_sess
+            sys.last_type = RuntimeError
+            sys.last_traceback = None
+        self.after(10, _cb)
+        self.after(20, self.quit)
+        return super().mainloop(n)
+
+assert run_with_tk(SameTypeNoneTbTk, "r33-neon-probeA2") == 0
+assert sys.last_exc is e_old
+assert sys.last_value is e_old
+assert sys.last_type is RuntimeError
+assert sys.last_traceback is None
+assert live_tk_names() == [], live_tk_names()
+
+# 1c. Mid-session deletion of pre-existing sys.last_* is atomically restored.
+class DeleteSysLastTk(orig_tk):
+    def mainloop(self, n=0):
+        def _cb():
+            clear_sys_last()
+        self.after(10, _cb)
+        self.after(20, self.quit)
+        return super().mainloop(n)
+
+assert run_with_tk(DeleteSysLastTk, "r33-delete-restore") == 0
+assert sys.last_exc is e_old
+assert sys.last_value is e_old
+assert sys.last_type is RuntimeError
+assert sys.last_traceback is None
+assert live_tk_names() == [], live_tk_names()
+
+# ==============================================================================
+# 2. NEON-R32-1: In-place C-descriptor link mutations on pre-existing exceptions
+# ==============================================================================
+
+# 2a. Probe 1-CRASH: pre_exc in sys.last_exc/last_value re-raised in self.after() AND
+#     sys.last_traceback updated to e.__traceback__ (also verifies original tb0 & locals intact!).
+clear_sys_last()
+pre_1 = capture_caller_pre("neon-1-crash")
+tb_1 = pre_1.__traceback__
+sys.last_exc = sys.last_value = pre_1
+sys.last_type = RuntimeError
+sys.last_traceback = tb_1
+
+class ReraiseWithLastTbTk(orig_tk):
+    def mainloop(self, n=0):
+        def _cb():
+            _pin = self
+            try:
+                raise pre_1
+            except RuntimeError as caught:
+                sys.last_traceback = caught.__traceback__
+                _ = _pin
+        self.after(10, _cb)
+        self.after(20, self.quit)
+        return super().mainloop(n)
+
+assert run_with_tk(ReraiseWithLastTbTk, "r33-neon-1crash") == 0
+assert sys.last_exc is pre_1
+assert sys.last_value is pre_1
+assert sys.last_traceback is tb_1
+assert pre_1.__traceback__ is tb_1
+assert tb_1.tb_next is not None and tb_1.tb_next.tb_frame.f_locals["marker"]["msg"] == "neon-1-crash"
+assert live_tk_names() == [], live_tk_names()
+
+# 2b. Probe 1B-CRASH: pre_exc re-raised and caught in self.after() WITHOUT touching sys.last_traceback.
+clear_sys_last()
+pre_1b = RuntimeError("neon-1b-no-orig-tb")
+sys.last_exc = pre_1b
+
+class ReraiseOnlyTk(orig_tk):
+    def mainloop(self, n=0):
+        def _cb():
+            _pin = self
+            try:
+                raise pre_1b
+            except RuntimeError:
+                _ = _pin
+        self.after(10, _cb)
+        self.after(20, self.quit)
+        return super().mainloop(n)
+
+assert run_with_tk(ReraiseOnlyTk, "r33-neon-1bcrash") == 0
+assert sys.last_exc is pre_1b
+assert pre_1b.__traceback__ is None
+assert not hasattr(sys, "last_traceback")
+assert live_tk_names() == [], live_tk_names()
+
+# 2c. Probe B8: pre_exc.__cause__ mutated to a session exception (even with __traceback__ = None)
+#     AND __suppress_context__ restored accurately for both False and True (`from None`).
+clear_sys_last()
+pre_b8 = capture_caller_pre("neon-b8")
+tb_b8 = pre_b8.__traceback__
+sys.last_exc = pre_b8
+assert pre_b8.__suppress_context__ is False
+
+class MutateCauseTk(orig_tk):
+    def mainloop(self, n=0):
+        def _cb():
+            _pin = self
+            try:
+                raise ValueError("session cause", _pin)
+            except ValueError as inner:
+                pre_b8.__cause__ = inner
+                pre_b8.__traceback__ = None
+        self.after(10, _cb)
+        self.after(20, self.quit)
+        return super().mainloop(n)
+
+assert run_with_tk(MutateCauseTk, "r33-neon-b8") == 0
+assert sys.last_exc is pre_b8
+assert pre_b8.__cause__ is None
+assert pre_b8.__suppress_context__ is False
+assert pre_b8.__traceback__ is tb_b8
+assert tb_b8.tb_next is not None and tb_b8.tb_next.tb_frame.f_locals["marker"]["msg"] == "neon-b8"
+assert live_tk_names() == [], live_tk_names()
+
+# Preserve pre-existing __suppress_context__ == True (created via `raise ... from None`)
+clear_sys_last()
+try:
+    raise RuntimeError("suppressed") from None
+except RuntimeError as e_sup:
+    pre_sup = e_sup
+assert pre_sup.__cause__ is None and pre_sup.__suppress_context__ is True
+sys.last_exc = pre_sup
+
+class MutateSuppressTk(orig_tk):
+    def mainloop(self, n=0):
+        def _cb():
+            pre_sup.__cause__ = ValueError("sess", self)
+            pre_sup.__suppress_context__ = False
+        self.after(10, _cb)
+        self.after(20, self.quit)
+        return super().mainloop(n)
+
+assert run_with_tk(MutateSuppressTk, "r33-neon-suppress") == 0
+assert pre_sup.__cause__ is None and pre_sup.__suppress_context__ is True
+assert live_tk_names() == [], live_tk_names()
+
+# 2d. Probe C5: pre_exc.__context__ populated via `try: 1/0 except: raise pre_exc` + tb=None.
+clear_sys_last()
+pre_c5 = capture_caller_pre("neon-c5")
+tb_c5 = pre_c5.__traceback__
+sys.last_exc = pre_c5
+
+class MutateContextTk(orig_tk):
+    def mainloop(self, n=0):
+        def _cb():
+            _pin = self
+            try:
+                1 / 0
+            except ZeroDivisionError:
+                try:
+                    raise pre_c5
+                except RuntimeError:
+                    pre_c5.__traceback__ = None
+                    _ = _pin
+        self.after(10, _cb)
+        self.after(20, self.quit)
+        return super().mainloop(n)
+
+assert run_with_tk(MutateContextTk, "r33-neon-c5") == 0
+assert sys.last_exc is pre_c5
+assert pre_c5.__context__ is None
+assert pre_c5.__traceback__ is tb_c5
+assert tb_c5.tb_next is not None and tb_c5.tb_next.tb_frame.f_locals["marker"]["msg"] == "neon-c5"
+assert live_tk_names() == [], live_tk_names()
+
+# 2e. Combined mutation + overwrite: callback 1 mutates pre_exc.__traceback__, callback 2
+#     overwrites sys.last_exc with a brand-new session exception. BOTH must be cleaned/restored!
+clear_sys_last()
+pre_combo = capture_caller_pre("neon-combo")
+tb_combo = pre_combo.__traceback__
+sys.last_exc = sys.last_value = pre_combo
+sys.last_type = RuntimeError
+sys.last_traceback = tb_combo
+
+class MutateThenOverwriteTk(orig_tk):
+    def mainloop(self, n=0):
+        def _cb1():
+            _pin = self
+            try:
+                raise pre_combo
+            except RuntimeError:
+                _ = _pin
+        def _cb2():
+            e2 = RuntimeError("overwrite", self)
+            sys.last_exc = sys.last_value = e2
+            sys.last_type = RuntimeError
+            sys.last_traceback = None
+        self.after(5, _cb1)
+        self.after(12, _cb2)
+        self.after(22, self.quit)
+        return super().mainloop(n)
+
+assert run_with_tk(MutateThenOverwriteTk, "r33-neon-combo") == 0
+assert sys.last_exc is pre_combo and sys.last_value is pre_combo
+assert sys.last_traceback is tb_combo and pre_combo.__traceback__ is tb_combo
+assert tb_combo.tb_next is not None and tb_combo.tb_next.tb_frame.f_locals["marker"]["msg"] == "neon-combo"
+assert live_tk_names() == [], live_tk_names()
+
+# 2f. In-place tb_next mutation on a pre-existing traceback chain is restored & session tail cleared.
+clear_sys_last()
+pre_tb_exc = capture_caller_pre("tb-next-mut")
+tb_head = pre_tb_exc.__traceback__
+tb_tail = tb_head.tb_next
+assert tb_tail is not None and tb_tail.tb_next is None
+sys.last_exc = pre_tb_exc
+sys.last_traceback = tb_head
+
+class MutateTbNextTk(orig_tk):
+    def mainloop(self, n=0):
+        def _cb():
+            _pin = self
+            try:
+                raise ValueError("tail")
+            except ValueError as e_tail:
+                tb_tail.tb_next = e_tail.__traceback__
+                _ = _pin
+        self.after(10, _cb)
+        self.after(20, self.quit)
+        return super().mainloop(n)
+
+assert run_with_tk(MutateTbNextTk, "r33-tb-next-mut") == 0
+assert tb_tail.tb_next is None
+assert tb_tail.tb_frame.f_locals["marker"]["msg"] == "tb-next-mut"
+assert live_tk_names() == [], live_tk_names()
+
+# 2g. Zero-hook verification on TrapMeta + TrapExc (both untouched and in-place mutated!).
+trap_hooks = []
+trap_armed = False
+
+class TrapMeta(type):
+    def __instancecheck__(cls, inst):
+        if trap_armed:
+            trap_hooks.append("meta.__instancecheck__")
+        return super().__instancecheck__(inst)
+    def __subclasscheck__(cls, sub):
+        if trap_armed:
+            trap_hooks.append("meta.__subclasscheck__")
+        return super().__subclasscheck__(sub)
+
+class TrapExc(RuntimeError, metaclass=TrapMeta):
+    def __getattribute__(self, name):
+        if trap_armed:
+            trap_hooks.append(("__getattribute__", name))
+        return super().__getattribute__(name)
+    def __setattr__(self, name, val):
+        if trap_armed:
+            trap_hooks.append(("__setattr__", name))
+        return super().__setattr__(name, val)
+    def __eq__(self, other):
+        if trap_armed:
+            trap_hooks.append("__eq__")
+        return super().__eq__(other)
+    def __hash__(self):
+        if trap_armed:
+            trap_hooks.append("__hash__")
+        return super().__hash__()
+
+clear_sys_last()
+try:
+    raise TrapExc("trapped")
+except TrapExc as te:
+    trap_exc = te
+trap_orig_tb = BaseException.__traceback__.__get__(trap_exc)
+sys.last_exc = sys.last_value = trap_exc
+sys.last_type = TrapExc
+sys.last_traceback = trap_orig_tb
+
+class MutateTrapExcTk(orig_tk):
+    def mainloop(self, n=0):
+        def _cb():
+            global trap_armed
+            trap_armed = False
+            try:
+                raise ValueError("sess-trap", self)
+            except ValueError as inner:
+                BaseException.__cause__.__set__(trap_exc, inner)
+                BaseException.__traceback__.__set__(trap_exc, inner.__traceback__)
+            trap_armed = True
+        self.after(10, _cb)
+        self.after(20, self.quit)
+        return super().mainloop(n)
+
+trap_hooks.clear()
+trap_armed = True
+try:
+    assert run_with_tk(MutateTrapExcTk, "r33-trap-exc") == 0
+finally:
+    trap_armed = False
+assert trap_hooks == [], f"TrapExc hooks triggered during teardown: {trap_hooks}"
+assert sys.last_exc is trap_exc
+assert BaseException.__traceback__.__get__(trap_exc) is trap_orig_tb
+assert BaseException.__cause__.__get__(trap_exc) is None
+assert BaseException.__suppress_context__.__get__(trap_exc) is False
+assert live_tk_names() == [], live_tk_names()
+
+# ==============================================================================
+# 3. CARBON-R32-1: Identity stop-set protecting caller exceptions & tracebacks
+# ==============================================================================
+
+# 3a. Carbon Case 1: Caller invokes run_gui() inside `except` block; recoverable Tk callback
+#     raises ValueError (implicitly chained via __context__ onto pre1).
+clear_sys_last()
+try:
+    raise_caller_pre("carbon-case1")
+except RuntimeError as pre1:
+    tb1 = pre1.__traceback__
+    sys.last_exc = sys.last_value = pre1
+    sys.last_type = RuntimeError
+    sys.last_traceback = tb1
+    class CbRaiseTk(orig_tk):
+        def mainloop(self, n=0):
+            def _cb():
+                raise ValueError("transient cb error")
+            self.after(5, _cb)
+            self.after(15, self.quit)
+            return super().mainloop(n)
+    assert run_with_tk(CbRaiseTk, "r33-carbon-1") == 0
+    assert sys.last_exc is pre1 and sys.last_traceback is tb1
+    assert pre1.__traceback__ is tb1
+    assert not hasattr(pre1, "__notes__")
+    assert tb1.tb_next is not None and tb1.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case1"
+    assert live_tk_names() == [], live_tk_names()
+
+# 3b. Active `except` block WITHOUT sys.last_* set + App.step() raising inside run_gui()
+#     (exercises @_clear_app_exc, App.tick, and _report_callback_exception).
+clear_sys_last()
+orig_step = app_main.App.step
+step_raised = [0]
+try:
+    raise_caller_pre("carbon-app-step")
+except RuntimeError as pre_step:
+    tb_step = pre_step.__traceback__
+    @app_main._clear_app_exc
+    def failing_step(self):
+        step_raised[0] += 1
+        if step_raised[0] == 1:
+            raise ValueError("transient step error")
+        return orig_step(self)
+    class WaitTickTk(orig_tk):
+        def mainloop(self, n=0):
+            self.after(120, self.quit)
+            return super().mainloop(n)
+    app_main.App.step = failing_step
+    try:
+        assert run_with_tk(WaitTickTk, "r33-carbon-step") == 0
+    finally:
+        app_main.App.step = orig_step
+    assert step_raised[0] >= 1
+    assert pre_step.__traceback__ is tb_step
+    assert not hasattr(pre_step, "__notes__")
+    assert tb_step.tb_next is not None and tb_step.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-app-step"
+    assert live_tk_names() == [], live_tk_names()
+
+# 3c. Carbon Case 2: Caller invokes run_gui() inside `except` block; escaping RuntimeError("boom", self.tk)
+clear_sys_last()
+try:
+    raise_caller_pre("carbon-case2")
+except RuntimeError as pre2:
+    tb2 = pre2.__traceback__
+    sys.last_exc = sys.last_value = pre2
+    sys.last_type = RuntimeError
+    sys.last_traceback = tb2
+    class BombTitleTk(orig_tk):
+        def title(self, string=None):
+            raise RuntimeError("boom", self.tk)
+    caught_2 = None
+    try:
+        run_with_tk(BombTitleTk, "r33-carbon-2")
+    except RuntimeError as e_esc:
+        caught_2 = e_esc
+    assert caught_2 is not None and caught_2.args[0] == "boom"
+    assert caught_2.__context__ is pre2
+    assert hasattr(caught_2, "__notes__") and any("Original traceback" in n for n in caught_2.__notes__)
+    assert sys.last_exc is pre2 and sys.last_traceback is tb2
+    assert pre2.__traceback__ is tb2
+    assert not hasattr(pre2, "__notes__")
+    assert tb2.tb_next is not None and tb2.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case2"
+    del caught_2
+    gc.collect()
+    assert live_tk_names() == [], live_tk_names()
+
+# 3d. Active `except` block when _import_tk() fails BEFORE tk.Tk()!
+clear_sys_last()
+orig_import_tk = app_main._import_tk
+try:
+    raise_caller_pre("carbon-import-tk")
+except RuntimeError as pre_imp:
+    tb_imp = pre_imp.__traceback__
+    def bad_import_tk():
+        raise RuntimeError("GUI/Tk unavailable (simulated)")
+    app_main._import_tk = bad_import_tk
+    try:
+        lk = SimLink(clock=ManualClock())
+        caught_imp = None
+        try:
+            app_main.run_gui(HandClient(lk), lk, "r33-carbon-import-tk")
+        except RuntimeError as e_imp:
+            caught_imp = e_imp
+    finally:
+        app_main._import_tk = orig_import_tk
+    assert caught_imp is not None and caught_imp.__context__ is pre_imp
+    assert pre_imp.__traceback__ is tb_imp
+    assert not hasattr(pre_imp, "__notes__")
+    assert tb_imp.tb_next is not None and tb_imp.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-import-tk"
+    del caught_imp
+
+# 3e. Carbon Case 3: Cross-slot sys.last_value -> sys.last_exc aliasing.
+clear_sys_last()
+pre3 = capture_caller_pre("carbon-case3")
+tb3 = pre3.__traceback__
+sys.last_type, sys.last_value, sys.last_traceback = RuntimeError, pre3, tb3
+
+class CrossSlotAliasTk(orig_tk):
+    def mainloop(self, n=0):
+        self.after(5, lambda: setattr(sys, "last_exc", sys.last_value))
+        self.after(15, self.quit)
+        return super().mainloop(n)
+
+assert run_with_tk(CrossSlotAliasTk, "r33-carbon-3") == 0
+assert not hasattr(sys, "last_exc")
+assert sys.last_value is pre3 and sys.last_type is RuntimeError and sys.last_traceback is tb3
+assert pre3.__traceback__ is tb3
+assert tb3.tb_next is not None and tb3.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case3"
+assert live_tk_names() == [], live_tk_names()
+
+# 3f. Carbon Case 4: `raise SessionError() from pre_last_exc` stored in sys.last_value.
+clear_sys_last()
+pre4 = capture_caller_pre("carbon-case4")
+tb4 = pre4.__traceback__
+sys.last_exc = sys.last_value = pre4
+sys.last_type = RuntimeError
+sys.last_traceback = tb4
+
+class ChainFromPreTk(orig_tk):
+    def mainloop(self, n=0):
+        def _chain():
+            try:
+                raise ValueError("session err", self.tk) from sys.last_exc
+            except ValueError as e2:
+                sys.last_value = e2
+        self.after(5, _chain)
+        self.after(15, self.quit)
+        return super().mainloop(n)
+
+assert run_with_tk(ChainFromPreTk, "r33-carbon-4") == 0
+assert sys.last_exc is pre4 and sys.last_value is pre4 and sys.last_type is RuntimeError and sys.last_traceback is tb4
+assert pre4.__traceback__ is tb4
+assert tb4.tb_next is not None and tb4.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case4"
+assert live_tk_names() == [], live_tk_names()
+
+# 3g. ExceptionGroup("g", [pre_last_exc, session_exc]) both in sys.last_exc AND escaping run_gui().
+clear_sys_last()
+pre5 = capture_caller_pre("carbon-case5-eg")
+tb5 = pre5.__traceback__
+sys.last_exc = sys.last_value = pre5
+sys.last_type = RuntimeError
+sys.last_traceback = tb5
+
+class GroupSysLastTk(orig_tk):
+    def mainloop(self, n=0):
+        def _grp():
+            _pin = self
+            try:
+                raise ValueError("sess-sub", _pin)
+            except ValueError as s_sub:
+                eg = ExceptionGroup("g", [pre5, s_sub])
+                sys.last_exc = sys.last_value = eg
+                sys.last_type = ExceptionGroup
+                sys.last_traceback = eg.__traceback__
+        self.after(5, _grp)
+        self.after(15, self.quit)
+        return super().mainloop(n)
+
+assert run_with_tk(GroupSysLastTk, "r33-carbon-5a") == 0
+assert sys.last_exc is pre5 and sys.last_value is pre5 and sys.last_traceback is tb5
+assert pre5.__traceback__ is tb5 and not hasattr(pre5, "__notes__")
+assert tb5.tb_next is not None and tb5.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case5-eg"
+assert live_tk_names() == [], live_tk_names()
+
+# Escaping ExceptionGroup containing pre5 and a session sub-exception
+class GroupEscapingTk(orig_tk):
+    def title(self, string=None):
+        _pin = self
+        try:
+            raise ValueError("sess-esc-sub")
+        except ValueError as s_sub:
+            _ = _pin
+            raise ExceptionGroup("esc-g", [pre5, s_sub])
+
+caught_eg = None
+try:
+    run_with_tk(GroupEscapingTk, "r33-carbon-5b")
+except ExceptionGroup as eg_out:
+    caught_eg = eg_out
+assert caught_eg is not None
+assert caught_eg.exceptions[0] is pre5
+assert pre5.__traceback__ is tb5 and not hasattr(pre5, "__notes__")
+assert tb5.tb_next is not None and tb5.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-case5-eg"
+assert caught_eg.exceptions[1].__traceback__ is None
+del caught_eg
+gc.collect()
+assert live_tk_names() == [], live_tk_names()
+
+# 3h. EvilKey2(str) colliding with "__notes__" AND TrapExc as active pre-existing exception under
+#     `except` block + session callback error -> zero user hooks, pre-existing tb & locals intact.
+clear_sys_last()
+ek_calls = []
+ek_armed = False
+
+class EvilKey2(str):
+    def __hash__(self):
+        if ek_armed:
+            ek_calls.append("hash")
+        return hash("__notes__")
+    def __eq__(self, other):
+        if ek_armed:
+            ek_calls.append("eq")
+        return False
+
+def raise_evil_pre():
+    keep = "evil_keep"
+    _ = keep
+    err = TrapExc("evil-pre")
+    err.__dict__[EvilKey2("collide")] = 1
+    raise err
+
+try:
+    raise_evil_pre()
+except TrapExc as pre_ev:
+    tb_ev = BaseException.__traceback__.__get__(pre_ev)
+    sys.last_exc = pre_ev
+    class BombEvilTk(orig_tk):
+        def title(self, string=None):
+            raise ValueError("esc-under-evil", self.tk)
+    class ChainEvilTk(orig_tk):
+        def mainloop(self, n=0):
+            def _cb():
+                e_s = ValueError("chain-under-evil", self)
+                BaseException.__cause__.__set__(e_s, pre_ev)
+                sys.last_exc = sys.last_value = e_s
+            self.after(5, _cb)
+            self.after(15, self.quit)
+            return super().mainloop(n)
+    ek_calls.clear()
+    trap_hooks.clear()
+    ek_armed = True
+    trap_armed = True
+    caught_ev = None
+    try:
+        try:
+            run_with_tk(BombEvilTk, "r33-carbon-evil-esc")
+        except ValueError as e_out:
+            caught_ev = e_out
+        assert run_with_tk(ChainEvilTk, "r33-carbon-evil-chain") == 0
+    finally:
+        ek_armed = False
+        trap_armed = False
+    assert caught_ev is not None and caught_ev.__context__ is pre_ev
+    assert ek_calls == [], ek_calls
+    assert trap_hooks == [], trap_hooks
+    assert sys.last_exc is pre_ev
+    assert BaseException.__traceback__.__get__(pre_ev) is tb_ev
+    assert tb_ev.tb_next is not None and tb_ev.tb_next.tb_frame.f_locals["keep"] == "evil_keep"
+    del caught_ev
+    gc.collect()
+    assert live_tk_names() == [], live_tk_names()
+
+# 3i. Nested run_gui() inside active `except` block composes protected stop-sets cleanly.
+clear_sys_last()
+try:
+    raise_caller_pre("carbon-nested")
+except RuntimeError as pre_nest:
+    tb_nest = pre_nest.__traceback__
+    sys.last_exc = sys.last_value = pre_nest
+    sys.last_type = RuntimeError
+    sys.last_traceback = tb_nest
+    class InnerTk(orig_tk):
+        def mainloop(self, n=0):
+            def _inner_cb():
+                raise ValueError("inner-cb")
+            self.after(5, _inner_cb)
+            self.after(15, self.quit)
+            return super().mainloop(n)
+    class OuterTk(orig_tk):
+        def mainloop(self, n=0):
+            def _outer_cb():
+                try:
+                    run_with_tk(InnerTk, "r33-nested-inner")
+                finally:
+                    self.after(10, self.quit)
+                raise KeyError("outer-cb")
+            self.after(5, _outer_cb)
+            return super().mainloop(n)
+    assert run_with_tk(OuterTk, "r33-nested-outer") == 0
+    assert sys.last_exc is pre_nest and sys.last_traceback is tb_nest
+    assert pre_nest.__traceback__ is tb_nest and not hasattr(pre_nest, "__notes__")
+    assert tb_nest.tb_next is not None and tb_nest.tb_next.tb_frame.f_locals["marker"]["msg"] == "carbon-nested"
+    assert live_tk_names() == [], live_tk_names()
+
+# Final worker-thread GC drop -> must exit 0 with zero Tcl_AsyncDelete!
+def worker():
+    clear_sys_last()
+    gc.collect()
+
+th = threading.Thread(target=worker)
+th.start()
+th.join()
+gc.collect()
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=180,
     )
     assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
     assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
