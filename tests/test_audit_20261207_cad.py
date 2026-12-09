@@ -528,7 +528,7 @@ def test_servo_spool_positive_retention_top_deck_and_window_crimper_access():
       opening per side) AND full 3D pivot-joint tapered jaws of the named purchasable slim-tip
       pliers (`P.CRIMPER_TOOL` = Knipex 34 22 130 and `P.CRIMPER_ALT_TOOL` = Knipex 35 22 115, each
       with `+P.CRIMPER_OPEN` >= 0.25 mm/side opening + printed-fit allowance) descending straight
-      through all 15 bolted forearm shell windows onto BOTH seats across ALL 15 J01-J15 spools,
+      through all 8 widened 43 × 27 mm bolted forearm shell windows (serving the 15 spools) onto BOTH seats across ALL 15 J01-J15 spools,
       checked against ALL forearm items, installed M2 screw heads, ALL 4 wrist ropes (`WB.ropes()`),
       ALL 30 overhead PTFE liners (`R.routes()`), and ALL 30 bare finger ropes;
     - both stepped cap and seated #1 crimps + tails clear all 30 overhead liners (>= CLEARANCE) and
@@ -789,7 +789,7 @@ def test_servo_spool_positive_retention_top_deck_and_window_crimper_access():
 
     # 3. OPUS-R6-1 + OPUS-R6-2 Full forearm assembly: ALL 15 J01-J15 spools clear BOTH widened
     #    straight blades AND full 3D tapered Knipex 34 22 130 / 35 22 115 jaws descending through
-    #    all 15 bolted forearm shell windows, checked against forearm_items PLUS ALL 4 wrist ropes
+    #    all 8 widened 43 × 27 mm bolted forearm shell windows (serving the 15 spools), checked against forearm_items PLUS ALL 4 wrist ropes
     #    (WB.ropes()), ALL 30 overhead PTFE liners (R.routes()), AND ALL 30 bare finger ropes!
     parts = F.all_parts()
     items = F.forearm_items(parts)
@@ -2397,13 +2397,18 @@ def test_r7_neon_r6_1_and_r6_2_crimp_conservation_and_readme_yaw_sf():
     step53 = next(s for s in book.steps() if s.title == "Onto the spools")
     assert "angled 0.8 mm forward-tangent chordal bore" in step53.text, step53.text
 
-    # NEON-R6-2 / CARBON-R6-1: README.md and committed guide HTML match live tools/loads.py
-    wp, wy = L.wrist_load("wrist_pitch"), L.wrist_load("wrist_yaw")
+    # NEON-R6-2 / CARBON-R6-1 / OPUS-R20-3: README.md, docs/decisions.md, and committed guide HTML match live tools/loads.py
+    wp, wy = L.wrist_load("wrist_pitch"), L.wrist_load("wrist_yaw", sheaves=1)
     want = f"{wp.sf_stall:.2f} / {wp.sf_cont:.2f} (pitch, stall / continuous) and {wy.sf_stall:.2f} / {wy.sf_cont:.2f} (yaw)"
+    want_l4_yaw = f"yaw SF to {wy.sf_stall:.2f}/{wy.sf_cont:.2f}"
     readme = (root / "README.md").read_text()
+    decisions = (root / "docs" / "decisions.md").read_text()
     guide_html = (root / "docs" / "guide" / "hand1-build-guide.html").read_text()
-    assert want in readme and "4.23 / 2.12" not in readme, "NEON-R6-2/CARBON-R6-1: README.md wrist SF stale"
-    assert want in guide_html and "4.23 / 2.12" not in guide_html, "NEON-R6-2/CARBON-R6-1: build guide HTML wrist SF stale"
+    stale_yaw_sfs = ("4.23 / 2.12", "4.23/2.12", "4.22 / 2.11", "4.22/2.11")
+    assert want in readme and not any(s in readme for s in stale_yaw_sfs), "NEON-R6-2/CARBON-R6-1: README.md wrist SF stale"
+    assert want in guide_html and not any(s in guide_html for s in stale_yaw_sfs), "NEON-R6-2/CARBON-R6-1: build guide HTML wrist SF stale"
+    l4_row = next(ln for ln in decisions.splitlines() if ln.startswith("| L4 |"))
+    assert want_l4_yaw in l4_row and not any(s in decisions for s in stale_yaw_sfs), "OPUS-R20-3: docs/decisions.md L4 yaw SF stale"
 
 
 def test_r7_opus_r6_1_2_3_crimper_tool_bench_step_and_honest_config_hash():

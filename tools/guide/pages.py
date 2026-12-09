@@ -679,7 +679,7 @@ def print_plan(doc: Doc) -> None:
     cells = []
     for p in D.PRINTED.values():
         words, axis = orientation(p)
-        how = esc(words) if words else "<span class=nb>orientation not in the docs</span>"
+        how = md(words) if words else "<span class=nb>orientation not in the docs</span>"
         ns = sorted(set(where[p.part]))
         cells.append(
             f"<div class=cell><div class=th>{doc.img(part_thumb(p.part, (32.0, 21.0), 'pp'))}</div><b>{p.part.replace('_', '_<wbr>')}</b>"

@@ -140,13 +140,17 @@ def test_every_stl_is_in_the_print_plan_once(committed):
     assert committed.count("_<wbr>") >= sum(name.count("_") for name in data.PRINTED)
     assert Counter(c[0] for c in cells) == Counter(list(data.PRINTED)), "print plan and stl/manifest.csv differ"
     table = dict(r for r in data.md_table("assembly.md", "## 2. Printing", 1)[1:])
+    expected_how = {data.md(v) for v in table.values()}
     for part, qty, material, _, how in cells:
         p = data.PRINTED[part]
         assert (int(qty), material) == (p.qty, p.material), part
         assert (ROOT / "stl" / p.file).is_file(), part
         assert f'alt="pp-{part}"' in committed, f"{part} is not drawn in the print plan"
-        assert text_of(how) in table.values() or "orientation not in the docs" in how, part
+        assert how in expected_how or "orientation not in the docs" in how, part
     assert sum(int(c[1]) for c in cells) == sum(p.qty for p in data.PRINTED.values())
+    # NEON-R20-2: Zero raw Markdown backticks in rendered guide HTML outside <pre>, <code>, <style>, <svg>
+    visible = text_of(re.sub(r"<(style|svg|pre|code)\b[^>]*>.*?</\1>", "", committed, flags=re.S | re.I))
+    assert "`" not in visible, f"NEON-R20-2: literal backtick leaked into rendered guide HTML ({visible.count('`')})"
 
 
 def test_print_batches_hold_every_print_and_fit_the_bed():

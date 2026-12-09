@@ -1014,6 +1014,7 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     import html as html_lib
     import itertools
     import math
+    import zlib
 
     import cadquery as cq
     import numpy as np
@@ -1022,7 +1023,7 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     from cad import forearm as F
     from cad import routes as R
     from cad import wrist_bay as WB
-    from tools import attic
+    from tools import loads as L
     from tools import wrist_gate as WG
     from tools.guide import book, data
 
@@ -1036,7 +1037,8 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     _, _, square, _ = WG.spine_bed()
     assert f"square of {square:.1f} mm" in table["Spine"], f"NEON-R18-3/CARBON-R18-1: Spine row stale: {table['Spine']}"
     pieces = [round(z1 - z0, 1) for z0, z1 in WG.shell_pieces().values()]
-    manifest_rows = list(csv.DictReader((ROOT / "stl" / "manifest.csv").open()))
+    with (ROOT / "stl" / "manifest.csv").open(newline="") as fh:
+        manifest_rows = list(csv.DictReader(fh))
     stl_lens = [float(r["bbox_z"]) for r in manifest_rows if r["part"].startswith("forearm_shell_")]
     assert f"{min(stl_lens):.1f} to {max(stl_lens):.1f} mm" in table["Forearm shells"], table["Forearm shells"]
     assert f"{min(pieces):.1f} to {max(pieces):.1f} mm" in table["Forearm shells"], table["Forearm shells"]
@@ -1080,17 +1082,84 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
         f"OPUS-R19-1b: docs/assembly.md MG90S headroom {m_hr.group(2)} != floored live {mg_hr_floor:.2f} (live {min_mg_headroom:.4f})"
     )
 
-    guide_text = html_lib.unescape((DOCS / "guide" / "hand1-build-guide.html").read_text())
+    guide_raw = (DOCS / "guide" / "hand1-build-guide.html").read_text()
+    guide_text = html_lib.unescape(guide_raw)
     guide_hr_matches = re.findall(
-        r"`wrist_pitch_spool` has (\d+\.\d+) mm of headroom to the unwindowed inner wall; MG90S spools >= (\d+\.\d+) mm",
+        r"<code>wrist_pitch_spool</code> has (\d+\.\d+) mm of headroom to the unwindowed inner wall; MG90S spools >= (\d+\.\d+) mm",
         guide_text,
     )
-    assert len(guide_hr_matches) == 4, f"OPUS-R19-1b: expected 4 forearm-shell headroom entries in guide HTML, got {len(guide_hr_matches)}"
+    assert len(guide_hr_matches) == 4, (
+        f"OPUS-R19-1b/NEON-R20-2: expected 4 forearm-shell headroom entries with <code>wrist_pitch_spool</code> in guide HTML, got {len(guide_hr_matches)}"
+    )
     for p_str, mg_str in guide_hr_matches:
         assert float(p_str) == pytest.approx(pitch_hr_floor, abs=1e-9) and float(p_str) <= pitch_headroom, (p_str, pitch_hr_floor)
         assert float(mg_str) == pytest.approx(mg_hr_floor, abs=1e-9) and float(mg_str) <= min_mg_headroom, (
             f"OPUS-R19-1b: guide HTML MG90S headroom {mg_str} != floored live {mg_hr_floor:.2f} (live {min_mg_headroom:.4f})"
         )
+    # NEON-R20-2: Zero literal Markdown backticks may leak into the rendered guide HTML or PDF text
+    guide_visible = html_lib.unescape(
+        re.sub(r"<[^>]+>", "", re.sub(r"<(style|svg)\b[^>]*>.*?</\1>", "", guide_raw, flags=re.S | re.I))
+    )
+    assert "`" not in guide_visible, f"NEON-R20-2: literal backtick(s) leaked into rendered guide HTML ({guide_visible.count('`')})"
+    pdf_bytes = (DOCS / "guide" / "hand1-build-guide.pdf").read_bytes()
+    pdf_cmaps: dict[int, dict[str, str]] = {}
+    pdf_font_cmaps: dict[int, int] = {}
+    pdf_streams_by_id: dict[int, bytes] = {}
+    for obj_m in re.finditer(rb"(\d+)\s+0\s+obj\b(.*?)endobj", pdf_bytes, re.S):
+        oid = int(obj_m.group(1))
+        body = obj_m.group(2)
+        tm = re.search(rb"/ToUnicode\s+(\d+)\s+0\s+R", body)
+        if tm:
+            pdf_font_cmaps[oid] = int(tm.group(1))
+        sm = re.search(rb"stream\r?\n(.*?)endstream", body, re.S)
+        if sm:
+            try:
+                dec = zlib.decompress(sm.group(1))
+            except zlib.error:
+                continue
+            pdf_streams_by_id[oid] = dec
+            if b"beginbfchar" in dec or b"beginbfrange" in dec:
+                mp: dict[str, str] = {}
+                for blk in re.findall(rb"beginbfchar(.*?)endbfchar", dec, re.S):
+                    for a_hex, b_hex in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", blk):
+                        mp[a_hex.decode().upper()] = bytes.fromhex(b_hex.decode()).decode("utf-16-be", "replace")
+                for blk in re.findall(rb"beginbfrange(.*?)endbfrange", dec, re.S):
+                    for a_hex, b_hex, c_hex in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", blk):
+                        width = len(a_hex)
+                        s0, s1, d0 = int(a_hex, 16), int(b_hex, 16), int(c_hex, 16)
+                        for k_idx in range(s1 - s0 + 1):
+                            mp[f"{s0 + k_idx:0{width}X}"] = chr(d0 + k_idx)
+                pdf_cmaps[oid] = mp
+    pdf_decoded_chunks: list[str] = []
+    for obj_m in re.finditer(rb"(\d+)\s+0\s+obj\b(.*?)endobj", pdf_bytes, re.S):
+        body = obj_m.group(2)
+        if re.search(rb"/Type\s*/Page\b", body) and not re.search(rb"/Type\s*/Pages\b", body):
+            cm = re.search(rb"/Contents\s+(\d+)\s+0\s+R", body)
+            if not cm or int(cm.group(1)) not in pdf_streams_by_id:
+                continue
+            res = body
+            rm = re.search(rb"/Resources\s+(\d+)\s+0\s+R", body)
+            if rm:
+                rm_obj = re.search(rf"\b{int(rm.group(1))}\s+0\s+obj\b(.*?)endobj".encode(), pdf_bytes, re.S)
+                if rm_obj:
+                    res = rm_obj.group(1)
+            fmap = {
+                fn: pdf_cmaps[pdf_font_cmaps[int(foid)]]
+                for fn, foid in re.findall(rb"/(F\d+)\s+(\d+)\s+0\s+R", res)
+                if int(foid) in pdf_font_cmaps and pdf_font_cmaps[int(foid)] in pdf_cmaps
+            }
+            cur_map: dict[str, str] | None = None
+            for tok in re.finditer(rb"/(F\d+)\s+[\d.]+\s+Tf|<([0-9A-Fa-f]+)>", pdf_streams_by_id[int(cm.group(1))]):
+                if tok.group(1):
+                    cur_map = fmap.get(tok.group(1))
+                elif tok.group(2) and cur_map:
+                    hx = tok.group(2).decode().upper()
+                    step = len(next(iter(cur_map)))
+                    for i_hx in range(0, len(hx), step):
+                        pdf_decoded_chunks.append(cur_map.get(hx[i_hx : i_hx + step], ""))
+    pdf_decoded_text = "".join(pdf_decoded_chunks)
+    assert "wrist_pitch_spool" in pdf_decoded_text, "PDF ToUnicode decode failed to read Print Plan text"
+    assert "`" not in pdf_decoded_text, f"NEON-R20-2: literal backtick(s) leaked into rendered PDF text ({pdf_decoded_text.count('`')})"
 
     # 3. docs/decisions.md M14, M17, M21, L4 and docs/calibration.md pinned to live CAD
     rows = {ln.split("|")[1].strip(): ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| ")}
@@ -1122,6 +1191,31 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     bad_guide_wins = [m.group(0) for m in re.finditer(rf"{mg_w}\s*[×x]\s*(\d+)\s*mm", guide_text) if int(m.group(1)) != mg_h]
     assert not bad_guide_wins, f"NEON-R19-1: stale MG90S shell window in guide HTML: {bad_guide_wins}"
 
+    # OPUS-R20-3: Pin exact count of MG90S 43 x 27 mm shell windows (8, serving 15 spools) from F.shell_windows()
+    # and L4 live sheaved yaw SF (4.21/2.11) from L.wrist_load('wrist_yaw', sheaves=1).
+    n_mg_wins = sum(1 for w in (*d_wins, *p_wins) if round(2 * w[0]) == mg_w and round(w[2] - w[1]) == mg_h)
+    n_mg_spools = sum(1 for j in P.JOINTS if j.servo == "MG90S")
+    assert n_mg_wins == 8 and n_mg_spools == 15, (n_mg_wins, n_mg_spools)
+    assert f"all {n_mg_wins} widened `{mg_w} × {mg_h} mm` bolted forearm shell windows (serving the {n_mg_spools} spools)" in rows["L4"], rows["L4"]
+    assert f"all {n_mg_wins} widened `{mg_w} × {mg_h} mm` shell windows (serving the {n_mg_spools} spools)" in asm_text
+    assert f"all {n_mg_wins} shell windows (serving the {n_mg_spools} spools)" in cal_text
+    stale_win_count_pat = re.compile(
+        rf"\b{n_mg_spools}\b[^.\n]{{0,45}}(?:shell\s+windows?|{mg_w}\s*[×x]\s*{mg_h}\s*mm[^.\n]{{0,30}}windows?)",
+        re.I,
+    )
+    for check_path in (*sorted(DOCS.glob("*.md")), ROOT / "README.md", ROOT / "tests" / "test_audit_20261207_cad.py"):
+        stale_hits = [m.group(0) for m in stale_win_count_pat.finditer(check_path.read_text())]
+        assert not stale_hits, f"OPUS-R20-3: stale {n_mg_spools}-window count in {check_path.name}: {stale_hits}"
+    assert not stale_win_count_pat.search(guide_text), "OPUS-R20-3: stale 15-window count in guide HTML"
+
+    wy = L.wrist_load("wrist_yaw", sheaves=1)
+    yaw_sf_compact = f"{wy.sf_stall:.2f}/{wy.sf_cont:.2f}"
+    assert f"yaw SF to {yaw_sf_compact}" in rows["L4"], f"OPUS-R20-3: L4 yaw SF does not match live {yaw_sf_compact}: {rows['L4']}"
+    decisions_full = (DOCS / "decisions.md").read_text()
+    for stale_sf in ("4.23/2.12", "4.23 / 2.12", "4.22/2.11", "4.22 / 2.11"):
+        assert stale_sf not in decisions_full, f"OPUS-R20-3: stale yaw SF {stale_sf!r} in docs/decisions.md"
+        assert stale_sf not in guide_text, f"OPUS-R20-3: stale yaw SF {stale_sf!r} in guide HTML"
+
     d_gate_h = P.ROW_COMB_GATE_BY_SIDE[1][1] - P.ROW_COMB_GATE_BY_SIDE[1][0]
     p_gate_h = P.ROW_COMB_GATE_BY_SIDE[-1][1] - P.ROW_COMB_GATE_BY_SIDE[-1][0]
     assert f"{F.ROW_COMB_T:.2f} mm wall" in rows["M21"], rows["M21"]
@@ -1129,16 +1223,45 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     assert f"PALMAR_ROW0_OUTER_EXIT_Y = {P.PALMAR_ROW0_OUTER_EXIT_Y:.1f} mm" in rows["M21"], rows["M21"]
     assert "0.67 mm over a servo of the other face" not in rows["M21"] and "closed all round for 2.4 mm" not in rows["M21"]
 
-    # NEON-R19-2: Pin M21 +Y and -Y attic minimum liner centre-to-centre spacing directly to live THROAT_PLAN
+    # NEON-R19-2 / OPUS-R20-2: Pin M21 +Y and -Y attic minimum liner centre-to-centre spacing directly to
+    # live THROAT_PLAN using exact Ericson (5.1.9) segment-to-segment polyline distance (no 0.5 mm sampling bias).
+    def _polyline_seg_dist(a: np.ndarray, b: np.ndarray) -> float:
+        p1 = a[:-1, None, :]
+        d1 = a[1:, None, :] - p1
+        p2 = b[None, :-1, :]
+        d2 = b[None, 1:, :] - p2
+        r = p1 - p2
+        aa = np.sum(d1 * d1, axis=-1)
+        ee = np.sum(d2 * d2, axis=-1)
+        ff = np.sum(d2 * r, axis=-1)
+        cc = np.sum(d1 * r, axis=-1)
+        bb = np.sum(d1 * d2, axis=-1)
+        eps = 1e-12
+        safe_a = np.where(aa > eps, aa, 1.0)
+        safe_e = np.where(ee > eps, ee, 1.0)
+        denom = aa * ee - bb * bb
+        s = np.where(denom > eps, np.clip((bb * ff - cc * ee) / np.where(denom > eps, denom, 1.0), 0.0, 1.0), 0.0)
+        t = (bb * s + ff) / safe_e
+        s = np.where(t < 0.0, np.clip(-cc / safe_a, 0.0, 1.0), s)
+        t = np.where(t < 0.0, 0.0, t)
+        s = np.where(t > 1.0, np.clip((bb - cc) / safe_a, 0.0, 1.0), s)
+        t = np.where(t > 1.0, 1.0, t)
+        s = np.where(ee <= eps, np.clip(-cc / safe_a, 0.0, 1.0), s)
+        t = np.where(ee <= eps, 0.0, t)
+        s = np.where(aa <= eps, 0.0, s)
+        t = np.where(aa <= eps, np.where(ee <= eps, 0.0, np.clip(ff / safe_e, 0.0, 1.0)), t)
+        diff = (p1 + d1 * s[..., None]) - (p2 + d2 * t[..., None])
+        return float(np.sqrt(np.min(np.sum(diff * diff, axis=-1))))
+
     attic_floors = {}
     for side in (1, -1):
         seats = [s for s in F.row_seats() if s.side == side and s.joint != "spare"]
         places = F.throat_slots(side)
         runs = [
-            attic.dense(R.attic_run(s, places[P.THROAT_PLAN[side][R.plan_key(s)][0]], P.THROAT_PLAN[side][R.plan_key(s)][1])[1:])
+            R.attic_run(s, places[P.THROAT_PLAN[side][R.plan_key(s)][0]], P.THROAT_PLAN[side][R.plan_key(s)][1])[1:]
             for s in seats
         ]
-        score = min(attic.gap(a, b) for a, b in itertools.combinations(runs, 2))
+        score = min(_polyline_seg_dist(a, b) for a, b in itertools.combinations(runs, 2))
         attic_floors[side] = math.floor(score * 100.0) / 100.0
     m_attic = re.search(
         r"no two liners come nearer than (\d+\.\d+) mm, centre to centre, on the \+Y face and (\d+\.\d+) mm on the -Y face",
@@ -1146,10 +1269,10 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     )
     assert m_attic, f"NEON-R19-2: docs/decisions.md M21 missing attic centre-to-centre spacing claim: {rows['M21']}"
     assert float(m_attic.group(1)) == pytest.approx(attic_floors[1], abs=1e-9), (
-        f"NEON-R19-2: M21 +Y attic spacing {m_attic.group(1)} != live floor {attic_floors[1]:.2f}"
+        f"NEON-R19-2/OPUS-R20-2: M21 +Y attic spacing {m_attic.group(1)} != live exact seg-seg floor {attic_floors[1]:.2f}"
     )
     assert float(m_attic.group(2)) == pytest.approx(attic_floors[-1], abs=1e-9), (
-        f"NEON-R19-2: M21 -Y attic spacing {m_attic.group(2)} != live floor {attic_floors[-1]:.2f}"
+        f"NEON-R19-2/OPUS-R20-2: M21 -Y attic spacing {m_attic.group(2)} != live exact seg-seg floor {attic_floors[-1]:.2f}"
     )
 
     # Programmatically derive live MG90S cap & crimp+tail clearance to wrist ropes (P+/P-/Y+/Y-)

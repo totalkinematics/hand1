@@ -38,19 +38,42 @@ BEFORE_PARTS = frozenset((
     "thumb_rotor", "wrist_base", "wrist_hand_mount", "wrist_pitch_spool", "wrist_ring", "wrist_yaw_spool",
 ))  # stl/manifest.csv's parts at BEFORE
 BEFORE_CONFIG_SHA256 = "f9561bf86f8ba9e11e3b2be746ffa319ba5590c11f366a81d4f04b34537b4284"  # firmware/config.h at BEFORE (e24b38c)
-R6_CONFIG_SHA256 = "8c682d7d87b61fd3e2e686ce16eeeb6353e0087264fdebcd1588cdd687c648d3"  # normalized current firmware/config.h (sole diff vs BEFORE: J17 3.197f -> 3.1969f for deepened EAR_Z0 = 20.0 mm, NEON-R5-2)
 
 
-def _normalize_config_to_before(text: str) -> str:
-    """Strip the post-M22 additions (E9 sign column, E11 rail-sense block, L5 cross columns,
-    and TRIM_SLEW_DEG_PER_S) without altering any joint ratio literals (OPUS-R6-3)."""
-    out = re.sub(r"(f), [+-]1, ", r"\1, ", text)
-    out = out.replace("  float ratio;  // servo degrees per joint degree, always positive\n", "  float ratio;  // servo degrees per joint degree\n")
-    out = re.sub(r"  int8_t sign;  //[^\n]*\n", "", out)
-    out = re.sub(r"\n// Servo rail sense \(decisions E11\)\n(#define RAIL_[^\n]*\n)+", "", out)  # E11 added the rail block after the table
-    out = re.sub(r"  (float cross|int8_t cross_from);  //[^\n]*\n", "", out)  # L5 added the cross term's two columns
-    out = re.sub(r"#define TRIM_SLEW_DEG_PER_S [^\n]*\n", "", out)  # the trim slew rate, hand1-code-4 F1
-    return re.sub(r", -?[\d.]+f, -?\d+\},", "},", out)
+def _parse_config_joint_ratios(text: str, *, allowed_fields: tuple[int, ...] = (12, 13)) -> dict[str, tuple[str, str]]:
+    """Parse every row of JOINTS[] in firmware/config.h across 10-field (BEFORE), 12-field
+    (firmware-app), and 13-field (cad-guide) JointConfig layouts, returning {name: (code, ratio_literal)}.
+    Merge-safe semantic replacement for brittle byte-hash pins (OPUS-R20-4)."""
+    m_tbl = re.search(r"static const JointConfig JOINTS\[[^\]]*\]\s*=\s*\{(.*?)\n\};", text, re.S)
+    assert m_tbl, "firmware/config.h missing JOINTS[] table"
+    rows = re.findall(r"\{([^{}]+)\}", m_tbl.group(1))
+    assert len(rows) == len(P.JOINTS), f"expected {len(P.JOINTS)} joint rows in config.h, got {len(rows)}"
+    out: dict[str, tuple[str, str]] = {}
+    for row in rows:
+        fields = [f.strip() for f in row.split(",")]
+        assert len(fields) in allowed_fields, f"unexpected JointConfig field count {len(fields)} (allowed {allowed_fields}): {row}"
+        code = fields[0].strip('"')
+        name = fields[1].strip('"')
+        ratio_lit = fields[5]
+        assert re.fullmatch(r"\d+(?:\.\d+)?f", ratio_lit), f"invalid ratio literal {ratio_lit!r} for {code} {name}"
+        if len(fields) in (12, 13):
+            assert fields[6] in ("+1", "-1"), f"invalid sign {fields[6]!r} for {code} {name}"
+        assert name not in out, f"duplicate joint {name!r} in config.h"
+        out[name] = (code, ratio_lit)
+    return out
+
+
+def _assert_config_ratios_match_parameters(text: str) -> dict[str, tuple[str, str]]:
+    """Assert every joint row in firmware/config.h matches P.JOINT_BY_NAME[name].ratio formatted
+    exactly as firmware/gen_config.py formats float literals (f'{float(v)!r}f')."""
+    parsed = _parse_config_joint_ratios(text, allowed_fields=(12, 13))
+    assert set(parsed) == set(P.JOINT_BY_NAME), (set(parsed), set(P.JOINT_BY_NAME))
+    for j in P.JOINTS:
+        code, ratio_lit = parsed[j.name]
+        want = f"{float(j.ratio)!r}f"
+        assert code == j.code, f"config.h code mismatch for {j.name}: {code!r} != {j.code!r}"
+        assert ratio_lit == want, f"OPUS-R20-4: config.h {j.code} {j.name} ratio literal {ratio_lit!r} != live {want!r}"
+    return parsed
 
 
 def _manifest_petg_g(text: str) -> float:
@@ -386,7 +409,8 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
     assert "**closed: option (C) is built**" in ROW and "`UNROUTED_JOINTS` is empty" in ROW and P.UNROUTED_JOINTS == ()
     assert "Neither of those two passed" in ROW and "commit c4d3e72" in ROW and "(A) failed, (B) failed on the bed alone, and **(C) passed and is built**" in ROW
     assert "grid, not a proof" in ROW and len(re.findall(r"an estimate", ROW)) >= 2 and "Not tried:" in ROW and "shells printed upright" in ROW
-    rows = list(csv.DictReader((ROOT / "stl" / "manifest.csv").open()))
+    with (ROOT / "stl" / "manifest.csv").open(newline="") as fh:
+        rows = list(csv.DictReader(fh))
     files, prints = len(rows), sum(int(r["qty"]) for r in rows)
     assert "53 files and 69 prints where there were 45 and 59" in ROW
     assert (files, prints) == (53 + 2, 69 + 1)  # E10 added roll_coil_floor (+1 file, +1 print); R5 split servo_spool into mirrored cw/ccw (+1 file, +0 prints)
@@ -411,18 +435,11 @@ def test_decisions_m22_is_closed_and_says_what_the_bay_changed():
     assert [P.JOINT_BY_NAME[n].ratio for n in P.WRIST_SERVO_JOINTS] == [1.775, 3.1969]
     assert "M22 left the ratios of L3 and `firmware/config.h` unchanged (J17 was later updated 3.1970→3.1969 for deepened `EAR_Z0 = 20.0 mm`, `NEON-R5-2`)" in ROW
     # M22 left the firmware's table as it was; later audit R6 (NEON-R5-2) updated only J17's ratio
-    # (3.197 -> 3.1969) for the deepened EAR_Z0 = 20.0 mm ear. Strip only the structural post-M22
-    # additions (E9 sign, E11 rail sense, L5 cross columns, trim slew) and compare honestly against
-    # R6_CONFIG_SHA256 without rewriting any ratio literal (OPUS-R6-3).
-    import hashlib
-
+    # (3.197 -> 3.1969) for the deepened EAR_Z0 = 20.0 mm ear. Parse the joint table semantically
+    # across both 12-field (firmware-app) and 13-field (cad-guide) layouts so cross-slice layout
+    # changes merge cleanly while every joint ratio stays pinned to P.JOINT_BY_NAME (OPUS-R20-4).
     now = (ROOT / "firmware" / "config.h").read_text()
-    assert len(re.findall(r"f, [+-]1, ", now)) == len(P.JOINTS)
-    unsigned = _normalize_config_to_before(now)
-    assert hashlib.sha256(unsigned.encode()).hexdigest() == R6_CONFIG_SHA256, (
-        "after stripping post-M22 structural additions, firmware/config.h must match R6_CONFIG_SHA256 "
-        "(differing from BEFORE only on J17's 3.1970->3.1969 EAR_Z0 ratio update)"
-    )
+    _assert_config_ratios_match_parameters(now)
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
     assert "four wrist ropes have no route" not in opened and "every rope's route to its spool, the four wrist ropes included" in opened
     for figure in ("0.32 mm from the shell", "0.34 mm from the palmar fork", "0.37 mm under the pitch servo's body", "0.35 mm from a fork's foot", "0.39 mm from the dorsal shell", "3.7° out of the groove's plane", "1.18 to 2.00"):
@@ -448,9 +465,42 @@ def test_recorded_history_matches_git():
     assert _manifest_petg_g(was) == pytest.approx(BEFORE_PETG_G, abs=1e-4)
     assert {r["part"] for r in csv.DictReader(was.splitlines())} == BEFORE_PARTS
     assert hashlib.sha256(config.encode()).hexdigest() == BEFORE_CONFIG_SHA256
-    # OPUS-R6-3: prove honestly against git's BEFORE commit that the ONLY normalized diff is J17's ratio literal
-    normalized_now = _normalize_config_to_before((ROOT / "firmware" / "config.h").read_text())
-    assert hashlib.sha256(normalized_now.encode()).hexdigest() == R6_CONFIG_SHA256
-    diff_lines = [(a, b) for a, b in zip(config.splitlines(), normalized_now.splitlines()) if a != b]
-    assert len(config.splitlines()) == len(normalized_now.splitlines()) and len(diff_lines) == 1
-    assert '"J17", "wrist_yaw"' in diff_lines[0][0] and "3.197f" in diff_lines[0][0] and "3.1969f" in diff_lines[0][1]
+    # OPUS-R6-3 / OPUS-R20-4: prove semantically against git's BEFORE commit (10-field) that every
+    # joint ratio in current firmware/config.h matches P.JOINT_BY_NAME and the ONLY ratio diff vs
+    # BEFORE is J17's 3.197f -> 3.1969f EAR_Z0 update (merge-safe across 12- and 13-field layouts).
+    before_ratios = _parse_config_joint_ratios(config, allowed_fields=(10,))
+    now_ratios = _assert_config_ratios_match_parameters((ROOT / "firmware" / "config.h").read_text())
+    ratio_diffs = {name: (before_ratios[name][1], now_ratios[name][1]) for name in before_ratios if before_ratios[name] != now_ratios[name]}
+    assert ratio_diffs == {"wrist_yaw": ("3.197f", "3.1969f")}, ratio_diffs
+
+
+def test_config_ratio_parser_is_merge_safe_across_12_and_13_field_layouts():
+    """OPUS-R20-4: Semantic joint-ratio parser passes on both HEAD's 13-field firmware/config.h and
+    a simulated 12-field firmware-app merged config.h (no coupled column, J17 = 3.1969f), while
+    rejecting a stale J17 = 3.197f ratio in either layout."""
+    head_cfg = (ROOT / "firmware" / "config.h").read_text()
+    _assert_config_ratios_match_parameters(head_cfg)
+
+    # Drop the 11th column (`coupled`) to construct the 12-field firmware-app layout with J17 = 3.1969f
+    sim_12_lines = []
+    for ln in head_cfg.splitlines():
+        if "uint8_t coupled;" in ln:
+            continue
+        m_row = re.match(r'^(\s*\{)([^{}]+)(\},?)$', ln)
+        if m_row and '"J' in m_row.group(2):
+            parts = [f.strip() for f in m_row.group(2).split(",")]
+            assert len(parts) == 13
+            parts.pop(10)
+            ln = f"{m_row.group(1)}{', '.join(parts)}{m_row.group(3)}"
+        sim_12_lines.append(ln)
+    sim_12_cfg = "\n".join(sim_12_lines) + "\n"
+    parsed_12 = _assert_config_ratios_match_parameters(sim_12_cfg)
+    assert parsed_12["wrist_yaw"] == ("J17", "3.1969f")
+
+    # Mutating J17 to stale 3.197f must fail in BOTH 13-field and 12-field layouts
+    stale_lit = "3.197f"
+    for cfg in (head_cfg, sim_12_cfg):
+        mutated = re.sub(r'("J17",\s*"wrist_yaw",[^}]+?)\b3\.1969f\b', rf"\g<1>{stale_lit}", cfg, count=1)
+        assert mutated != cfg
+        with pytest.raises(AssertionError, match=r"J17 wrist_yaw ratio literal '3\.197f' != live '3\.1969f'"):
+            _assert_config_ratios_match_parameters(mutated)
