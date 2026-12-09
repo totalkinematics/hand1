@@ -249,7 +249,7 @@ def test_quoted_numbers_match_their_sources(committed):
     assert f"{P.COMMAND_TIMEOUT_MS} ms" in plain
 
 
-def test_tight_spots_are_measured_and_agree_with_decisions_l4(committed):
+def test_tight_spots_are_measured_and_agree_with_decisions_l4(committed, steps):
     plain = text_of(committed).replace(" ", " ")
     spots = data.tight_spots()
     row = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| L4 |"))
@@ -267,6 +267,23 @@ def test_tight_spots_are_measured_and_agree_with_decisions_l4(committed):
     assert f"at {spots['ring_mount']:.2f} mm at full yaw" in plain
     assert f"at {spots['base_mount']:.2f} mm with both joints at their limits" in plain
     assert f"is {data.fmt(spots['liner_wall'], 2)} mm at its thinnest" in plain
+    # OPUS-R15-2: the 0.35 mm ring-to-spine rub check belongs on key='wrist-on' (Step 46), not Step 29 (before the spine is fitted).
+    by_title = {s.title: s for s in steps}
+    s_yaw = by_title["Yaw pivots (J17)"]
+    s_wrist_on = next(s for s in steps if s.key == "wrist-on")
+    yaw_checks = " ".join(c.text for c in s_yaw.checks)
+    wrist_on_checks = " ".join(c.text for c in s_wrist_on.checks)
+    ring_spine_needle = f"at {spots['ring_spine']:.2f} mm near full pitch"
+    assert "Two places come close" in yaw_checks and f"step {s_wrist_on.n}" in yaw_checks
+    assert ring_spine_needle not in yaw_checks, f"OPUS-R15-2: ring-spine check still on Step {s_yaw.n}: {yaw_checks}"
+    assert ring_spine_needle in wrist_on_checks and "must not rub" in wrist_on_checks, (
+        f"OPUS-R15-2: ring-spine check missing on wrist-on Step {s_wrist_on.n}: {wrist_on_checks}"
+    )
+    p_bodies = page_bodies(committed)
+    yaw_page = text_of(next(b for b in p_bodies.values() if "<h3>Yaw pivots (J17)</h3>" in b)).replace(" ", " ")
+    wrist_on_page = text_of(next(b for b in p_bodies.values() if "<h3>Wrist onto the forearm</h3>" in b)).replace(" ", " ")
+    assert ring_spine_needle not in yaw_page and f"step {s_wrist_on.n}" in yaw_page
+    assert ring_spine_needle in wrist_on_page and "must not rub" in wrist_on_page
 
 
 PROBE = """

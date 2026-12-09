@@ -728,10 +728,10 @@ def _wrist() -> list[Step]:
         Step(4, "Yaw pivots (J17)", f"Lower the hand mount's cheeks over the ring and press the other two {fmt(P.BEARING_AXLE_D)} × "
              f"{fmt(S.WRIST_DOWEL_LEN)} mm dowels through the cheeks into the ring bearings. Lead each yaw rope down beside its eyelet lug.",
              "assembly 7.4", hw=[("dowel3", 2, f"cut to {fmt(S.WRIST_DOWEL_LEN)} mm")], tools=["rotary", "punch", "press", "eyes"], fig=s6,
-             checks=[Check(f"Move the wrist by hand through pitch ±{fmt(j16.hi)}° and yaw ±{fmt(j17.hi)}° together. Three places come close and must "
-                           f"not rub: the ring's pitch sectors pass the spine's throat at {ts['ring_spine']:.2f} mm near full pitch (re-check once "
-                           f"on the forearm in [[wrist-on]]), the hand mount passes the wrist base at {ts['base_mount']:.2f} mm with both joints at "
-                           f"their limits, and the ring's anchor lug passes the hand mount at {ts['ring_mount']:.2f} mm at full yaw."),
+             checks=[Check(f"Move the wrist by hand through pitch ±{fmt(j16.hi)}° and yaw ±{fmt(j17.hi)}° together. Two places come close here and must "
+                           f"not rub (the third — the ring over the forearm spine's throat — is checked in [[wrist-on]]): the hand mount passes the "
+                           f"wrist base at {ts['base_mount']:.2f} mm with both joints at their limits, and the ring's anchor lug passes the hand mount "
+                           f"at {ts['ring_mount']:.2f} mm at full yaw."),
                      Check("Yaw eyelet-lug rub limit (decisions M13): each yaw rope meets its eyelet lug edge from about 27° of pitch at 0° yaw "
                            "and from about 7° at full yaw. Keep long holds and stall tests inside ±5° yaw and ±25° pitch, or inside ±7° pitch, "
                            "and inspect both eyelet lugs for grooves and both yaw ropes for broken wires after every session.")]),
@@ -1045,7 +1045,9 @@ def _forearm() -> list[Step]:
         Step(5, "Wrist onto the forearm", "Slide the wrist base down to the shells, taking up the wrist ropes' slack at the spools, and lead "
              "the liners' free ends through its bore, the ring and the wrist tunnel. Bolt the "
              f"wrist base to the distal end of the shells with four {_screw_label('base')}s. The throat stands inside the bore.",
-             "assembly 8.10", hw=[("screw_base", P.WRIST_BASE_BOLT_N)], tools=["hex"], fig=s9, full=True, key="wrist-on"),
+             "assembly 8.10", hw=[("screw_base", P.WRIST_BASE_BOLT_N)], tools=["hex"], fig=s9, full=True, key="wrist-on",
+             checks=[Check(f"Tilt the hand through pitch ±{fmt(wj[0].hi)}°: the ring's pitch sectors pass the spine's throat at "
+                           f"{D.tight_spots()['ring_spine']:.2f} mm near full pitch and must not rub (the third and tightest moving gap at the wrist).")]),
     ]  # fmt: skip
 
 

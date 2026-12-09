@@ -3812,9 +3812,10 @@ def test_r12_neon_r11_1_ferrule_tail_trim_pip_and_j16_lug_clearance():
        seated in every finger's proximal phalanx palmar ferrule pocket clears its intermediate phalanx across full
        PIP = 93..100 deg by >= CLEARANCE (0.30 mm), while an untrimmed 3.0 mm tail (4.5 mm total) collides on ALL FOUR fingers.
     2. A wrist_ring J16 pitch sector lug stack (1.0 mm washer pair + 2.2 mm #2 crimp + <= WRIST_PITCH_STUB_MAX_MM = 1.0 mm stub)
-       clears wrist_hand_mount across full +-45 deg pitch / +-25 deg yaw (swept densely at 0.5 deg steps; OPUS-R12-2, OPUS-R13-3)
-       by >= 1.0 mm for the aligned conservative 3.0 x 2.2 WRIST_FERRULE_SEAT envelope (1.0186 mm; 1.0292 mm for 2.98 x 2.18),
-       >= 0.90 mm for the worst-rotation box (0.9089 mm at rot 150 deg / 0.9121 mm at 90 deg), >= 1.17 mm for any <= 3.0 mm
+       clears wrist_hand_mount across full +-45 deg pitch / +-25 deg yaw (swept densely at 0.5 deg steps; OPUS-R12-2, OPUS-R13-3, OPUS-R15-1)
+       by >= 1.01 mm for the aligned conservative 3.0 x 2.2 WRIST_FERRULE_SEAT envelope (1.0186 mm; 1.0292 mm for 2.98 x 2.18),
+       >= 0.90 mm for the continuous 0..180 deg worst-rotation box (0.9027 mm at rot 83/97 deg) at 1.00 mm nominal washers and
+       >= 0.80 mm (0.8061 mm at rot 83/97 deg) at 1.15 mm Stage-0 upper-tolerance washers, >= 1.17 mm for any <= 3.0 mm
        flattened crimp (1.1782 mm for 3.0 x 0.8 stadium / Ø3.0 circumcircle), and 1.37 mm nominal (1.3675 mm for 2.3 x 1.5 flat
        or Ø2.2 round), while a 3.0 mm untrimmed stub erodes clearance below CLEARANCE (0.30 mm) and a 3.5 mm stub collides.
     3. Both docs/assembly.md (§9.2, §9 Pitch J16) and Guide Steps 41, 48, 49 instruct trimming flush and list 'cutters' + 'eyes'."""
@@ -3894,43 +3895,48 @@ def test_r12_neon_r11_1_ferrule_tail_trim_pip_and_j16_lug_clearance():
     hm_rotated = [(yaw, hm.rotate((0, 0, 0), (0, 1, 0), yaw)) for yaw in yaws_dense]
 
     def _sweep_j16(washer_t: float) -> dict[str, float]:
-        out = {k: math.inf for k in ("nom", "rect_aligned", "rect_298", "rect_rot", "stadium30", "cyl30")}
-        for s in (1, -1):
+        out = {k: math.inf for k in ("nom", "rect_aligned", "rect_298", "rect_rot", "rect_298_rot", "stadium30", "cyl30")}
+        best_rot_meta: dict[str, tuple[float, int, float, float]] = {
+            "rect_3.0x2.2": (math.inf, 1, 0.0, 0.0),
+            "rect_2.98x2.18": (math.inf, 1, 0.0, 0.0),
+        }
+
+        def _lug_stack(s: int, stub_len: float, crimp_kind: str = "nom_flat", rot_deg: float = 0.0) -> cq.Workplane:
             tangent = (0.0, -s * math.sin(t), math.cos(t))
             face_o = (xc, s * W.SECTOR_R * math.cos(t) + start_face * tangent[1], W.SECTOR_R * math.sin(t) + start_face * tangent[2])
+            p0 = cq.Plane(origin=face_o, xDir=(1, 0, 0), normal=tangent)
+            p1_o = tuple(face_o[i] + washer_t * tangent[i] for i in range(3))
+            p2_o = tuple(face_o[i] + (washer_t + crimp2_len) * tangent[i] for i in range(3))
+            p1 = cq.Plane(origin=p1_o, xDir=(1, 0, 0), normal=tangent)
+            sol = cq.Workplane(p0).circle(P.WRIST_WASHER_OD / 2).extrude(washer_t)
+            if crimp_kind == "round_2.2":
+                crimp = cq.Workplane(p1).circle(2.2 / 2).extrude(crimp2_len)
+            elif crimp_kind == "nom_flat":
+                crimp = cq.Workplane(p1).slot2D(2.3, 1.5, rot_deg).extrude(crimp2_len)
+            elif crimp_kind == "stadium_3.0x0.8":
+                crimp = cq.Workplane(p1).slot2D(3.0, 0.8, rot_deg).extrude(crimp2_len)
+            elif crimp_kind == "cyl_3.0":
+                crimp = cq.Workplane(p1).circle(3.0 / 2).extrude(crimp2_len)
+            elif crimp_kind == "rect_3.0x2.2":
+                crimp = cq.Workplane(p1).transformed(rotate=(0, 0, rot_deg)).rect(wide, thick).extrude(crimp2_len)
+            elif crimp_kind == "rect_2.98x2.18":
+                crimp = cq.Workplane(p1).transformed(rotate=(0, 0, rot_deg)).rect(wide - 0.02, thick - 0.02).extrude(crimp2_len)
+            else:
+                raise ValueError(crimp_kind)
+            return sol.union(crimp).union(
+                cq.Workplane(cq.Plane(origin=p2_o, xDir=(1, 0, 0), normal=tangent))
+                .circle(P.WRIST_TENDON_WIRE_DIAMETER / 2)
+                .extrude(stub_len)
+            )
 
-            def _lug_stack(stub_len: float, crimp_kind: str = "nom_flat", rot_deg: float = 0.0, _fo=face_o, _tn=tangent) -> cq.Workplane:
-                p0 = cq.Plane(origin=_fo, xDir=(1, 0, 0), normal=_tn)
-                p1_o = tuple(_fo[i] + washer_t * _tn[i] for i in range(3))
-                p2_o = tuple(_fo[i] + (washer_t + crimp2_len) * _tn[i] for i in range(3))
-                p1 = cq.Plane(origin=p1_o, xDir=(1, 0, 0), normal=_tn)
-                sol = cq.Workplane(p0).circle(P.WRIST_WASHER_OD / 2).extrude(washer_t)
-                if crimp_kind == "round_2.2":
-                    crimp = cq.Workplane(p1).circle(2.2 / 2).extrude(crimp2_len)
-                elif crimp_kind == "nom_flat":
-                    crimp = cq.Workplane(p1).slot2D(2.3, 1.5, rot_deg).extrude(crimp2_len)
-                elif crimp_kind == "stadium_3.0x0.8":
-                    crimp = cq.Workplane(p1).slot2D(3.0, 0.8, rot_deg).extrude(crimp2_len)
-                elif crimp_kind == "cyl_3.0":
-                    crimp = cq.Workplane(p1).circle(3.0 / 2).extrude(crimp2_len)
-                elif crimp_kind == "rect_3.0x2.2":
-                    crimp = cq.Workplane(p1).transformed(rotate=(0, 0, rot_deg)).rect(wide, thick).extrude(crimp2_len)
-                elif crimp_kind == "rect_2.98x2.18":
-                    crimp = cq.Workplane(p1).transformed(rotate=(0, 0, rot_deg)).rect(wide - 0.02, thick - 0.02).extrude(crimp2_len)
-                else:
-                    raise ValueError(crimp_kind)
-                return sol.union(crimp).union(cq.Workplane(cq.Plane(origin=p2_o, xDir=(1, 0, 0), normal=_tn)).circle(P.WRIST_TENDON_WIRE_DIAMETER / 2).extrude(stub_len))
-
-            stack_nom = _lug_stack(P.WRIST_PITCH_STUB_MAX_MM, "nom_flat", 0.0)
-            stack_round = _lug_stack(P.WRIST_PITCH_STUB_MAX_MM, "round_2.2")
-            stack_rect0 = _lug_stack(P.WRIST_PITCH_STUB_MAX_MM, "rect_3.0x2.2", 0.0)
-            stack_rect90 = _lug_stack(P.WRIST_PITCH_STUB_MAX_MM, "rect_3.0x2.2", 90.0)
-            stack_rect150 = _lug_stack(P.WRIST_PITCH_STUB_MAX_MM, "rect_3.0x2.2", 150.0)
-            stack_rect298_0 = _lug_stack(P.WRIST_PITCH_STUB_MAX_MM, "rect_2.98x2.18", 0.0)
-            stack_rect298_90 = _lug_stack(P.WRIST_PITCH_STUB_MAX_MM, "rect_2.98x2.18", 90.0)
-            stack_stad60 = _lug_stack(P.WRIST_PITCH_STUB_MAX_MM, "stadium_3.0x0.8", 60.0)
-            stack_stad120 = _lug_stack(P.WRIST_PITCH_STUB_MAX_MM, "stadium_3.0x0.8", 120.0)
-            stack_cyl30 = _lug_stack(P.WRIST_PITCH_STUB_MAX_MM, "cyl_3.0")
+        for s in (1, -1):
+            stack_nom = _lug_stack(s, P.WRIST_PITCH_STUB_MAX_MM, "nom_flat", 0.0)
+            stack_round = _lug_stack(s, P.WRIST_PITCH_STUB_MAX_MM, "round_2.2")
+            stack_rect0 = _lug_stack(s, P.WRIST_PITCH_STUB_MAX_MM, "rect_3.0x2.2", 0.0)
+            stack_rect298_0 = _lug_stack(s, P.WRIST_PITCH_STUB_MAX_MM, "rect_2.98x2.18", 0.0)
+            stack_stad60 = _lug_stack(s, P.WRIST_PITCH_STUB_MAX_MM, "stadium_3.0x0.8", 60.0)
+            stack_stad120 = _lug_stack(s, P.WRIST_PITCH_STUB_MAX_MM, "stadium_3.0x0.8", 120.0)
+            stack_cyl30 = _lug_stack(s, P.WRIST_PITCH_STUB_MAX_MM, "cyl_3.0")
 
             min_nom = min(bdist(stack_nom, hm_y) for _, hm_y in hm_rotated)
             min_round = min(bdist(stack_round, hm_y) for _, hm_y in hm_rotated)
@@ -3938,12 +3944,6 @@ def test_r12_neon_r11_1_ferrule_tail_trim_pip_and_j16_lug_clearance():
             out["nom"] = min(out["nom"], min_nom)
             out["rect_aligned"] = min(out["rect_aligned"], min(bdist(stack_rect0, hm_y) for _, hm_y in hm_rotated))
             out["rect_298"] = min(out["rect_298"], min(bdist(stack_rect298_0, hm_y) for _, hm_y in hm_rotated))
-            out["rect_rot"] = min(
-                out["rect_rot"],
-                min(bdist(stack_rect90, hm_y) for _, hm_y in hm_rotated),
-                min(bdist(stack_rect150, hm_y) for _, hm_y in hm_rotated),
-                min(bdist(stack_rect298_90, hm_y) for _, hm_y in hm_rotated),
-            )
             out["stadium30"] = min(
                 out["stadium30"],
                 min(bdist(stack_stad60, hm_y) for _, hm_y in hm_rotated),
@@ -3951,14 +3951,82 @@ def test_r12_neon_r11_1_ferrule_tail_trim_pip_and_j16_lug_clearance():
             )
             out["cyl30"] = min(out["cyl30"], min(bdist(stack_cyl30, hm_y) for _, hm_y in hm_rotated))
 
+            # OPUS-R15-1: exact continuous 0..180 deg rotation sweep (1 deg step over all 101 yaws via exact circumscribed-cylinder
+            # lower-bound pruning, plus local 0.1 deg rot / 0.02 deg yaw refinement below) for both 3.0x2.2 and 2.98x2.18 boxes.
+            # Distance to (washer U crimp(rot) U stub) == min(dist(washer), dist(crimp(rot)), dist(stub)); precomputing washer/stub
+            # avoids 1,440 redundant OCCT boolean unions while remaining mathematically identical (cross-checked on the fused winner).
+            tangent = (0.0, -s * math.sin(t), math.cos(t))
+            face_o = (xc, s * W.SECTOR_R * math.cos(t) + start_face * tangent[1], W.SECTOR_R * math.sin(t) + start_face * tangent[2])
+            p0 = cq.Plane(origin=face_o, xDir=(1, 0, 0), normal=tangent)
+            p1_o = tuple(face_o[i] + washer_t * tangent[i] for i in range(3))
+            p2_o = tuple(face_o[i] + (washer_t + crimp2_len) * tangent[i] for i in range(3))
+            p1 = cq.Plane(origin=p1_o, xDir=(1, 0, 0), normal=tangent)
+            axis_end = tuple(p1_o[i] + tangent[i] for i in range(3))
+            washer_sol = cq.Workplane(p0).circle(P.WRIST_WASHER_OD / 2).extrude(washer_t)
+            stub_sol = cq.Workplane(cq.Plane(origin=p2_o, xDir=(1, 0, 0), normal=tangent)).circle(P.WRIST_TENDON_WIRE_DIAMETER / 2).extrude(P.WRIST_PITCH_STUB_MAX_MM)
+            d_ws = min(min(bdist(washer_sol, hm_y), bdist(stub_sol, hm_y)) for _, hm_y in hm_rotated)
+            for kind, bw, bh in (("rect_3.0x2.2", wide, thick), ("rect_2.98x2.18", wide - 0.02, thick - 0.02)):
+                circ_crimp = cq.Workplane(p1).circle(math.hypot(bw, bh) / 2.0 + 1e-4).extrude(crimp2_len)
+                crimp0 = cq.Workplane(p1).rect(bw, bh).extrude(crimp2_len)
+                lbs = sorted(((min(d_ws, bdist(circ_crimp, hm_y)), yaw, hm_y) for yaw, hm_y in hm_rotated), key=lambda x: x[0])
+                best = best_rot_meta[kind]
+                _, seed_yaw, seed_hm = lbs[0]
+                for rot_deg in range(0, 180, 10):
+                    d = min(d_ws, bdist(crimp0.rotate(p1_o, axis_end, float(rot_deg)), seed_hm))
+                    if d < best[0]:
+                        best = (d, s, float(rot_deg), seed_yaw)
+                for rot_deg in range(180):
+                    crimp_r = crimp0.rotate(p1_o, axis_end, float(rot_deg))
+                    for lb, yaw, hm_y in lbs:
+                        if lb > best[0] + 1e-9:
+                            break
+                        d = min(d_ws, bdist(crimp_r, hm_y))
+                        if d < best[0]:
+                            best = (d, s, float(rot_deg), yaw)
+                best_rot_meta[kind] = best
+
             if washer_t == pytest.approx(P.WRIST_WASHER_T):
-                stack_3mm = _lug_stack(3.0, "round_2.2")
-                stack_hit = _lug_stack(3.5, "round_2.2")
+                stack_3mm = _lug_stack(s, 3.0, "round_2.2")
+                stack_hit = _lug_stack(s, 3.5, "round_2.2")
                 min_3mm = min(bdist(stack_3mm, hm.rotate((0, 0, 0), (0, 1, 0), yaw)) for yaw in (-25.0, 0.0, 25.0))
                 max_hit_ov = max(W._overlap(stack_hit, hm.rotate((0, 0, 0), (0, 1, 0), yaw)) for yaw in (-25.0, 25.0))
                 assert min_nom >= 1.36, f"OPUS-R12-2/R13-3: J16 pitch lug s={s} nominal stack gap {min_nom:.4f} mm < 1.36 mm"
                 assert min_3mm < P.CLEARANCE, f"NEON-R11-1: expected J16 pitch lug 3.0 mm stub to erode clearance < 0.30 mm (got {min_3mm:.3f})"
                 assert max_hit_ov > 0.0, "NEON-R11-1: expected J16 pitch lug 3.5 mm stub to collide with wrist_hand_mount"
+
+        for kind, bw, bh in (("rect_3.0x2.2", wide, thick), ("rect_2.98x2.18", wide - 0.02, thick - 0.02)):
+            best = best_rot_meta[kind]
+            _, bs, brot, byaw = best
+            tangent = (0.0, -bs * math.sin(t), math.cos(t))
+            face_o = (xc, bs * W.SECTOR_R * math.cos(t) + start_face * tangent[1], W.SECTOR_R * math.sin(t) + start_face * tangent[2])
+            p1_o = tuple(face_o[i] + washer_t * tangent[i] for i in range(3))
+            p1 = cq.Plane(origin=p1_o, xDir=(1, 0, 0), normal=tangent)
+            axis_end = tuple(p1_o[i] + tangent[i] for i in range(3))
+            circ_crimp = cq.Workplane(p1).circle(math.hypot(bw, bh) / 2.0 + 1e-4).extrude(crimp2_len)
+            crimp0 = cq.Workplane(p1).rect(bw, bh).extrude(crimp2_len)
+            fine_yaws = [
+                (yaw, hm.rotate((0, 0, 0), (0, 1, 0), yaw))
+                for k in range(-25, 26)
+                if j17.lo <= (yaw := byaw + 0.02 * k) <= j17.hi
+            ]
+            fine_lbs = sorted(((bdist(circ_crimp, hm_y), yaw, hm_y) for yaw, hm_y in fine_yaws), key=lambda x: x[0])
+            for dr in range(-10, 11):
+                rdeg = (brot + 0.1 * dr) % 180.0
+                crimp_r = crimp0.rotate(p1_o, axis_end, rdeg)
+                for lb, yaw, hm_y in fine_lbs:
+                    if lb > best[0] + 1e-9:
+                        break
+                    d = bdist(crimp_r, hm_y)
+                    if d < best[0]:
+                        best = (d, bs, rdeg, yaw)
+            # Cross-check exact fused B-Rep solid at the refined worst pose
+            d_fused = bdist(_lug_stack(bs, P.WRIST_PITCH_STUB_MAX_MM, kind, best[2]), hm.rotate((0, 0, 0), (0, 1, 0), best[3]))
+            assert d_fused == pytest.approx(best[0], abs=1e-5)
+            best_rot_meta[kind] = (min(best[0], d_fused), best[1], best[2], best[3])
+
+        assert best_rot_meta["rect_2.98x2.18"][0] >= best_rot_meta["rect_3.0x2.2"][0] - 1e-5
+        out["rect_298_rot"] = best_rot_meta["rect_2.98x2.18"][0]
+        out["rect_rot"] = min(best_rot_meta["rect_3.0x2.2"][0], best_rot_meta["rect_2.98x2.18"][0])
         return out
 
     s100 = _sweep_j16(P.WRIST_WASHER_T)  # nominal 1.00 mm stacked pair
@@ -3966,51 +4034,58 @@ def test_r12_neon_r11_1_ferrule_tail_trim_pip_and_j16_lug_clearance():
 
     assert 1.01 <= s100["rect_aligned"] <= 1.03, f"OPUS-R13-3: 1.00mm aligned 3.0x2.2 rect min={s100['rect_aligned']:.4f}"
     assert 1.02 <= s100["rect_298"] <= 1.04, f"OPUS-R13-3: 1.00mm aligned 2.98x2.18 rect min={s100['rect_298']:.4f}"
-    assert 0.90 <= s100["rect_rot"] <= 0.93, f"OPUS-R13-3: 1.00mm rotated 2.2x3.0 rect min={s100['rect_rot']:.4f}"
+    assert 0.90 <= s100["rect_rot"] <= 0.905, f"OPUS-R15-1: 1.00mm continuous 0..180 deg worst-rot rect min={s100['rect_rot']:.4f}"
+    assert s100["rect_rot"] == pytest.approx(0.9027, abs=0.0005), f"OPUS-R15-1: unexpected 1.00mm worst-rot min={s100['rect_rot']:.4f}"
     assert 1.17 <= s100["stadium30"] <= 1.19, f"OPUS-R13-3: 1.00mm 3.0x0.8 stadium min={s100['stadium30']:.4f}"
     assert 1.17 <= s100["cyl30"] <= 1.19, f"OPUS-R13-3: 1.00mm Ø3.0 circumcircle min={s100['cyl30']:.4f}"
     assert 1.36 <= s100["nom"] <= 1.38, f"OPUS-R13-3: 1.00mm nominal stack min={s100['nom']:.4f}"
 
     assert 0.92 <= s115["rect_aligned"] <= 0.93, f"CARBON-R14-2: 1.15mm aligned 3.0x2.2 rect min={s115['rect_aligned']:.4f}"
-    assert 0.81 <= s115["rect_rot"] <= 0.82, f"CARBON-R14-2: 1.15mm rotated 2.2x3.0 rect min={s115['rect_rot']:.4f}"
+    assert 0.80 <= s115["rect_rot"] < 0.81, f"OPUS-R15-1: 1.15mm continuous 0..180 deg worst-rot rect min={s115['rect_rot']:.4f}"
+    assert s115["rect_rot"] == pytest.approx(0.8061, abs=0.0005), f"OPUS-R15-1: unexpected 1.15mm worst-rot min={s115['rect_rot']:.4f}"
     assert 1.08 <= s115["stadium30"] <= 1.09, f"CARBON-R14-2: 1.15mm 3.0x0.8 stadium min={s115['stadium30']:.4f}"
     assert 1.08 <= s115["cyl30"] <= 1.09, f"CARBON-R14-2: 1.15mm Ø3.0 circumcircle min={s115['cyl30']:.4f}"
     assert 1.26 <= s115["nom"] <= 1.28, f"CARBON-R14-2: 1.15mm nominal stack min={s115['nom']:.4f}"
 
-    # 3. Docs & Guide parity (Steps 48, 49, 41 + docs/assembly.md §7.5/§9.2/§9 Pitch + docs/decisions.md M13/L4 + parameters.py)
+    # 3. Docs & Guide parity (Steps 48, 49, 41 + docs/assembly.md §7.5/§8.10/§9.2/§9 Pitch + docs/decisions.md M13/L4 + parameters.py)
     import re
 
     root = Path(__file__).resolve().parents[1]
     asm = (root / "docs" / "assembly.md").read_text()
     sec7_step5 = asm[asm.index("5. Move the wrist by hand") : asm.index("6. Know where the yaw ropes rub")]
+    sec8_step10 = asm[asm.index("10. Slide the wrist base down") : asm.index("Each shell has a window")]
     sec9_step2 = asm[asm.index("2. Thread a Beadalon #1") : asm.index("3. Route the wire back")]
     sec9_pitch = asm[asm.index("- **Pitch (J16):**") : asm.index("- **Yaw (J17):**")]
     assert "trim the wire tail flush" in sec9_step2 and f"≤ {P.FERRULE_TAIL_MAX_MM:g} mm" in sec9_step2
     assert "trim the `0.8 mm` wire tail flush" in sec9_pitch and f"≤ {P.WRIST_PITCH_STUB_MAX_MM:.1f} mm" in sec9_pitch
     # Nominal 1.00 mm washer-pair bounds in docs/assembly.md §9 Pitch
     m_doc_cons = re.search(r"keeps `≥ ([\d.]+) mm` clearance", sec9_pitch)
-    m_doc_rot = re.search(r"`≥ ([\d.]+) mm` worst-rotation", sec9_pitch)
+    m_doc_rot = re.search(r"`≥ ([\d.]+) mm` \(`([\d.]+) mm`\) worst-rotation", sec9_pitch)
     m_doc_flat = re.search(r"`≥ ([\d.]+) mm` for any", sec9_pitch)
     m_doc_nom = re.search(r"`([\d.]+) mm` nominal", sec9_pitch)
-    assert m_doc_cons and m_doc_rot and m_doc_flat and m_doc_nom, f"OPUS-R13-3: missing nominal J16 bounds in docs/assembly.md: {sec9_pitch}"
+    assert m_doc_cons and m_doc_rot and m_doc_flat and m_doc_nom, f"OPUS-R13-3/OPUS-R15-1: missing nominal J16 bounds in docs/assembly.md: {sec9_pitch}"
     assert 1.0 <= float(m_doc_cons.group(1)) <= s100["rect_aligned"]
     assert 0.90 <= float(m_doc_rot.group(1)) <= s100["rect_rot"]
+    assert float(m_doc_rot.group(2)) == pytest.approx(s100["rect_rot"], abs=0.0005)
     assert 1.17 <= float(m_doc_flat.group(1)) <= min(s100["stadium30"], s100["cyl30"])
     assert float(m_doc_nom.group(1)) == pytest.approx(round(s100["nom"], 2), abs=0.01)
     # Stage-0 upper-tolerance 1.15 mm washer-pair bounds in docs/assembly.md §9 Pitch
     m_115 = re.search(
-        r"and `≥ ([\d.]+) mm` aligned / `≥ ([\d.]+) mm` worst-rotation box / `≥ ([\d.]+) mm` for any `≤ 3.0 mm` flattened crimp / `([\d.]+) mm` nominal at the Stage-0 upper-tolerance `1.15 mm`",
+        r"and `≥ ([\d.]+) mm` aligned / `≥ ([\d.]+) mm` \(`([\d.]+) mm`\) worst-rotation box / `≥ ([\d.]+) mm` for any `≤ 3.0 mm` flattened crimp / `([\d.]+) mm` nominal at the Stage-0 upper-tolerance `1.15 mm`",
         sec9_pitch,
     )
-    assert m_115, f"CARBON-R14-2: missing 1.15 mm upper-tolerance J16 bounds in docs/assembly.md §9 Pitch: {sec9_pitch}"
+    assert m_115, f"CARBON-R14-2/OPUS-R15-1: missing 1.15 mm upper-tolerance J16 bounds in docs/assembly.md §9 Pitch: {sec9_pitch}"
     assert 0.92 <= float(m_115.group(1)) <= s115["rect_aligned"]
-    assert 0.81 <= float(m_115.group(2)) <= s115["rect_rot"]
-    assert 1.08 <= float(m_115.group(3)) <= min(s115["stadium30"], s115["cyl30"])
-    assert float(m_115.group(4)) == pytest.approx(round(s115["nom"], 2), abs=0.01)
-    # docs/assembly.md §7.5: ring-spine 0.35 mm (0.347 mm) + honest nominal & 1.15 mm seated J16 bounds, no unqualified 1.02 mm
-    assert "0.35 mm" in sec7_step5 and "0.347 mm" in sec7_step5
-    assert "0.90 mm" in sec7_step5 and "0.81 mm" in sec7_step5 and "1.15 mm" in sec7_step5
-    assert "(1.02 mm with" not in sec7_step5
+    assert 0.80 <= float(m_115.group(2)) <= s115["rect_rot"]
+    assert float(m_115.group(3)) == pytest.approx(s115["rect_rot"], abs=0.0005)
+    assert 1.08 <= float(m_115.group(4)) <= min(s115["stadium30"], s115["cyl30"])
+    assert float(m_115.group(5)) == pytest.approx(round(s115["nom"], 2), abs=0.01)
+    assert "0.81 mm" not in sec9_pitch
+    # docs/assembly.md §7.5 & §8.10: ring-spine 0.35 mm (0.347 mm) lives on §8.10 (OPUS-R15-2); §7.5 points forward & carries honest 1.00/1.15 mm J16 bounds
+    assert "section 8, step 10" in sec7_step5 and "0.35 mm" not in sec7_step5 and "0.347 mm" not in sec7_step5
+    assert "0.35 mm" in sec8_step10 and "0.347 mm" in sec8_step10 and "must not rub" in sec8_step10
+    assert "0.90 mm (0.9027 mm)" in sec7_step5 and "0.80 mm (0.8061 mm)" in sec7_step5 and "1.15 mm" in sec7_step5
+    assert "(1.02 mm with" not in sec7_step5 and "[0.91 mm]" not in sec7_step5 and "0.81 mm" not in sec7_step5
 
     params_line = next(ln for ln in (root / "cad" / "parameters.py").read_text().splitlines() if ln.startswith("WRIST_PITCH_STUB_MAX_MM"))
     m_par = re.search(r"keeps >= ([\d.]+) mm clearance", params_line)
@@ -4018,12 +4093,16 @@ def test_r12_neon_r11_1_ferrule_tail_trim_pip_and_j16_lug_clearance():
         m_par
         and 1.0 <= float(m_par.group(1)) <= s100["rect_aligned"]
         and "1.37 mm nominal" in params_line
+        and "0.9027 mm" in params_line
         and "1.15 mm washer pair" in params_line
         and ">= 0.92 mm" in params_line
-        and ">= 0.81 mm" in params_line
+        and ">= 0.80 mm / 0.8061 mm" in params_line
         and ">= 1.08 mm" in params_line
         and "1.27 mm nominal" in params_line
-    ), f"OPUS-R13-3/CARBON-R14-2: parameters.py J16 comment drifts from 1.00/1.15 mm bounds: {params_line}"
+        and "0.81 mm" not in params_line
+        and "0.8119 mm" not in params_line
+        and "0.9089 mm" not in params_line
+    ), f"OPUS-R13-3/CARBON-R14-2/OPUS-R15-1: parameters.py J16 comment drifts from 1.00/1.15 mm bounds: {params_line}"
 
     # OPUS-R13-4 + NEON-R14-1 + CARBON-R14-2: pin >= 10.38 mm^2 / <= 28.4 MPa PETG bearing stress and ban stale 10.80 mm^2 / 27.3 MPa & unqualified 1.02 mm J16 claims
     for rel in ("cad/forearm.py", "cad/wrist.py", "docs/decisions.md"):
@@ -4033,10 +4112,18 @@ def test_r12_neon_r11_1_ferrule_tail_trim_pip_and_j16_lug_clearance():
     dec_lines = (root / "docs" / "decisions.md").read_text().splitlines()
     for tag in ("| M13 |", "| L4 |"):
         row = next(ln for ln in dec_lines if ln.startswith(tag))
-        for bad in ("keeping 1.02 mm", "1.02 mm stacked washer", "1.02 mm with the stacked"):
-            assert bad not in row, f"NEON-R14-1/CARBON-R14-2: stale unqualified {bad!r} in docs/decisions.md {tag}"
-        for needle in ("1.37 mm nominal", ">= 0.90 mm", "1.27 mm nominal", ">= 0.92 mm", ">= 0.81 mm", ">= 1.08 mm", "1.15 mm"):
-            assert needle in row, f"CARBON-R14-2: missing J16 bound {needle!r} in docs/decisions.md {tag}"
+        for bad in ("keeping 1.02 mm", "1.02 mm stacked washer", "1.02 mm with the stacked", ">= 0.81 mm", "0.8119 mm", "0.9089 mm"):
+            assert bad not in row, f"NEON-R14-1/CARBON-R14-2/OPUS-R15-1: stale {bad!r} in docs/decisions.md {tag}"
+        for needle in (
+            "1.37 mm nominal",
+            ">= 0.90 mm (0.9027 mm)",
+            "1.27 mm nominal",
+            ">= 0.92 mm",
+            ">= 0.80 mm (0.8061 mm)",
+            ">= 1.08 mm",
+            "1.15 mm",
+        ):
+            assert needle in row, f"CARBON-R14-2/OPUS-R15-1: missing J16 bound {needle!r} in docs/decisions.md {tag}"
 
     by_title = {s.title: s for s in book.steps()}
     for title in ("Anchor and route the finger tendons", "Thumb tendons"):
