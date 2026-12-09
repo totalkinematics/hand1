@@ -14,25 +14,15 @@ app stops, the hand turns its outputs off by itself.
 from __future__ import annotations
 
 import argparse
-import builtins
-import collections
-import ctypes
-import datetime
-import decimal
 import functools
 import gc
-import itertools
 import json
 import math
-import re
 import signal
 import sys
 import threading
 import traceback
 import types
-import typing
-import weakref
-import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -170,436 +160,26 @@ def run_test_mode(seed: int = 0, frames: int = 25) -> dict:
 
 # --- GUI ---------------------------------------------------------------------------
 _DETACHED_TB_HEADER = "Original traceback (frames detached to prevent Tk ref pinning):\n"
-_PTR_SIZE = ctypes.sizeof(ctypes.c_void_p)
-_OBJECT_SIZEOF = object.__sizeof__
-_TPFLAGS_HEAPTYPE = 1 << 9
-_TPFLAGS_HAVE_GC = 1 << 14
-_TYPE_FLAGS_GET = type.__dict__["__flags__"].__get__
-_TYPE_MRO_GET = type.__dict__["__mro__"].__get__
-_TYPE_NAME_GET = type.__dict__["__name__"].__get__
-_TYPE_QUALNAME_GET = type.__dict__["__qualname__"].__get__
-_MODULE_DICT_GET = types.ModuleType.__dict__["__dict__"].__get__
-_PEP695_NAME_GETTERS: dict[int, object] = {
-    id(cls): cls.__dict__["__name__"].__get__
-    for name in ("TypeVar", "ParamSpec", "TypeVarTuple", "TypeAliasType")
-    if isinstance(cls := getattr(typing, name, None), type) and "__name__" in cls.__dict__
-}
-_SRE_SCANNER_TYPE = type(re.compile("").scanner(""))
-_ZLIB_COMPRESS_TYPE = type(zlib.compressobj())
-_ZLIB_DECOMPRESS_TYPE = type(zlib.decompressobj())
-_TK_SCAN_SKIP_EXACT_TYPES = (
-    type(None),
-    bool,
-    int,
-    float,
-    complex,
-    str,
-    bytes,
-    bytearray,
-    range,
-    type(Ellipsis),
-    type(NotImplemented),
-)
-_TK_SCAN_SKIP_EXACT_IDS = frozenset(map(id, _TK_SCAN_SKIP_EXACT_TYPES))
-_TK_SCAN_EMPTY_CONTAINER_TYPES = (dict, list, tuple, set, frozenset)
-_TK_SCAN_EMPTY_CONTAINER_IDS = frozenset(map(id, _TK_SCAN_EMPTY_CONTAINER_TYPES))
 _EXC_TB_GET = BaseException.__traceback__.__get__
 _EXC_TB_SET = BaseException.__traceback__.__set__
 _EXC_CAUSE_GET = BaseException.__cause__.__get__
 _EXC_CONTEXT_GET = BaseException.__context__.__get__
-_EXC_ARGS_GET = BaseException.args.__get__
 _EXC_DICT_GET = BaseException.__dict__["__dict__"].__get__
 _EXC_GROUP_EXCS_GET = BaseExceptionGroup.exceptions.__get__
-_MV_OBJ_GET = memoryview.obj.__get__
-_CODE_ATTR_GETTERS = tuple(
-    types.CodeType.__dict__[name].__get__
-    for name in (
-        "co_consts",
-        "co_names",
-        "co_varnames",
-        "co_freevars",
-        "co_cellvars",
-        "co_code",
-        "co_linetable",
-        "co_exceptiontable",
-        "co_filename",
-        "co_name",
-        "co_qualname",
-    )
-    if name in types.CodeType.__dict__
-)
-_NP_NDARRAY_BASE_GET = np.ndarray.base.__get__
-_NP_NDARRAY_DTYPE_GET = np.ndarray.dtype.__get__
-_NP_NDARRAY_FLAT_GET = np.ndarray.flat.__get__
-_NP_NDARRAY_SHAPE_GET = np.ndarray.__dict__["shape"].__get__
-_NP_NDARRAY_STRIDES_GET = np.ndarray.__dict__["strides"].__get__
-_NP_NDARRAY_VIEW = np.ndarray.__dict__["view"]
-_NP_NDARRAY_GETITEM = np.ndarray.__getitem__
-_NP_VOID_BASE_GET = np.void.__dict__["base"].__get__
-_NP_VOID_DTYPE_GET = np.void.__dict__["dtype"].__get__
-_NP_GENERIC_ITEM = np.generic.__dict__["item"]
-_NP_DTYPE_TYPE_GET = np.dtype.__dict__["type"].__get__
-_NP_DTYPE_HASOBJECT_GET = np.dtype.__dict__["hasobject"].__get__
-_NP_DTYPE_KIND_GET = np.dtype.__dict__["kind"].__get__
-_NP_DTYPE_ITEMSIZE_GET = np.dtype.__dict__["itemsize"].__get__
-_NP_DTYPE_METADATA_GET = np.dtype.__dict__["metadata"].__get__
-_NP_DTYPE_FIELDS_GET = np.dtype.__dict__["fields"].__get__
-_NP_DTYPE_SUBDTYPE_GET = np.dtype.__dict__["subdtype"].__get__
-_NP_DTYPE_BASE_GET = np.dtype.__dict__["base"].__get__
-_NP_DTYPE_NAMES_GET = np.dtype.__dict__["names"].__get__
-_NP_DTYPE_META = type(np.dtype)
-_NP_STRING_DTYPE = getattr(getattr(np, "dtypes", None), "StringDType", None)
-_NP_STRING_DTYPE_NA_GET = (
-    _NP_STRING_DTYPE.na_object.__get__
-    if isinstance(_NP_STRING_DTYPE, type) and hasattr(_NP_STRING_DTYPE, "na_object")
-    else None
-)
-_NP_FLAGS_TYPE = type(np.empty(0, dtype=np.uint8).flags)
-_NP_ARRAY_CONVERTER_TYPE = getattr(
-    getattr(getattr(np, "_core", None), "_multiarray_umath", None),
-    "_array_converter",
-    None,
-)
-_NP_ARRAY_CONVERTER_LEN = (
-    _NP_ARRAY_CONVERTER_TYPE.__dict__["__len__"]
-    if isinstance(_NP_ARRAY_CONVERTER_TYPE, type) and "__len__" in _NP_ARRAY_CONVERTER_TYPE.__dict__
-    else None
-)
-_NP_ARRAY_CONVERTER_GETITEM = (
-    _NP_ARRAY_CONVERTER_TYPE.__dict__["__getitem__"]
-    if isinstance(_NP_ARRAY_CONVERTER_TYPE, type) and "__getitem__" in _NP_ARRAY_CONVERTER_TYPE.__dict__
-    else None
-)
-_NP_FLATITER_BASE_GET = np.flatiter.base.__get__
-_NP_BROADCAST_ITERS_GET = np.broadcast.iters.__get__
-_NP_NDITER_OPERANDS_GET = np.nditer.operands.__get__
-_NP_NDITER_DTYPES_GET = np.nditer.dtypes.__get__
-_NP_NDITER_ITVIEWS_GET = np.nditer.itviews.__get__
-_DT_DATETIME_TZINFO_GET = datetime.datetime.tzinfo.__get__
-_DT_TIME_TZINFO_GET = datetime.time.tzinfo.__get__
-_DT_TIMEZONE_UTCOFFSET = datetime.timezone.utcoffset
-_DT_TIMEZONE_TZNAME = datetime.timezone.tzname
-
-
-def _read_ptr_at(addr: int) -> int:
-    return int.from_bytes(ctypes.string_at(addr, _PTR_SIZE), sys.byteorder)
-
-
-def _read_pyobj_at(addr: int) -> object:
-    ptr = _read_ptr_at(addr)
-    if not ptr:
-        return None
-    return ctypes.cast(ptr, ctypes.py_object).value
-
-
-def _calibrate_np_flags_arr_offset() -> int | None:
-    """Self-calibrate ``PyArrayFlagsObject->arr`` offset against two live arrays (zero hardcoded offsets)."""
-    a1 = np.empty(0, dtype=np.uint8)
-    f1 = a1.flags
-    a2 = np.empty(2, dtype=np.float64)
-    f2 = a2.flags
-    sz = min(_OBJECT_SIZEOF(f1), _OBJECT_SIZEOF(f2))
-    offs = [
-        off
-        for off in range(2 * _PTR_SIZE, sz - _PTR_SIZE + 1, _PTR_SIZE)
-        if _read_ptr_at(id(f1) + off) == id(a1) and _read_ptr_at(id(f2) + off) == id(a2)
-    ]
-    return offs[0] if len(offs) == 1 else None
-
-
-def _calibrate_np_array_data_offset() -> int | None:
-    """Self-calibrate ``PyArrayObject->data`` offset against two live arrays."""
-    a1 = np.empty(1, dtype=np.uint8)
-    a2 = np.empty(2, dtype=np.int64)
-    d1 = a1.ctypes.data
-    d2 = a2.ctypes.data
-    sz = min(_OBJECT_SIZEOF(a1), _OBJECT_SIZEOF(a2))
-    offs = [
-        off
-        for off in range(2 * _PTR_SIZE, sz - _PTR_SIZE + 1, _PTR_SIZE)
-        if _read_ptr_at(id(a1) + off) == d1 and _read_ptr_at(id(a2) + off) == d2
-    ]
-    return offs[0] if len(offs) == 1 else None
-
-
-def _calibrate_np_void_obval_offset() -> int | None:
-    """Self-calibrate ``PyVoidScalarObject->obval`` offset against two live structured scalars."""
-    dt = np.dtype([("x", object)])
-    a1 = np.empty(1, dtype=dt)
-    a1[0]["x"] = object()
-    v1 = a1[0]
-    a2 = np.empty(1, dtype=dt)
-    a2[0]["x"] = object()
-    v2 = a2[0]
-    d1 = a1.ctypes.data
-    d2 = a2.ctypes.data
-    sz = min(_OBJECT_SIZEOF(v1), _OBJECT_SIZEOF(v2))
-    offs = [
-        off
-        for off in range(2 * _PTR_SIZE, sz - _PTR_SIZE + 1, _PTR_SIZE)
-        if _read_ptr_at(id(v1) + off) == d1 and _read_ptr_at(id(v2) + off) == d2
-    ]
-    return offs[0] if len(offs) == 1 else None
-
-
-def _calibrate_np_array_converter_orig_layout() -> tuple[int, int] | None:
-    """Self-calibrate ``_array_converter`` inline ``orig_object`` ``(base_offset, stride)``."""
-    if not isinstance(_NP_ARRAY_CONVERTER_TYPE, type):
-        return None
-    x1, x2, x3 = object(), object(), object()
-    c1 = _NP_ARRAY_CONVERTER_TYPE(x1)
-    c2 = _NP_ARRAY_CONVERTER_TYPE(x1, x2)
-    c3 = _NP_ARRAY_CONVERTER_TYPE(x1, x2, x3)
-    sz1, sz2, sz3 = _OBJECT_SIZEOF(c1), _OBJECT_SIZEOF(c2), _OBJECT_SIZEOF(c3)
-    base_offs = [
-        off
-        for off in range(2 * _PTR_SIZE, sz1 - _PTR_SIZE + 1, _PTR_SIZE)
-        if _read_ptr_at(id(c1) + off) == id(x1) and _read_ptr_at(id(c2) + off) == id(x1)
-    ]
-    if len(base_offs) != 1:
-        return None
-    base_off = base_offs[0]
-    second_offs = [
-        off
-        for off in range(base_off + _PTR_SIZE, sz2 - _PTR_SIZE + 1, _PTR_SIZE)
-        if _read_ptr_at(id(c2) + off) == id(x2)
-    ]
-    if len(second_offs) != 1:
-        return None
-    stride = second_offs[0] - base_off
-    if stride <= 0 or stride != sz2 - sz1 or base_off + 2 * stride + _PTR_SIZE > sz3:
-        return None
-    if _read_ptr_at(id(c3) + base_off + 2 * stride) != id(x3):
-        return None
-    return base_off, stride
-
-
-def _calibrate_heaptype_slots_offset() -> int | None:
-    """Self-calibrate ``PyHeapTypeObject->ht_slots`` offset using GC-tracked slot tuples
-    (zero unsafe pointer dereferences; works even after ``del C.__slots__`` / ``delattr``)."""
-
-    class _SlotProbeStr(str):
-        pass
-
-    u1 = _SlotProbeStr("_hand1_ht_slot_1")
-    c1 = type("_Hand1HtSlotProbe1", (), {"__slots__": (u1,)})
-    del c1.__slots__
-    u2a = _SlotProbeStr("_hand1_ht_slot_2a")
-    u2b = _SlotProbeStr("_hand1_ht_slot_2b")
-    c2 = type("_Hand1HtSlotProbe2", (), {"__slots__": (u2a, u2b)})
-    del c2.__slots__
-    c3 = type("_Hand1HtSlotProbe3", (), {})
-
-    t1_ids = {id(t) for t in gc.get_referrers(u1) if type(t) is tuple and len(t) == 1 and t[0] is u1}
-    t2_ids = {
-        id(t)
-        for t in gc.get_referrers(u2a)
-        if type(t) is tuple and len(t) == 2 and t[0] is u2a and t[1] is u2b
-    }
-    if not t1_ids or not t2_ids:
-        return None
-    sz = min(_OBJECT_SIZEOF(c1), _OBJECT_SIZEOF(c2), _OBJECT_SIZEOF(c3))
-    offs = [
-        off
-        for off in range(2 * _PTR_SIZE, sz - _PTR_SIZE + 1, _PTR_SIZE)
-        if _read_ptr_at(id(c1) + off) in t1_ids
-        and _read_ptr_at(id(c2) + off) in t2_ids
-        and not _read_ptr_at(id(c3) + off)
-    ]
-    if len(offs) != 1:
-        return None
-    delattr(c1, u1)
-    recovered = _read_pyobj_at(id(c1) + offs[0])
-    if type(recovered) is not tuple or len(recovered) != 1 or recovered[0] is not u1:
-        return None
-    return offs[0]
-
-
-def _calibrate_sre_scanner_string_offset() -> int | None:
-    """Self-calibrate ``_sre.SRE_Scanner`` subject string offset across ``str`` and ``bytearray``."""
-
-    class _SreProbeStr(str):
-        pass
-
-    s1 = _SreProbeStr("_hand1_sre_probe_1")
-    sc1 = re.compile("_").scanner(s1)
-    b2 = bytearray(b"_hand1_sre_probe_2")
-    sc2 = re.compile(b"_").scanner(b2)
-    sz = min(_OBJECT_SIZEOF(sc1), _OBJECT_SIZEOF(sc2))
-    offs = [
-        off
-        for off in range(2 * _PTR_SIZE, sz - _PTR_SIZE + 1, _PTR_SIZE)
-        if _read_ptr_at(id(sc1) + off) == id(s1) and _read_ptr_at(id(sc2) + off) == id(b2)
-    ]
-    return offs[0] if len(offs) == 1 else None
-
-
-_NP_FLAGS_ARR_OFFSET = _calibrate_np_flags_arr_offset()
-_NP_ARRAY_DATA_OFFSET = _calibrate_np_array_data_offset()
-_NP_VOID_OBVAL_OFFSET = _calibrate_np_void_obval_offset()
-_NP_ARRAY_CONVERTER_ORIG_LAYOUT = _calibrate_np_array_converter_orig_layout()
-_HEAPTYPE_SLOTS_OFFSET = _calibrate_heaptype_slots_offset()
-_SRE_SCANNER_STRING_OFFSET = _calibrate_sre_scanner_string_offset()
-
-
-def _collect_dtype_object_offsets(
-    dt: np.dtype,
-    base_off: int = 0,
-    *,
-    _depth: int = 0,
-    _max_offsets: int = 65_536,
-) -> list[int] | None:
-    """Return all byte offsets of ``PyObject*`` (``kind == 'O'``) slots inside one element of
-    *dt* using pure-C ``np.dtype`` descriptors and ``fields.values()`` (never hashing or
-    comparing field-name keys, so ``EvilStr`` / custom-metaclass hooks never execute). Returns
-    ``None`` if recursion depth or offset count exceeds bounds (fail closed)."""
-    if _depth > 32:
-        return None
-    if not _NP_DTYPE_HASOBJECT_GET(dt):
-        return []
-    if _NP_STRING_DTYPE is not None and type(dt) is _NP_STRING_DTYPE:
-        return []
-    sub = _NP_DTYPE_SUBDTYPE_GET(dt)
-    if type(sub) is tuple and len(sub) >= 2:
-        sub_dt, sub_shape = sub[0], sub[1]
-        inner = _collect_dtype_object_offsets(sub_dt, 0, _depth=_depth + 1, _max_offsets=_max_offsets)
-        if inner is None:
-            return None
-        if not inner:
-            return []
-        elem_sz = _NP_DTYPE_ITEMSIZE_GET(sub_dt)
-        total = 1
-        for dim in sub_shape if type(sub_shape) is tuple else (sub_shape,):
-            total *= dim
-            if total * len(inner) > _max_offsets:
-                return None
-        out: list[int] = []
-        for idx in range(total):
-            elem_base = base_off + idx * elem_sz
-            for off in inner:
-                out.append(elem_base + off)
-        return out
-    fields = _NP_DTYPE_FIELDS_GET(dt)
-    if fields is not None:
-        out = []
-        seen_specs: set[tuple[int, int]] = set()
-        for spec in fields.values():
-            if type(spec) is not tuple or len(spec) < 2:
-                return None
-            fdt, foff = spec[0], spec[1]
-            spec_key = (foff, id(fdt))
-            if spec_key in seen_specs:
-                continue
-            seen_specs.add(spec_key)
-            inner = _collect_dtype_object_offsets(
-                fdt,
-                base_off + foff,
-                _depth=_depth + 1,
-                _max_offsets=_max_offsets,
-            )
-            if inner is None or len(out) + len(inner) > _max_offsets:
-                return None
-            out.extend(inner)
-        return out
-    if _NP_DTYPE_KIND_GET(dt) == "O":
-        return [base_off]
-    return None
-
-
-def _collect_builtin_non_heap_subclasses(root_cls: type) -> tuple[type, ...]:
-    out: list[type] = []
-    stack = [root_cls]
-    seen: set[int] = set()
-    while stack:
-        cls = stack.pop()
-        cid = id(cls)
-        if cid in seen:
-            continue
-        seen.add(cid)
-        if not (_TYPE_FLAGS_GET(cls, type) & _TPFLAGS_HEAPTYPE):
-            out.append(cls)
-            stack.extend(cls.__subclasses__())
-    return tuple(out)
-
-
-def _collect_builtin_dtype_types() -> tuple[type, ...]:
-    out: list[type] = []
-    seen: set[int] = set()
-    for cls in vars(getattr(np, "dtypes", None) or types.SimpleNamespace()).values():
-        if isinstance(cls, type) and issubclass(cls, np.dtype):
-            for base in _TYPE_MRO_GET(cls, type):
-                bid = id(base)
-                if bid not in seen and not (_TYPE_FLAGS_GET(base, type) & _TPFLAGS_HEAPTYPE):
-                    seen.add(bid)
-                    out.append(base)
-    return tuple(out)
-
-
-_TK_SCAN_KNOWN_NP_DTYPE_TYPES = _collect_builtin_dtype_types()
-_TK_SCAN_KNOWN_NON_GC_TYPES = (
-    object,
-    *_TK_SCAN_SKIP_EXACT_TYPES,
-    types.CodeType,
-    datetime.date,
-    datetime.datetime,
-    datetime.time,
-    datetime.timedelta,
-    datetime.timezone,
-    datetime.tzinfo,
-    decimal.Decimal,
-    _ZLIB_COMPRESS_TYPE,
-    _ZLIB_DECOMPRESS_TYPE,
-    np.ndarray,
-    np.dtype,
-    *_TK_SCAN_KNOWN_NP_DTYPE_TYPES,
-    *_collect_builtin_non_heap_subclasses(np.generic),
-    np.flatiter,
-    np.broadcast,
-    np.nditer,
-    *((_NP_FLAGS_TYPE,) if _NP_FLAGS_ARR_OFFSET is not None else ()),
-    *(
-        (_NP_ARRAY_CONVERTER_TYPE,)
-        if _NP_ARRAY_CONVERTER_TYPE is not None
-        and _NP_ARRAY_CONVERTER_LEN is not None
-        and _NP_ARRAY_CONVERTER_GETITEM is not None
-        and _NP_ARRAY_CONVERTER_ORIG_LAYOUT is not None
-        else ()
-    ),
-)
-_TK_SCAN_KNOWN_NON_GC_IDS = frozenset(map(id, _TK_SCAN_KNOWN_NON_GC_TYPES))
-
-
-def _dtype_has_only_exact_str_keys(dt: np.dtype, *, _depth: int = 0) -> bool:
-    """Return True iff every field/title key in *dt* (recursively) is an exact str so
-    NumPy C field lookup / void.item() can never invoke user str-subclass __hash__/__eq__."""
-    if _depth > 32:
-        return False
-    fields = _NP_DTYPE_FIELDS_GET(dt)
-    if fields is not None:
-        names = _NP_DTYPE_NAMES_GET(dt)
-        if type(names) is not tuple:
-            return False
-        for name in names:
-            if type(name) is not str:
-                return False
-        for key, spec in fields.items():
-            if type(key) is not str:
-                return False
-            if type(spec) is tuple and spec:
-                if not _dtype_has_only_exact_str_keys(spec[0], _depth=_depth + 1):
-                    return False
-    sub = _NP_DTYPE_SUBDTYPE_GET(dt)
-    if type(sub) is tuple and sub:
-        if not _dtype_has_only_exact_str_keys(sub[0], _depth=_depth + 1):
-            return False
-    return True
+_SYS_LAST_ATTRS = ("last_exc", "last_value", "last_traceback", "last_type")
+_MISSING = object()
 
 
 def _record_detached_tb_note(exc: BaseException, tb) -> None:
     """Preserve formatted traceback frames as a plain-string PEP 678 note before detaching
     __traceback__, prepending outer caller frames as the exception unwinds without adding
-    duplicate notes, invoking user descriptors/overridden add_note, failing on non-list
-    __notes__, or pinning any frame/Tk references (OPUS-R26-2, NEON-R27-2, CARBON-R27-3)."""
+    duplicate notes, invoking user descriptors/overridden add_note or user __eq__/__hash__
+    on non-exact-str __dict__ keys, failing on non-list __notes__, or pinning any frame/Tk
+    references (OPUS-R26-2, NEON-R27-2, CARBON-R27-3, OPUS-R31-4)."""
+    exc_dict = None
+    notes = None
+    k = None
+    v = None
     try:
         tb_text = "".join(traceback.format_tb(tb))
         if not tb_text:
@@ -607,10 +187,25 @@ def _record_detached_tb_note(exc: BaseException, tb) -> None:
         exc_dict = _EXC_DICT_GET(exc)
         if type(exc_dict) is not dict:
             return
-        if "__notes__" not in exc_dict:
-            exc_dict["__notes__"] = [_DETACHED_TB_HEADER + tb_text]
+        has_notes = False
+        has_non_exact_str_key = False
+        for k, v in dict.items(exc_dict):
+            if type(k) is str:
+                if k == "__notes__":
+                    has_notes = True
+                    notes = v
+            else:
+                has_non_exact_str_key = True
+        k = None
+        v = None
+        if not has_notes:
+            if has_non_exact_str_key:
+                # dict.__setitem__(exc_dict, "__notes__", ...) probes hash-colliding keys via
+                # user __eq__ whenever a non-exact-str key is present; skip adding a note
+                # rather than invoking user hooks (OPUS-R31-4).
+                return
+            dict.__setitem__(exc_dict, "__notes__", [_DETACHED_TB_HEADER + tb_text])
             return
-        notes = exc_dict["__notes__"]
         if type(notes) is not list:
             return
         for idx, note in enumerate(notes):
@@ -625,6 +220,10 @@ def _record_detached_tb_note(exc: BaseException, tb) -> None:
     finally:
         exc = None
         tb = None
+        exc_dict = None
+        notes = None
+        k = None
+        v = None
 
 
 def _clear_exc_frames(exc: BaseException | None, *, preserve_tb: bool = True) -> None:
@@ -753,708 +352,47 @@ def _import_tk():
     return tk, ttk
 
 
-def _scan_tk_ref(
-    roots: tuple[object, ...],
-    tk_types: tuple[type, ...],
-    target_ids: set[int],
-    *,
-    max_depth: int | None = None,
-    max_nodes: int = 250_000,
-) -> tuple[bool, bool]:
-    """Return ``(found, saw_opaque)`` for a pure-C FIFO BFS starting at *roots*.
+def _clear_session_sys_last(pre_last: dict[str, object]) -> None:
+    """Clear traceback frames on and delete any ``sys.last_*`` attribute whose identity
+    changed during ``run_gui()`` (O(1) pure pointer identity, zero user hooks).
 
-    - *found* is True if any object transitively pins a Tk/App instance (or one of *target_ids*)
-      via tracebacks, frames (including non-module f_globals/f_builtins), functions (including
-      non-module __globals__/__builtins__), all CodeType PyObject* slots, closures, annotations,
-      type params, bound methods, functools.partial, heap classes, memoryviews, NumPy arrays/
-      scalars/dtypes/iterators, datetime/time/timezone tzinfo & offset/name, containers, object
-      __dict__/__slots__, or chained exceptions, or if a traversal cap or unexpected error occurs
-      (fail-closed).
-    - *saw_opaque* is True if the scan visited any non-GC C type outside the explicitly
-      audited/allowlisted set (or a custom np.void/str-subclass structured scalar whose C object
-      slots cannot be read without invoking user hooks), signaling callers to run the reverse-BFS
-      unaccounted-refcount liveness check after GC (OPUS-R28-2, CARBON-R29-2, CARBON-R29-3).
-    - Every object added to *seen* is held in *keepalive* for the scan's duration and cleared in
-      ``finally:`` so CPython allocator address reuse on scan-created temporaries can never skip
-      subgraphs (OPUS-R29-1).
-    - Type checks use pure pointer/id identity and pure-C descriptors so zero user properties,
-      descriptors, __getattr__, or metaclass __hash__/__eq__/__getattribute__ can ever run
-      (OPUS-R28-1, CARBON-R28-1, CARBON-R28-2, CARBON-R29-3)."""
-    saw_opaque = False
-    queue: collections.deque[tuple[object, int]] = collections.deque()
-    keepalive: list[object] = []
-    try:
-        live_module_skip_ids: set[int] = {id(builtins.__dict__)}
-        for mod in tuple(sys.modules.values()):
-            if mod is not None and issubclass(type(mod), types.ModuleType):
-                live_module_skip_ids.add(id(mod))
-                mod_dict = _MODULE_DICT_GET(mod)
-                if mod_dict is not None:
-                    live_module_skip_ids.add(id(mod_dict))
+    Pre-existing caller-owned ``sys.last_*`` values whose identity matches *pre_last* are
+    preserved untouched; any ``sys.last_*`` attribute set or replaced during the session is
+    cleared and deleted on the GUI thread before releasing Tk/App references."""
+    changed: list[object] = []
 
-        seen: set[int] = set()
-        type_opaque_cache: dict[int, bool] = {}
-        flat_steps = 0
-
-        def _enqueue(candidate: object, depth: int) -> bool:
-            cand_id = id(candidate)
-            cand_type = type(candidate)
-            if cand_id in target_ids or issubclass(cand_type, tk_types):
-                return True
-            if cand_id in seen or cand_id in live_module_skip_ids:
-                return False
-            cand_type_id = id(cand_type)
-            if cand_type_id in _TK_SCAN_SKIP_EXACT_IDS:
-                return False
-            if cand_type_id in _TK_SCAN_EMPTY_CONTAINER_IDS and not candidate:
-                return False
-            if issubclass(cand_type, type) and not (_TYPE_FLAGS_GET(candidate, type) & _TPFLAGS_HEAPTYPE):
-                return False
-            if (max_depth is not None and depth > max_depth) or len(seen) + flat_steps >= max_nodes:
-                return True
-            seen.add(cand_id)
-            keepalive.append(candidate)
-            queue.append((candidate, depth))
-            return False
-
-        for root in roots:
-            if root is not None and _enqueue(root, 0):
-                return True, saw_opaque
-
-        while queue:
-            obj, depth = queue.popleft()
-            obj_type = type(obj)
-            obj_type_id = id(obj_type)
-            next_depth = depth + 1
-
-            is_opaque = type_opaque_cache.get(obj_type_id)
-            if is_opaque is None:
-                is_opaque = False
-                for base in _TYPE_MRO_GET(obj_type, type):
-                    if not (_TYPE_FLAGS_GET(base, type) & _TPFLAGS_HAVE_GC):
-                        if id(base) not in _TK_SCAN_KNOWN_NON_GC_IDS:
-                            is_opaque = True
-                            break
-                type_opaque_cache[obj_type_id] = is_opaque
-            if is_opaque:
-                saw_opaque = True
-
-            if obj_type is types.TracebackType:
-                tb_frame = obj.tb_frame
-                if tb_frame is not None and _enqueue(tb_frame, next_depth):
-                    return True, saw_opaque
-                tb_next = obj.tb_next
-                if tb_next is not None and _enqueue(tb_next, depth):
-                    return True, saw_opaque
+    def _detach_changed() -> None:
+        for attr in _SYS_LAST_ATTRS:
+            cur = getattr(sys, attr, _MISSING)
+            if cur is _MISSING or cur is pre_last.get(attr, _MISSING):
+                cur = None
                 continue
-
-            if obj_type is types.FrameType:
-                f_back = obj.f_back
-                if f_back is not None and _enqueue(f_back, depth):
-                    return True, saw_opaque
-                f_globals = obj.f_globals
-                f_builtins = obj.f_builtins
-                if f_globals is not None and _enqueue(f_globals, next_depth):
-                    return True, saw_opaque
-                if f_builtins is not None and _enqueue(f_builtins, next_depth):
-                    return True, saw_opaque
-                for ref in gc.get_referents(obj):
-                    if _enqueue(ref, next_depth):
-                        return True, saw_opaque
-                continue
-
-            if obj_type is types.FunctionType:
-                fn_globals = obj.__globals__
-                fn_builtins = obj.__builtins__
-                if fn_globals is not None and _enqueue(fn_globals, next_depth):
-                    return True, saw_opaque
-                if fn_builtins is not None and _enqueue(fn_builtins, next_depth):
-                    return True, saw_opaque
-                for ref in gc.get_referents(obj):
-                    if _enqueue(ref, next_depth):
-                        return True, saw_opaque
-                continue
-
-            if obj_type is types.CellType:
-                for ref in gc.get_referents(obj):
-                    if _enqueue(ref, next_depth):
-                        return True, saw_opaque
-                continue
-
-            if obj_type is types.CodeType:
-                for getter in _CODE_ATTR_GETTERS:
-                    child = getter(obj)
-                    if child is not None and _enqueue(child, next_depth):
-                        return True, saw_opaque
-                continue
-
-            if obj_type is np.flatiter:
-                flat_base = _NP_FLATITER_BASE_GET(obj)
-                if flat_base is not None and _enqueue(flat_base, next_depth):
-                    return True, saw_opaque
-                continue
-
-            if obj_type is np.broadcast:
-                iters = _NP_BROADCAST_ITERS_GET(obj)
-                if iters is not None and _enqueue(iters, next_depth):
-                    return True, saw_opaque
-                continue
-
-            if obj_type is np.nditer:
-                for getter in (_NP_NDITER_OPERANDS_GET, _NP_NDITER_DTYPES_GET, _NP_NDITER_ITVIEWS_GET):
-                    try:
-                        part = getter(obj)
-                    except ValueError:
-                        part = None
-                    if part is not None and _enqueue(part, next_depth):
-                        return True, saw_opaque
-                continue
-
-            if obj_type is _NP_FLAGS_TYPE:
-                if _NP_FLAGS_ARR_OFFSET is not None and _OBJECT_SIZEOF(obj) >= _NP_FLAGS_ARR_OFFSET + _PTR_SIZE:
-                    flags_arr = _read_pyobj_at(id(obj) + _NP_FLAGS_ARR_OFFSET)
-                    if flags_arr is not None and _enqueue(flags_arr, next_depth):
-                        return True, saw_opaque
-                else:
-                    saw_opaque = True
-                continue
-
-            if _NP_ARRAY_CONVERTER_TYPE is not None and obj_type is _NP_ARRAY_CONVERTER_TYPE:
-                if _NP_ARRAY_CONVERTER_LEN is not None and _NP_ARRAY_CONVERTER_GETITEM is not None:
-                    n_items = _NP_ARRAY_CONVERTER_LEN(obj)
-                    for idx in range(n_items):
-                        conv_arr = _NP_ARRAY_CONVERTER_GETITEM(obj, idx)
-                        if conv_arr is not None and _enqueue(conv_arr, next_depth):
-                            return True, saw_opaque
-                    if _NP_ARRAY_CONVERTER_ORIG_LAYOUT is not None:
-                        ac_base, ac_stride = _NP_ARRAY_CONVERTER_ORIG_LAYOUT
-                        ac_size = _OBJECT_SIZEOF(obj)
-                        for idx in range(n_items):
-                            off = ac_base + idx * ac_stride
-                            if off + _PTR_SIZE > ac_size:
-                                saw_opaque = True
-                                break
-                            orig_item = _read_pyobj_at(id(obj) + off)
-                            if orig_item is not None and _enqueue(orig_item, next_depth):
-                                return True, saw_opaque
-                    else:
-                        saw_opaque = True
-                else:
-                    saw_opaque = True
-                continue
-
-            if obj_type is datetime.timezone:
-                tz_offset = _DT_TIMEZONE_UTCOFFSET(obj, None)
-                if tz_offset is not None and _enqueue(tz_offset, next_depth):
-                    return True, saw_opaque
-                tz_name = _DT_TIMEZONE_TZNAME(obj, None)
-                if tz_name is not None and _enqueue(tz_name, next_depth):
-                    return True, saw_opaque
-                continue
-
-            if issubclass(obj_type, type):
-                ht_name = _TYPE_NAME_GET(obj, type)
-                if ht_name is not None and _enqueue(ht_name, next_depth):
-                    return True, saw_opaque
-                ht_qualname = _TYPE_QUALNAME_GET(obj, type)
-                if ht_qualname is not None and _enqueue(ht_qualname, next_depth):
-                    return True, saw_opaque
-                if _TYPE_FLAGS_GET(obj, type) & _TPFLAGS_HEAPTYPE:
-                    if _HEAPTYPE_SLOTS_OFFSET is not None and _OBJECT_SIZEOF(obj) >= _HEAPTYPE_SLOTS_OFFSET + _PTR_SIZE:
-                        ht_slots = _read_pyobj_at(id(obj) + _HEAPTYPE_SLOTS_OFFSET)
-                        if ht_slots is not None and _enqueue(ht_slots, next_depth):
-                            return True, saw_opaque
-                    else:
-                        saw_opaque = True
-            elif obj_type_id in _PEP695_NAME_GETTERS:
-                tp_name = _PEP695_NAME_GETTERS[obj_type_id](obj)
-                if tp_name is not None and _enqueue(tp_name, next_depth):
-                    return True, saw_opaque
-            elif obj_type is _SRE_SCANNER_TYPE:
-                if _SRE_SCANNER_STRING_OFFSET is not None and _OBJECT_SIZEOF(obj) >= _SRE_SCANNER_STRING_OFFSET + _PTR_SIZE:
-                    sre_str = _read_pyobj_at(id(obj) + _SRE_SCANNER_STRING_OFFSET)
-                    if sre_str is not None and _enqueue(sre_str, next_depth):
-                        return True, saw_opaque
-                else:
-                    saw_opaque = True
-            elif issubclass(obj_type, BaseException):
-                for linear in (_EXC_CAUSE_GET(obj), _EXC_CONTEXT_GET(obj)):
-                    if linear is not None and _enqueue(linear, depth):
-                        return True, saw_opaque
-                for child in (_EXC_TB_GET(obj), _EXC_ARGS_GET(obj)):
-                    if child is not None and _enqueue(child, next_depth):
-                        return True, saw_opaque
-                if issubclass(obj_type, BaseExceptionGroup):
-                    if _enqueue(_EXC_GROUP_EXCS_GET(obj), next_depth):
-                        return True, saw_opaque
-            elif issubclass(obj_type, np.ndarray):
-                arr_base = _NP_NDARRAY_BASE_GET(obj)
-                if arr_base is not None and _enqueue(arr_base, next_depth):
-                    return True, saw_opaque
-                arr_dtype = _NP_NDARRAY_DTYPE_GET(obj)
-                if arr_dtype is not None:
-                    if _enqueue(arr_dtype, next_depth):
-                        return True, saw_opaque
-                    if _NP_DTYPE_HASOBJECT_GET(arr_dtype) and type(arr_dtype) is not _NP_STRING_DTYPE:
-                        arr_fields = _NP_DTYPE_FIELDS_GET(arr_dtype)
-                        if arr_fields is not None and _dtype_has_only_exact_str_keys(arr_dtype):
-                            base_arr = _NP_NDARRAY_VIEW(obj, np.ndarray)
-                            arr_names = _NP_DTYPE_NAMES_GET(arr_dtype)
-                            for fname in arr_names:
-                                spec = arr_fields[fname]
-                                if _NP_DTYPE_HASOBJECT_GET(spec[0]):
-                                    field_arr = _NP_NDARRAY_GETITEM(base_arr, fname)
-                                    if _enqueue(field_arr, next_depth):
-                                        return True, saw_opaque
-                        elif arr_fields is not None or _NP_DTYPE_SUBDTYPE_GET(arr_dtype) is not None:
-                            obj_offsets = _collect_dtype_object_offsets(arr_dtype)
-                            if obj_offsets is not None and _NP_ARRAY_DATA_OFFSET is not None:
-                                if obj_offsets:
-                                    data_ptr = _read_ptr_at(id(obj) + _NP_ARRAY_DATA_OFFSET)
-                                    arr_shape = _NP_NDARRAY_SHAPE_GET(obj)
-                                    arr_strides = _NP_NDARRAY_STRIDES_GET(obj)
-                                    if data_ptr:
-                                        for coord in itertools.product(*(range(d) for d in arr_shape)):
-                                            elem_addr = data_ptr
-                                            for c_i, s_i in zip(coord, arr_strides):
-                                                elem_addr += c_i * s_i
-                                            for off in obj_offsets:
-                                                item = _read_pyobj_at(elem_addr + off)
-                                                if item is not None and _enqueue(item, next_depth):
-                                                    return True, saw_opaque
-                                                flat_steps += 1
-                                                if len(seen) + flat_steps >= max_nodes:
-                                                    return True, saw_opaque
-                            else:
-                                saw_opaque = True
-                        else:
-                            base_arr = _NP_NDARRAY_VIEW(obj, np.ndarray)
-                            for item in _NP_NDARRAY_FLAT_GET(base_arr):
-                                if item is not None and _enqueue(item, next_depth):
-                                    return True, saw_opaque
-                                flat_steps += 1
-                                if len(seen) + flat_steps >= max_nodes:
-                                    return True, saw_opaque
-            elif issubclass(obj_type, np.void):
-                void_base = _NP_VOID_BASE_GET(obj)
-                if void_base is not None and _enqueue(void_base, next_depth):
-                    return True, saw_opaque
-                void_dtype = _NP_VOID_DTYPE_GET(obj)
-                if void_dtype is not None:
-                    if _enqueue(void_dtype, next_depth):
-                        return True, saw_opaque
-                    if _NP_DTYPE_HASOBJECT_GET(void_dtype):
-                        if (
-                            obj_type is np.void or obj_type is np.record
-                        ) and _dtype_has_only_exact_str_keys(void_dtype):
-                            if _enqueue(_NP_GENERIC_ITEM(obj), next_depth):
-                                return True, saw_opaque
-                        else:
-                            obj_offsets = _collect_dtype_object_offsets(void_dtype)
-                            if obj_offsets is not None and _NP_VOID_OBVAL_OFFSET is not None:
-                                if obj_offsets:
-                                    obval_ptr = _read_ptr_at(id(obj) + _NP_VOID_OBVAL_OFFSET)
-                                    if obval_ptr:
-                                        for off in obj_offsets:
-                                            item = _read_pyobj_at(obval_ptr + off)
-                                            if item is not None and _enqueue(item, next_depth):
-                                                return True, saw_opaque
-                            else:
-                                saw_opaque = True
-            elif type(obj_type) is _NP_DTYPE_META or obj_type is np.dtype:
-                dt_type = _NP_DTYPE_TYPE_GET(obj)
-                if dt_type is not None and _enqueue(dt_type, next_depth):
-                    return True, saw_opaque
-                dt_meta = _NP_DTYPE_METADATA_GET(obj)
-                if dt_meta is not None and _enqueue(dt_meta, next_depth):
-                    return True, saw_opaque
-                dt_fields = _NP_DTYPE_FIELDS_GET(obj)
-                if dt_fields is not None and _enqueue(dt_fields, next_depth):
-                    return True, saw_opaque
-                dt_sub = _NP_DTYPE_SUBDTYPE_GET(obj)
-                if dt_sub is not None and _enqueue(dt_sub, next_depth):
-                    return True, saw_opaque
-                dt_base = _NP_DTYPE_BASE_GET(obj)
-                if dt_base is not None and dt_base is not obj and _enqueue(dt_base, next_depth):
-                    return True, saw_opaque
-                dt_names = _NP_DTYPE_NAMES_GET(obj)
-                if dt_names is not None and _enqueue(dt_names, next_depth):
-                    return True, saw_opaque
-                if _NP_STRING_DTYPE_NA_GET is not None and obj_type is _NP_STRING_DTYPE:
-                    na_obj = _NP_STRING_DTYPE_NA_GET(obj)
-                    if na_obj is not None and _enqueue(na_obj, next_depth):
-                        return True, saw_opaque
-            elif issubclass(obj_type, datetime.datetime):
-                dt_tz = _DT_DATETIME_TZINFO_GET(obj)
-                if dt_tz is not None and _enqueue(dt_tz, next_depth):
-                    return True, saw_opaque
-            elif issubclass(obj_type, datetime.time):
-                t_tz = _DT_TIME_TZINFO_GET(obj)
-                if t_tz is not None and _enqueue(t_tz, next_depth):
-                    return True, saw_opaque
-
-            if (
-                obj_type is types.MethodType
-                or obj_type is types.BuiltinMethodType
-                or obj_type is types.MethodWrapperType
-            ):
-                bound_self = obj.__self__
-                if bound_self is not None and _enqueue(bound_self, next_depth):
-                    return True, saw_opaque
-            elif obj_type is memoryview:
-                try:
-                    mv_obj = _MV_OBJ_GET(obj)
-                except ValueError:
-                    mv_obj = None
-                if mv_obj is not None and _enqueue(mv_obj, next_depth):
-                    return True, saw_opaque
-
-            for ref in gc.get_referents(obj):
-                if _enqueue(ref, next_depth):
-                    return True, saw_opaque
-
-        return False, saw_opaque
-    except Exception:  # noqa: BLE001
-        return True, True
-    finally:
-        keepalive.clear()
-        queue.clear()
-
-
-def _unaccounted_refcount_and_referrers(node: object) -> tuple[int, list[object]]:
-    """Return ``(unaccounted_refs, gc_referrers)`` for *node*.
-
-    Caller must pass *node* directly from a GC container (e.g. ``queue[0]``) without holding an
-    extra unmaterialized fast-local reference to *node* so the exact overhead is 2 (parameter
-    ``node`` + temporary arg to ``sys.getrefcount``)."""
-    rc = sys.getrefcount(node)
-    refs = gc.get_referrers(node)
-    gc_edges = 0
-    for rr in refs:
-        for it in gc.get_referents(rr):
-            if it is node:
-                gc_edges += 1
-    return rc - 2 - gc_edges, refs
-
-
-def _has_unaccounted_opaque_tk_pin(
-    tk_types: tuple[type, ...],
-    *,
-    target_ids: set[int] | None = None,
-    tracked_interps: list[object] | tuple[object, ...] = (),
-    extra_own_ids: set[int] | None = None,
-    weak_targets: list[object] | tuple[object, ...] = (),
-    max_nodes: int = 50_000,
-) -> bool:
-    """Return True iff any destroyed or targeted Tk/App object (primary, secondary, or tracked
-    TkappType) or any transitive GC holder of one has a strong reference unaccounted for by
-    GC-tracked referrers, or iff any explicit target ID could not be resolved among tracked/GC
-    objects (fail closed on hidden non-GC TkappType pins: NEON-R30-1, CARBON-R30-1).
-
-    Excludes unrelated still-live (undestroyed) ``tk.Tk`` windows not in *target_ids* (whose
-    Tcl C command tables hold legitimate non-GC ``PythonCmd_ClientData`` refs) and pure-Python
-    module globals (e.g. ``GLOBAL_TK_REF = root``), so unrelated opaque objects in ``sys.last_*``
-    (``np.zeros(2).flags``, ``cq.Vector``, ``zlib.compressobj()``) are preserved even while
-    unrelated live Tk windows or ``GLOBAL_TK_REF`` exist (CARBON-R29-2, NEON-R30-2, CARBON-R30-2)."""
-    queue: collections.deque[object] = collections.deque()
-    keepalive: list[object] = []
-    try:
-        gc.collect()
-
-        live_module_dict_ids: set[int] = {id(builtins.__dict__)}
-        for mod in tuple(sys.modules.values()):
-            if mod is not None and issubclass(type(mod), types.ModuleType):
-                d = _MODULE_DICT_GET(mod)
-                if d is not None:
-                    live_module_dict_ids.add(id(d))
-
-        _tk = sys.modules.get("_tkinter")
-        tkapp_type_ids = frozenset(
-            id(cls)
-            for name in ("TkappType", "TkttType", "Tcl_Obj")
-            if type(cls := getattr(_tk, name, None)) is type
-        )
-        tk_mod = sys.modules.get("tkinter")
-        misc_cls = getattr(tk_mod, "Misc", None)
-        if type(misc_cls) is not type:
-            misc_cls = None
-        misc_dict_get = (
-            misc_cls.__dict__["__dict__"].__get__
-            if misc_cls is not None and "__dict__" in misc_cls.__dict__
-            else None
-        )
-        tk_dict_getters: list[tuple[type, object]] = []
-        for cls_name in ("Misc", "Variable", "Image"):
-            cls = getattr(tk_mod, cls_name, None)
-            if type(cls) is type and "__dict__" in cls.__dict__:
-                tk_dict_getters.append((cls, cls.__dict__["__dict__"].__get__))
-        tk_dict_getters_t = tuple(tk_dict_getters)
-
-        effective_target_ids: set[int] = set(target_ids) if target_ids else set()
-        visited_ids: set[int] = set()
-
-        for interp in tracked_interps:
-            if interp is not None:
-                iid = id(interp)
-                if iid not in visited_ids:
-                    visited_ids.add(iid)
-                    keepalive.append(interp)
-                    queue.append(interp)
-        interp = None
-
-        for wr in weak_targets:
-            if wr is not None:
-                wobj = wr()
-                if wobj is not None:
-                    wid = id(wobj)
-                    effective_target_ids.add(wid)
-                    if wid not in visited_ids:
-                        visited_ids.add(wid)
-                        keepalive.append(wobj)
-                        queue.append(wobj)
-                wobj = None
-        wr = None
-
-        all_gc = gc.get_objects()
-
-        live_unrelated_tkapp_ids: set[int] = set()
-        if misc_cls is not None and misc_dict_get is not None:
-            for o in all_gc:
-                if issubclass(type(o), misc_cls) and id(o) not in effective_target_ids:
-                    d = misc_dict_get(o)
-                    if type(d) is dict and d.get("_tkloaded"):
-                        cmds = d.get("_tclCommands")
-                        if type(cmds) is list and cmds:
-                            tk_obj = d.get("tk")
-                            if tk_obj is not None and id(tk_obj) not in effective_target_ids:
-                                live_unrelated_tkapp_ids.add(id(tk_obj))
-            o = None
-            d = None
-            cmds = None
-            tk_obj = None
-
-        def _is_live_unrelated_tk(candidate: object) -> bool:
-            if not live_unrelated_tkapp_ids:
-                return False
-            cid = id(candidate)
-            if cid in effective_target_ids:
-                return False
-            if cid in live_unrelated_tkapp_ids:
-                return True
-            cand_t = type(candidate)
-            for cls, d_get in tk_dict_getters_t:
-                if issubclass(cand_t, cls):
-                    cd = d_get(candidate)
-                    if type(cd) is dict:
-                        c_interp = cd.get("tk")
-                        if c_interp is None:
-                            c_interp = cd.get("_tk")
-                        if c_interp is not None and id(c_interp) in live_unrelated_tkapp_ids:
-                            return True
-                    return False
-            return False
-
-        for o in all_gc:
-            oid = id(o)
-            if (issubclass(type(o), tk_types) or oid in effective_target_ids) and not _is_live_unrelated_tk(o):
-                if oid not in visited_ids:
-                    visited_ids.add(oid)
-                    keepalive.append(o)
-                    queue.append(o)
-            if tkapp_type_ids or effective_target_ids:
-                for el in gc.get_referents(o):
-                    eid = id(el)
-                    if (
-                        id(type(el)) in tkapp_type_ids or eid in effective_target_ids
-                    ) and not _is_live_unrelated_tk(el):
-                        if eid not in visited_ids:
-                            visited_ids.add(eid)
-                            keepalive.append(el)
-                            queue.append(el)
-                el = None
-        all_gc = None
-        o = None
-
-        if effective_target_ids:
-            for tid in effective_target_ids:
-                if tid not in visited_ids:
-                    return True
-
-        if not queue:
-            return False
-
-        own_container_ids: set[int] = {id(queue), id(keepalive)}
-        if type(tracked_interps) is list or type(tracked_interps) is tuple:
-            own_container_ids.add(id(tracked_interps))
-        if extra_own_ids:
-            own_container_ids.update(extra_own_ids)
-
-        while queue:
-            unacc, refs = _unaccounted_refcount_and_referrers(queue[0])
-            if unacc > 0:
-                refs = None
-                return True
-            queue.popleft()
-            for rr in refs:
-                rr_id = id(rr)
-                if rr_id in own_container_ids or rr_id in visited_ids or rr_id in live_module_dict_ids:
-                    continue
-                if len(visited_ids) >= max_nodes:
-                    refs = None
-                    rr = None
-                    return True
-                visited_ids.add(rr_id)
-                keepalive.append(rr)
-                queue.append(rr)
-            refs = None
-            rr = None
-
-        return False
-    except Exception:  # noqa: BLE001
-        return True
-    finally:
-        queue.clear()
-        keepalive.clear()
-
-
-def _obj_has_tk_ref(
-    roots: tuple[object, ...],
-    tk_types: tuple[type, ...],
-    target_ids: set[int],
-    *,
-    max_depth: int | None = None,
-    max_nodes: int = 250_000,
-) -> bool:
-    """Return True if any object in *roots* transitively pins a Tk/App instance (or one of
-    *target_ids*) via pure-C FIFO BFS with zero user descriptor/property/__getattr__/
-    metaclass execution (NEON-R26-3, NEON-R27-1, NEON-R27-3, CARBON-R27-1, CARBON-R27-2,
-    OPUS-R27-1, OPUS-R27-2, CARBON-R28-1, CARBON-R28-2, OPUS-R28-1, OPUS-R28-2, CARBON-R29-2).
-
-    Linear chain hops (tb_next, f_back, __cause__, __context__) do not count toward
-    *max_depth*. Fails closed (returns True) if a traversal cap is exceeded, an unexpected
-    error occurs, or an opaque non-GC C object is encountered while a live Tk object has an
-    unaccounted non-GC C reference."""
-    found, saw_opaque = _scan_tk_ref(
-        roots,
-        tk_types,
-        target_ids,
-        max_depth=max_depth,
-        max_nodes=max_nodes,
-    )
-    if found:
-        return True
-    if saw_opaque:
-        return _has_unaccounted_opaque_tk_pin(tk_types, target_ids=target_ids)
-    return False
-
-
-def _clear_sys_last_attrs() -> None:
-    """Clear traceback frames on sys.last_* and delete all four sys.last_* attributes."""
-    for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
-        val = getattr(sys, attr, None)
-        try:
-            if val is not None and issubclass(type(val), BaseException):
-                _clear_exc_frames(val, preserve_tb=False)
-            elif attr == "last_traceback" and type(val) is types.TracebackType:
-                traceback.clear_frames(val)
-        finally:
-            val = None
-            if hasattr(sys, attr):
+            changed.append(cur)
+            cur = None
+            try:
                 delattr(sys, attr)
+            except AttributeError:
+                pass
 
-
-def _scrub_sys_last_tk(
-    tk_mod,
-    *targets,
-    _tracked_interps=(),
-    _extra_own_ids=(),
-    _weak_targets=(),
-) -> bool:
-    """Ensure no Tk/TkappObject/App references linger in sys.last_* after teardown while leaving
-    unrelated pre-existing sys.last_* entries intact (NEON-R25-1, CARBON-R25-1, OPUS-R25-1,
-    NEON-R26-3, CARBON-R27-2, CARBON-R28-1, OPUS-R28-1, OPUS-R28-2, CARBON-R29-2, NEON-R30-1..2,
-    CARBON-R30-1..2, OPUS-R30-1).
-
-    When ``_scan_tk_ref`` encounters an opaque non-GC C object without direct reachability,
-    performs a post-GC reverse-BFS unaccounted-refcount check across destroyed/targeted Tk/App
-    objects (including secondary ``tk.Tk()`` instances and ``_tracked_interps``) and scrubs
-    ``sys.last_*`` iff an unaccounted non-GC C pin or unresolved target exists. Returns True
-    iff ``sys.last_*`` was scrubbed."""
-    tk_type_list: list[type] = [App]
-    for name in ("Misc", "Variable", "Image"):
-        cls = getattr(tk_mod, name, None)
-        if type(cls) is type:
-            tk_type_list.append(cls)
-    _tk = sys.modules.get("_tkinter")
-    for name in ("TkappType", "TkttType", "Tcl_Obj"):
-        cls = getattr(_tk, name, None)
-        if type(cls) is type:
-            tk_type_list.append(cls)
-    tk_types = tuple(tk_type_list)
-
-    target_ids: set[int] = set()
-    tracked_list: list[object] = []
-    extra_own_ids: set[int] = set(_extra_own_ids) if _extra_own_ids else set()
-    if type(_tracked_interps) is list or type(_tracked_interps) is tuple:
-        extra_own_ids.add(id(_tracked_interps))
-    for ti in _tracked_interps:
-        if ti is not None:
-            target_ids.add(id(ti))
-            tracked_list.append(ti)
-    ti = None
-    for t in targets:
-        if t is None:
-            continue
-        if type(t) is int:
-            target_ids.add(t)
-        else:
-            target_ids.add(id(t))
-            tracked_list.append(t)
-    t = None
-    targets = ()
-    _tracked_interps = ()
-
-    scan_target_ids: set[int] = set(target_ids)
-    for wr in _weak_targets:
-        if wr is not None:
-            wobj = wr()
-            if wobj is not None:
-                scan_target_ids.add(id(wobj))
-            wobj = None
-    wr = None
+    def _drain_changed() -> None:
+        while changed:
+            val = changed.pop()
+            try:
+                if issubclass(type(val), BaseException):
+                    _clear_exc_frames(val, preserve_tb=False)
+                elif type(val) is types.TracebackType:
+                    traceback.clear_frames(val)
+            finally:
+                val = None
 
     try:
-        roots = tuple(
-            val
-            for val in (
-                getattr(sys, "last_traceback", None),
-                getattr(sys, "last_exc", None),
-                getattr(sys, "last_value", None),
-                getattr(sys, "last_type", None),
-            )
-            if val is not None
-        )
-        if not roots:
-            return False
-        scrub_all, saw_opaque = _scan_tk_ref(roots, tk_types, scan_target_ids)
-        roots = ()
-
-        if not scrub_all and saw_opaque:
-            scrub_all = _has_unaccounted_opaque_tk_pin(
-                tk_types,
-                target_ids=target_ids,
-                tracked_interps=tracked_list,
-                extra_own_ids=extra_own_ids,
-                weak_targets=_weak_targets,
-            )
-
-        if scrub_all:
-            _clear_sys_last_attrs()
-            gc.collect()
-            return True
-        return False
+        _detach_changed()
+        _drain_changed()
     finally:
-        tracked_list.clear()
+        try:
+            _detach_changed()
+        finally:
+            _drain_changed()
 
 
 class App:
@@ -2146,6 +1084,23 @@ class App:
 
 
 def run_gui(hc: HandClient, link, title: str, camera: int | None = None) -> int:
+    """Open the Tk control window and run its event loop until closed or interrupted.
+
+    Teardown contract (GUI-thread finalization & O(1) ``sys.last_*`` identity snapshot):
+    - A custom ``report_callback_exception`` prints Tk callback tracebacks directly to
+      ``sys.stderr`` and clears their frames without writing ``sys.last_*``.
+    - Any ``BaseException`` escaping ``run_gui()`` or an ``App`` method has its traceback
+      frames cleared and detached (preserving formatted frame text via PEP 678 ``__notes__``).
+    - On entry, ``_run_gui_body`` snapshots strong references to
+      ``sys.{last_exc, last_value, last_traceback, last_type}`` (preventing address reuse
+      during the session). On teardown on the GUI thread, any ``sys.last_*`` attribute whose
+      identity changed during the session has its frames cleared and is deleted in O(1) time
+      via pure ``is`` identity checks (zero user hooks, zero raw pointer reads, zero heap
+      scanning). Pre-existing caller-owned ``sys.last_*`` entries set before ``run_gui()`` are
+      preserved untouched.
+    - All local Tk/App references are released and ``gc.collect()`` runs on the GUI thread
+      before ``run_gui()`` returns so Tk/Tcl objects created during the session finalize on
+      the GUI thread."""
     try:
         return _run_gui_body(hc, link, title, camera)
     except BaseException as exc:
@@ -2157,21 +1112,14 @@ def _run_gui_body(hc: HandClient, link, title: str, camera: int | None = None) -
     tk, _ttk = _import_tk()
 
     is_main = threading.current_thread() is threading.main_thread()
-    gui_ident = threading.get_ident()
     prev_sigint = signal.getsignal(signal.SIGINT) if is_main else None
+    pre_last = {attr: getattr(sys, attr, _MISSING) for attr in _SYS_LAST_ATTRS}
     root = None
-    root_wr = None
     app: App | None = None
-    app_wr = None
     tk_interp = None
     _unwind_toplevels = None
     _report_callback_exception = None
     fallback_closed = False
-    _tk_c_mod = sys.modules.get("_tkinter")
-    orig_tk_create = getattr(_tk_c_mod, "create", None) if _tk_c_mod is not None else None
-    tracked_interps: list[object] = []
-    track_active = [True]
-    _track_tk_create = None
     escaping_box: list[BaseException] = []
 
     def _teardown() -> None:
@@ -2202,31 +1150,7 @@ def _run_gui_body(hc: HandClient, link, title: str, camera: int | None = None) -
 
     try:
         try:
-            if callable(orig_tk_create):
-
-                def _track_tk_create(
-                    *c_args,
-                    _orig=orig_tk_create,
-                    _gui_ident=gui_ident,
-                    _active=track_active,
-                    _tracked=tracked_interps,
-                    **c_kwargs,
-                ):
-                    interp = _orig(*c_args, **c_kwargs)
-                    if _active[0] and threading.get_ident() == _gui_ident:
-                        _tracked.append(interp)
-                    return interp
-
-                try:
-                    _tk_c_mod.create = _track_tk_create
-                except (AttributeError, TypeError):
-                    orig_tk_create = None
-                    _track_tk_create = None
             root = tk.Tk()
-            try:
-                root_wr = weakref.ref(root)
-            except TypeError:
-                root_wr = None
             if is_main:
                 # Tk 9 on macOS installs a C-level SIGINT handler (Tcl_Exit(1)) in TkpInit that bypasses Python's
                 # KeyboardInterrupt / finally teardown; restore default_int_handler (or keep SIG_IGN if ignored)
@@ -2327,78 +1251,34 @@ interp bgerror {} _hand1_bgerror
             if interrupted:
                 raise KeyboardInterrupt
         except BaseException as body_exc:  # noqa: BLE001 - parked in escaping_box and re-raised after finally
-            # Clear frames on any escaping Tk/App exception and park it in a GC-tracked list
-            # BEFORE finally runs _scrub_sys_last_tk so neither traceback frames nor CPython's
-            # non-GC _PyErr_StackItem can falsely trigger opaque scrubbing of unrelated sys.last_*
-            # entries (NEON-R29-4, CARBON-R30-2).
+            # Detach traceback frames on any escaping Tk/App exception before finally runs
+            # gc.collect() so root/App references finalize strictly on the GUI thread.
             _clear_exc_frames(body_exc)
             escaping_box.append(body_exc)
             body_exc = None
-    finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, breaks Tk closure cycles, scrubs sys.last_* (with post-GC reverse-BFS refcount check for opaque C containers across destroyed/tracked Tk instances), drops all tracked GUI-thread interps on the Tk thread, and restores SIGINT (CARBON-R13-3, DEEP-H1FW-M7, NEON-R19-4, CARBON-R19-1, CARBON-R23-1, CARBON-R24-1, NEON-R25-1, CARBON-R25-1, OPUS-R25-1, OPUS-R28-2, NEON-R29-4, CARBON-R29-2, OPUS-R30-2, CARBON-R30-2)
+    finally:  # Ctrl-C or an error during App() or Tk still sends X, closes link, destroys root, clears session-changed sys.last_* entries in O(1), breaks Tk closure cycles, runs gc.collect() on the GUI thread, and restores SIGINT
         try:
-            _teardown()
-        finally:
             try:
-                track_active[0] = False
-                if orig_tk_create is not None and _tk_c_mod is not None:
-                    if getattr(_tk_c_mod, "create", None) is _track_tk_create:
-                        _tk_c_mod.create = orig_tk_create
-                _track_tk_create = None
-                orig_tk_create = None
-                if isinstance(getattr(root, "__dict__", None), dict):
-                    root.__dict__.pop("report_callback_exception", None)
-                app_wr = weakref.ref(app) if app is not None else None
-                fallback_root_id = id(root) if (root is not None and root_wr is None) else None
-                if tk_interp is not None:
-                    already_tracked = False
-                    for ti in tracked_interps:
-                        if ti is tk_interp:
-                            already_tracked = True
-                            break
-                    ti = None
-                    if not already_tracked:
-                        tracked_interps.append(tk_interp)
-                _unwind_toplevels = None
-                _report_callback_exception = None
-                _teardown = None
-                app = None
-                root = None
-                tk_interp = None
-                live_targets: list[int] = []
-                for ti in tracked_interps:
-                    live_targets.append(id(ti))
-                ti = None
-                weak_targets: list[object] = []
-                if root_wr is not None:
-                    if root_wr() is not None:
-                        weak_targets.append(root_wr)
-                elif fallback_root_id is not None:
-                    live_targets.append(fallback_root_id)
-                if app_wr is not None:
-                    if app_wr() is not None:
-                        weak_targets.append(app_wr)
-                _scrub_sys_last_tk(
-                    tk,
-                    *live_targets,
-                    _tracked_interps=tracked_interps,
-                    _extra_own_ids={id(escaping_box)},
-                    _weak_targets=tuple(weak_targets),
-                )
+                _teardown()
             finally:
                 try:
-                    track_active[0] = False
-                    if orig_tk_create is not None and _tk_c_mod is not None:
-                        if getattr(_tk_c_mod, "create", None) is _track_tk_create:
-                            _tk_c_mod.create = orig_tk_create
-                    _track_tk_create = None
-                    orig_tk_create = None
-                    tracked_interps.clear()
-                    tk_interp = None
-                    root_wr = None
-                    app_wr = None
+                    _clear_session_sys_last(pre_last)
                 finally:
-                    if is_main and prev_sigint is not None:
-                        signal.signal(signal.SIGINT, prev_sigint)
+                    try:
+                        if isinstance(getattr(root, "__dict__", None), dict):
+                            root.__dict__.pop("report_callback_exception", None)
+                    finally:
+                        pre_last.clear()
+                        _unwind_toplevels = None
+                        _report_callback_exception = None
+                        _teardown = None
+                        app = None
+                        root = None
+                        tk_interp = None
+                        gc.collect()
+        finally:
+            if is_main and prev_sigint is not None:
+                signal.signal(signal.SIGINT, prev_sigint)
     if escaping_box:
         raise escaping_box.pop()
     return 0

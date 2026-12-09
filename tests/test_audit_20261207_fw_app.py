@@ -11371,12 +11371,12 @@ t.join()
     assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
 
 
-def test_r27_scrub_sys_last_tk_catches_indirect_refs_and_preserves_unrelated() -> None:
-    """NEON-R26-3: _scrub_sys_last_tk() must traverse indirect references (bound methods, C
-    builtin methods, functools.partial, exc.__dict__, slotted wrappers, nested containers,
-    closures, and cycles) and scrub Tk/App-pinning sys.last_* entries on the Tk thread while
-    leaving unrelated sys.last_* entries (even with tracebacks from a module holding Tk globals)
-    completely untouched."""
+def test_r27_session_sys_last_clears_indirect_refs_and_preserves_preexisting() -> None:
+    """NEON-R26-3, OPUS-R31-3: run_gui()'s O(1) identity-snapshot teardown must clear
+    session-created sys.last_* entries (including bound methods, C builtin methods,
+    functools.partial, exc.__dict__, slotted wrappers, nested containers, closures, and cycles)
+    on the Tk thread while leaving pre-existing sys.last_* entries (even with tracebacks from
+    a module holding Tk globals) completely untouched."""
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
@@ -11611,12 +11611,12 @@ assert rc == 0, rc
     assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
 
 
-def test_r28_obj_has_tk_ref_zero_descriptors_and_sigint_restored() -> None:
-    """NEON-R27-1, CARBON-R27-1, OPUS-R27-1: _obj_has_tk_ref / _scrub_sys_last_tk must never
-    invoke user descriptors (__class__, __self__, __getattr__, args, exceptions, metaclass
-    __getattribute__, or custom f_locals.values()) on unrelated sys.last_* objects, and
-    run_gui() must always restore the caller's SIGINT handler even if _scrub_sys_last_tk is
-    interrupted."""
+def test_r28_session_sys_last_zero_descriptors_and_sigint_restored() -> None:
+    """NEON-R27-1, CARBON-R27-1, OPUS-R27-1, OPUS-R31-3: run_gui() teardown must never invoke
+    user descriptors (__class__, __self__, __getattr__, args, exceptions, metaclass
+    __getattribute__, or custom f_locals.values()) on pre-existing sys.last_* objects, must
+    clear session-created hostile sys.last_* entries on the Tk thread, and must always restore
+    the caller's SIGINT handler even if _clear_session_sys_last is interrupted."""
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
@@ -11769,36 +11769,21 @@ class QuickTk(orig_tk):
 custom_sigint = lambda s, f: None  # noqa: E731
 signal.signal(signal.SIGINT, custom_sigint)
 
-# 1. Direct unit check of _obj_has_tk_ref on all trap shapes (zero getter / metaclass calls).
-r = orig_tk()
-r.withdraw()
-try:
-    tk_types = (app_main.App, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType)
-    trap_cases = [
-        ValueError(TrapObj()),
-        ValueError(TrapGetattr()),
-        CountingArgsExc("prior"),
-        BoomExceptionsExc("prior"),
-        ValueError(BoomSelfBaseExc()),
-        TrapMetaExc("prior"),
-        make_custom_locals_exc(),
-        RuntimeError(RecObj()),
-        RuntimeError(PropSelfObj()),
-        RuntimeError(DictSpoofObj()),
-        make_unhash_with_tb(),
-    ]
-    calls.clear()
-    for case in trap_cases:
-        assert app_main._obj_has_tk_ref((case, type(case)), tk_types, {id(r), id(r.tk)}) is False, case
-    assert calls == [], f"direct _obj_has_tk_ref invoked user descriptors/metaclasses: {calls}"
-    # OPUS-R28-1: EvilMeta spoofing int equality must NOT bypass traversal when holding root.
-    assert app_main._obj_has_tk_ref((RuntimeError(EvilObj(r)),), tk_types, {id(r), id(r.tk)}) is True
-finally:
-    r.destroy()
-    del r
-    gc.collect()
+trap_cases = [
+    ValueError(TrapObj()),
+    ValueError(TrapGetattr()),
+    CountingArgsExc("prior"),
+    BoomExceptionsExc("prior"),
+    ValueError(BoomSelfBaseExc()),
+    TrapMetaExc("prior"),
+    make_custom_locals_exc(),
+    RuntimeError(RecObj()),
+    RuntimeError(PropSelfObj()),
+    RuntimeError(DictSpoofObj()),
+    make_unhash_with_tb(),
+]
 
-# 2. End-to-end run_gui() with each trap pre-set in sys.last_* must return 0, preserve
+# 1. End-to-end run_gui() with each trap pre-set in sys.last_* must return 0, preserve
 #    sys.last_* (including traceback), invoke zero user descriptors/metaclasses, and restore SIGINT.
 tk.Tk = QuickTk
 try:
@@ -11816,8 +11801,12 @@ try:
         assert sys.last_traceback is orig_tb, f"unrelated {type(case).__name__} traceback was lost"
         assert signal.getsignal(signal.SIGINT) is custom_sigint, "SIGINT handler not restored"
 
-    # 2b. OPUS-R28-1 e2e: EvilMeta holding root injected during mainloop must be scrubbed
-    #     so worker-thread release + gc.collect() exits 0 with zero Tcl_AsyncDelete.
+    for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
+        if hasattr(sys, attr):
+            delattr(sys, attr)
+
+    # 2. OPUS-R28-1 e2e: EvilMeta holding root injected during mainloop must be cleared
+    #    so worker-thread release + gc.collect() exits 0 with zero Tcl_AsyncDelete.
     class EvilInjectTk(orig_tk):
         def mainloop(self, n=0):
             self.withdraw()
@@ -11834,7 +11823,7 @@ try:
     link = SimLink(clock=ManualClock())
     assert app_main.run_gui(HandClient(link), link, "r29-evil-meta") == 0
     for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
-        assert not hasattr(sys, attr), f"EvilMeta sys.{attr} was not scrubbed"
+        assert not hasattr(sys, attr), f"EvilMeta sys.{attr} was not cleared"
     def _evil_worker():
         for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
             if hasattr(sys, attr):
@@ -11845,11 +11834,12 @@ try:
     th.join()
     tk.Tk = QuickTk
 
-    # 3. Even if _scrub_sys_last_tk is interrupted by KeyboardInterrupt, SIGINT must be restored.
-    orig_scrub = app_main._scrub_sys_last_tk
-    def interrupted_scrub(*_a, **_kw):
-        raise KeyboardInterrupt("simulated second SIGINT during scrub")
-    app_main._scrub_sys_last_tk = interrupted_scrub
+    # 3. Even if _clear_session_sys_last is interrupted by KeyboardInterrupt, SIGINT is restored
+    #    and local Tk/App refs are still collected on the GUI thread.
+    orig_clear = app_main._clear_session_sys_last
+    def interrupted_clear(_pre_last):
+        raise KeyboardInterrupt("simulated second SIGINT during sys.last_* cleanup")
+    app_main._clear_session_sys_last = interrupted_clear
     try:
         link = SimLink(clock=ManualClock())
         raised = False
@@ -11857,10 +11847,16 @@ try:
             app_main.run_gui(HandClient(link), link, "r28-sigint-interrupt")
         except KeyboardInterrupt:
             raised = True
-        assert raised, "KeyboardInterrupt from interrupted scrub did not propagate"
-        assert signal.getsignal(signal.SIGINT) is custom_sigint, "SIGINT not restored on scrub interrupt"
+        assert raised, "KeyboardInterrupt from interrupted teardown did not propagate"
+        assert signal.getsignal(signal.SIGINT) is custom_sigint, "SIGINT not restored on teardown interrupt"
+        live_int = [
+            type(o).__name__
+            for o in gc.get_objects()
+            if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+        ]
+        assert live_int == [], f"leaked Tk/App objects on interrupted teardown: {live_int}"
     finally:
-        app_main._scrub_sys_last_tk = orig_scrub
+        app_main._clear_session_sys_last = orig_clear
 finally:
     tk.Tk = orig_tk
     for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
@@ -11878,15 +11874,14 @@ finally:
     assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
 
 
-def test_r28_scrub_sys_last_tk_exact_reachability_and_fail_closed() -> None:
-    """NEON-R27-3, CARBON-R27-2, OPUS-R27-2: _obj_has_tk_ref and _scrub_sys_last_tk must
-    catch deep tracebacks (tb_next/f_back >= 50), deep containers/attribute/__context__ chains
-    (>= 50), depth-shadowed containers, wide 60k-element siblings/tails, direct untracked
-    TkappType refs after gc.collect(), C bound methods (root.tk.eval / root.tk.__repr__),
-    FunctionType.__annotations__ / PEP 695 type params, heap classes (including sys.last_type
-    alone), PEP 688 memoryview buffers, tk.Image, and int subclasses — failing closed when an
-    explicit traversal cap is exceeded — while preserving unrelated huge containers, heap
-    exception subclasses, tk.TclError, released memoryviews, and deep unrelated tracebacks."""
+def test_r28_session_sys_last_clears_deep_refs_and_preserves_preexisting() -> None:
+    """NEON-R27-3, CARBON-R27-2, OPUS-R27-2, OPUS-R31-3: run_gui()'s O(1) identity-snapshot
+    teardown must clear session-created sys.last_* entries regardless of nesting depth, width,
+    or container shape (deep tb_next/f_back >= 50, deep containers/attribute/__context__ chains,
+    wide 60k containers, direct TkappType, C bound methods, PEP 688 memoryviews, heap classes,
+    sys.last_type alone, function annotations/PEP 695 type params, tk.Image, int subclasses)
+    while preserving pre-existing huge containers, heap exception subclasses, tk.TclError,
+    released memoryviews, and deep unrelated tracebacks untouched."""
     import sys
 
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
@@ -12082,28 +12077,6 @@ for kind in (
 ):
     run_e2e_scrub_case(kind)
 
-# Direct unit checks for explicit traversal caps failing closed + BFS non-shadowing at max_depth=32.
-def run_cap_unit_checks():
-    r = orig_tk()
-    r.withdraw()
-    try:
-        tk_types = (app_main.App, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType)
-        target_ids = {id(r), id(r.tk)}
-        shared = [r]
-        chain = shared
-        for _ in range(29):
-            chain = [chain]
-        assert app_main._obj_has_tk_ref((RuntimeError((chain, shared)),), tk_types, target_ids, max_depth=32) is True
-        assert app_main._obj_has_tk_ref((RuntimeError((shared, chain)),), tk_types, target_ids, max_depth=32) is True
-        assert app_main._obj_has_tk_ref((make_nested_list(1, 40),), tk_types, target_ids, max_depth=5) is True
-        assert app_main._obj_has_tk_ref((RuntimeError([[i] for i in range(50)]),), tk_types, target_ids, max_nodes=10) is True
-        assert app_main._obj_has_tk_ref((make_deep_tb_next(1, 50),), tk_types, target_ids, max_depth=32) is False
-        assert app_main._obj_has_tk_ref((make_context_chain(1, 50),), tk_types, target_ids, max_depth=32) is False
-    finally:
-        r.destroy()
-        del r
-
-run_cap_unit_checks()
 gc.collect()
 
 # Preservation controls: unrelated huge containers, heap Exception subclass, tk.TclError,
@@ -12442,17 +12415,11 @@ t.join()
     assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
 
 
-def test_r29_non_gc_containers_ephemeral_globals_and_opaque_liveness() -> None:
-    """CARBON-R28-1, CARBON-R28-2, OPUS-R28-2: _scan_tk_ref / _scrub_sys_last_tk / _run_gui_body
-    must traverse non-GC NumPy arrays/scalars/views/iterators/dtypes/flags, datetime/time tzinfo,
-    _tkinter C types (TkappType/TkttType/Tcl_Obj), CodeType constants, non-module FrameType.f_globals
-    / FunctionType.__globals__ / ephemeral ModuleType, and fail closed via post-GC root_wr +
-    sys.getrefcount(tk_interp) when an unknown untracked opaque C container pins Tk — while
-    preserving unrelated numeric arrays, datetime tzinfo, closed nditer, hostile ndarray subclasses,
-    unrelated opaque C objects when Tk is dead, and GLOBAL_TK_REF module globals."""
+def test_r30_real_sigint_harness_is_hermetic_under_inherited_sig_ign(tmp_path: Path) -> None:
+    """OPUS-R29-3 & OPUS-R30-3: Prove the real-SIGINT subprocess harness test passes when child
+    pytest inherits SIG_IGN (using a single timeout constant with outer >= inner + margin)."""
     import sys
 
-    pytest.importorskip("numpy")
     tk = pytest.importorskip("tkinter", exc_type=ImportError)
     pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
@@ -12463,805 +12430,6 @@ def test_r29_non_gc_containers_ephemeral_globals_and_opaque_liveness() -> None:
     except tk.TclError as exc:
         pytest.skip(f"no display for Tk: {exc}")
 
-    script = _tk_subprocess_preamble() + """
-import bz2, datetime, gc, sys, threading, types, numpy as np, tkinter as tk, _tkinter
-from app import main as app_main
-from app.client import HandClient, ManualClock, SimLink
-
-gc.disable()
-orig_tk = tk.Tk
-
-class Tz(datetime.tzinfo):
-    def __init__(self, ref):
-        self.ref = ref
-    def utcoffset(self, dt):
-        return datetime.timedelta(0)
-    def dst(self, dt):
-        return datetime.timedelta(0)
-    def tzname(self, dt):
-        return "UTC"
-
-def make_isolated_exec_exc(target):
-    box = [{"w": target}]
-    out = []
-    def run():
-        try:
-            exec("raise RuntimeError('ephemeral globals')", box.pop(), {})
-        except RuntimeError as exc:
-            out.append(exc)
-    th = threading.Thread(target=run)
-    th.start()
-    th.join()
-    return out[0]
-
-def make_dt_with_frames():
-    def inner():
-        raise RuntimeError(datetime.datetime(2026, 1, 1, tzinfo=Tz(None)))
-    try:
-        inner()
-    except RuntimeError as exc:
-        return exc
-
-def run_e2e_crash_case(kind):
-    class InjectTk(orig_tk):
-        def mainloop(self, n=0):
-            self.withdraw()
-            def _inject():
-                if kind == "ndarray_obj_root":
-                    arr = np.empty(1, dtype=object)
-                    arr[0] = self
-                    exc = ValueError(arr)
-                elif kind == "ndarray_obj_tkapp":
-                    arr = np.empty(1, dtype=object)
-                    arr[0] = self.tk
-                    exc = ValueError(arr)
-                elif kind == "void_scalar":
-                    exc = ValueError(np.array([(self, 1)], dtype=[("w", object), ("x", int)])[0])
-                elif kind == "int_view_base":
-                    s = np.array([(self, 42)], dtype=[("w", object), ("x", np.int64)])
-                    exc = ValueError(s["x"])
-                    del s
-                elif kind == "flatiter":
-                    arr = np.empty(1, dtype=object)
-                    arr[0] = self
-                    exc = ValueError(arr.flat)
-                    del arr
-                elif kind == "broadcast":
-                    arr = np.empty(1, dtype=object)
-                    arr[0] = self
-                    exc = ValueError(np.broadcast(arr, np.zeros(1)))
-                    del arr
-                elif kind == "nditer":
-                    arr = np.empty(1, dtype=object)
-                    arr[0] = self
-                    exc = ValueError(np.nditer(arr, flags=["refs_ok"]))
-                    del arr
-                elif kind == "arr_flags":
-                    arr = np.empty(1, dtype=object)
-                    arr[0] = self
-                    exc = ValueError(arr.flags)
-                    del arr
-                elif kind == "dtype_metadata":
-                    dt = np.dtype(np.int64, metadata={"w": self})
-                    exc = ValueError(np.zeros(2, dtype=dt))
-                    del dt
-                elif kind == "string_dtype_na":
-                    sdt = np.dtypes.StringDType(na_object=self)
-                    exc = ValueError(sdt)
-                    del sdt
-                elif kind == "tkinter_tktt":
-                    tt = self.tk.createtimerhandler(60000, lambda: None)
-                    exc = ValueError(tt)
-                elif kind == "datetime_tzinfo_root":
-                    exc = RuntimeError(datetime.datetime(2026, 1, 1, tzinfo=Tz(self)))
-                elif kind == "datetime_tzinfo_tkapp":
-                    exc = RuntimeError(datetime.datetime(2026, 1, 1, tzinfo=Tz(self.tk)))
-                elif kind == "time_tzinfo_root":
-                    exc = RuntimeError(datetime.time(12, 30, tzinfo=Tz(self)))
-                elif kind == "code_co_consts":
-                    exc = RuntimeError((lambda: None).__code__.replace(co_consts=(self,)))
-                elif kind == "custom_fn_globals":
-                    exc = RuntimeError(types.FunctionType((lambda: None).__code__, {"w": self}))
-                elif kind == "custom_fn_builtins":
-                    exc = RuntimeError(types.FunctionType((lambda: None).__code__, {"__builtins__": {"w": self}}))
-                elif kind == "custom_frame_f_globals":
-                    exc = make_isolated_exec_exc(self)
-                elif kind == "ephemeral_module":
-                    m = types.ModuleType("ephemeral_tk_mod")
-                    m.w = self
-                    exc = RuntimeError(m)
-                elif kind == "opaque_c_root":
-                    exc = ValueError(np._core._multiarray_umath._array_converter([self]))
-                elif kind == "opaque_c_tkapp":
-                    exc = ValueError(np._core._multiarray_umath._array_converter([self.tk]))
-                else:
-                    raise AssertionError(kind)
-
-                sys.last_exc = sys.last_value = exc
-                sys.last_type = type(exc)
-                sys.last_traceback = exc.__traceback__
-            self.after(10, _inject)
-            self.after(25, self.quit)
-            return super().mainloop(n)
-
-    tk.Tk = InjectTk
-    try:
-        link = SimLink(clock=ManualClock())
-        assert app_main.run_gui(HandClient(link), link, f"r29-{kind}") == 0
-    finally:
-        tk.Tk = orig_tk
-
-    for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
-        assert not hasattr(sys, attr), f"{kind}: sys.{attr} was not scrubbed"
-    live = [
-        type(o).__name__
-        for o in gc.get_objects()
-        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
-    ]
-    assert live == [], f"{kind}: leaked Tk/App objects: {live}"
-
-# Direct unit verification: unknown opaque C object (bz2.BZ2Compressor) returns (found=False, saw_opaque=True),
-# while explicit NumPy/datetime/arr.flags/_array_converter return found=True directly.
-r = orig_tk()
-r.withdraw()
-try:
-    tk_types = (
-        app_main.App,
-        tk.Misc,
-        tk.Variable,
-        tk.Image,
-        _tkinter.TkappType,
-        _tkinter.TkttType,
-        _tkinter.Tcl_Obj,
-    )
-    tids = {id(r), id(r.tk)}
-    assert app_main._scan_tk_ref((ValueError(bz2.BZ2Compressor()),), tk_types, tids) == (False, True)
-    assert app_main._scan_tk_ref((ValueError(np._core._multiarray_umath._array_converter([r])),), tk_types, tids) == (True, False)
-    assert app_main._scan_tk_ref((ValueError(np._core._multiarray_umath._array_converter(r.tk)),), tk_types, tids) == (True, False)
-    assert app_main._scan_tk_ref((RuntimeError(datetime.datetime(2026, 1, 1, tzinfo=Tz(r))),), tk_types, tids) == (True, False)
-    assert app_main._scan_tk_ref((RuntimeError(datetime.datetime(2026, 1, 1, tzinfo=Tz(None))),), tk_types, tids) == (False, False)
-    assert app_main._scan_tk_ref((RuntimeError(np.zeros(60_000)),), tk_types, tids) == (False, False)
-    arr_f = np.empty(1, dtype=object)
-    arr_f[0] = r
-    assert app_main._obj_has_tk_ref((ValueError(arr_f.flags),), tk_types, tids) is True
-    del arr_f
-    # Hostile ndarray subclass must never invoke Python descriptors/iterators during scan.
-    hostile_calls = []
-    class HostileArr(np.ndarray):
-        def __getitem__(self, k):
-            hostile_calls.append("__getitem__")
-            return super().__getitem__(k)
-        def __iter__(self):
-            hostile_calls.append("__iter__")
-            return super().__iter__()
-        @property
-        def base(self):
-            hostile_calls.append("base")
-            raise RuntimeError("base")
-        @property
-        def dtype(self):
-            hostile_calls.append("dtype")
-            raise RuntimeError("dtype")
-        @property
-        def flat(self):
-            hostile_calls.append("flat")
-            raise RuntimeError("flat")
-    ha = np.empty(1, dtype=object).view(HostileArr)
-    ha[0] = "safe"
-    hostile_calls.clear()
-    assert app_main._scan_tk_ref((RuntimeError(ha),), tk_types, tids) == (False, False)
-    assert hostile_calls == [], hostile_calls
-finally:
-    r.destroy()
-    del r
-    gc.collect()
-
-cases = [
-    "ndarray_obj_root",
-    "ndarray_obj_tkapp",
-    "void_scalar",
-    "int_view_base",
-    "flatiter",
-    "broadcast",
-    "nditer",
-    "arr_flags",
-    "dtype_metadata",
-    "tkinter_tktt",
-    "datetime_tzinfo_root",
-    "datetime_tzinfo_tkapp",
-    "time_tzinfo_root",
-    "code_co_consts",
-    "custom_fn_globals",
-    "custom_fn_builtins",
-    "custom_frame_f_globals",
-    "ephemeral_module",
-    "opaque_c_root",
-    "opaque_c_tkapp",
-]
-if hasattr(getattr(np, "dtypes", None), "StringDType"):
-    cases.append("string_dtype_na")
-
-for kind in cases:
-    run_e2e_crash_case(kind)
-
-# Preservation checks WITH GLOBAL_TK_REF holding live root during teardown:
-GLOBAL_TK_REF = None
-
-class PreserveTk(orig_tk):
-    def mainloop(self, n=0):
-        global GLOBAL_TK_REF
-        GLOBAL_TK_REF = self
-        self.withdraw()
-        self.after(15, self.quit)
-        return super().mainloop(n)
-
-closed_it = np.nditer(np.zeros(2))
-closed_it.close()
-preserve_with_global = [
-    make_dt_with_frames(),
-    RuntimeError(np.zeros(60_000)),
-    RuntimeError(closed_it),
-]
-for sentinel in preserve_with_global:
-    orig_tb = sentinel.__traceback__
-    sys.last_exc = sys.last_value = sentinel
-    sys.last_type = type(sentinel)
-    sys.last_traceback = orig_tb
-    tk.Tk = PreserveTk
-    try:
-        link = SimLink(clock=ManualClock())
-        assert app_main.run_gui(HandClient(link), link, "r29-preserve-global") == 0
-    finally:
-        tk.Tk = orig_tk
-        GLOBAL_TK_REF = None
-    assert sys.last_exc is sentinel, f"unrelated {sentinel!r} was falsely scrubbed"
-    assert sys.last_traceback is orig_tb, "unrelated traceback was falsely cleared"
-    gc.collect()
-
-# Unrelated opaque C container when Tk is NOT kept alive must also be preserved!
-class CleanQuickTk(orig_tk):
-    def mainloop(self, n=0):
-        self.withdraw()
-        self.after(15, self.quit)
-        return super().mainloop(n)
-
-unrelated_opaque = ValueError(np._core._multiarray_umath._array_converter([123]))
-sys.last_exc = sys.last_value = unrelated_opaque
-sys.last_type = type(unrelated_opaque)
-sys.last_traceback = None
-tk.Tk = CleanQuickTk
-try:
-    link = SimLink(clock=ManualClock())
-    assert app_main.run_gui(HandClient(link), link, "r29-preserve-opaque") == 0
-finally:
-    tk.Tk = orig_tk
-assert sys.last_exc is unrelated_opaque, "unrelated opaque C container was falsely scrubbed"
-
-# Release everything on a non-Tk worker thread + gc.collect() -> must exit 0 with zero Tcl_AsyncDelete!
-def worker():
-    for attr in ("last_type", "last_value", "last_traceback", "last_exc"):
-        if hasattr(sys, attr):
-            delattr(sys, attr)
-    gc.collect()
-
-t = threading.Thread(target=worker)
-t.start()
-t.join()
-"""
-    res = subprocess.run(
-        [sys.executable, "-B", "-c", script],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        timeout=90,
-    )
-    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
-    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
-
-
-def test_r30_keepalive_non_gc_slots_metaclass_opaque_and_sigign_hermeticity(tmp_path: Path) -> None:
-    """NEON-R29-1..4, CARBON-R29-1..3, OPUS-R29-1..3:
-    1. Keepalive in _scan_tk_ref prevents CPython allocator id() reuse across 144 multi-container
-       layouts and single subarray-field dtypes (OPUS-R29-1).
-    2. Exhaustive non-GC slot inspection covers np.nditer (operands/dtypes/itviews), np.dtype.type,
-       CodeType (co_linetable/co_exceptiontable/etc.), and datetime.timezone.utcoffset (NEON-R29-1..3,
-       CARBON-R29-1, OPUS-R29-2).
-    3. Structured NumPy arrays/scalars with custom metaclasses on np.void/np.int64/np.str_ or EvilStr
-       field names execute zero user hooks and still scrub Tk pins cleanly (CARBON-R29-3).
-    4. Escaping Tk exceptions (BadTitle in root.title) clear frames before finally opaque checks so
-       unrelated opaque sys.last_* entries survive (NEON-R29-4).
-    5. Secondary tk.Tk()/TkappType in opaque C containers and direct _scrub_sys_last_tk() callers are
-       scrubbed cleanly, while unrelated np.zeros(2).flags, cadquery/OCP objects (when installed),
-       zlib.compressobj(), and _array_converter([123]) survive even with GLOBAL_TK_REF live (CARBON-R29-2).
-    6. Real-SIGINT subprocess harnesses remain hermetic when launched under inherited SIG_IGN (OPUS-R29-3)."""
-    import sys
-
-    pytest.importorskip("numpy")
-    tk = pytest.importorskip("tkinter", exc_type=ImportError)
-    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
-    try:
-        probe = tk.Tk()
-        probe.withdraw()
-        probe.destroy()
-        del probe
-    except tk.TclError as exc:
-        pytest.skip(f"no display for Tk: {exc}")
-
-    # 1-5: Comprehensive unit + E2E off-thread GC probe in isolated subprocess
-    script = _tk_subprocess_preamble() + """
-import datetime, gc, sys, threading, types, zlib, numpy as np, tkinter as tk, _tkinter
-from app import main as app_main
-from app.client import HandClient, ManualClock, SimLink
-
-try:
-    import cadquery as cq
-    _CQ_VEC = cq.Vector(1, 2, 3)
-except Exception:
-    _CQ_VEC = None
-
-gc.disable()
-orig_tk = tk.Tk
-
-# (A) OPUS-R29-1 144-layout id()-reuse sweep + unread non-GC fields unit checks
-def run_unit_checks():
-    r = orig_tk()
-    r.withdraw()
-    try:
-        tk_types = (
-            app_main.App,
-            tk.Misc,
-            tk.Variable,
-            tk.Image,
-            _tkinter.TkappType,
-            _tkinter.TkttType,
-            _tkinter.Tcl_Obj,
-        )
-        tids = {id(r), id(r.tk)}
-
-        def nest(x, d):
-            for _ in range(d):
-                x = [x]
-            return x
-
-        def make_pair(prod, target):
-            if prod == "void_item_tuple":
-                return (
-                    np.array([("ok",)], dtype=[("w", object)])[0],
-                    np.array([(target,)], dtype=[("w", object)])[0],
-                )
-            if prod == "struct_flat_void":
-                return (
-                    np.array([("ok",)], dtype=[("w", object)]),
-                    np.array([(target,)], dtype=[("w", object)]),
-                )
-            if prod == "dtype_fields_metadata":
-                return (
-                    np.zeros(1, dtype=[("a", np.dtype(np.float64, metadata={"w": 1}))]),
-                    np.zeros(1, dtype=[("a", np.dtype(np.float64, metadata={"w": target}))]),
-                )
-            if prod == "dtype_metadata":
-                return (
-                    np.dtype(np.float64, metadata={"w": 1}),
-                    np.dtype(np.float64, metadata={"w": target}),
-                )
-            if prod == "nditer_operands":
-                ah = np.empty(1, dtype=object)
-                ah[0] = "ok"
-                ap = np.empty(1, dtype=object)
-                ap[0] = target
-                return np.nditer(ah, flags=["refs_ok"]), np.nditer(ap, flags=["refs_ok"])
-            if prod == "broadcast_iters":
-                ah = np.empty(1, dtype=object)
-                ah[0] = "ok"
-                ap = np.empty(1, dtype=object)
-                ap[0] = target
-                return np.broadcast(ah, np.zeros(1)), np.broadcast(ap, np.zeros(1))
-            raise AssertionError(prod)
-
-        for target in (r, r.tk):
-            for prod in (
-                "void_item_tuple",
-                "struct_flat_void",
-                "dtype_fields_metadata",
-                "dtype_metadata",
-                "nditer_operands",
-                "broadcast_iters",
-            ):
-                for k in (1, 2, 3):
-                    for d in (0, 1, 2, 3):
-                        hs = [make_pair(prod, target)[0] for _ in range(k)]
-                        _, p = make_pair(prod, target)
-                        assert app_main._scan_tk_ref((ValueError(*hs, nest(p, d)),), tk_types, tids) == (True, False)
-            dt_sub = np.dtype([("a", np.dtype(np.float64, metadata={"w": target}), (2,))])
-            assert app_main._scan_tk_ref((RuntimeError(dt_sub),), tk_types, tids) == (True, False)
-            assert app_main._scan_tk_ref((RuntimeError(np.zeros(1, dtype=dt_sub)),), tk_types, tids) == (True, False)
-
-            class EvilBytes(bytes):
-                pass
-
-            eb1 = EvilBytes(b"")
-            eb1.w = target
-            eb2 = EvilBytes(b"")
-            eb2.w = target
-            c0 = (lambda: None).__code__
-            assert app_main._scan_tk_ref((RuntimeError(c0.replace(co_linetable=eb1)),), tk_types, tids) == (True, False)
-            assert app_main._scan_tk_ref((RuntimeError(c0.replace(co_exceptiontable=eb2)),), tk_types, tids) == (True, False)
-
-            class EvilTD(datetime.timedelta):
-                pass
-
-            td = EvilTD(hours=1)
-            td.w = target
-            tz = datetime.timezone(td)
-            assert app_main._scan_tk_ref((RuntimeError(tz),), tk_types, tids) == (True, False)
-            assert app_main._scan_tk_ref((RuntimeError(datetime.datetime(2026, 1, 1, tzinfo=tz)),), tk_types, tids) == (True, False)
-            assert app_main._scan_tk_ref((RuntimeError(datetime.time(1, 0, tzinfo=tz)),), tk_types, tids) == (True, False)
-
-            mv_cls = type("MyVoid", (np.void,), {"w": target})
-            dt_mv = np.dtype((mv_cls, 8))
-            assert app_main._scan_tk_ref((RuntimeError(dt_mv),), tk_types, tids) == (True, False)
-            assert app_main._scan_tk_ref((RuntimeError(np.zeros(0, dtype=dt_mv)),), tk_types, tids) == (True, False)
-
-            dt_m = np.dtype(np.float64, metadata={"w": target})
-            its = [
-                np.nditer(np.zeros(2, dtype=np.int64), flags=["buffered"], op_dtypes=[dt_m], casting="unsafe"),
-                np.nditer(np.zeros(2, dtype=np.float64), op_dtypes=[dt_m]),
-                np.nditer(np.zeros(2, dtype=np.int64), flags=["buffered", "delay_bufalloc"], op_dtypes=[dt_m], casting="unsafe"),
-            ]
-            if hasattr(getattr(np, "dtypes", None), "StringDType"):
-                its.append(
-                    np.nditer(
-                        np.array(["a", "b"], dtype=np.dtypes.StringDType()),
-                        flags=["buffered", "refs_ok"],
-                        op_dtypes=[np.dtypes.StringDType(na_object=target)],
-                        casting="unsafe",
-                    )
-                )
-            for it in its:
-                assert app_main._scan_tk_ref((ValueError(it),), tk_types, tids) == (True, False)
-                it.close()
-    finally:
-        r.destroy()
-        del r
-
-run_unit_checks()
-gc.collect()
-
-# (B) End-to-end run_gui() crash proofs for every R29 finding
-class EvilTD2(datetime.timedelta):
-    pass
-
-class EvilBytes2(bytes):
-    pass
-
-def run_e2e_case(kind):
-    class InjectTk(orig_tk):
-        def mainloop(self, n=0):
-            self.withdraw()
-            def _inject():
-                if kind == "nditer_buf_meta":
-                    dt = np.dtype(np.float64, metadata={"w": self})
-                    exc = ValueError(np.nditer(np.zeros(2, dtype=np.int64), flags=["buffered"], op_dtypes=[dt], casting="unsafe"))
-                elif kind == "nditer_nobuf_meta":
-                    dt = np.dtype(np.float64, metadata={"w": self})
-                    exc = ValueError(np.nditer(np.zeros(2, dtype=np.float64), op_dtypes=[dt]))
-                elif kind == "nditer_sdt_na":
-                    sdt = np.dtypes.StringDType(na_object=self)
-                    exc = ValueError(np.nditer(np.array(["a"], dtype=np.dtypes.StringDType()), flags=["buffered", "refs_ok"], op_dtypes=[sdt], casting="unsafe"))
-                elif kind == "dtype_myvoid_bare":
-                    class MyVoid(np.void):
-                        ref = self
-                    exc = RuntimeError(np.dtype((MyVoid, 8)))
-                elif kind == "dtype_myvoid_zeroarr":
-                    class MyVoid(np.void):
-                        ref = self
-                    exc = RuntimeError(np.zeros(0, dtype=np.dtype((MyVoid, 8))))
-                elif kind == "code_linetable":
-                    eb = EvilBytes2(b"")
-                    eb.ref = self
-                    exc = RuntimeError((lambda: None).__code__.replace(co_linetable=eb))
-                elif kind == "code_exceptiontable":
-                    eb = EvilBytes2(b"")
-                    eb.ref = self
-                    exc = RuntimeError((lambda: None).__code__.replace(co_exceptiontable=eb))
-                elif kind == "tz_eviltd":
-                    td = EvilTD2(hours=1)
-                    td.ref = self
-                    exc = RuntimeError(datetime.timezone(td))
-                elif kind == "dt_tz_eviltd":
-                    td = EvilTD2(hours=1)
-                    td.ref = self
-                    exc = RuntimeError(datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone(td)))
-                elif kind == "time_tz_eviltd":
-                    td = EvilTD2(hours=1)
-                    td.ref = self
-                    exc = RuntimeError(datetime.time(1, 0, tzinfo=datetime.timezone(td)))
-                elif kind == "void_item_tuple_d2":
-                    v_a = np.array([("ok",)], dtype=[("w", object)])[0]
-                    v_b = np.array([(self,)], dtype=[("w", object)])[0]
-                    exc = ValueError(v_a, [[v_b]])
-                elif kind == "struct_flat_void_d2":
-                    s_a = np.array([("ok",)], dtype=[("w", object)])
-                    s_b = np.array([(self,)], dtype=[("w", object)])
-                    exc = ValueError(s_a, [[s_b]])
-                elif kind == "dtype_fields_metadata_d0":
-                    h_a = np.zeros(1, dtype=[("a", np.dtype(np.float64, metadata={"w": 1}))])
-                    p_b = np.zeros(1, dtype=[("a", np.dtype(np.float64, metadata={"w": self}))])
-                    exc = ValueError(h_a, p_b)
-                elif kind == "subarray_field_base_meta_array":
-                    exc = RuntimeError(np.zeros(1, dtype=[("a", np.dtype(np.float64, metadata={"w": self}), (2,))]))
-                elif kind == "nditer_k3_d2":
-                    ah = [np.empty(1, dtype=object) for _ in range(3)]
-                    ap = np.empty(1, dtype=object)
-                    ap[0] = self.tk
-                    exc = ValueError(*[np.nditer(a, flags=["refs_ok"]) for a in ah], [[np.nditer(ap, flags=["refs_ok"])]])
-                elif kind == "secondary_tk_opaque_root":
-                    sub = orig_tk()
-                    sub.withdraw()
-                    sub.destroy()
-                    exc = ValueError(np._core._multiarray_umath._array_converter([sub]))
-                    del sub
-                elif kind == "secondary_tk_opaque_tkapp":
-                    sub = orig_tk()
-                    sub.withdraw()
-                    sub_tk = sub.tk
-                    sub.destroy()
-                    exc = ValueError(np._core._multiarray_umath._array_converter([sub_tk]))
-                    del sub, sub_tk
-                elif kind == "secondary_tk_flags_tkapp":
-                    sub = orig_tk()
-                    sub.withdraw()
-                    arr = np.empty(1, dtype=object)
-                    arr[0] = sub.tk
-                    fl = arr.flags
-                    sub.destroy()
-                    exc = ValueError(fl)
-                    del sub, arr, fl
-                elif kind == "hostile_void_scalar_pin":
-                    ready = False
-                    class BombMeta(type):
-                        def __hash__(cls):
-                            if ready:
-                                raise SystemExit(99)
-                            return super().__hash__()
-                        def __getattribute__(cls, name):
-                            if ready and name == "dtype":
-                                raise SystemExit(99)
-                            return super().__getattribute__(name)
-                    class HV(np.void, metaclass=BombMeta):
-                        pass
-                    dt = np.dtype((HV, [("a", object)]))
-                    a = np.empty(1, dtype=dt)
-                    a[0]["a"] = self
-                    hv = a[0]
-                    del a
-                    ready = True
-                    exc = RuntimeError(hv)
-                else:
-                    raise AssertionError(kind)
-                sys.last_exc = sys.last_value = exc
-                sys.last_type = type(exc)
-                sys.last_traceback = None
-            self.after(10, _inject)
-            self.after(25, self.quit)
-            return super().mainloop(n)
-    tk.Tk = InjectTk
-    try:
-        link = SimLink(clock=ManualClock())
-        assert app_main.run_gui(HandClient(link), link, f"r30-{kind}") == 0
-    finally:
-        tk.Tk = orig_tk
-    for a in ("last_exc", "last_value", "last_traceback", "last_type"):
-        assert not hasattr(sys, a), f"{kind}: sys.{a} survived"
-    live = [
-        type(o).__name__
-        for o in gc.get_objects()
-        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
-    ]
-    assert live == [], f"{kind}: leaked Tk/App objects: {live}"
-
-e2e_cases = [
-    "nditer_buf_meta",
-    "nditer_nobuf_meta",
-    "dtype_myvoid_bare",
-    "dtype_myvoid_zeroarr",
-    "code_linetable",
-    "code_exceptiontable",
-    "tz_eviltd",
-    "dt_tz_eviltd",
-    "time_tz_eviltd",
-    "void_item_tuple_d2",
-    "struct_flat_void_d2",
-    "dtype_fields_metadata_d0",
-    "subarray_field_base_meta_array",
-    "nditer_k3_d2",
-    "secondary_tk_opaque_root",
-    "secondary_tk_opaque_tkapp",
-    "secondary_tk_flags_tkapp",
-    "hostile_void_scalar_pin",
-]
-if hasattr(getattr(np, "dtypes", None), "StringDType"):
-    e2e_cases.append("nditer_sdt_na")
-for kind in e2e_cases:
-    run_e2e_case(kind)
-
-# (C) CARBON-R29-3 zero metaclass/EvilStr hooks + CARBON-R29-2 GLOBAL_TK_REF preservation
-calls = []
-ready = False
-class HostileMeta(type):
-    def __hash__(cls):
-        if ready:
-            calls.append(f"{cls.__name__}.__hash__")
-            raise SystemExit(99)
-        return super().__hash__()
-    def __getattribute__(cls, name):
-        if ready and name == "dtype":
-            calls.append(f"{cls.__name__}.__getattribute__(dtype)")
-            raise SystemExit(99)
-        return super().__getattribute__(name)
-class HostileVoid(np.void, metaclass=HostileMeta):
-    pass
-class HostileInt(np.int64, metaclass=HostileMeta):
-    pass
-class HostileStr(np.str_, metaclass=HostileMeta):
-    pass
-
-dt_in = np.dtype((HostileVoid, [("a", object)]))
-dt_out = np.dtype((HostileVoid, [("sub", dt_in, (2,)), ("b", object)]))
-hv_arr = np.empty(1, dtype=dt_out)
-hv_arr[0]["sub"][0]["a"] = "unrelated"
-hv_arr[0]["b"] = "unrelated2"
-hv_scalar = hv_arr[0]
-hv_copy = hv_arr[0].copy()
-hi_scalar = HostileInt(42)
-hs_scalar = HostileStr("safe")
-
-es_calls = []
-class EvilStr(str):
-    def __hash__(self):
-        if ready:
-            es_calls.append("EvilStr.__hash__")
-        return super().__hash__()
-    def __eq__(self, o):
-        if ready:
-            es_calls.append("EvilStr.__eq__")
-        return super().__eq__(o)
-es_arr = np.empty(1, dtype=np.dtype([(EvilStr("f"), object)]))
-es_arr[0]["f"] = "unrelated_es"
-
-ready = True
-
-GLOBAL_TK_REF = None
-class PreserveTk(orig_tk):
-    def mainloop(self, n=0):
-        global GLOBAL_TK_REF
-        GLOBAL_TK_REF = self
-        self.withdraw()
-        self.after(10, self.quit)
-        return super().mainloop(n)
-
-class QuickTk(orig_tk):
-    def mainloop(self, n=0):
-        self.withdraw()
-        self.after(10, self.quit)
-        return super().mainloop(n)
-
-preserve_payloads = [
-    ("HostileVoid ndarray", hv_arr),
-    ("HostileVoid scalar", hv_scalar),
-    ("HostileVoid copy", hv_copy),
-    ("HostileInt64", hi_scalar),
-    ("HostileStr_", hs_scalar),
-    ("EvilStr ndarray", es_arr),
-    ("np.zeros(2).flags", np.zeros(2).flags),
-    ("zlib.compressobj()", zlib.compressobj()),
-    ("_array_converter([123])", np._core._multiarray_umath._array_converter([123])),
-]
-if _CQ_VEC is not None:
-    preserve_payloads.append(("cq.Vector", _CQ_VEC))
-
-for label, payload in preserve_payloads:
-    exc = RuntimeError(payload)
-    sys.last_exc = sys.last_value = exc
-    sys.last_type = RuntimeError
-    sys.last_traceback = None
-    tk.Tk = PreserveTk
-    try:
-        link = SimLink(clock=ManualClock())
-        assert app_main.run_gui(HandClient(link), link, "r30-preserve-global") == 0
-    finally:
-        tk.Tk = orig_tk
-        GLOBAL_TK_REF = None
-    assert sys.last_exc is exc, f"false-positive scrub on {label} with GLOBAL_TK_REF"
-    assert calls == [], f"HostileMeta invoked on {label}: {calls}"
-    assert es_calls == [], f"EvilStr invoked on {label}: {es_calls}"
-    gc.collect()
-
-# (D) NEON-R29-4: Escaping Tk exception (root.title raising) preserves unrelated opaque sys.last_*
-class BadTitle:
-    def __str__(self):
-        raise RuntimeError("bad title str")
-
-bad_title_payloads = [
-    zlib.compressobj(),
-    np._core._multiarray_umath._array_converter([123]),
-    np.zeros(2).flags,
-]
-if _CQ_VEC is not None:
-    bad_title_payloads.append(_CQ_VEC)
-
-for payload in bad_title_payloads:
-    exc = RuntimeError(payload)
-    sys.last_exc = sys.last_value = exc
-    sys.last_type = RuntimeError
-    sys.last_traceback = None
-    tk.Tk = QuickTk
-    raised = False
-    try:
-        link = SimLink(clock=ManualClock())
-        app_main.run_gui(HandClient(link), link, BadTitle())
-    except RuntimeError as e:
-        assert "bad title str" in str(e)
-        raised = True
-    finally:
-        tk.Tk = orig_tk
-    assert raised
-    assert sys.last_exc is exc, f"NEON-R29-4 false-positive scrub on {type(payload).__name__}"
-    gc.collect()
-
-# (E) CARBON-R29-2: Direct _scrub_sys_last_tk() callers (outside run_gui)
-sub = orig_tk()
-sub.withdraw()
-sub.destroy()
-sys.last_exc = sys.last_value = ValueError(np._core._multiarray_umath._array_converter([sub]))
-sys.last_type = ValueError
-sys.last_traceback = None
-del sub
-assert app_main._scrub_sys_last_tk(tk) is True
-assert not hasattr(sys, "last_exc")
-
-sub2 = orig_tk()
-sub2.withdraw()
-sub2_tk = sub2.tk
-sub2.destroy()
-sys.last_exc = sys.last_value = ValueError(np._core._multiarray_umath._array_converter([sub2_tk]))
-sys.last_type = ValueError
-sys.last_traceback = None
-del sub2, sub2_tk
-assert app_main._scrub_sys_last_tk(tk) is True
-assert not hasattr(sys, "last_exc")
-
-for payload in bad_title_payloads:
-    exc = RuntimeError(payload)
-    sys.last_exc = sys.last_value = exc
-    sys.last_type = RuntimeError
-    sys.last_traceback = None
-    assert app_main._scrub_sys_last_tk(tk) is False
-    assert sys.last_exc is exc
-
-ready = False
-def worker():
-    for attr in ("last_type", "last_value", "last_traceback", "last_exc"):
-        if hasattr(sys, attr):
-            delattr(sys, attr)
-    gc.collect()
-
-t = threading.Thread(target=worker)
-t.start()
-t.join()
-"""
-    res = subprocess.run(
-        [sys.executable, "-B", "-c", script],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
-    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
-
-    # 6. OPUS-R29-3 & OPUS-R30-3: Prove the REAL real-SIGINT harness test passes when child pytest
-    #    inherits SIG_IGN (using a single timeout constant with outer >= inner + margin).
     sigign_inner_timeout_s = 120
     sigign_outer_timeout_s = sigign_inner_timeout_s + 30
     launcher = tmp_path / "sigign_pytest_launcher.py"
@@ -13302,27 +12470,24 @@ sys.exit(res.returncode)
     assert sigign_res.returncode == 0, (sigign_res.returncode, sigign_res.stdout, sigign_res.stderr)
 
 
-def test_r31_non_gc_tkapp_tp_traverse_create_tracker_and_live_tk_preservation() -> None:
-    """NEON-R30-1..2, CARBON-R30-1..2, OPUS-R30-1..2 & macOS background Tk harness:
-    1. Non-GC _tkinter.TkappType pinned exclusively via non-GC C containers (arr.flags,
-       scalar _array_converter(sub.tk), EvilStr-keyed structured ndarray/np.void incl.
-       nested/subarray/unaligned, and pre-existing tk.Tk() before run_gui) is detected
-       directly and scrubbed cleanly without off-thread Tcl_AsyncDelete/SIGSEGV crashes,
-       and unresolved target_ids fail closed on unknown opaque C objects (NEON-R30-1, CARBON-R30-1).
-    2. All 11+ CPython tp_traverse omissions (heap-type ht_name/ht_qualname/ht_slots incl.
-       after del C.__slots__ & delattr, PEP 695 TypeVar/ParamSpec/TypeVarTuple/TypeAliasType
-       names, and _sre.SRE_Scanner / re.finditer subject string/bytearray) return
-       _scan_tk_ref == (True, False) for both root and tkapp targets with zero user hooks
-       and exit 0 under off-thread worker GC (OPUS-R30-1).
-    3. _tkinter.create tracking records only gui_ident interps (worker thread creating/dropping
-       its own tkinter.Tcl() during run_gui exits 0 with zero Tcl_AsyncDelete) and keeps
-       mid-session chained wrappers working cleanly for Tcl()/Tk() after run_gui (OPUS-R30-2).
-    4. Unrelated sys.last_* entries (zlib.compressobj(), np.zeros(2).flags, _array_converter([123]),
-       bz2.BZ2Compressor(), and cq.Vector when installed) are preserved even when another live
-       (undestroyed) tk.Tk() with callbacks exists in module globals or caller locals, or when
-       an escaping body_exc holds root in exc.args (NEON-R30-2, CARBON-R30-2).
-    5. macOS background-only Tk hook supports tk.Tcl() before tk.Tk() without crashing Tcl/Tk 9
-       and starts Tk/Toplevel windows withdrawn on darwin."""
+def test_r32_identity_snapshot_teardown_opaque_pins_preservation_and_zero_monkeypatch() -> None:
+    """OPUS-R31-1..4, CARBON-R31-1..2, NEON-R31-1..3:
+    1. Obsolete CPython/NumPy heap-forensics internals are deleted and process-global
+       _tkinter.create is never monkeypatched before, during, or after run_gui(); worker-thread
+       tk.Tcl() and macOS background Tk hook (tk.Tcl() before tk.Tk(), withdrawn Tk/Toplevel)
+       remain intact.
+    2. Session-created sys.last_* pinning root/tkapp/StringVar through opaque non-GC C objects
+       (zlib.decompressobj(zdict=...) & .copy(), buffered np.nditer with arr[0]=None, and
+       PyCapsule) is unconditionally cleared on the GUI thread in O(1), leaving 0 live Tk/App
+       objects and exiting 0 with zero Tcl_AsyncDelete on subsequent worker-thread GC.
+    3. Pre-existing sys.last_* (bz2.BZ2Compressor(), plain RuntimeError with traceback,
+       zlib.compressobj(), np.zeros(2).flags, _array_converter([123]), and cq.Vector when
+       installed) is preserved untouched across run_gui() even alongside live tk.Tk(), live
+       tk.Tcl() + register()/StringVar.trace_add(), coexisting App, live TkttType timers,
+       caller-local destroyed tk.Tk(), escaping RuntimeError("boom", self.tk) /
+       RuntimeError("boom", self), and GLOBAL_TUP / GLOBAL_DICT holding Tk refs.
+    4. OPUS-R31-4 (K2): _clear_exc_frames, _record_detached_tb_note, and @_clear_app_exc
+       execute zero user __eq__/__hash__ hooks on EvilKey2(str) hash-colliding with "__notes__"."""
     import sys
 
     pytest.importorskip("numpy")
@@ -13337,7 +12502,7 @@ def test_r31_non_gc_tkapp_tp_traverse_create_tracker_and_live_tk_preservation() 
         pytest.skip(f"no display for Tk: {exc}")
 
     script = _tk_subprocess_preamble(pin_sigint=True) + """
-import bz2, gc, re, sys, threading, typing, zlib, numpy as np, tkinter as tk, _tkinter
+import bz2, ctypes, gc, sys, threading, zlib, numpy as np, tkinter as tk, _tkinter
 from app import main as app_main
 from app.client import HandClient, ManualClock, SimLink
 
@@ -13347,8 +12512,20 @@ try:
 except Exception:
     _CQ_VEC = None
 
-# 5. Verify tk.Tcl() BEFORE first tk.Tk() works cleanly under macOS background Tk hook,
-#    and Tk/Toplevel start withdrawn on darwin.
+# 0. Verify obsolete heap-forensics subsystem symbols are completely removed.
+for removed in (
+    "_read_ptr_at",
+    "_read_pyobj_at",
+    "_scan_tk_ref",
+    "_has_unaccounted_opaque_tk_pin",
+    "_obj_has_tk_ref",
+    "_scrub_sys_last_tk",
+    "_TK_SCAN_KNOWN_NON_GC_TYPES",
+):
+    assert not hasattr(app_main, removed), f"obsolete forensics symbol still present: {removed}"
+
+# 1. Verify macOS background-only Tk hook supports tk.Tcl() before first tk.Tk(), and
+#    starts Tk / Toplevel windows withdrawn on darwin.
 t_pre = tk.Tcl()
 assert t_pre.eval("expr {6 * 7}") == "42"
 del t_pre
@@ -13366,402 +12543,456 @@ finally:
 
 gc.disable()
 orig_tk = tk.Tk
-tk_types = (
-    app_main.App,
-    tk.Misc,
-    tk.Variable,
-    tk.Image,
-    _tkinter.TkappType,
-    _tkinter.TkttType,
-    _tkinter.Tcl_Obj,
-)
 
-# 1. NEON-R30-1 & CARBON-R30-1: non-GC TkappType in flagsobj, scalar _array_converter,
-#    EvilStr structured ndarray/np.void (incl. nested subarray & align=False), pre-existing Tk,
-#    and unresolved target_ids on unknown opaque C objects.
-hook_calls = []
-ready = False
+def live_tk_names():
+    return [
+        type(o).__name__
+        for o in gc.get_objects()
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+    ]
 
-class TrackedStr(str):
-    def __hash__(self):
-        if ready:
-            hook_calls.append("hash")
-        return super().__hash__()
-    def __eq__(self, o):
-        if ready:
-            hook_calls.append("eq")
-        return super().__eq__(o)
+# 2. Process-global _tkinter.create is NEVER monkeypatched before, during, or after run_gui(),
+#    and a worker thread creating & collecting its own tk.Tcl() during run_gui() succeeds cleanly.
+orig_create = _tkinter.create
+create_checks = []
+worker_errs = []
+orig_app_init = app_main.App.__init__
 
-class BombMeta(type):
-    def __hash__(cls):
-        if ready:
-            hook_calls.append("meta_hash")
-            raise SystemExit(99)
-        return super().__hash__()
-    def __getattribute__(cls, name):
-        if ready and name not in ("__mro__",):
-            hook_calls.append(f"meta_getattr:{name}")
-            raise SystemExit(99)
-        return super().__getattribute__(name)
-    def __sizeof__(cls):
-        if ready:
-            hook_calls.append("meta_sizeof")
-            raise SystemExit(99)
-        return super().__sizeof__()
+def checked_app_init(self, *args, **kwargs):
+    create_checks.append(("app_init", _tkinter.create is orig_create))
+    return orig_app_init(self, *args, **kwargs)
 
-def mk_flags_tkapp():
-    sub = orig_tk()
-    arr = np.empty(1, dtype=object)
-    arr[0] = sub.tk
-    fl = arr.flags
-    tid = id(sub.tk)
-    sub.destroy()
-    del sub, arr
-    return ValueError(fl), tid
+class CreateCheckTk(orig_tk):
+    def __init__(self, *args, **kwargs):
+        create_checks.append(("tk_init_before", _tkinter.create is orig_create))
+        super().__init__(*args, **kwargs)
+        create_checks.append(("tk_init_after", _tkinter.create is orig_create))
 
-def mk_ac_tkapp():
-    sub = orig_tk()
-    ac = np._core._multiarray_umath._array_converter(sub.tk)
-    tid = id(sub.tk)
-    sub.destroy()
-    del sub
-    return ValueError(ac), tid
+    def mainloop(self, n=0):
+        create_checks.append(("mainloop_entry", _tkinter.create is orig_create))
+        def _inside():
+            create_checks.append(("mainloop_cb", _tkinter.create is orig_create))
+            def _worker_tcl():
+                try:
+                    t_w = tk.Tcl()
+                    assert t_w.eval("expr {1 + 1}") == "2"
+                    del t_w
+                    gc.collect()
+                except BaseException as exc:
+                    worker_errs.append(exc)
+            th = threading.Thread(target=_worker_tcl)
+            th.start()
+            th.join()
+            self.quit()
+        self.after(10, _inside)
+        return super().mainloop(n)
 
-def mk_es_tkapp(mode):
-    global ready
-    ready = False
-    sub = orig_tk()
-    tid = id(sub.tk)
-    if mode == "ndarray":
-        arr = np.empty(1, dtype=np.dtype([(TrackedStr("a"), object)]))
-        arr[0]["a"] = sub.tk
-        payload = arr
-    elif mode == "void":
-        arr = np.empty(1, dtype=np.dtype([(TrackedStr("a"), object)]))
-        arr[0]["a"] = sub.tk
-        payload = arr[0]
-        del arr
-    elif mode == "unaligned_subarray":
-        dt = np.dtype(
-            [("pad", np.uint8), (TrackedStr("sub"), np.dtype([(TrackedStr("g"), object)]), (2,))],
-            align=False,
+tk.Tk = CreateCheckTk
+app_main.App.__init__ = checked_app_init
+try:
+    link = SimLink(clock=ManualClock())
+    assert app_main.run_gui(HandClient(link), link, "r32-no-monkeypatch") == 0
+finally:
+    tk.Tk = orig_tk
+    app_main.App.__init__ = orig_app_init
+
+assert _tkinter.create is orig_create
+assert create_checks and all(ok for _, ok in create_checks), create_checks
+assert worker_errs == [], worker_errs
+assert live_tk_names() == [], live_tk_names()
+
+# 3. Opaque non-GC pins set in sys.last_* DURING run_gui() are unconditionally cleared on the
+#    GUI thread in O(1): zlib.decompressobj(zdict=...) & .copy(), buffered np.nditer with
+#    arr[0]=None, and PyCapsule holding root / self.tk / StringVar(self).
+PyCapsule_New = ctypes.pythonapi.PyCapsule_New
+PyCapsule_New.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+PyCapsule_New.restype = ctypes.py_object
+PyCapsule_GetPointer = ctypes.pythonapi.PyCapsule_GetPointer
+PyCapsule_GetPointer.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+PyCapsule_GetPointer.restype = ctypes.c_void_p
+Py_IncRef = ctypes.pythonapi.Py_IncRef
+Py_IncRef.argtypes = [ctypes.py_object]
+Py_DecRef = ctypes.pythonapi.Py_DecRef
+Py_DecRef.argtypes = [ctypes.c_void_p]
+
+@ctypes.PYFUNCTYPE(None, ctypes.c_void_p)
+def _CAP_DTOR(cap_ptr):
+    ptr = PyCapsule_GetPointer(cap_ptr, None)
+    if ptr:
+        Py_DecRef(ptr)
+
+def make_pycapsule(obj):
+    Py_IncRef(obj)
+    return PyCapsule_New(id(obj), None, ctypes.cast(_CAP_DTOR, ctypes.c_void_p))
+
+class Buf(bytearray):
+    pass
+
+class BytesSub(bytes):
+    pass
+
+def run_opaque_pin_case(kind):
+    class InjectOpaqueTk(orig_tk):
+        def mainloop(self, n=0):
+            def _inject():
+                if kind == "zlib_zdict_root":
+                    b = Buf(b"abc")
+                    b.pin = self
+                    holder = zlib.decompressobj(zdict=b)
+                elif kind == "zlib_zdict_copy_root":
+                    b = Buf(b"abc")
+                    b.pin = self
+                    holder = zlib.decompressobj(zdict=b).copy()
+                elif kind == "zlib_zdict_tkapp":
+                    b = Buf(b"abc")
+                    b.pin = self.tk
+                    holder = zlib.decompressobj(zdict=b)
+                elif kind == "zlib_zdict_bytessub":
+                    b = BytesSub(b"abc")
+                    b.pin = self
+                    holder = zlib.decompressobj(zdict=b)
+                elif kind == "zlib_zdict_memoryview":
+                    b = Buf(b"abc")
+                    b.pin = self.tk
+                    holder = zlib.decompressobj(zdict=memoryview(b))
+                elif kind == "zlib_zdict_np_metadata":
+                    arr = np.zeros(4, dtype=np.dtype(np.uint8, metadata={"w": self}))
+                    holder = zlib.decompressobj(zdict=arr)
+                elif kind == "nditer_buffered_root":
+                    arr = np.empty(4, dtype=object)
+                    arr[0] = self
+                    holder = np.nditer(
+                        arr[::2],
+                        flags=["buffered", "refs_ok"],
+                        op_flags=[["readonly", "contig", "aligned"]],
+                        buffersize=2,
+                    )
+                    arr[0] = None
+                    del arr
+                elif kind == "nditer_buffered_tkapp":
+                    arr = np.empty(4, dtype=object)
+                    arr[0] = self.tk
+                    holder = np.nditer(
+                        arr[::2],
+                        flags=["buffered", "refs_ok"],
+                        op_flags=[["readonly", "contig", "aligned"]],
+                        buffersize=2,
+                    )
+                    arr[0] = None
+                    del arr
+                elif kind == "pycapsule_root":
+                    holder = make_pycapsule(self)
+                elif kind == "pycapsule_tkapp":
+                    holder = make_pycapsule(self.tk)
+                elif kind == "pycapsule_stringvar":
+                    holder = make_pycapsule(tk.StringVar(master=self, value="pinned"))
+                else:
+                    raise AssertionError(kind)
+                exc = RuntimeError(holder)
+                sys.last_exc = sys.last_value = exc
+                sys.last_type = RuntimeError
+                sys.last_traceback = None
+            self.after(10, _inject)
+            self.after(25, self.quit)
+            return super().mainloop(n)
+
+    tk.Tk = InjectOpaqueTk
+    try:
+        link = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(link), link, f"r32-{kind}") == 0
+    finally:
+        tk.Tk = orig_tk
+
+    for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
+        assert not hasattr(sys, attr), f"{kind}: sys.{attr} was not cleared"
+    assert live_tk_names() == [], f"{kind}: leaked Tk/App objects: {live_tk_names()}"
+
+for kind in (
+    "zlib_zdict_root",
+    "zlib_zdict_copy_root",
+    "zlib_zdict_tkapp",
+    "zlib_zdict_bytessub",
+    "zlib_zdict_memoryview",
+    "zlib_zdict_np_metadata",
+    "nditer_buffered_root",
+    "nditer_buffered_tkapp",
+    "pycapsule_root",
+    "pycapsule_tkapp",
+    "pycapsule_stringvar",
+):
+    run_opaque_pin_case(kind)
+
+# 4. Pre-existing sys.last_* is preserved untouched across ALL R31 false-positive scenarios!
+def make_plain_with_tb():
+    try:
+        raise RuntimeError("pre-existing plain error")
+    except RuntimeError as exc:
+        return exc
+
+def build_preexisting_payloads(full=False):
+    items = [
+        ("bz2", RuntimeError(bz2.BZ2Compressor())),
+        ("plain_tb", make_plain_with_tb()),
+    ]
+    if full:
+        items.extend(
+            [
+                ("zlib_comp", RuntimeError(zlib.compressobj())),
+                ("np_flags", RuntimeError(np.zeros(2).flags)),
+                ("ac_123", RuntimeError(np._core._multiarray_umath._array_converter([123]))),
+            ]
         )
-        arr = np.empty((2, 2), dtype=dt)
-        arr[1, 0]["sub"][1]["g"] = sub.tk
-        payload = arr[::-1, :]
-    else:
-        raise AssertionError(mode)
-    sub.destroy()
-    del sub
-    ready = True
-    return ValueError(payload), tid
-
-for maker in (mk_flags_tkapp, mk_ac_tkapp):
-    exc, tid = maker()
-    assert app_main._scan_tk_ref((exc,), tk_types, {tid}) == (True, False)
-    assert app_main._obj_has_tk_ref((exc,), tk_types, {tid}) is True
-    sys.last_exc = sys.last_value = exc
-    sys.last_type, sys.last_traceback = ValueError, None
-    del exc
-    assert app_main._scrub_sys_last_tk(tk) is True
-    assert not hasattr(sys, "last_exc")
-
-for mode in ("ndarray", "void", "unaligned_subarray"):
-    hook_calls.clear()
-    exc, tid = mk_es_tkapp(mode)
-    assert app_main._scan_tk_ref((exc,), tk_types, {tid}) == (True, False), mode
-    assert hook_calls == [], (mode, hook_calls)
-    sys.last_exc = sys.last_value = exc
-    sys.last_type, sys.last_traceback = ValueError, None
-    del exc
-    assert app_main._scrub_sys_last_tk(tk) is True, mode
-    assert not hasattr(sys, "last_exc")
-ready = False
-
-# Unrelated np.zeros(2).flags and EvilStr structured ndarray/np.void stay (False, False) with zero hooks
-es_safe = np.empty(1, dtype=np.dtype([(TrackedStr("s"), object)]))
-es_safe[0]["s"] = "safe"
-es_safe_v = es_safe[0]
-ready = True
-for pl in (np.zeros(2).flags, es_safe, es_safe_v):
-    hook_calls.clear()
-    exc = RuntimeError(pl)
-    sys.last_exc = sys.last_value = exc
-    sys.last_type, sys.last_traceback = RuntimeError, None
-    assert app_main._scan_tk_ref((exc,), tk_types, set()) == (False, False)
-    assert app_main._scrub_sys_last_tk(tk) is False
-    assert sys.last_exc is exc
-    assert hook_calls == [], hook_calls
-ready = False
-del es_safe, es_safe_v, pl, exc
+    if _CQ_VEC is not None:
+        items.append(("cq_vec", RuntimeError(_CQ_VEC)))
+    return items
 
 class QuickTk(orig_tk):
     def mainloop(self, n=0):
         self.after(10, self.quit)
         return super().mainloop(n)
 
-# Pre-existing tk.Tk() created BEFORE run_gui() pinned via flags or _array_converter -> scrubbed!
-for maker in (mk_flags_tkapp, mk_ac_tkapp):
-    exc, _tid = maker()
-    sys.last_exc = sys.last_value = exc
-    sys.last_type, sys.last_traceback = ValueError, None
-    del exc
-    tk.Tk = QuickTk
-    try:
-        link = SimLink(clock=ManualClock())
-        assert app_main.run_gui(HandClient(link), link, "r31-pre-existing") == 0
-    finally:
-        tk.Tk = orig_tk
-    assert not hasattr(sys, "last_exc")
-
-# Unknown opaque C type (bz2.BZ2Compressor) with unresolved target_id fails closed in _obj_has_tk_ref
-assert app_main._scan_tk_ref((ValueError(bz2.BZ2Compressor()),), tk_types, {999_999_999}) == (False, True)
-assert app_main._obj_has_tk_ref((ValueError(bz2.BZ2Compressor()),), tk_types, {999_999_999}) is True
-
-# 2. OPUS-R30-1: All 11+ CPython tp_traverse omissions (unit + E2E off-thread GC + HostileMeta zero hooks)
-class StrSub(str):
-    pass
-
-class EvilBA(bytearray):
-    pass
-
-def make_opus_carrier(kind, target):
-    if kind == "sre_scanner_bytes":
-        ba = EvilBA(b"world")
-        ba.w = target
-        return re.compile(b"w").scanner(ba)
-    s = StrSub("Carrier")
-    s.w = target
-    if kind == "type_name":
-        C = type("Tmp", (), {})
-        C.__name__ = s
-        return C
-    if kind == "type_qualname":
-        C = type("Tmp", (), {})
-        C.__qualname__ = s
-        return C
-    if kind == "type_new_qualname":
-        return type("Tmp", (), {"__qualname__": s})
-    if kind == "type_slots":
-        C = type("Tmp", (), {"__slots__": (s,)})
-        del C.__slots__
-        return C
-    if kind == "type_slots_delattr":
-        C = type("Tmp", (), {"__slots__": (s,)})
-        del C.__slots__
-        delattr(C, s)
-        return C
-    if kind == "typevar_name":
-        return typing.TypeVar(s)
-    if kind == "paramspec_name":
-        return typing.ParamSpec(s)
-    if kind == "typevartuple_name":
-        return typing.TypeVarTuple(s)
-    if kind == "typealias_name":
-        return typing.TypeAliasType(s, int)
-    if kind == "re_finditer_string":
-        return re.finditer("C", s)
-    if kind == "pattern_scanner_string":
-        return re.compile("C").scanner(s)
-    raise AssertionError(kind)
-
-opus_kinds = [
-    "type_name",
-    "type_qualname",
-    "type_new_qualname",
-    "type_slots",
-    "type_slots_delattr",
-    "typevar_name",
-    "paramspec_name",
-    "typevartuple_name",
-    "typealias_name",
-    "re_finditer_string",
-    "pattern_scanner_string",
-    "sre_scanner_bytes",
-]
-
-def run_opus_unit():
-    global ready
-    r = orig_tk()
-    try:
-        tids = {id(r), id(r.tk)}
-        for tgt in (r, r.tk):
-            for k in opus_kinds:
-                carrier = make_opus_carrier(k, tgt)
-                assert app_main._scan_tk_ref((ValueError(carrier),), tk_types, tids) == (True, False), (k, type(tgt))
-        # Also verify heap type with HostileMeta executes zero metaclass hooks while still finding ht_slots!
-        s_hm = StrSub("hm_slot")
-        s_hm.w = r.tk
-        C_hm = BombMeta("HmCls", (), {"__slots__": (s_hm,)})
-        del C_hm.__slots__
-        hook_calls.clear()
-        ready = True
-        try:
-            assert app_main._scan_tk_ref((ValueError(C_hm),), tk_types, tids) == (True, False)
-            assert hook_calls == [], hook_calls
-        finally:
-            ready = False
-    finally:
-        r.destroy()
-        del r
-
-run_opus_unit()
-gc.collect()
-
-for k in opus_kinds:
-    for use_tkapp in (False, True):
-        class OpusInjectTk(orig_tk):
-            def mainloop(self, n=0):
-                def _inj():
-                    exc = ValueError(make_opus_carrier(k, self.tk if use_tkapp else self))
-                    sys.last_exc = sys.last_value = exc
-                    sys.last_type, sys.last_traceback = ValueError, None
-                self.after(5, _inj)
-                self.after(15, self.quit)
-                return super().mainloop(n)
-        tk.Tk = OpusInjectTk
+def assert_preserved_across_run(label, tk_cls=QuickTk, *, expect_exc=None, full=False):
+    for pl_name, exc in build_preexisting_payloads(full=full):
+        orig_tb = BaseException.__traceback__.__get__(exc)
+        sys.last_exc = sys.last_value = exc
+        sys.last_type = type(exc)
+        sys.last_traceback = orig_tb
+        tk.Tk = tk_cls
+        caught = None
         try:
             link = SimLink(clock=ManualClock())
-            assert app_main.run_gui(HandClient(link), link, f"r31-opus-{k}") == 0
+            rc = app_main.run_gui(HandClient(link), link, f"r32-pres-{label}-{pl_name}")
+            if expect_exc is None:
+                assert rc == 0, rc
+        except RuntimeError as e:
+            caught = e
         finally:
             tk.Tk = orig_tk
-        assert not hasattr(sys, "last_exc"), (k, use_tkapp)
+        if expect_exc is not None:
+            assert caught is not None and caught.args[0] == expect_exc, (label, caught)
+            del caught
+        assert sys.last_exc is exc, f"{label}/{pl_name}: sys.last_exc clobbered"
+        assert sys.last_value is exc, f"{label}/{pl_name}: sys.last_value clobbered"
+        assert sys.last_type is type(exc), f"{label}/{pl_name}: sys.last_type clobbered"
+        assert sys.last_traceback is orig_tb, f"{label}/{pl_name}: sys.last_traceback clobbered"
 
-# 3. OPUS-R30-2: cross-thread Tcl() & mid-session chained _tkinter.create wrapper
-worker_errs = []
-
-class CrossThreadTclTk(orig_tk):
-    def mainloop(self, n=0):
-        def _spawn():
-            def _w():
-                try:
-                    t_worker = tk.Tcl()
-                    assert t_worker.eval("expr {1 + 1}") == "2"
-                    del t_worker
-                    gc.collect()
-                except BaseException as e:
-                    worker_errs.append(e)
-            th = threading.Thread(target=_w)
-            th.start()
-            th.join()
-            self.quit()
-        self.after(10, _spawn)
-        return super().mainloop(n)
-
-tk.Tk = CrossThreadTclTk
-try:
-    link = SimLink(clock=ManualClock())
-    assert app_main.run_gui(HandClient(link), link, "r31-cross-thread-tcl") == 0
-finally:
-    tk.Tk = orig_tk
-assert worker_errs == [], worker_errs
-
-orig_create_saved = _tkinter.create
-chain_calls = []
-
-class ChainWrapperTk(orig_tk):
-    def mainloop(self, n=0):
-        def _install():
-            prev = _tkinter.create
-            def chained(*a, **kw):
-                chain_calls.append(1)
-                return prev(*a, **kw)
-            _tkinter.create = chained
-            self.quit()
-        self.after(10, _install)
-        return super().mainloop(n)
-
-tk.Tk = ChainWrapperTk
-try:
-    link = SimLink(clock=ManualClock())
-    assert app_main.run_gui(HandClient(link), link, "r31-chained-create") == 0
-finally:
-    tk.Tk = orig_tk
-try:
-    t_after = tk.Tcl()
-    assert t_after.eval("expr {2 + 2}") == "4"
-    del t_after
-    r_after = orig_tk()
-    r_after.destroy()
-    del r_after
-    assert len(chain_calls) >= 2
-finally:
-    _tkinter.create = orig_create_saved
-gc.collect()
-
-# 4. NEON-R30-2 & CARBON-R30-2: preserve unrelated sys.last_* (incl. zlib, flags,
-#    _array_converter([123]), opaque bz2, and cq.Vector) with live Tk windows & escaping body_exc.
-preserve_payloads = [
-    ("zlib", zlib.compressobj()),
-    ("flags", np.zeros(2).flags),
-    ("ac_123", np._core._multiarray_umath._array_converter([123])),
-    ("bz2_opaque", bz2.BZ2Compressor()),
-]
-if _CQ_VEC is not None:
-    preserve_payloads.append(("cq.Vector", _CQ_VEC))
-
+# 4a. Live global & local tk.Tk() with Button/Scale/StringVar trace
 GLOBAL_LIVE_ROOT = orig_tk()
 GLOBAL_LIVE_BTN = tk.Button(GLOBAL_LIVE_ROOT, command=lambda: None)
 GLOBAL_LIVE_SCALE = tk.Scale(GLOBAL_LIVE_ROOT, command=lambda _v: None)
 GLOBAL_LIVE_SV = tk.StringVar(master=GLOBAL_LIVE_ROOT, value="v")
 GLOBAL_LIVE_TRACE = GLOBAL_LIVE_SV.trace_add("write", lambda *_a: None)
 try:
-    for lbl, pl in preserve_payloads:
-        exc = RuntimeError(pl)
-        sys.last_exc = sys.last_value = exc
-        sys.last_type, sys.last_traceback = RuntimeError, None
-        assert app_main._scrub_sys_last_tk(tk) is False, f"NEON-R30-2 direct scrub false pos on {lbl}"
-        assert sys.last_exc is exc
-
-    def run_with_caller_local_live_tk():
-        other_local_root = orig_tk()
-        other_local_btn = tk.Button(other_local_root, command=lambda: None)
+    def _with_local_live_tk():
+        local_root = orig_tk()
+        local_btn = tk.Button(local_root, command=lambda: None)
         try:
-            for lbl, pl in preserve_payloads:
-                exc = RuntimeError(pl)
-                sys.last_exc = sys.last_value = exc
-                sys.last_type, sys.last_traceback = RuntimeError, None
-                tk.Tk = QuickTk
-                try:
-                    link = SimLink(clock=ManualClock())
-                    assert app_main.run_gui(HandClient(link), link, "r31-live-other") == 0
-                finally:
-                    tk.Tk = orig_tk
-                assert sys.last_exc is exc, f"CARBON-R30-2/NEON-R30-2 run_gui false pos on {lbl}"
+            assert_preserved_across_run("live_tk", full=True)
         finally:
-            other_local_root.destroy()
-            del other_local_btn, other_local_root
-
-    run_with_caller_local_live_tk()
+            local_root.destroy()
+            del local_btn, local_root
+    _with_local_live_tk()
 finally:
     GLOBAL_LIVE_SV.trace_remove("write", GLOBAL_LIVE_TRACE)
     GLOBAL_LIVE_ROOT.destroy()
     del GLOBAL_LIVE_BTN, GLOBAL_LIVE_SCALE, GLOBAL_LIVE_SV, GLOBAL_LIVE_ROOT
 gc.collect()
 
-class BombTitleTk(orig_tk):
-    def title(self, string=None):
-        raise RuntimeError("title boom", self)
+# 4b. Live tk.Tcl() + register()/createcommand() AND live tk.Tcl() + StringVar.trace_add()
+G_TCL = tk.Tcl()
+G_TCL_REG = G_TCL.register(lambda: "ok")
+G_TCL.createcommand("r32_cmd", lambda: 1)
+G_TCL_SV = tk.StringVar(master=G_TCL, value="tcl")
+G_TCL_TR = G_TCL_SV.trace_add("write", lambda *_a: None)
+try:
+    def _with_local_tcl():
+        local_tcl = tk.Tcl()
+        assert_preserved_across_run("live_tcl")
+        del local_tcl
+    _with_local_tcl()
+finally:
+    G_TCL_SV.trace_remove("write", G_TCL_TR)
+    G_TCL.deletecommand(G_TCL_REG)
+    G_TCL.tk.deletecommand("r32_cmd")
+    del G_TCL_SV, G_TCL_REG, G_TCL
+gc.collect()
 
-for lbl, pl in preserve_payloads:
-    exc = RuntimeError(pl)
-    sys.last_exc = sys.last_value = exc
-    sys.last_type, sys.last_traceback = RuntimeError, None
-    tk.Tk = BombTitleTk
-    caught = None
+# 4c. Coexisting live App(other_root, ...)
+r_ap = orig_tk()
+lk_ap = SimLink(clock=ManualClock())
+other_app = app_main.App(r_ap, HandClient(lk_ap), lk_ap)
+try:
+    assert_preserved_across_run("coexisting_app")
+finally:
+    other_app.close()
+    del other_app, r_ap, lk_ap
+gc.collect()
+
+# 4d. Live _tkinter.TkttType timer
+r_tt = orig_tk()
+tt = r_tt.tk.createtimerhandler(60000, lambda: None)
+try:
+    assert_preserved_across_run("live_tktt")
+finally:
+    tt.deletetimerhandler()
+    r_tt.destroy()
+    del tt, r_tt
+gc.collect()
+
+# 4e. Caller local holding destroyed tk.Tk() (both pre-existing and captured from session)
+def _check_caller_local_destroyed_tk():
+    old_root = orig_tk()
+    old_root.destroy()
+    held = []
+    class KeepLocalTk(orig_tk):
+        def mainloop(self, n=0):
+            held.append(self)
+            self.after(10, self.quit)
+            return super().mainloop(n)
     try:
-        link = SimLink(clock=ManualClock())
-        app_main.run_gui(HandClient(link), link, "r31-esc-boom")
-    except RuntimeError as e:
-        caught = e
+        assert_preserved_across_run("caller_local_destroyed", tk_cls=KeepLocalTk)
     finally:
-        tk.Tk = orig_tk
-    assert caught is not None and caught.args[0] == "title boom"
-    assert sys.last_exc is exc, f"CARBON-R30-2 Probe ESC false pos on {lbl}"
-    del caught
-    gc.collect()
+        held.clear()
+        del old_root
+_check_caller_local_destroyed_tk()
+gc.collect()
 
-# Off-thread worker release -> must exit 0 with zero Tcl_AsyncDelete!
+# 4f. Escaping RuntimeError("boom", self.tk) and RuntimeError("boom", self)
+class BombTitleTkapp(orig_tk):
+    def title(self, string=None):
+        raise RuntimeError("boom", self.tk)
+
+class BombTitleRoot(orig_tk):
+    def title(self, string=None):
+        raise RuntimeError("boom", self)
+
+assert_preserved_across_run("escaping_tkapp", tk_cls=BombTitleTkapp, expect_exc="boom", full=True)
+assert_preserved_across_run("escaping_root", tk_cls=BombTitleRoot, expect_exc="boom")
+gc.collect()
+
+# 4g. GLOBAL_TUP = ("tag", tk_ref) and GLOBAL_DICT = {"k": tk_ref} (untracked after gc.collect())
+GLOBAL_TUP = None
+GLOBAL_DICT = None
+class GlobalUntrackedTk(orig_tk):
+    def mainloop(self, n=0):
+        global GLOBAL_TUP, GLOBAL_DICT
+        GLOBAL_TUP = ("tag", self.tk)
+        GLOBAL_DICT = {"k": self.tk, "r": self}
+        gc.collect()
+        self.after(10, self.quit)
+        return super().mainloop(n)
+
+try:
+    assert_preserved_across_run("global_tup_dict", tk_cls=GlobalUntrackedTk)
+finally:
+    GLOBAL_TUP = None
+    GLOBAL_DICT = None
+gc.collect()
+
+# 4h. Partial update during run_gui(): unchanged sys.last_exc stays preserved while
+#     changed sys.last_value/last_type/last_traceback are cleared & deleted on the GUI thread.
+sentinel_pre = ValueError("pre-existing sentinel")
+sys.last_exc = sentinel_pre
+sys.last_value = sentinel_pre
+sys.last_type = ValueError
+sys.last_traceback = None
+
+class PartialUpdateTk(orig_tk):
+    def mainloop(self, n=0):
+        def _inj():
+            e = RuntimeError(self)
+            sys.last_value = e
+            sys.last_type = RuntimeError
+            sys.last_traceback = e.__traceback__
+        self.after(10, _inj)
+        self.after(25, self.quit)
+        return super().mainloop(n)
+
+tk.Tk = PartialUpdateTk
+try:
+    link = SimLink(clock=ManualClock())
+    assert app_main.run_gui(HandClient(link), link, "r32-partial-update") == 0
+finally:
+    tk.Tk = orig_tk
+assert sys.last_exc is sentinel_pre
+assert not hasattr(sys, "last_value")
+assert not hasattr(sys, "last_type")
+assert live_tk_names() == [], live_tk_names()
+
+# 5. OPUS-R31-4 (K2): Zero user __eq__/__hash__ hooks in _clear_exc_frames,
+#    _record_detached_tb_note, and @_clear_app_exc on EvilKey2(str) colliding with "__notes__".
+k2_calls = []
+k2_armed = False
+
+class EvilKey2(str):
+    def __hash__(self):
+        if k2_armed:
+            k2_calls.append("EvilKey2.__hash__")
+        return hash("__notes__")
+
+    def __eq__(self, other):
+        if k2_armed:
+            k2_calls.append(("EvilKey2.__eq__", other))
+        return False
+
+# 5a. Absent "__notes__" + colliding EvilKey2 (exact Opus K2 reproducer)
+try:
+    raise RuntimeError("k2-absent")
+except RuntimeError as e_k2:
+    e_k2.__dict__[EvilKey2("collide_absent")] = 1
+    k2_calls.clear()
+    k2_armed = True
+    try:
+        app_main._clear_exc_frames(e_k2)
+    finally:
+        k2_armed = False
+    assert k2_calls == [], f"OPUS-R31-4 K2 absent hook leaked: {k2_calls}"
+    assert BaseException.__traceback__.__get__(e_k2) is None
+
+# 5b. Existing exact "__notes__" list + colliding EvilKey2 -> note preserved AND zero hooks!
+try:
+    raise RuntimeError("k2-present")
+except RuntimeError as e_k2p:
+    e_k2p.__dict__["__notes__"] = ["user note"]
+    e_k2p.__dict__[EvilKey2("collide_present")] = 1
+    k2_calls.clear()
+    k2_armed = True
+    try:
+        app_main._clear_exc_frames(e_k2p)
+    finally:
+        k2_armed = False
+    assert k2_calls == [], f"OPUS-R31-4 K2 present hook leaked: {k2_calls}"
+    assert BaseException.__traceback__.__get__(e_k2p) is None
+    assert e_k2p.__notes__[0] == "user note" and len(e_k2p.__notes__) == 2
+
+# 5c. Through @_clear_app_exc on App.step() -> zero hooks, zero leaked Tk/App!
+r_k2 = orig_tk()
+lk_k2 = SimLink(clock=ManualClock())
+app_k2 = app_main.App(r_k2, HandClient(lk_k2), lk_k2)
+err_k2_step = RuntimeError("k2-app-step")
+err_k2_step.__dict__[EvilKey2("collide_step")] = 1
+def bad_poll_k2():
+    raise err_k2_step
+app_k2.link.poll = bad_poll_k2
+k2_calls.clear()
+k2_armed = True
+caught_k2 = None
+try:
+    try:
+        app_k2.step()
+    except RuntimeError as got:
+        caught_k2 = got
+finally:
+    k2_armed = False
+    app_k2._cancel_tick()
+    r_k2.destroy()
+    del app_k2, r_k2, lk_k2, bad_poll_k2, err_k2_step
+    gc.collect()
+assert caught_k2 is not None
+assert k2_calls == [], f"OPUS-R31-4 K2 App.step hook leaked: {k2_calls}"
+assert live_tk_names() == [], live_tk_names()
+
+# Final worker-thread GC drop -> must exit 0 with zero Tcl_AsyncDelete!
 def worker():
     for attr in ("last_type", "last_value", "last_traceback", "last_exc"):
         if hasattr(sys, attr):
@@ -13771,16 +13002,152 @@ def worker():
 th = threading.Thread(target=worker)
 th.start()
 th.join()
+del caught_k2
+gc.collect()
 """
     res = subprocess.run(
         [sys.executable, "-B", "-c", script],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=180,
     )
     assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
     assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
 
 
+def test_r32_concurrent_evilstr_ndarray_mutation_during_teardown_pythonmalloc_debug() -> None:
+    """OPUS-R31-2 & OPUS-R31-3: Under PYTHONMALLOC=debug with a tight switch interval, a
+    background thread concurrently mutating an EvilStr-keyed structured ndarray in sys.last_*
+    during run_gui() teardown (both pre-existing and session-injected) must exit 0 with zero
+    segfault/bus error, zero EvilStr hooks, and zero Tcl_AsyncDelete."""
+    import os
+    import sys
 
+    pytest.importorskip("numpy")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    script = _tk_subprocess_preamble(pin_sigint=True) + """
+import gc, sys, threading, numpy as np, tkinter as tk, _tkinter
+from app import main as app_main
+from app.client import HandClient, ManualClock, SimLink
+
+sys.setswitchinterval(1e-6)
+orig_tk = tk.Tk
+main_ident = threading.get_ident()
+
+evil_main_calls = []
+evil_armed = False
+
+class EvilStr(str):
+    def __hash__(self):
+        if evil_armed and threading.get_ident() == main_ident:
+            evil_main_calls.append("hash")
+        return super().__hash__()
+
+    def __eq__(self, other):
+        if evil_armed and threading.get_ident() == main_ident:
+            evil_main_calls.append("eq")
+        return super().__eq__(other)
+
+class Victim:
+    pass
+
+dt = np.dtype([(EvilStr("x"), object)])
+arr = np.empty(1, dtype=dt)
+arr[0] = (Victim(),)
+
+stop = threading.Event()
+iters = [0]
+
+def mutator():
+    while not stop.is_set():
+        arr[0] = (Victim(),)
+        iters[0] += 1
+
+class QuickTk(orig_tk):
+    def mainloop(self, n=0):
+        self.after(5, self.quit)
+        return super().mainloop(n)
+
+class InjectArrTk(orig_tk):
+    def mainloop(self, n=0):
+        def _inj():
+            exc = RuntimeError(arr, arr[0])
+            sys.last_exc = sys.last_value = exc
+            sys.last_type = RuntimeError
+            sys.last_traceback = None
+        self.after(2, _inj)
+        self.after(8, self.quit)
+        return super().mainloop(n)
+
+th = threading.Thread(target=mutator)
+th.start()
+try:
+    evil_armed = True
+    # 1. Pre-existing EvilStr structured ndarray in sys.last_exc during concurrent mutation
+    pre_exc = RuntimeError(arr)
+    sys.last_exc = sys.last_value = pre_exc
+    sys.last_type = RuntimeError
+    sys.last_traceback = None
+    tk.Tk = QuickTk
+    for i in range(5):
+        link = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(link), link, f"r32-uaf-pre-{i}") == 0
+        assert sys.last_exc is pre_exc
+
+    for attr in ("last_exc", "last_value", "last_traceback", "last_type"):
+        if hasattr(sys, attr):
+            delattr(sys, attr)
+
+    # 2. Session-injected EvilStr structured ndarray + void scalar during concurrent mutation
+    tk.Tk = InjectArrTk
+    for i in range(5):
+        link = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(link), link, f"r32-uaf-inj-{i}") == 0
+        assert not hasattr(sys, "last_exc")
+finally:
+    evil_armed = False
+    tk.Tk = orig_tk
+    stop.set()
+    th.join()
+
+assert iters[0] > 0, iters
+assert evil_main_calls == [], f"EvilStr hooks ran on GUI thread during teardown: {evil_main_calls}"
+live = [
+    type(o).__name__
+    for o in gc.get_objects()
+    if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, _tkinter.TkappType, app_main.App))
+]
+assert live == [], f"leaked Tk/App objects: {live}"
+
+def worker():
+    for attr in ("last_type", "last_value", "last_traceback", "last_exc"):
+        if hasattr(sys, attr):
+            delattr(sys, attr)
+    gc.collect()
+
+w = threading.Thread(target=worker)
+w.start()
+w.join()
+"""
+    env = dict(os.environ)
+    env["PYTHONMALLOC"] = "debug"
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr, res.stderr
