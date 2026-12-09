@@ -317,8 +317,8 @@ def test_roll_joint_can_be_assembled_from_above_and_from_outside(forearm_cad):
     for x, y in forearm.end_boss_xy():  # no hole and no counterbore opens downward any more
         assert overlap(hub, zcyl(1.0, hub_z0, hub_z0 + 2.0, x, y)) == pytest.approx(math.pi * 2.0, rel=0.02)
     z, r_post = forearm.HUB_SCREW_Z, forearm.R_IN - P.HUB_POST_FIT
-    assert z - P.M3_HEAD_D / 2 >= z_end  # the screw heads stand above the roll base's rim
-    others = {**forearm.forearm_items(forearm_cad), **forearm.fixed_items(forearm_cad)}
+    assert z - P.M3_HEAD_D / 2 >= forearm.BASE_Z1 + 1.0  # the screw heads stand well clear above the lowered roll base rim (NEON-R16-2)
+    others = {k: v for k, v in {**forearm.forearm_items(forearm_cad), **forearm.fixed_items(forearm_cad)}.items() if k != "hub_screw_heads"}
     for angle in forearm.boss_angles():
         shaft = forearm._radial(angle, P.M3_CLEAR / 2 - 0.05, forearm.R_IN - 0.05, forearm.R_OUT + 0.5, z)
         assert all(overlap(s, shaft) == pytest.approx(0.0, abs=1e-6) for s in shells), f"no screw hole through the shell at {angle}"

@@ -23,9 +23,9 @@ pinky,pinky_distal,pinky/pinky_distal.stl,1,PETG,12.78,11.50,18.08,1518
 pinky,pinky_coupler,pinky/pinky_coupler.stl,1,PETG,0.80,3.15,23.10,34
 pinky,pinky_pad,pinky/pinky_pad.stl,1,TPU 95A,8.90,2.41,5.40,77
 pinky,knuckle_pinky,pinky/knuckle_pinky.stl,1,PETG,15.00,13.50,24.80,2248
-palm,palm,palm/palm.stl,1,PETG,84.00,28.00,97.93,66357
+palm,palm,palm/palm.stl,1,PETG,84.00,28.00,97.93,66717
 palm,palm_cover,palm/palm_cover.stl,1,PETG,79.40,2.00,65.40,10349
-thumb,thumb_base,thumb/thumb_base.stl,1,PETG,29.55,32.55,43.70,12701
+thumb,thumb_base,thumb/thumb_base.stl,1,PETG,29.55,32.55,43.70,12553
 thumb,thumb_pinion,thumb/thumb_pinion.stl,1,PETG,18.00,18.00,13.00,2091
 thumb,thumb_rotor,thumb/thumb_rotor.stl,1,PETG,30.42,20.79,32.41,5846
 thumb,thumb_metacarpal,thumb/thumb_metacarpal.stl,1,PETG,18.82,16.84,46.81,7377
@@ -52,5 +52,5 @@ forearm,wrist_yaw_bracket_ulnar,forearm/wrist_yaw_bracket_ulnar.stl,1,PETG,10.34
 forearm,wrist_sheave_single,forearm/wrist_sheave_single.stl,2,PETG,15.60,15.60,3.10,431
 forearm,wrist_sheave_double,forearm/wrist_sheave_double.stl,2,PETG,15.60,15.60,3.80,443
 forearm,roll_hub,forearm/roll_hub.stl,1,PETG,80.60,80.60,28.80,47090
-forearm,roll_base,forearm/roll_base.stl,1,PETG,86.00,86.00,70.00,68157
+forearm,roll_base,forearm/roll_base.stl,1,PETG,86.00,86.00,68.00,66897
 forearm,roll_coil_floor,forearm/roll_coil_floor.stl,1,PETG,80.60,80.60,1.60,2775

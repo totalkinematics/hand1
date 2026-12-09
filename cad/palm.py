@@ -151,6 +151,8 @@ def palm() -> cq.Workplane:
 
     cw = P.PALM_CAVITY_HALF_W
     body = body.cut(_box(-cw, cw, -ht + P.PALM_CAVITY_FLOOR, ht + 1, z0 + P.PALM_PROX_WALL, P.PALM_CAVITY_END_Z))
+    # Thicken the +X cavity wall inward over the thenar pocket roof so the shifted thumb-base M3 inserts keep >= MIN_WALL (NEON-R16-1).
+    body = body.union(_box(cw - P.PALM_THENAR_WALL_BOSS, cw + 0.5, P.THENAR_Y1, ht - P.PALM_COVER_T, z0 + P.PALM_PROX_WALL, P.THENAR_Z1))
     rw, (rz0, rz1) = P.PALM_RECESS_HALF_W, P.PALM_RECESS_Z
     body = body.cut(_box(-rw, rw, ht - P.PALM_COVER_T, ht + 1, rz0, rz1))
     body = body.cut(_box(P.THENAR_X0, hw + 1, -ht - 1, P.THENAR_Y1, z0 - 1, P.THENAR_Z1))

@@ -220,7 +220,7 @@ def test_screw_lengths_follow_from_the_cad():
         assert s.length in data.ISO_LENGTHS and s.count > 0
     d3 = P.M3_INSERT_DEPTH
     insert_len = data.bom_number(r"x ([\d.]+) mm", r"insert M3 ")
-    for key, grip in (("mount", P.WRIST_MOUNT_T), ("base", P.WRIST_BASE_T), ("thumb", P.THENAR_Y1 + P.PALM_THICKNESS / 2)):
+    for key, grip in (("mount", P.WRIST_MOUNT_T), ("base", P.WRIST_BASE_T), ("thumb", P.THENAR_Y1 + P.PALM_THICKNESS / 2 - P.THUMB_MOUNT_CBORE_DEPTH)):
         length = data.SCREWS[key].length
         assert grip + insert_len - 1.0 <= length <= grip + d3, f"{key}: M3 x {length} for a {grip} mm grip"
     assert data.SCREWS["ear"].length >= 2 * P.SHELL_EAR_T + P.SPINE_THICKNESS
@@ -695,12 +695,13 @@ def test_every_cross_reference_points_at_the_step_or_page_it_names(steps, commit
     # The bench rig is the wiring steps less the ribbon and the junction board, which need the roll base and the forearm (decisions E10).
     rig, ribbon, junction, hub, on = by_key["rig"], by_key["ribbon"], by_key["junction"], by_key["hub"], by_key["forearm-on"]
     first, last, coil = by_key["wire-first"], by_key["wire-last"], by_key["coil"]
-    # Audit 2026-12-07 (HAND1-CAD-BOM-GUIDE-8): wiring, ribbon prep, junction notice, flash and meter checks precede roll-base & forearm closure.
-    assert first.n < by_key["supply"].n < ribbon.n < junction.n < last.n < coil.n < hub.n < on.n
+    # Audit 2026-12-07 (HAND1-CAD-BOM-GUIDE-8, NEON-R16-3): wiring, ribbon prep, junction notice, flash and meter checks precede bolting roll_base, laying coil floor, bench wiring, hub & forearm closure.
+    roll_base = by_key["roll-base"]
+    assert first.n < by_key["supply"].n < ribbon.n < junction.n < last.n < roll_base.n < coil.n < hub.n < on.n
     assert f"step {first.n} to step {last.n}, but not step {ribbon.n} or step {junction.n}" in rig.text
     base = by_key["base-wiring"]
     assert f"step {ribbon.n}" in base.text and f"step {last.n}" in base.text and f"step {rig.n}" in base.text and "cup" not in base.text
-    assert coil.n < base.n < hub.n and f"step {ribbon.n}" in coil.text and "roll_coil_floor" in coil.printed
+    assert roll_base.n < coil.n < base.n < hub.n and f"step {ribbon.n}" in coil.text and "roll_coil_floor" in coil.printed
     # The ribbon cannot be wound, go through the hub's slot or reach the junction before those steps: its step says when each happens.
     for s in (coil, base, hub, on):
         assert f"(step {s.n})" in ribbon.text or f"at step {s.n}" in ribbon.text, s.title
@@ -977,15 +978,17 @@ def test_steps_list_the_tools_their_work_needs(steps, committed):
     assert {"Logic wiring", "Power lead and the servo bus", "Ribbon clock spring"} <= {s.title for s in shrink_steps}
     for use_needle in ("10 kω resistor", "12-to-16 awg fuse splice", "xt60 solder cups", "jumper"):
         assert use_needle in shrink_text, f"OPUS-R12-5: heat-shrink step text missing {use_needle!r}"
-    s_coil = by_title["Floor ring, supply pair and clock spring"]
-    assert "cutters" in s_coil.tools
+    s_coil = by_title["Roll servo, floor ring and clock spring"]
+    assert {"iron", "hex", "cutters"} <= set(s_coil.tools)
     sheaves = by_title["Sheaves into their forks"]
     assert "cut to" in sheaves.text and {"rotary", "eyes"} <= set(sheaves.tools)
     threads = sorted({s.thread for s in data.SCREWS.values()})
     assert threads == [2, 3, 4] and book.TOOLS["hex"][0] == "Hex keys for M2, M3 and M4 socket screws"
-    base = by_title["Bolt the base down and wire it"]
-    assert {"hex", "spanner", "drill", "driver", "strippers", "meter", "computer"} <= set(base.tools) and ("board", "1") in base.extra and "drill them to clear an M4 screw" in base.text
-    assert any(k in ("labels", "paint_pen") for k, _ in base.extra), "OPUS-R12-4: Step 64 missing marking tool"
+    roll_base = by_title["Bolt the base down"]
+    assert {"drill", "hex", "spanner"} <= set(roll_base.tools) and ("board", "1") in roll_base.extra and "drill them to clear an M4 screw" in roll_base.text
+    assert any(k in ("labels", "paint_pen") for k, _ in roll_base.extra), "OPUS-R12-4/NEON-R16-3: Step 62 missing marking tool"
+    base = by_title["Wire the bench board"]
+    assert {"driver", "strippers", "meter", "computer"} <= set(base.tools) and ("tape", "") in base.extra
     s_forearm_on = by_title["Forearm onto the hub"]
     assert {"hex", "iron", "cutters", "strippers"} <= set(s_forearm_on.tools)
     assert data.SCREWS["bench"].thread == 4 and "clears an M4 screw" in book.TOOLS["drill"][0]

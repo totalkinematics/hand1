@@ -285,7 +285,7 @@ def hardware(T: dict[str, np.ndarray]) -> list[tuple[str, float, np.ndarray]]:
     for x, y in P.WRIST_BOLTS:
         items.append(("hand", _m3_g(P.WRIST_MOUNT_T + P.M3_INSERT_DEPTH), hp(x, y, P.WRIST_TO_PALM)))
     for z in P.THUMB_MOUNT_Z:
-        items.append(("hand", _m3_g(P.THENAR_Y1 + ht + P.M3_INSERT_DEPTH), hp(P.THUMB_MOUNT_X, P.THENAR_Y1, z)))
+        items.append(("hand", _m3_g(P.THENAR_Y1 + ht - P.THUMB_MOUNT_CBORE_DEPTH + P.M3_INSERT_DEPTH), hp(P.THUMB_MOUNT_X, P.THENAR_Y1, z)))
     for x, z in P.PALM_COVER_SCREWS:
         items.append(("hand", _m2_g(P.PALM_COVER_T + P.M2_INSERT_DEPTH), hp(x, ht, z)))
     yaw_dowel = (P.WRIST_GIMBAL_OD / 2 - P.WRIST_BOSS_INNER_R) + P.KNUCKLE_GAP + P.WRIST_CHEEK_T

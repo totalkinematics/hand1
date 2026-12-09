@@ -68,7 +68,7 @@ def screws() -> list[Screw]:
     return [
         into_insert("cover", 2.0, P.PALM_COVER_T, len(P.PALM_COVER_SCREWS), "palm cover", "cover"),
         into_insert("mount", 3.0, P.WRIST_MOUNT_T, len(P.WRIST_BOLTS), "hand mount to palm", "plate"),
-        into_insert("thumb", 3.0, P.THENAR_Y1 + ht, len(P.THUMB_MOUNT_Z), "thumb base to palm", "block"),
+        into_insert("thumb", 3.0, P.THENAR_Y1 + ht - P.THUMB_MOUNT_CBORE_DEPTH, len(P.THUMB_MOUNT_Z), "thumb base to palm", "block"),
         through_nut("wrist_servo", 3.0, tab + P.SPINE_THICKNESS, 4 * len(P.WRIST_SERVO_JOINTS), "wrist servos to spine",
                     f"{_fmt(tab)} mm tab + {_fmt(P.SPINE_THICKNESS)} mm spine"),
         through_nut("fork", 3.0, 2 * P.WRIST_FORK_PAD_T + P.SPINE_THICKNESS, len(wrist_bay.cross_bolts()), "crossover forks to spine",

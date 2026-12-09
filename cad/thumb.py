@@ -309,6 +309,12 @@ def thumb_base() -> cq.Workplane:
     part = block.union(pillar).union(plate)
     for z in P.THUMB_MOUNT_Z:
         part = part.cut(_y_cyl(P.M3_CLEAR / 2, 3 * P.PALM_THICKNESS, x=P.THUMB_MOUNT_X, z=z))
+        # Palmar counterbore recesses ISO 4762 M3 x 16 heads 0.5 mm below y = -ht so thumb_rotor clears across J13 = 0..90 deg (NEON-R16-1).
+        part = part.cut(
+            cq.Workplane("XZ", origin=(P.THUMB_MOUNT_X, -ht + P.THUMB_MOUNT_CBORE_DEPTH, z))
+            .circle(P.THUMB_MOUNT_CBORE_D / 2)
+            .extrude(P.THUMB_MOUNT_CBORE_DEPTH + 0.5)
+        )
     depth = P.PIVOT_BEARING_W - P.BEARING_FLANGE_W
     for x in (ax, px):
         part = part.cut(_zcyl(P.AXLE_CLEAR_BORE / 2, z0 - 1.0, z1 + 1.0, x, ay))

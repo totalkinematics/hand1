@@ -135,7 +135,13 @@ PALM_CAVITY_HALF_W, PALM_CAVITY_FLOOR, PALM_CAVITY_END_Z = 34.0, 3.0, 95.0
 PALM_COVER_T, PALM_RECESS_HALF_W, PALM_RECESS_Z = 2.0, 40.0, (30.0, 96.0)
 PALM_COVER_SCREWS = ((37.0, 40.0), (-37.0, 40.0), (37.0, 90.0), (-37.0, 90.0))  # (x, z), M2
 THENAR_X0, THENAR_Y1, THENAR_Z1 = 26.0, 2.0, 70.0  # thumb-base pocket: x > X0, y < Y1, z < Z1
-THUMB_MOUNT_X, THUMB_MOUNT_Z = 38.0, (38.0, 62.0)  # M3 inserts in the pocket roof
+# Counterbored on thumb_base's palmar face (Ø6.2 x 3.5 mm) and shifted 0.8 mm inward to x = 37.2 mm
+# (with a 1.0 mm radial cavity wall boss in cad/palm.py) so both M3 x 16 ISO 4762 heads sit recessed
+# 0.5 mm inside y = -14.0 mm, clearing thumb_rotor by >= 1.54 mm across J13 = 0..90 deg while keeping
+# >= MIN_WALL (1.60 mm) around both thumb_base counterbores (1.70 mm +X) and palm inserts (2.10 mm -X; NEON-R16-1).
+THUMB_MOUNT_X, THUMB_MOUNT_Z = 37.2, (38.0, 62.0)  # M3 inserts in the pocket roof
+THUMB_MOUNT_CBORE_D, THUMB_MOUNT_CBORE_DEPTH = 6.2, 3.5  # palmar counterbore in thumb_base (M3_HEAD_D + 0.2)
+PALM_THENAR_WALL_BOSS = 1.0  # inward thickening of palm radial cavity wall around the two thumb M3 inserts
 WRIST_BOLTS = ((20.0, 7.0), (20.0, -7.0), (-20.0, 7.0), (-20.0, -7.0))  # (x, y), M3, proximal face
 # Palm arch (decisions M15): a shallow spherical hollow in the palmar face, midway between the ulnar edge
 # and the thenar pocket and over the middle of the cavity. Depth at the centre, radius of its outline.
@@ -492,6 +498,7 @@ LANE_OUTER_XY = ((26.9, 18.0), (24.8, 23.0), (22.0, 24.6))
 # Roll base (decisions M14): the MG996R turns the hub, which carries the forearm
 ROLL_HUB_T, ROLL_CLEAR = 8.0, 0.3  # hub thickness; radial running clearance in the base bore
 ROLL_BASE_WALL, ROLL_BASE_FLOOR = 2.4, 3.0
+ROLL_BASE_RIM_DROP = 2.0  # lowers roll_base top rim to FOREARM_END_Z - 2.0 so rotating radial M3 x 6 roll_hub heads clear by >= 2.00 mm at M3_HEAD_D=6.0 and >= 1.70 mm at -0.30 mm MG996R tolerance (NEON-R16-2)
 MG996R_HORN_D, MG996R_HORN_T = 22.0, 2.5  # stock round horn (nominal, measure yours)
 MG996R_HORN_SCREW_PCD, MG996R_HORN_SCREW_PILOT = 14.0, 1.8
 MG996R_POST_W = 7.0  # posts under the MG996R mounting tabs
@@ -535,7 +542,7 @@ STRIPBOARD_PITCH = 2.54
 JUNCTION_HOLES = (7, 10)
 JUNCTION_STACK = (1.0, 2.0, 1.6, 2.5, 14.0)
 JUNCTION_X, JUNCTION_Y, JUNCTION_Z = (8.0, 26.0), (0.2, 21.5), (7.0, 33.0)
-BASE_MOUNT_R, BASE_MOUNT_D, BASE_MOUNT_ANGLES = 36.0, 4.4, (60.0, 120.0, 240.0, 300.0)  # M4 to the bench
+BASE_MOUNT_R, BASE_MOUNT_D, BASE_MOUNT_ANGLES = 36.0, 4.4, (45.0, 135.0, 225.0, 315.0)  # M4 square pattern to the bench, clear of the 0/120/240 deg floor-ring ledges (NEON-R16-3)
 # Bench supply (decisions E6): Mean Well LRS-200-5, L x W x H from LRS-200-SPEC (2025-09-12, case 207,
 # tolerance +/-1 mm), read 2026-11-21. It lies flat on the bench on the cable-hole (-Y) side of the
 # roll base, long side across X, this far from the base wall so the leads can leave the hole and bend.

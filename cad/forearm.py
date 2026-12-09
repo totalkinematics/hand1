@@ -39,6 +39,7 @@ Z_TOP, Z_END = P.FOREARM_START_Z, P.FOREARM_END_Z
 BASE_R = P.FOREARM_BASE_DIAMETER / 2
 BASE_R_IN = BASE_R - P.ROLL_BASE_WALL
 BASE_Z0 = Z_END - P.FOREARM_BASE_LENGTH
+BASE_Z1 = Z_END - P.ROLL_BASE_RIM_DROP  # lowered cup rim clearing rotating radial M3 x 6 roll_hub heads (NEON-R16-2)
 FLOOR_Z = BASE_Z0 + P.ROLL_BASE_FLOOR
 HUB_Z0 = Z_END - P.ROLL_HUB_T
 MG996R_TOP = HUB_Z0 - P.ROLL_HUB_SPIGOT - P.HORN_GAP  # the hub's spigot reaches down to the horn (decisions E10)
@@ -1024,8 +1025,8 @@ def roll_hub() -> cq.Workplane:
 def roll_base() -> cq.Workplane:
     """Fixed cup: MG996R tab posts, the ledges the clock spring's floor ring rests on, the band's slot in the
     wall, the cable hole and the bench mounting holes."""
-    part = _zcyl(BASE_R, BASE_Z0, Z_END).cut(_zcyl(BASE_R_IN, FLOOR_Z, Z_END + 1.0))
-    clip = _zcyl(BASE_R_IN + 0.5, FLOOR_Z - 0.5, Z_END)
+    part = _zcyl(BASE_R, BASE_Z0, BASE_Z1).cut(_zcyl(BASE_R_IN, FLOOR_Z, BASE_Z1 + 1.0))
+    clip = _zcyl(BASE_R_IN + 0.5, FLOOR_Z - 0.5, BASE_Z1)
     s = P.MG996R
     tab_xs = [MG996R_X + d * s.hole_spacing / 2 for d in (1, -1)]
     pw = P.MG996R_POST_W / 2
@@ -1077,6 +1078,15 @@ def roll_servo_heads() -> cq.Workplane:
     return out
 
 
+def hub_screw_heads() -> cq.Workplane:
+    """The heads of the four rotating radial M3 x 6 hub shell screws, conservative P.M3_HEAD_D x P.M3_HEAD_H (NEON-R16-2)."""
+    out = None
+    for angle in boss_angles():
+        head = _radial(angle, P.M3_HEAD_D / 2, R_OUT, R_OUT + P.M3_HEAD_H, HUB_SCREW_Z)
+        out = head if out is None else out.union(head)
+    return out
+
+
 def junction_envelope() -> cq.Workplane:
     """The servo-lead junction in the forearm (decisions E10): stripboard, headers and the plugs on them."""
     (x0, x1), (y0, y1), (z0, z1) = P.JUNCTION_X, P.JUNCTION_Y, P.JUNCTION_Z
@@ -1124,6 +1134,7 @@ def forearm_items(parts: dict[str, cq.Workplane] | None = None) -> dict[str, cq.
     parts = parts or all_parts()
     items = {k: parts[k] for k in (*shell_pieces_names(), "forearm_spine", "roll_hub")}
     items["wrist_base"] = wrist_base()
+    items["hub_screw_heads"] = hub_screw_heads()
     items["junction"] = junction_envelope()
     for tier, side, col, z in slots():
         tag = f"t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"

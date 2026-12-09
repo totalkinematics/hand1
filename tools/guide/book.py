@@ -638,7 +638,7 @@ def _thumb() -> list[Step]:
              "the top face and one from the bottom, flanges out.", "assembly 6.1", printed=["thumb_base"], hw=[("bearing", 4)],
              tools=["press"], fig=s1),
         Step(3, "Thumb base into the palm", f"Bolt the thumb base into the thenar pocket with two {_screw_label('thumb')}s from the palmar "
-             f"face, tightened to {fmt(D.INSERT_TORQUE_NM, 2)} N·m. The base goes on before the gears: the rotor's hub sits in the hex key's "
+             f"face (heads recessed {fmt(P.THUMB_MOUNT_CBORE_DEPTH - P.M3_HEAD_H)} mm inside the Ø{fmt(P.THUMB_MOUNT_CBORE_D)} × {fmt(P.THUMB_MOUNT_CBORE_DEPTH)} mm counterbores so the rotor clears across J13), tightened to {fmt(D.INSERT_TORQUE_NM, 2)} N·m. The base goes on before the gears: the rotor's hub sits in the hex key's "
              "path to both screws.", "assembly 6.2, 3", hw=[("screw_thumb", len(P.THUMB_MOUNT_Z))], tools=["hex"], fig=s2),
         Step(3, "Pinion and rotor", f"First hand-ream both {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm chordal bores in loose <code>thumb_pinion</code> from the groove side with a straight-shank DIN 338 HSS wire drill (~30 mm; expose ≥ {fmt(P.PINION_REAM_MIN_EXPOSURE)} mm of the {fmt(P.SERVO_SPOOL_ANCHOR_BORE)} mm bit; keep the pin-vise nose outside the Ø{fmt(P.SPOOL_FLANGE_D)} drum) and verify a {fmt(P.TENDON_WIRE_DIAMETER)} mm wire passes cleanly. Then press a {fmt(P.BEARING_AXLE_D)} × {fmt(S.AXLE_LEN)} mm dowel, uncut, into each gear's blind axle bore "
              "until it stops (7 mm proud), and drop each dowel through the plate's bearings: its end sits ~0.2 mm inside the lower flange "
@@ -1359,12 +1359,13 @@ def _firm() -> str:
 
 def _roll_base() -> list[Step]:
     cup = V(52, 40)
-    s1 = build("s-roll-servo", new(["roll_base"]), [*each(S.post_inserts(), (0, 0, 18), start=(0, 0, 60)),
+    bolted = S.parts(["roll_base"]) + S.hw(S.bench_screws())
+    s1 = build("s-roll-servo", bolted, [*each(S.post_inserts(), (0, 0, 18), start=(0, 0, 60)),
                (nhw([(solids.roll_servo(), S.I4)], (0, 0, 84)), (0, 0, 30)), *each(S.roll_servo_screws(), (0, 0, 18), start=(0, 0, 118))],
-               cup, fit=HALF, max_scale=1.0)  # fmt: skip
-    base_old = S.parts(["roll_base"]) + S.hw(S.post_inserts() + [(solids.roll_servo(), S.I4)] + S.roll_servo_screws())
+               cup, fit=(90.0, 78.0), max_scale=1.0)  # fmt: skip
+    base_old = bolted + S.hw(S.post_inserts() + [(solids.roll_servo(), S.I4)] + S.roll_servo_screws())
     drop = (0, 0, 40)
-    s2 = build("s-roll-ring", base_old, [(new(["roll_coil_floor"], drop), drop)], cup, fit=HALF, max_scale=1.0)
+    s2 = build("s-roll-ring", base_old, [(new(["roll_coil_floor"], drop), drop)], cup, fit=(90.0, 78.0), max_scale=1.0)
     wired = base_old + S.parts(["roll_coil_floor"])
     up = (0, 0, 34)
     s3 = build("s-roll-hub", wired, [(new(["roll_hub"], up) + nhw(S.hub_inserts(), up), up)], cup, fit=HALF, max_scale=1.0,
@@ -1378,24 +1379,26 @@ def _roll_base() -> list[Step]:
     n_post, n_hub = len(F.roll_servo_holes()), len(F.boss_angles())
     slack = D.doc_num("wiring.md", r"leave at least (\d+) mm of slack")
     return [
-        Step(7, "Roll servo into the base", f"Press an M3 insert into each tab post under each of the servo's four tab holes. Stand the "
-             f"MG996R between the posts with its shaft on the roll axis and fix it with four {_screw_label('roll_servo')}s.", "assembly 10.1",
-             printed=["roll_base"], hw=[("insert_m3", n_post), ("mg996r", 1), ("screw_roll_servo", n_post)], tools=["iron", "hex"], fig=s1,
+        Step(7, "Bolt the base down", f"Mark the empty roll base's four floor holes (square pattern at r = {fmt(P.BASE_MOUNT_R)} mm, "
+             f"clear of the {len(P.ROLL_COIL_LEDGE_ANGLES)} floor-ring ledges) on a {fmt(P.BENCH_BOARD_T)} mm bench board, drill them to clear an M4 screw, "
+             f"and bolt the base down with four {_screw_label('bench')}s and nuts through its floor before the servo, floor ring or clock spring goes in.",
+             "assembly 10.1", printed=["roll_base"],
+             hw=[("screw_bench", len(P.BASE_MOUNT_ANGLES)), ("nut_m4", len(P.BASE_MOUNT_ANGLES))],
+             extra=[("board", "1"), ("labels", "")], tools=["drill", "hex", "spanner"], key="roll-base"),
+        Step(7, "Roll servo, floor ring and clock spring", f"Press an M3 insert into each tab post, stand the MG996R between the posts with its shaft "
+             f"on the roll axis and fix it with four {_screw_label('roll_servo')}s. Lay the floor ring on its {len(P.ROLL_COIL_LEDGE_ANGLES)} ledges over "
+             "the tab screws. Cut and feed the forearm supply pair, 16 AWG red and black twisted together, in through the base's cable hole, under the ring "
+             f"and up beside the servo, with at least {slack} mm of slack inside the base. Wind the band of [[ribbon]] {fmt(P.RIBBON_SPRING_TURNS, 2)} turns "
+             "on the ring, its lower lead out through the slot in the wall and its upper lead left free.", "assembly 10.2, 10.3, wiring 3.2, 3.4",
+             printed=["roll_coil_floor"], hw=[("insert_m3", n_post), ("mg996r", 1), ("screw_roll_servo", n_post)], extra=[("wire16", "")],
+             tools=["iron", "hex", "cutters"], fig=s1, more=[s2], full=True, key="coil",
              checks=[Check(f"Not checked on hardware: the MG996R's tab holes. The posts' inserts are {fmt(P.MG996R.hole_spacing)} mm apart "
                            f"along the tabs and {fmt(P.MG996R_HOLE_PITCH_W)} mm across. Hold your servo over the posts before you press the inserts.")]),
-        Step(7, "Floor ring, supply pair and clock spring", f"Lay the floor ring on its {len(P.ROLL_COIL_LEDGE_ANGLES)} ledges, over the servo's "
-             "tab screws. Cut and feed the forearm supply pair, 16 AWG red and black twisted together, in through the base's cable hole, under the ring and up beside "
-             f"the servo, with at least {slack} mm of slack inside the base. Wind the band of [[ribbon]] {fmt(P.RIBBON_SPRING_TURNS, 2)} turns "
-             "on the ring, its lower lead out through the slot in the wall and its upper lead left free.", "assembly 10.2, 10.3, wiring 3.2, 3.4",
-             printed=["roll_coil_floor"], extra=[("wire16", "")], tools=["cutters"], fig=s2, key="coil"),
-        Step(7, "Bolt the base down and wire it", f"Mark the base's four floor holes on a {fmt(P.BENCH_BOARD_T)} mm bench board, drill them to "
-             f"clear an M4 screw and bolt the base down with four {_screw_label('bench')}s and nuts through its floor. Stick the Pico, both "
-             "boards and the two lever connectors onto the board beside the base with foam tape, and move the wiring of [[wire-first]] to "
-             "[[wire-last]], first done on the bench for [[rig]], onto it. Lay the supply where [[supply]] says. Strip the supply pair's lower ends, put them into the "
-             "lever connectors and push the band's lower lead onto the boards' PWM pins as [[ribbon]] says, then do the meter checks again ([[wire-last]]).",
-             "assembly 10.4, wiring 3, 3.3, 4",
-             hw=[("screw_bench", len(P.BASE_MOUNT_ANGLES)), ("nut_m4", len(P.BASE_MOUNT_ANGLES))], extra=[("board", "1"), ("tape", ""), ("labels", "")],
-             tools=["hex", "spanner", "drill", "driver", "strippers", "meter", "computer"], key="base-wiring"),
+        Step(7, "Wire the bench board", "Stick the Pico, both boards and the two lever connectors onto the bench board beside the bolted base with foam tape, "
+             "and move the wiring of [[wire-first]] to [[wire-last]], first done on the bench for [[rig]], onto it. Lay the supply where [[supply]] says. "
+             "Strip the supply pair's lower ends, put them into the lever connectors and push the band's lower lead onto the boards' PWM pins as [[ribbon]] says, "
+             "then do the meter checks again ([[wire-last]]).", "assembly 10.4, wiring 3, 3.3, 4",
+             extra=[("tape", "")], tools=["driver", "strippers", "meter", "computer"], key="base-wiring"),
         Step(7, "Hub onto the roll servo", f"Before fitting the hub onto the servo spline, set the round horn in the hub's pocket and drive four "
              f"small screws from the servo bag up from the horn's underside into the four {fmt(P.MG996R_HORN_SCREW_PILOT)} mm PETG pilots, and press "
              "an M3 insert into each post from outside. With the servo centred, feed the band's upper lead up through the "
@@ -1459,7 +1462,7 @@ def _wiring() -> list[Step]:
         Step(7, "Ribbon clock spring", f"Cut a {cut} cm length off the ribbon, mark conductor 1's edge, peel two {width}-conductor bands off "
              f"that edge and stack them face to face. Leave about {lead} mm of lead at each end. On the lower lead, solder half a "
              "female-to-female jumper onto each signal conductor, sleeve each joint in heat-shrink and label it with its joint code: it goes onto "
-             "the boards' PWM pins, as the ribbon diagram gives them, when the base is bolted down ([[base-wiring]]). The band is wound in the "
+             "the boards' PWM pins, as the ribbon diagram gives them, when the bench board is wired ([[base-wiring]]). The band is wound in the "
              "base at [[coil]], goes up through the hub's slot ([[hub]]) and onto the junction board when the forearm goes on ([[forearm-on]]). "
              "Skip this step on the bench rig of [[rig]].", "wiring 3.2, 3.3",
              hw=[("ribbon", 1)], extra=[("jumpers", f"{(n_fore + 1) // 2} (cut in half)"), ("shrink", ""), ("solder", ""), ("labels", f"for {n_fore} leads")],

@@ -721,18 +721,18 @@ def print_plan(doc: Doc) -> None:
     # The batches take a page of their own: with the wrist's sheaves and the shells in two lengths they no longer fit under the last parts.
     reprint_notice = (
         "<div class=check style='margin-top:3mm;font-size:7.6pt;line-height:1.3'><b class=k>Reprint notice (upgrading from an earlier print run)</b>"
-        "If you already printed parts from an earlier revision of this repo, reprint these 31 updated STLs before assembly: "
+        "If you already printed parts from an earlier revision of this repo, reprint these 34 updated STLs before assembly: "
         "<code>forearm_shell_dorsal_hub</code>, <code>forearm_shell_dorsal_wrist</code>, <code>forearm_shell_palmar_hub</code>, <code>forearm_shell_palmar_wrist</code>, "
-        "<code>forearm_spine</code>, <code>servo_spool_cw</code> (7×), <code>servo_spool_ccw</code> (8×, replacing legacy <code>servo_spool</code>), "
+        "<code>forearm_spine</code>, <code>roll_base</code>, <code>servo_spool_cw</code> (7×), <code>servo_spool_ccw</code> (8×, replacing legacy <code>servo_spool</code>), "
         "<code>wrist_fork_dorsal</code>, <code>wrist_fork_palmar</code>, <code>wrist_pitch_spool</code>, "
         "<code>wrist_yaw_bracket_radial</code>, <code>wrist_yaw_bracket_ulnar</code>, <code>wrist_yaw_spool</code>, "
         "<code>wrist_base</code>, <code>wrist_hand_mount</code>, <code>wrist_ring</code>, "
-        "<code>thumb_pinion</code>, <code>thumb_metacarpal</code>, <code>thumb_proximal</code>, "
+        "<code>palm</code>, <code>thumb_base</code>, <code>thumb_pinion</code>, <code>thumb_metacarpal</code>, <code>thumb_proximal</code>, "
         "<code>index_proximal</code>, <code>index_intermediate</code>, <code>knuckle_index</code>, "
         "<code>middle_proximal</code>, <code>middle_intermediate</code>, <code>knuckle_middle</code>, "
         "<code>ring_proximal</code>, <code>ring_intermediate</code>, <code>knuckle_ring</code>, "
         "<code>pinky_proximal</code>, <code>pinky_intermediate</code>, and <code>knuckle_pinky</code>. "
-        "All other 24 STLs (distal phalanges, couplers, pads, palm, palm cover, thumb base/rotor, roll parts, and wrist sheaves) are unchanged.</div>"
+        "All other 21 STLs (distal phalanges, couplers, pads, palm cover, thumb rotor, roll hub, roll coil floor, and wrist sheaves) are unchanged.</div>"
     )
     batches_html = (
         f"<h1>Print plan: batches on a {fmt(bx)} × {fmt(by)} mm bed</h1><p class=lead>Footprints in the orientation the parts pages give, {fmt(5)} mm "

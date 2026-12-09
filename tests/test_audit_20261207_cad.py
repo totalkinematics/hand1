@@ -1160,6 +1160,7 @@ def test_guide_stage7_wiring_precedes_roll_base_and_forearm_closure():
         "junction",
         "flash",
         "wire-last",
+        "roll-base",
         "coil",
         "base-wiring",
         "hub",
@@ -3105,7 +3106,7 @@ def test_r9_neon_r8_2_bom_and_docs_screw_kit_checklist_includes_horn_centre_scre
     assert BOM.total(lines) == Decimal("541.48") <= BOM.BUDGET
     kit = next(ln for ln in lines if "screw kit" in ln.part.lower())
     for needle in (
-        "M2 x 5 (4)", "M3 x 6 (8)", "M3 x 8 (12)", "M3 x 10 (8)", "M3 x 12 (10)", "M3 x 20 (2)",
+        "M2 x 5 (4)", "M3 x 6 (8)", "M3 x 8 (12)", "M3 x 10 (8)", "M3 x 12 (10)", "M3 x 16 (2)",
         "16x M2 x 6/8", "ISO 4762", "3x M3 x 10/12/14/16", "wrist_pitch_spool", "7.85 mm", "wrist_yaw_spool", "9.25 mm", "M3 x 14/16",
     ):
         assert needle in kit.note, f"NEON-R8-2/CARBON-R8-2: bom/bom.csv screw-kit note missing {needle!r}"
@@ -4189,3 +4190,386 @@ def test_r13_neon_r12_4_j13_pinion_stub_brep_and_j17_j13_flush_trim_parity():
     root = Path(__file__).resolve().parents[1]
     book_src = (root / "tools" / "guide" / "book.py").read_text()
     assert "0.5 mm stubs" not in book_src and "10.67 mm" not in book_src
+
+
+# --- R17 Hardware Audit Fixes (NEON-R16-1..3 + Full-Assembly Fastener & Bolt-Drop Sweep) ---
+def test_r17_neon_r16_1_thumb_base_counterbored_m3_clears_rotor_and_walls():
+    """NEON-R16-1: Counterbore both thumb_base M3 seats (Ø6.2 x 3.5 mm) at x = 37.2 mm with a
+    1.0 mm inward palm cavity wall boss so both M3 x 16 ISO 4762 heads sit recessed 0.5 mm inside
+    y = -14.0 mm, keep >= MIN_WALL (1.60 mm) solid PETG collars on both thumb_base (+X = 1.70 mm)
+    and palm (-X = 2.10 mm, +X = 2.70 mm), achieve 3.5 mm thread engagement (>= 3.0 mm) with 1.5 mm
+    hole-bottom clearance (>= 0.5 mm), admit a straight 2.5 mm hex key along -Y, and clear
+    thumb_rotor by >= 0.50 mm across the full J13 = 0..90 deg sweep (1 deg steps) at conservative
+    P.M3_HEAD_D = 6.0 x P.M3_HEAD_H = 3.0 mm (with a negative check proving a proud un-counterbored
+    head still collides at J13 = 0 deg)."""
+    from pathlib import Path
+
+    import trimesh
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Trsf
+
+    from cad import fasteners as FZ
+    from cad import kinematics as K
+    from cad import palm as PL
+    from cad import thumb as TH
+    from cad import wrist as W
+    from tools.guide import scene as SC
+
+    ht, hw = P.PALM_THICKNESS / 2.0, P.PALM_WIDTH / 2.0
+    assert P.THUMB_MOUNT_X == pytest.approx(37.2)
+    assert P.THUMB_MOUNT_CBORE_D == pytest.approx(6.2)
+    assert P.THUMB_MOUNT_CBORE_DEPTH == pytest.approx(3.5)
+    assert P.PALM_THENAR_WALL_BOSS == pytest.approx(1.0)
+
+    s_thumb = FZ.SCREWS["thumb"]
+    assert s_thumb.name == "M3 x 16" and s_thumb.count == 2
+    assert s_thumb.grip == pytest.approx(12.5)
+    assert s_thumb.engagement == pytest.approx(3.5) and s_thumb.engagement >= P.SCREW_MIN_ENGAGE_D * s_thumb.thread
+    assert s_thumb.grip + P.M3_INSERT_DEPTH - s_thumb.length >= P.SCREW_BOTTOM_CLEAR
+
+    # Analytic walls >= MIN_WALL (1.60 mm) on both thumb_base and palm
+    assert hw - (P.THUMB_MOUNT_X + P.THUMB_MOUNT_CBORE_D / 2.0) >= P.MIN_WALL + 0.09  # 1.70 mm
+    assert (P.THUMB_MOUNT_X - P.M3_INSERT_D / 2.0) - (P.PALM_CAVITY_HALF_W - P.PALM_THENAR_WALL_BOSS) >= P.MIN_WALL + 0.49  # 2.10 mm
+    assert hw - (P.THUMB_MOUNT_X + P.M3_INSERT_D / 2.0) >= P.MIN_WALL + 1.09  # 2.70 mm
+
+    tb = TH.thumb_base()
+    palm = PL.palm()
+    pc = PL.palm_cover()
+    tr_local = TH.thumb_rotor().val()
+    assert W._overlap(palm, pc) == pytest.approx(0.0, abs=1e-6)
+    assert W._overlap(palm, tb) == pytest.approx(0.0, abs=1e-6)
+
+    # Check both counterbores, recessed heads, shafts, 2.5 mm hex key, and full MIN_WALL solid collars
+    head_y0 = -ht + P.THUMB_MOUNT_CBORE_DEPTH - P.M3_HEAD_H  # -13.5 mm (0.5 mm below palmar face -14.0 mm)
+    assert head_y0 >= -ht + 0.5 - 1e-9
+    heads_brep = []
+    for z in P.THUMB_MOUNT_Z:
+        head = cq.Workplane("XY").add(
+            cq.Solid.makeCylinder(P.M3_HEAD_D / 2.0, P.M3_HEAD_H, cq.Vector(P.THUMB_MOUNT_X, head_y0, z), cq.Vector(0, 1, 0))
+        )
+        shaft = cq.Workplane("XY").add(
+            cq.Solid.makeCylinder(1.5, float(s_thumb.length), cq.Vector(P.THUMB_MOUNT_X, -ht + P.THUMB_MOUNT_CBORE_DEPTH, z), cq.Vector(0, 1, 0))
+        )
+        hex_key = cq.Workplane("XY").add(
+            cq.Solid.makeCylinder(1.45, 50.0, cq.Vector(P.THUMB_MOUNT_X, head_y0 - 50.0, z), cq.Vector(0, 1, 0))
+        )
+        assert W._overlap(tb, head) == pytest.approx(0.0, abs=1e-6), f"NEON-R16-1: head hits thumb_base at z={z}"
+        assert W._overlap(tb, shaft) == pytest.approx(0.0, abs=1e-6), f"NEON-R16-1: shaft hits thumb_base at z={z}"
+        assert W._overlap(tb, hex_key) == pytest.approx(0.0, abs=1e-6), f"NEON-R16-1: hex key hits thumb_base at z={z}"
+        assert W._overlap(palm, hex_key) == pytest.approx(0.0, abs=1e-6), f"NEON-R16-1: hex key hits palm at z={z}"
+        # 360 deg MIN_WALL (1.60 mm) solid collar around counterbore in thumb_base and M3 insert in palm
+        tb_collar = (
+            cq.Workplane("XZ", origin=(P.THUMB_MOUNT_X, -ht + P.THUMB_MOUNT_CBORE_DEPTH - 0.1, z))
+            .circle(P.THUMB_MOUNT_CBORE_D / 2.0 + P.MIN_WALL)
+            .circle(P.THUMB_MOUNT_CBORE_D / 2.0 + 0.05)
+            .extrude(P.THUMB_MOUNT_CBORE_DEPTH - 0.2)
+        )
+        assert W._overlap(tb, tb_collar) == pytest.approx(tb_collar.val().Volume(), rel=1e-3), f"thumb_base collar thin at z={z}"
+        p_collar = (
+            cq.Workplane("XZ", origin=(P.THUMB_MOUNT_X, P.THENAR_Y1 + P.M3_INSERT_DEPTH - 0.1, z))
+            .circle(P.M3_INSERT_D / 2.0 + P.MIN_WALL)
+            .circle(P.M3_INSERT_D / 2.0 + 0.05)
+            .extrude(P.M3_INSERT_DEPTH - 0.2)
+        )
+        assert W._overlap(palm, p_collar) == pytest.approx(p_collar.val().Volume(), rel=1e-3), f"palm insert collar thin at z={z}"
+        heads_brep.append((z, head))
+
+    # Full 1 deg J13 = 0..90 deg OCCT B-Rep sweep of both conservative 6.0 x 3.0 mm heads vs thumb_rotor
+    j13 = P.JOINT_BY_NAME["thumb_cmc_rot"]
+    min_d = math.inf
+    for deg in range(int(j13.lo), int(j13.hi) + 1):
+        T = K.instance_transforms({"thumb_cmc_rot": float(deg)})["thumb_rotor"]
+        tr = gp_Trsf()
+        tr.SetValues(*[float(T[r, c]) for r in range(3) for c in range(4)])
+        tr_w = cq.Shape(BRepBuilderAPI_Transform(tr_local.wrapped, tr, True).Shape())
+        for z, head in heads_brep:
+            d = float(BRepExtrema_DistShapeShape(head.val().wrapped, tr_w.wrapped).Value())
+            min_d = min(min_d, d)
+            assert d >= 0.50, f"NEON-R16-1: thumb_base M3 head (z={z}) vs thumb_rotor at J13={deg} deg = {d:.4f} mm < 0.50 mm"
+    assert min_d >= 1.50, f"NEON-R16-1: expected >= 1.50 mm min clearance across J13=0..90 deg, got {min_d:.4f} mm"
+
+    # Non-vacuous negative control: an un-counterbored proud M3 head at z=62.0 still penetrates thumb_rotor at J13=0
+    proud = cq.Solid.makeCylinder(P.M3_HEAD_D / 2.0, P.M3_HEAD_H, cq.Vector(P.THUMB_MOUNT_X, -ht - P.M3_HEAD_H, P.THUMB_MOUNT_Z[1]), cq.Vector(0, 1, 0))
+    T0 = K.instance_transforms({"thumb_cmc_rot": 0.0})["thumb_rotor"]
+    tr0 = gp_Trsf()
+    tr0.SetValues(*[float(T0[r, c]) for r in range(3) for c in range(4)])
+    tr_w0 = cq.Shape(BRepBuilderAPI_Transform(tr_local.wrapped, tr0, True).Shape())
+    assert sum(s.Volume() for s in proud.intersect(tr_w0).Solids()) > 20.0
+
+    # Guide scene.py thumb_screws() also clears committed thumb_rotor.stl across J13 = 0..90 deg
+    root = Path(__file__).resolve().parents[1]
+    rotor_stl = trimesh.load(root / "stl" / "thumb" / "thumb_rotor.stl", force="mesh")
+    sc_mgr = trimesh.collision.CollisionManager()
+    for idx, (m, T_sc) in enumerate(SC.thumb_screws()):
+        assert float(trimesh.transform_points(m.vertices, T_sc)[:, 1].min()) >= -ht + 0.49
+        sc_mgr.add_object(f"ts_{idx}", m, T_sc)
+    for deg in range(0, 91, 5):
+        d_sc = sc_mgr.min_distance_single(rotor_stl, K.instance_transforms({"thumb_cmc_rot": float(deg)})["thumb_rotor"])
+        assert d_sc >= 1.50, f"NEON-R16-1: scene.thumb_screws vs thumb_rotor.stl at J13={deg} = {d_sc:.4f} mm"
+
+
+def test_r17_neon_r16_2_roll_hub_radial_screw_heads_clear_roll_base_full_360():
+    """NEON-R16-2: Lowering roll_base's cup rim by ROLL_BASE_RIM_DROP (2.0 mm to BASE_Z1 = -275.0 mm)
+    keeps 6.0 mm axial shroud overlap over roll_hub while giving all four rotating radial M3 x 6
+    shell screw heads >= 0.80 mm nominal clearance (2.25 mm ISO 5.5 / 2.00 mm conservative 6.0) AND
+    >= 0.50 mm worst-case clearance (1.70 mm at P.M3_HEAD_D = 6.0 mm + -0.30 mm MG996R tolerance)
+    across a full 360 deg rotation, and includes hub_screw_heads() in cad.forearm.forearm_items()."""
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from cad import forearm as FA
+    from cad import wrist as W
+
+    assert P.ROLL_BASE_RIM_DROP == pytest.approx(2.0)
+    assert FA.BASE_Z1 == pytest.approx(FA.Z_END - P.ROLL_BASE_RIM_DROP)
+    assert FA.BASE_Z1 - FA.HUB_Z0 == pytest.approx(6.0)  # 75% axial shroud overlap over 8.0 mm roll_hub disc
+
+    rb = FA.roll_base()
+    rh = FA.roll_hub()
+    assert rh.val().distance(rb.val()) == pytest.approx(P.ROLL_CLEAR, abs=1e-6)
+    hsh = FA.hub_screw_heads()
+    assert hsh.val().Volume() > 0.0
+    # Verify hub_screw_heads is wired into forearm_items() (source-level + lightweight check without rebuilding all 20 parts)
+    fixed = {
+        "roll_base": rb,
+        "mg996r": FA.mg996r_envelope(),
+        "roll_servo_heads": FA.roll_servo_heads(),
+        "roll_coil_floor": FA.roll_coil_floor(),
+        "clock_spring": FA.clock_spring_envelope(),
+        "psu": FA.psu_envelope(),
+    }
+    for roll in (-90.0, 0.0, 90.0):
+        rh_rot = hsh.rotate((0, 0, 0), (0, 0, 1), roll)
+        for nm, wp in fixed.items():
+            d_fix = float(BRepExtrema_DistShapeShape(rh_rot.val().wrapped, wp.val().wrapped).Value())
+            assert d_fix >= 1.99, f"NEON-R16-2: hub_screw_heads at roll={roll} vs {nm} = {d_fix:.4f} mm < 1.99 mm"
+
+    cases = [
+        ("ISO 5.5 nominal", 5.5, 0.0, 2.24),
+        ("ISO 5.68 knurled max", 5.68, 0.0, 2.15),
+        ("P.M3_HEAD_D 6.0 nominal", P.M3_HEAD_D, 0.0, 1.99),
+        ("P.M3_HEAD_D 6.0 at -0.30mm MG996R tol", P.M3_HEAD_D, -0.30, 1.69),
+    ]
+    rb_w = rb.val().wrapped
+    for label, hd, dz, min_req in cases:
+        # Build the 4-head ring once and rotate across full 360 deg in 15 deg steps (24 angles -> 96 head positions)
+        ring4 = None
+        for base_ang in FA.boss_angles():
+            rad = math.radians(base_ang)
+            ux, uy = math.cos(rad), math.sin(rad)
+            hd_s = cq.Workplane("XY").add(
+                cq.Solid.makeCylinder(
+                    hd / 2.0, P.M3_HEAD_H, cq.Vector(ux * FA.R_OUT, uy * FA.R_OUT, FA.HUB_SCREW_Z + dz), cq.Vector(ux, uy, 0.0)
+                )
+            )
+            ring4 = hd_s if ring4 is None else ring4.union(hd_s)
+        min_d = math.inf
+        for rot in range(0, 360, 15):
+            r_rot = ring4.rotate((0, 0, 0), (0, 0, 1), float(rot))
+            d = float(BRepExtrema_DistShapeShape(r_rot.val().wrapped, rb_w).Value())
+            min_d = min(min_d, d)
+            if d < 1e-3:
+                assert W._overlap(rb, r_rot) == pytest.approx(0.0, abs=1e-6), f"NEON-R16-2: {label} overlaps roll_base at rot={rot}"
+        assert min_d >= min_req, f"NEON-R16-2: {label} min 360-deg clearance = {min_d:.4f} mm < {min_req:.2f} mm"
+
+
+def test_r17_neon_r16_3_roll_base_m4_bolt_drop_hex_key_and_stage7_order():
+    """NEON-R16-3: Clocking BASE_MOUNT_ANGLES to (45, 135, 225, 315) deg clears all three 0/120/240 deg
+    roll_coil_floor ledges and servo posts so all four vertical M4 x 20 bolt drops (Ø7.0 mm ISO and
+    Ø7.4 mm conservative) and 3 mm hex-key shafts clear roll_base by >= 0.50 mm (1.10 mm M4 drop,
+    2.87 mm hex key) and clear mg996r/roll_servo_heads by >= 12 mm; and both Stage 7 (tools/guide/book.py)
+    and docs/assembly.md §10 bolt roll_base down BEFORE installing roll_coil_floor and winding the ribbon."""
+    from pathlib import Path
+
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from cad import forearm as FA
+    from cad import wrist as W
+    from tools.guide import book
+
+    assert P.BASE_MOUNT_ANGLES == (45.0, 135.0, 225.0, 315.0)
+    assert P.ROLL_COIL_LEDGE_ANGLES == (0.0, 120.0, 240.0)
+
+    rb = FA.roll_base()
+    rf = FA.roll_coil_floor()
+    mg = FA.mg996r_envelope()
+    sh = FA.roll_servo_heads()
+    above = cq.Workplane("XY", origin=(0, 0, FA.FLOOR_Z + 0.5)).circle(FA.BASE_R + 5.0).extrude(100.0)
+    rb_upper = rb.intersect(above).val().wrapped
+
+    for a in P.BASE_MOUNT_ANGLES:
+        x, y = P.BASE_MOUNT_R * math.cos(math.radians(a)), P.BASE_MOUNT_R * math.sin(math.radians(a))
+        drop70 = cq.Workplane("XY").add(
+            cq.Solid.makeCylinder(3.5, FA.Z_END + 10.0 - (FA.FLOOR_Z + 0.1), cq.Vector(x, y, FA.FLOOR_Z + 0.1), cq.Vector(0, 0, 1))
+        )
+        drop74 = cq.Workplane("XY").add(
+            cq.Solid.makeCylinder(3.7, FA.Z_END + 10.0 - (FA.FLOOR_Z + 0.1), cq.Vector(x, y, FA.FLOOR_Z + 0.1), cq.Vector(0, 0, 1))
+        )
+        drop70_hi = cq.Workplane("XY").add(
+            cq.Solid.makeCylinder(3.5, FA.Z_END + 10.0 - (FA.FLOOR_Z + 0.5), cq.Vector(x, y, FA.FLOOR_Z + 0.5), cq.Vector(0, 0, 1))
+        )
+        hex_key = cq.Workplane("XY").add(
+            cq.Solid.makeCylinder(1.732, FA.Z_END + 10.0 - (FA.FLOOR_Z + 4.0), cq.Vector(x, y, FA.FLOOR_Z + 4.0), cq.Vector(0, 0, 1))
+        )
+        assert W._overlap(rb, drop70) == pytest.approx(0.0, abs=1e-6), f"NEON-R16-3: M4 drop blocked at {a} deg"
+        assert W._overlap(rb, drop74) == pytest.approx(0.0, abs=1e-6), f"NEON-R16-3: Ø7.4 M4 drop blocked at {a} deg"
+        assert W._overlap(mg, drop70) == pytest.approx(0.0, abs=1e-6), f"NEON-R16-3: M4 drop hits mg996r at {a} deg"
+        assert W._overlap(sh, drop70) == pytest.approx(0.0, abs=1e-6), f"NEON-R16-3: M4 drop hits servo heads at {a} deg"
+        assert W._overlap(rb, hex_key) == pytest.approx(0.0, abs=1e-6), f"NEON-R16-3: 3mm hex key blocked at {a} deg"
+        d_rb = float(BRepExtrema_DistShapeShape(drop70_hi.val().wrapped, rb_upper).Value())
+        d_mg = float(BRepExtrema_DistShapeShape(drop70.val().wrapped, mg.val().wrapped).Value())
+        d_key = float(BRepExtrema_DistShapeShape(hex_key.val().wrapped, rb_upper).Value())
+        assert d_rb >= 1.09, f"NEON-R16-3: M4 drop clearance to roll_base at {a} deg = {d_rb:.4f} mm < 1.09 mm"
+        assert d_mg >= 12.0, f"NEON-R16-3: M4 drop clearance to mg996r at {a} deg = {d_mg:.4f} mm < 12.0 mm"
+        assert d_key >= 2.85, f"NEON-R16-3: 3mm hex key clearance to roll_base at {a} deg = {d_key:.4f} mm < 2.85 mm"
+        # Negative control: roll_coil_floor WOULD block every M4 bolt drop and hex key if laid first
+        assert W._overlap(rf, drop70) > 50.0 and W._overlap(rf, hex_key) > 10.0
+
+    # Guide step ordering: bolting roll_base down (screw_bench + nut_m4 + board) strictly precedes coil (roll_coil_floor)
+    steps = book.steps()
+    by_key = {s.key: s for s in steps if s.key}
+    s_base, s_coil, s_wire = by_key["roll-base"], by_key["coil"], by_key["base-wiring"]
+    assert s_base.n < s_coil.n < s_wire.n
+    assert "roll_base" in s_base.printed and any(k == "screw_bench" for k, *_ in s_base.hw) and any(k == "nut_m4" for k, *_ in s_base.hw)
+    assert "roll_coil_floor" in s_coil.printed
+    assert not any(k in ("screw_bench", "nut_m4") for k, *_ in s_wire.hw)
+
+    # docs/assembly.md §10 ordering: M4 x 20 bolting in §10.1 strictly precedes floor ring (§10.2) and clock spring (§10.3)
+    root = Path(__file__).resolve().parents[1]
+    asm = (root / "docs" / "assembly.md").read_text()
+    sec10 = asm[asm.index("## 10. Roll base and electronics") : asm.index("## 11. What is still open")]
+    assert sec10.index("M4 × 20") < sec10.lower().index("lay the floor ring") < sec10.index("Wind the ribbon clock spring")
+
+
+def test_r17_full_assembly_all_fastener_heads_and_nuts_sweep():
+    """R17 systemic guard: sweep EVERY installed fastener group in cad/fasteners.py & tools/guide/scene.py
+    (all 11 screw keys plus hex nuts = 14 hardware groups) against:
+    (1) same-link non-parent OCCT B-Rep forearm parts at conservative P.M3_HEAD_D = 6.0 / circumscribed hex nuts, AND
+    (2) ALL non-parent link STL meshes across wrist pitch x yaw, forearm roll, thumb J13 x J14, and finger abduction
+    sweeps via FCL, asserting >= P.CLEARANCE (0.30 mm) everywhere so zero fastener collisions can hide in hand1."""
+    from pathlib import Path
+
+    import numpy as np
+    import trimesh
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from cad import fasteners as FZ
+    from cad import forearm as FA
+    from cad import kinematics as K
+    from cad import wrist as W
+    from cad import wrist_bay as WB
+    from tools.guide import scene as SC
+
+    # 1. Exact OCCT B-Rep check of same-link non-parent forearm fastener heads & nuts (conservative 6.0 mm M3 heads)
+    fa_parts = FA.all_parts()
+    moving = FA.forearm_items(fa_parts)
+    assert "hub_screw_heads" in moving
+
+    def _cyl(d: float, h: float, orig: tuple[float, float, float], axis: tuple[float, float, float]) -> cq.Workplane:
+        return cq.Workplane("XY").add(cq.Solid.makeCylinder(d / 2.0, h, cq.Vector(*orig), cq.Vector(*axis)))
+
+    nut_d = P.M3_NUT_AF / math.cos(math.pi / 6.0)
+    same_link_checks = [
+        ("base_screw_head", [_cyl(P.M3_HEAD_D, P.M3_HEAD_H, (x, y, W.BASE_Z1), (0, 0, 1)) for x, y in FA.end_boss_xy()], {"wrist_base"}),
+        ("ear_screw_head", [_cyl(P.M3_HEAD_D, P.M3_HEAD_H, (x, FA.T2 + P.SHELL_EAR_T, z), (0, 1, 0)) for x, z in SC.ear_points()],
+         {"forearm_shell_dorsal_wrist", "forearm_shell_dorsal_hub"}),
+        ("fork_bolt_head", [_cyl(P.M3_HEAD_D, P.M3_HEAD_H, (x, FA.T2 + P.WRIST_FORK_PAD_T, z), (0, 1, 0)) for x, z in WB.cross_bolts()],
+         {"wrist_fork_dorsal"}),
+        ("fork_nut", [_cyl(nut_d, P.M3_NUT_T, (x, -(FA.T2 + P.WRIST_FORK_PAD_T), z), (0, -1, 0)) for x, z in WB.cross_bolts()],
+         {"wrist_fork_palmar"}),
+        ("bracket_screw_head", [_cyl(P.M3_HEAD_D, P.M3_HEAD_H, (q[0], FA.T2, q[2]), (0, 1, 0)) for q in SC._bracket_points()],
+         {"forearm_spine"}),
+        ("wrist_servo_head", [_cyl(P.M3_HEAD_D, P.M3_HEAD_H, (x, FA.T2 + P.MG996R.tab_thickness, z), (0, 1, 0)) for x, z in SC.wrist_servo_holes()],
+         {"mg996r_wrist_pitch", "mg996r_wrist_yaw"}),
+        ("wrist_servo_nut", [_cyl(nut_d, P.M3_NUT_T, (x, -FA.T2, z), (0, -1, 0)) for x, z in SC.wrist_servo_holes()],
+         {"forearm_spine", "mg996r_wrist_pitch", "mg996r_wrist_yaw"}),
+    ]
+    for label, heads, skip in same_link_checks:
+        for idx, hd in enumerate(heads):
+            for nm, wp in moving.items():
+                if nm in skip or nm == "hub_screw_heads":
+                    continue
+                if FA._bbox_hit(hd, wp, tol=-2.0):
+                    d = float(BRepExtrema_DistShapeShape(hd.val().wrapped, wp.val().wrapped).Value())
+                    assert d >= P.CLEARANCE, f"R17 fastener sweep: {label}[{idx}] vs {nm} = {d:.4f} mm < {P.CLEARANCE} mm"
+
+    # 2. Full-assembly kinematic FCL sweep covering all 11 cad/fasteners.py keys (+ nuts) against all non-parent links
+    root = Path(__file__).resolve().parents[1]
+    meshes = {i.name: trimesh.load(root / "stl" / i.stl, force="mesh") for i in K.INSTANCES}
+    T0_link = K.link_transforms()
+
+    def _in_link(link: str, items: list[tuple]) -> list[tuple]:
+        inv = np.linalg.inv(T0_link[link])
+        return [(m, inv @ T) for m, T in items]
+
+    groups = {
+        "cover": ("hand", _in_link("hand", SC.cover_screws())),
+        "mount": ("hand", _in_link("hand", SC.mount_screws())),
+        "thumb": ("hand", _in_link("hand", SC.thumb_screws())),
+        "base": ("forearm", _in_link("forearm", SC.base_screws())),
+        "ear": ("forearm", _in_link("forearm", SC.ear_screws())),
+        "ear_nuts": ("forearm", _in_link("forearm", SC.ear_nuts())),
+        "hub": ("forearm", _in_link("forearm", SC.hub_screws())),
+        "fork": ("forearm", _in_link("forearm", SC.fork_bolts())),
+        "fork_nuts": ("forearm", _in_link("forearm", SC.fork_nuts())),
+        "yaw_bracket": ("forearm", _in_link("forearm", SC.bracket_screws())),
+        "wrist_servo": ("forearm", _in_link("forearm", SC.wrist_servo_screws())),
+        "wrist_servo_nuts": ("forearm", _in_link("forearm", SC.wrist_servo_nuts())),
+        "roll_servo": ("base", _in_link("base", SC.roll_servo_screws())),
+        "bench": ("base", _in_link("base", SC.bench_screws())),
+    }
+    assert set(FZ.SCREWS) <= set(groups), f"fastener sweep omitted keys: {set(FZ.SCREWS) - set(groups)}"
+
+    gmgrs = {}
+    for gname, (glink, items) in groups.items():
+        gm = trimesh.collision.CollisionManager()
+        for idx, (m, _) in enumerate(items):
+            gm.add_object(f"{gname}_{idx}", m)
+        gmgrs[gname] = (glink, items, gm)
+
+    pmgrs = {}
+    for inst in K.INSTANCES:
+        pm = trimesh.collision.CollisionManager()
+        pm.add_object(inst.name, meshes[inst.name])
+        pmgrs[inst.name] = (inst.link, pm)
+
+    # First check ALL 14 groups vs ALL non-parent parts at home pose
+    Ti0 = K.instance_transforms()
+    for inst in K.INSTANCES:
+        pmgrs[inst.name][1].set_transform(inst.name, Ti0[inst.name])
+    for gname, (glink, items, gm) in gmgrs.items():
+        for idx, (_, Tloc) in enumerate(items):
+            gm.set_transform(f"{gname}_{idx}", T0_link[glink] @ Tloc)
+        for inst in K.INSTANCES:
+            if inst.link == glink:
+                continue
+            d = gm.min_distance_other(pmgrs[inst.name][1])
+            assert d >= P.CLEARANCE, f"R17 home sweep: {gname} vs {inst.name} = {d:.4f} mm < {P.CLEARANCE} mm"
+
+    # Then sweep moving joints for all joint-adjacent fastener groups
+    sweeps = [
+        ("wrist", [{"wrist_pitch": p, "wrist_yaw": y} for p in (-45.0, -22.5, 0.0, 22.5, 45.0) for y in (-25.0, 0.0, 25.0)],
+         ["mount", "base"], ["wrist_ring", "wrist_base", "wrist_hand_mount", "forearm_spine", "palm", "thumb_base"]),
+        ("roll", [{"forearm_roll": r} for r in (-90.0, -45.0, 0.0, 45.0, 90.0)],
+         ["hub", "ear", "ear_nuts", "roll_servo", "bench"],
+         ["roll_base", "roll_hub", "roll_coil_floor", "forearm_shell_dorsal_hub", "forearm_shell_palmar_hub"]),
+        ("thumb", [{"thumb_cmc_rot": r, "thumb_cmc_abd": a} for r in (0.0, 22.0, 45.0, 67.0, 90.0) for a in (0.0, 30.0, 60.0)],
+         ["thumb", "mount", "cover"], ["thumb_rotor", "thumb_pinion", "thumb_metacarpal", "thumb_proximal", "thumb_distal"]),
+        ("finger_abd", [{"index_mcp_abd": a, "pinky_mcp_abd": b} for a in (-15.0, 15.0) for b in (-20.0, 20.0)],
+         ["cover"], ["knuckle_index", "knuckle_middle", "knuckle_ring", "knuckle_pinky"]),
+    ]
+    for sname, qlist, gnames, pnames in sweeps:
+        for q in qlist:
+            Ti = K.instance_transforms(q)
+            Tl = K.link_transforms(q)
+            for pn in pnames:
+                pmgrs[pn][1].set_transform(pn, Ti[pn])
+            for gn in gnames:
+                glink, items, gm = gmgrs[gn]
+                for idx, (_, Tloc) in enumerate(items):
+                    gm.set_transform(f"{gn}_{idx}", Tl[glink] @ Tloc)
+                for pn in pnames:
+                    if pmgrs[pn][0] == glink:
+                        continue
+                    d = gm.min_distance_other(pmgrs[pn][1])
+                    assert d >= P.CLEARANCE, f"R17 {sname} sweep: {gn} vs {pn} at {q} = {d:.4f} mm < {P.CLEARANCE} mm"

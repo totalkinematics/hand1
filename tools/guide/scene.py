@@ -129,7 +129,7 @@ def mount_screws() -> list[tuple]:
 
 
 def thumb_screws() -> list[tuple]:
-    return [(_screw("thumb"), at((P.THUMB_MOUNT_X, -HT, z), (0, -1, 0))) for z in P.THUMB_MOUNT_Z]
+    return [(_screw("thumb"), at((P.THUMB_MOUNT_X, -HT + P.THUMB_MOUNT_CBORE_DEPTH, z), (0, -1, 0))) for z in P.THUMB_MOUNT_Z]
 
 
 def gear_axes() -> list[tuple[float, float]]:
@@ -275,6 +275,14 @@ def post_inserts() -> list[tuple]:
 
 def roll_servo_screws() -> list[tuple]:
     return [(_screw("roll_servo"), at((x, y, F.MG996R_TAB_Z + P.MG996R.tab_thickness), (0, 0, 1))) for x, y in F.roll_servo_holes()]
+
+
+def bench_screws() -> list[tuple]:
+    """Four M4 x 20 bench bolts seated on the roll base floor at BASE_MOUNT_ANGLES (NEON-R16-3)."""
+    return [
+        (_screw("bench"), at((P.BASE_MOUNT_R * np.cos(np.radians(a)), P.BASE_MOUNT_R * np.sin(np.radians(a)), F.FLOOR_Z), (0, 0, 1)))
+        for a in P.BASE_MOUNT_ANGLES
+    ]
 
 
 # --- Tendon paths (model points along the channels the CAD cuts) -------------------
