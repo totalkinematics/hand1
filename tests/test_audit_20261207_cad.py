@@ -4835,16 +4835,22 @@ def test_r18_opus_r17_2_bench_board_underside_m4_protrusion_and_feet():
 
 # --- R19 Blind Council (NEON-R18-1..5, CARBON-R18-1..2, OPUS-R18-1..4) ---
 def test_r19_neon_r18_1_all_32_forearm_liner_seats_full_unbreached_walls():
-    """NEON-R18-1: Every single one of all 32 forearm liner seats (16 inner + 16 outer across all
-    8 row combs) keeps its full 3.0 mm x 0.80 mm (ROW_COMB_WALL = 2 * NOZZLE) 360-deg closed solid
-    PETG collar on forearm_spine.stl, with zero opposite-servo cutback overlap, zero open bores,
-    and zero sub-nozzle (< 0.40 mm) foil walls."""
+    """NEON-R18-1 & OPUS-R19-2: Every single one of all 32 forearm liner seats (16 inner + 16 outer
+    across all 8 row combs) keeps its full 3.0 mm x 0.80 mm (ROW_COMB_WALL = 2 * NOZZLE) 360-deg
+    closed solid PETG collar on the final cut printed forearm_spine() solid (after cad/forearm.py
+    comb unions and wrist_bay.spine_cuts(), matching shipped forearm_spine.stl), with zero
+    opposite-servo cutback overlap, zero open bores, and zero sub-nozzle (< 0.40 mm) foil walls."""
     from OCP.BRepClass3d import BRepClass3d_SolidClassifier
     from OCP.gp import gp_Pnt
     from OCP.TopAbs import TopAbs_IN, TopAbs_ON
 
     from cad import forearm as FA
     from cad import wrist as W
+
+    spine_wp = FA.forearm_spine()
+    spine_solids = spine_wp.solids().vals()
+    assert len(spine_solids) == 1, f"forearm_spine() expected 1 solid, got {len(spine_solids)}"
+    clf = BRepClass3d_SolidClassifier(spine_solids[0].wrapped)
 
     r_bore = P.PTFE_BORE / 2.0
     s_mg, gap = P.MG90S, P.ROW_COMB_GAP
@@ -4862,7 +4868,6 @@ def test_r19_neon_r18_1_all_32_forearm_liner_seats_full_unbreached_walls():
                 cut_box = FA._box(x0, x1, y0, y1, body_z, body_z + s_mg.width)
                 assert W._overlap(comb_wp, cut_box) == pytest.approx(0.0, abs=1e-6)
 
-        clf = BRepClass3d_SolidClassifier(comb_wp.solids().val().wrapped)
         seats = [st for st in FA.row_seats() if st.side == side and abs(st.centre[1] - z_row) < 1e-6]
         assert len(seats) == 4
         for seat in seats:
@@ -4877,7 +4882,7 @@ def test_r19_neon_r18_1_all_32_forearm_liner_seats_full_unbreached_walls():
                     for probe_w in (0.02, P.NOZZLE, P.ROW_COMB_WALL - 0.02):
                         clf.Perform(gp_Pnt(cx + (r_bore + probe_w) * rx, cy + (r_bore + probe_w) * ry, cz + (r_bore + probe_w) * rz), 1e-6)
                         assert clf.State() in (TopAbs_IN, TopAbs_ON), (
-                            f"NEON-R18-1: {seat.joint} ({seat.kind}, z={z_row:.2f}) wall < {probe_w:.2f} mm at s={depth_s:.2f}, ang={ai*10}"
+                            f"NEON-R18-1/OPUS-R19-2: {seat.joint} ({seat.kind}, z={z_row:.2f}) wall < {probe_w:.2f} mm on final forearm_spine() at s={depth_s:.2f}, ang={ai*10}"
                         )
 
 

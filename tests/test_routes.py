@@ -319,14 +319,17 @@ def test_row_combs_seat_every_liner_and_pass_every_rope(spine_cad):
     assert overlap(spine_cad, rings) == pytest.approx(volume(rings), rel=0.02), "a seat has no shoulder"
     ropes = together([xz_rod(s, back(s, s.mouth, -4.0), back(s, s.opening, 4.0), ROPE) for s in SEATS])
     assert overlap(spine_cad, ropes) == pytest.approx(0.0, abs=1e-6), "a rope does not pass its seat"
-    # NEON-R18-1: Per-seat collar check (NEVER pool all 32 seats under rel=0.01!). Every inner AND
-    # outer seat on every row comb must keep its full 0.80 mm (ROW_COMB_WALL = 2 * NOZZLE) 360-deg
-    # solid PETG enclosure across its entire 3.0 mm depth, with zero open bores and zero < NOZZLE foil walls.
+    # NEON-R18-1 & OPUS-R19-2: Per-seat collar check directly on the final cut printed
+    # forearm_spine() solid (NEVER pool all 32 seats under rel=0.01, and NEVER probe only the
+    # stand-alone row_comb() before wrist_bay.spine_cuts()!). Every inner AND outer seat on every
+    # row comb must keep its full 0.80 mm (ROW_COMB_WALL = 2 * NOZZLE) 360-deg solid PETG enclosure
+    # across its entire 3.0 mm depth, with zero open bores and zero < NOZZLE foil walls.
     grip = lambda s: P.LINER_SEAT_DEPTH - 0.1 if s.kind == "inner" else OUTER_GRIP  # noqa: E731
-    comb_solids = {(side, z_row): F.row_comb(side, z_row) for side, z_row in F.comb_rows()}
+    spine_solids = spine_cad.solids().vals()
+    assert len(spine_solids) == 1, f"forearm_spine() expected 1 solid, got {len(spine_solids)}"
+    clf = BRepClass3d_SolidClassifier(spine_solids[0].wrapped)
     r_bore = P.PTFE_BORE / 2.0
     for s in SEATS:
-        comb_wp = comb_solids[(s.side, s.centre[1])]
         collar = xz_rod(
             s,
             back(s, s.shoulder, 0.1),
@@ -334,12 +337,11 @@ def test_row_combs_seat_every_liner_and_pass_every_rope(spine_cad):
             r_bore + P.ROW_COMB_WALL - 0.05,
             bore=r_bore + 0.05,
         )
-        ov_c = overlap(comb_wp, collar)
+        ov_c = overlap(spine_cad, collar)
         assert ov_c == pytest.approx(collar.val().Volume(), rel=1e-3), (
-            f"NEON-R18-1: {s.joint} ({s.kind}, z={s.centre[1]:.2f}) missing collar wall ({ov_c:.4f}/{collar.val().Volume():.4f} mm^3)"
+            f"NEON-R18-1/OPUS-R19-2: {s.joint} ({s.kind}, z={s.centre[1]:.2f}) missing collar wall on forearm_spine() ({ov_c:.4f}/{collar.val().Volume():.4f} mm^3)"
         )
-        # Direct BRepClass3d 360-deg wall-thickness audit along s = 0.1..2.9 mm (zero open bores, zero < NOZZLE foil walls)
-        clf = BRepClass3d_SolidClassifier(comb_wp.solids().val().wrapped)
+        # Direct BRepClass3d 360-deg wall-thickness audit on final forearm_spine() along s = 0.1..2.9 mm (zero open bores, zero < NOZZLE foil walls)
         ux, uz = -s.d[0], -s.d[1]
         wx, wz = -s.d[1], s.d[0]
         for depth_s in (0.2, 1.0, 1.8, 2.4, 2.9):
@@ -351,7 +353,7 @@ def test_row_combs_seat_every_liner_and_pass_every_rope(spine_cad):
                 for probe_w in (0.02, P.NOZZLE, P.ROW_COMB_WALL - 0.02):
                     clf.Perform(gp_Pnt(cx + (r_bore + probe_w) * rx, cy + (r_bore + probe_w) * ry, cz + (r_bore + probe_w) * rz), 1e-6)
                     assert clf.State() in (TopAbs_IN, TopAbs_ON), (
-                        f"NEON-R18-1: {s.joint} ({s.kind}) wall breached/thinned at s={depth_s:.1f} ang={ai*20} w={probe_w:.2f}"
+                        f"NEON-R18-1/OPUS-R19-2: {s.joint} ({s.kind}) wall breached/thinned on forearm_spine() at s={depth_s:.1f} ang={ai*20} w={probe_w:.2f}"
                     )
     # The liners of the rows further down pass each comb on the forearm's axis: through its gate, or over it.
     passing = []

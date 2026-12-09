@@ -1004,13 +1004,25 @@ def test_wiring_power_leads_match_fork_gauges_splice_and_xt60_heat_shrink():
 
 
 def test_forearm_docs_comments_and_guide_match_live_cad():
-    """NEON-R18-3/4/5, CARBON-R18-1/2, OPUS-R18-1/2/4: Programmatically pin docs/assembly.md,
-    docs/decisions.md (M14, M17, M21, M22, L4), cad/parameters.py, cad/forearm.py, and
-    tools/guide/book.py to live forearm CAD (spine_bed, shell lengths, window bridges,
-    ROW_COMB_T, gate heights, liner/cap margins, and <= 8 mm tab screws) so docs never drift."""
+    """NEON-R18-3/4/5, CARBON-R18-1/2, OPUS-R18-1/2/4, NEON-R19-1/2, CARBON-R19-1, OPUS-R19-1a/1b:
+    Programmatically pin docs/assembly.md, docs/calibration.md, docs/decisions.md (M14, M17, M21,
+    M22, L4), cad/parameters.py, cad/forearm.py, tools/guide/book.py, and the built guide HTML to
+    live forearm CAD (spine_bed, shell lengths, window dimensions & bridges, attic THROAT_PLAN
+    minima, spool headroom to unwindowed R_IN, ROW_COMB_T, gate heights, liner/cap margins, and
+    <= 8 mm tab screws) so docs and guide never drift."""
     import csv
+    import html as html_lib
+    import itertools
+    import math
+
+    import cadquery as cq
+    import numpy as np
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 
     from cad import forearm as F
+    from cad import routes as R
+    from cad import wrist_bay as WB
+    from tools import attic
     from tools import wrist_gate as WG
     from tools.guide import book, data
 
@@ -1019,7 +1031,7 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     forearm_src = (ROOT / "cad" / "forearm.py").read_text()
     assert "+1.06" not in forearm_src and "+0.72" not in forearm_src, "NEON-R18-4/OPUS-R18-2: stale draft offsets in cad/forearm.py"
 
-    # 2. docs/assembly.md §2 spine bed square & forearm shell lengths match live WG.spine_bed() and manifest/shell_pieces
+    # 2. docs/assembly.md §2 spine bed square, shell lengths & spool headroom match live CAD
     table = {r[0]: r[1] for r in data.md_table("assembly.md", "## 2. Printing", 1)[1:]}
     _, _, square, _ = WG.spine_bed()
     assert f"square of {square:.1f} mm" in table["Spine"], f"NEON-R18-3/CARBON-R18-1: Spine row stale: {table['Spine']}"
@@ -1029,7 +1041,58 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     assert f"{min(stl_lens):.1f} to {max(stl_lens):.1f} mm" in table["Forearm shells"], table["Forearm shells"]
     assert f"{min(pieces):.1f} to {max(pieces):.1f} mm" in table["Forearm shells"], table["Forearm shells"]
 
-    # 3. docs/decisions.md M14, M17, M21, L4 pinned to live CAD
+    # OPUS-R19-1b: Pin wrist_pitch_spool and MG90S spool unwindowed R_IN headroom in assembly.md AND built guide
+    r_in_tube = cq.Solid.makeCylinder(
+        F.R_IN + 5.0, F.Z_TOP - F.Z_END + 20.0, cq.Vector(0, 0, F.Z_END - 10.0), cq.Vector(0, 0, 1)
+    ).cut(
+        cq.Solid.makeCylinder(F.R_IN, F.Z_TOP - F.Z_END + 22.0, cq.Vector(0, 0, F.Z_END - 11.0), cq.Vector(0, 0, 1))
+    )
+    spools_by_par = {par: F.servo_spool(par) for par in F.SERVO_SPOOL_PARITIES}
+    min_mg_headroom = min(
+        float(
+            BRepExtrema_DistShapeShape(
+                F.place_spool(spools_by_par[F.servo_spool_parity(sd, col)], sd, col, z).val().wrapped,
+                r_in_tube.wrapped,
+            ).Value()
+        )
+        for jn, (_, sd, col, z) in zip(F.slot_joints(), F.slots())
+        if jn != "spare"
+    )
+    _, pitch_flip, pitch_z = next(w for w in F.wrist_servos() if w[0] == "wrist_pitch")
+    pitch_headroom = float(
+        BRepExtrema_DistShapeShape(
+            F.place_wrist_spool(F.wrist_spool("wrist_pitch"), pitch_flip, pitch_z).val().wrapped,
+            r_in_tube.wrapped,
+        ).Value()
+    )
+    mg_hr_floor = math.floor(min_mg_headroom * 100.0) / 100.0
+    pitch_hr_floor = math.floor(pitch_headroom * 100.0) / 100.0
+    m_hr = re.search(
+        r"`wrist_pitch_spool` has (\d+\.\d+) mm of headroom to the unwindowed inner wall; MG90S spools >= (\d+\.\d+) mm",
+        table["Forearm shells"],
+    )
+    assert m_hr, f"OPUS-R19-1b: docs/assembly.md Forearm shells row missing spool headroom claim: {table['Forearm shells']}"
+    assert float(m_hr.group(1)) == pytest.approx(pitch_hr_floor, abs=1e-9) and float(m_hr.group(1)) <= pitch_headroom, (
+        m_hr.group(1),
+        pitch_hr_floor,
+    )
+    assert float(m_hr.group(2)) == pytest.approx(mg_hr_floor, abs=1e-9) and float(m_hr.group(2)) <= min_mg_headroom, (
+        f"OPUS-R19-1b: docs/assembly.md MG90S headroom {m_hr.group(2)} != floored live {mg_hr_floor:.2f} (live {min_mg_headroom:.4f})"
+    )
+
+    guide_text = html_lib.unescape((DOCS / "guide" / "hand1-build-guide.html").read_text())
+    guide_hr_matches = re.findall(
+        r"`wrist_pitch_spool` has (\d+\.\d+) mm of headroom to the unwindowed inner wall; MG90S spools >= (\d+\.\d+) mm",
+        guide_text,
+    )
+    assert len(guide_hr_matches) == 4, f"OPUS-R19-1b: expected 4 forearm-shell headroom entries in guide HTML, got {len(guide_hr_matches)}"
+    for p_str, mg_str in guide_hr_matches:
+        assert float(p_str) == pytest.approx(pitch_hr_floor, abs=1e-9) and float(p_str) <= pitch_headroom, (p_str, pitch_hr_floor)
+        assert float(mg_str) == pytest.approx(mg_hr_floor, abs=1e-9) and float(mg_str) <= min_mg_headroom, (
+            f"OPUS-R19-1b: guide HTML MG90S headroom {mg_str} != floored live {mg_hr_floor:.2f} (live {min_mg_headroom:.4f})"
+        )
+
+    # 3. docs/decisions.md M14, M17, M21, L4 and docs/calibration.md pinned to live CAD
     rows = {ln.split("|")[1].strip(): ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| ")}
     assert f"{P.SERVO_TIER_PITCH:g} mm tier pitch" in rows["M14"] and "8.5 mm and 25.5 mm into each 34 mm tier" not in rows["M14"]
 
@@ -1038,11 +1101,26 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     p_bridges = [round(p_wins[i][1] - p_wins[i + 1][2], 2) for i in range(len(p_wins) - 1)]
     mg_w = round(2 * d_wins[0][0])
     mg_h = round(d_wins[0][2] - d_wins[0][1])
+    for wins in (d_wins, p_wins):
+        assert all(round(2 * w[0]) == mg_w and round(w[2] - w[1]) == mg_h for w in wins[:4]), wins
     assert f"{mg_w} × {mg_h} mm" in rows["M17"], rows["M17"]
     assert f"{d_bridges[1]:g} mm bridge between regular row windows" in rows["M17"], rows["M17"]
     assert f"{d_bridges[0]:.2f} mm dorsal / {p_bridges[0]:g} mm palmar" in rows["M17"], rows["M17"]
     assert f"{d_bridges[-1]:.2f} mm below the last row's window" in rows["M17"], rows["M17"]
     assert "6 mm bridge between windows" not in rows["M17"] and "4.75 mm below" not in rows["M17"]
+
+    # NEON-R19-1 / CARBON-R19-1 / OPUS-R19-1a: Pin MG90S shell window in calibration.md, assembly.md, and across all docs & guide
+    cal_text = (DOCS / "calibration.md").read_text()
+    asm_text = (DOCS / "assembly.md").read_text()
+    assert re.search(rf"widened\s+`{mg_w}\s*×\s*{mg_h}\s*mm`\s+shell window", cal_text), (
+        f"NEON-R19-1/CARBON-R19-1/OPUS-R19-1a: docs/calibration.md missing live {mg_w} × {mg_h} mm shell window"
+    )
+    assert f"{mg_w} × {mg_h} mm" in asm_text, f"docs/assembly.md missing live {mg_w} × {mg_h} mm shell window"
+    for md_path in (*sorted(DOCS.glob("*.md")), ROOT / "README.md"):
+        bad_wins = [m.group(0) for m in re.finditer(rf"{mg_w}\s*[×x]\s*(\d+)\s*mm", md_path.read_text()) if int(m.group(1)) != mg_h]
+        assert not bad_wins, f"NEON-R19-1: stale MG90S shell window in {md_path.name}: {bad_wins}"
+    bad_guide_wins = [m.group(0) for m in re.finditer(rf"{mg_w}\s*[×x]\s*(\d+)\s*mm", guide_text) if int(m.group(1)) != mg_h]
+    assert not bad_guide_wins, f"NEON-R19-1: stale MG90S shell window in guide HTML: {bad_guide_wins}"
 
     d_gate_h = P.ROW_COMB_GATE_BY_SIDE[1][1] - P.ROW_COMB_GATE_BY_SIDE[1][0]
     p_gate_h = P.ROW_COMB_GATE_BY_SIDE[-1][1] - P.ROW_COMB_GATE_BY_SIDE[-1][0]
@@ -1051,11 +1129,30 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     assert f"PALMAR_ROW0_OUTER_EXIT_Y = {P.PALMAR_ROW0_OUTER_EXIT_Y:.1f} mm" in rows["M21"], rows["M21"]
     assert "0.67 mm over a servo of the other face" not in rows["M21"] and "closed all round for 2.4 mm" not in rows["M21"]
 
-    # Programmatically derive live MG90S cap & crimp+tail clearance to wrist ropes (P+/P-/Y+/Y-)
-    import math
-    import numpy as np
-    from cad import wrist_bay as WB
+    # NEON-R19-2: Pin M21 +Y and -Y attic minimum liner centre-to-centre spacing directly to live THROAT_PLAN
+    attic_floors = {}
+    for side in (1, -1):
+        seats = [s for s in F.row_seats() if s.side == side and s.joint != "spare"]
+        places = F.throat_slots(side)
+        runs = [
+            attic.dense(R.attic_run(s, places[P.THROAT_PLAN[side][R.plan_key(s)][0]], P.THROAT_PLAN[side][R.plan_key(s)][1])[1:])
+            for s in seats
+        ]
+        score = min(attic.gap(a, b) for a, b in itertools.combinations(runs, 2))
+        attic_floors[side] = math.floor(score * 100.0) / 100.0
+    m_attic = re.search(
+        r"no two liners come nearer than (\d+\.\d+) mm, centre to centre, on the \+Y face and (\d+\.\d+) mm on the -Y face",
+        rows["M21"],
+    )
+    assert m_attic, f"NEON-R19-2: docs/decisions.md M21 missing attic centre-to-centre spacing claim: {rows['M21']}"
+    assert float(m_attic.group(1)) == pytest.approx(attic_floors[1], abs=1e-9), (
+        f"NEON-R19-2: M21 +Y attic spacing {m_attic.group(1)} != live floor {attic_floors[1]:.2f}"
+    )
+    assert float(m_attic.group(2)) == pytest.approx(attic_floors[-1], abs=1e-9), (
+        f"NEON-R19-2: M21 -Y attic spacing {m_attic.group(2)} != live floor {attic_floors[-1]:.2f}"
+    )
 
+    # Programmatically derive live MG90S cap & crimp+tail clearance to wrist ropes (P+/P-/Y+/Y-)
     p_pts = np.vstack([
         np.asarray(a, float) + (np.asarray(b, float) - np.asarray(a, float)) * np.linspace(0, 1, max(int(np.linalg.norm(np.asarray(b, float) - np.asarray(a, float)) / 0.25), 2))[:, None]
         for wr in WB.ropes().values()
@@ -1092,9 +1189,13 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     ct_floor = math.floor(min_ct_w * 100.0) / 100.0
     assert f"`>= +{cap_floor:.2f} mm` cap at J01, `>= +{ct_floor:.2f} mm` crimp+tail" in rows["L4"], (cap_floor, ct_floor, rows["L4"])
     assert f">= +{cap_floor:.2f} mm cap at J01, >= +{ct_floor:.2f} mm crimp+tail" in (ROOT / "cad" / "parameters.py").read_text()
+    m_cal_wr = re.search(r"wrist ropes by\s+`>=\s*(\d+\.\d+)\s*mm`", cal_text)
+    assert m_cal_wr and float(m_cal_wr.group(1)) == pytest.approx(ct_floor, abs=1e-9), (
+        f"CARBON-R19-1: docs/calibration.md wrist-rope crimp+tail clearance {m_cal_wr and m_cal_wr.group(1)} != live floor {ct_floor:.2f}"
+    )
 
     # 4. OPUS-R18-1 & NEON-R18-5: <= 8 mm tab screw length and spine recess/riser note in assembly.md and guide book.py
-    asm8 = (DOCS / "assembly.md").read_text().split("## 8. Forearm")[1].split("## 9. Tendons")[0]
+    asm8 = asm_text.split("## 8. Forearm")[1].split("## 9. Tendons")[0]
     for needle in ("≤ 8 mm under the head", "measure the bag screws", "1.22 mm recessed pocket", "0.87 mm `+Y` tab riser", "0.40 mm outward tab riser"):
         assert needle in asm8, f"docs/assembly.md §8 missing {needle!r}"
     step_mg = next(s for s in book.steps() if s.title == "MG90S into the spine")

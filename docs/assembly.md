@@ -100,7 +100,7 @@ finally:
 | Palm | Palmar face down; support under the thenar pocket and under the arch |
 | Palm cover | Flat |
 | Spine | On its long -X edge, so the plate, the throat and the row combs on both faces print upright; support under the plate's edge between the ears it stands on. It is 251 mm long, longer than the bed: turn it 45° on the bed, where it needs a square of 206.1 mm |
-| Forearm shells | Each shell is two lengths, 109.0 to 140.6 mm long (109.2 to 140.8 mm nominal before the 0.2 mm lap fit; decisions M22). Split face down, along the bed, with support only under the bars between the windows where they cross the arch's crown: unsupported, they sag towards the spools (`wrist_pitch_spool` has 0.38 mm of headroom to the unwindowed inner wall; MG90S spools >= 6.7 mm) |
+| Forearm shells | Each shell is two lengths, 109.0 to 140.6 mm long (109.2 to 140.8 mm nominal before the 0.2 mm lap fit; decisions M22). Split face down, along the bed, with support only under the bars between the windows where they cross the arch's crown: unsupported, they sag towards the spools (`wrist_pitch_spool` has 0.38 mm of headroom to the unwindowed inner wall; MG90S spools >= 6.69 mm) |
 | Thumb base | Proximal face down, so the gear plate's bearing pockets are vertical; support under the gear plate |
 | Thumb pinion and rotor | Gear face down; the rotor's yoke arm needs support |
 | Wrist ring, base, hand mount | Flat face down |
