@@ -151,8 +151,19 @@ def palm() -> cq.Workplane:
 
     cw = P.PALM_CAVITY_HALF_W
     body = body.cut(_box(-cw, cw, -ht + P.PALM_CAVITY_FLOOR, ht + 1, z0 + P.PALM_PROX_WALL, P.PALM_CAVITY_END_Z))
-    # Thicken the +X cavity wall inward over the thenar pocket roof so the shifted thumb-base M3 inserts keep >= MIN_WALL (NEON-R16-1).
+    # Thicken the +X cavity wall inward over the thenar pocket roof so the shifted thumb-base M3 inserts
+    # and proximal +X cover M2 insert keep >= MIN_WALL (NEON-R16-1, CARBON-R17-1).
     body = body.union(_box(cw - P.PALM_THENAR_WALL_BOSS, cw + 0.5, P.THENAR_Y1, ht - P.PALM_COVER_T, z0 + P.PALM_PROX_WALL, P.THENAR_Z1))
+    # Self-supporting 45 deg-ramped inward dorsal cavity wall bosses around the other three M2 cover
+    # inserts ((-37, 40), (+37, 90), (-37, 90)) so all four M2 cover inserts keep >= 2.40 mm (>= MIN_WALL)
+    # inner cavity walls with zero overhang > 45 deg and palm_cover untouched (OPUS-R17-1).
+    tb, y_top = P.PALM_COVER_WALL_BOSS, ht - P.PALM_COVER_T
+    y_bot = y_top - P.M2_INSERT_DEPTH - P.MIN_WALL  # 6.4 mm: full MIN_WALL below the y = 8.0 mm M2 insert floor
+    for sx, bz0, bz1 in ((-1, z0 + P.PALM_PROX_WALL, 46.0), (1, 84.0, P.PALM_CAVITY_END_Z + 0.5), (-1, 84.0, P.PALM_CAVITY_END_Z + 0.5)):
+        pts_b = [(sx * (cw + 0.5), y_bot - tb), (sx * cw, y_bot - tb), (sx * (cw - tb), y_bot), (sx * (cw - tb), y_top), (sx * (cw + 0.5), y_top)]
+        if sx < 0:
+            pts_b = list(reversed(pts_b))
+        body = body.union(cq.Workplane("XY", origin=(0, 0, bz0)).polyline(pts_b).close().extrude(bz1 - bz0))
     rw, (rz0, rz1) = P.PALM_RECESS_HALF_W, P.PALM_RECESS_Z
     body = body.cut(_box(-rw, rw, ht - P.PALM_COVER_T, ht + 1, rz0, rz1))
     body = body.cut(_box(P.THENAR_X0, hw + 1, -ht - 1, P.THENAR_Y1, z0 - 1, P.THENAR_Z1))

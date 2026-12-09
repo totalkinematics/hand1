@@ -216,7 +216,7 @@ def _lane(seat: F.RowSeat, slot: int) -> tuple[float, float]:
         x, y = P.LANE_INNER_HIGH_XY[slot]
         return x, seat.side * y
     if seat.kind == "inner":
-        return 0.0, seat.side * P.LANE_INNER_LOW_Y[slot]
+        return 0.0, seat.side * P.LANE_INNER_LOW_Y_BY_SIDE[seat.side][slot]
     x, y = P.LANE_OUTER_XY[slot]
     return seat.col * x, seat.side * y
 
@@ -261,15 +261,61 @@ def _into_seat(seat: F.RowSeat) -> np.ndarray:
     return np.array(arc + [np.array(seat.at(seat.shoulder))])
 
 
+def _combined_palmar_exit(seat: F.RowSeat, y_target: float = P.PALMAR_ROW0_OUTER_EXIT_Y) -> np.ndarray:
+    """Smooth C1 two-arc 3D transition from vertical (-Z) at y = y_target directly onto a recessed
+    palmar tier-0 outer seat's tilted axis at seat.opening (radius >= LINER_BEND_RADIUS everywhere),
+    so the liner clears tier-0 dorsal (J01/J02) servo bodies immediately above the seat (NEON-R17-1)."""
+    r = P.LINER_BEND_RADIUS + 0.01
+    p0 = np.array(seat.at(seat.opening), dtype=float)
+    t0 = np.array([-seat.d[0], 0.0, -seat.d[1]], dtype=float)
+    t0 /= np.linalg.norm(t0)
+    e_y = np.array([0.0, -1.0, 0.0])
+    e_x = np.array([t0[2], 0.0, -t0[0]])
+    if e_x[0] * t0[0] > 0:
+        e_x = -e_x
+    tan_tilt = -t0[0] / e_x[0]
+
+    def eval_a1(a1: float):
+        s_phi = tan_tilt / math.tan(a1)
+        c_phi = math.sqrt(max(1.0 - s_phi * s_phi, 0.0))
+        n = c_phi * e_y + s_phi * e_x
+        p1 = p0 + r * math.sin(a1) * t0 + r * (1.0 - math.cos(a1)) * n
+        t1 = math.cos(a1) * t0 + math.sin(a1) * n
+        beta = math.atan2(-t1[1], t1[2])
+        y2 = p1[1] - r * (1.0 - math.cos(beta))
+        return y2, p1, t1, n, beta
+
+    lo, hi = math.atan(tan_tilt) + 1e-4, math.pi / 2 - 0.01
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if eval_a1(mid)[0] > y_target:
+            lo = mid
+        else:
+            hi = mid
+    a1 = 0.5 * (lo + hi)
+    _, p1, t1, n, beta = eval_a1(a1)
+    n1 = max(int(math.ceil(r * a1 / STEP)), 4)
+    arc1 = [p0 + r * math.sin(a) * t0 + r * (1.0 - math.cos(a)) * n for a in np.linspace(0.0, a1, n1 + 1)]
+    m = np.array([0.0, math.cos(beta), math.sin(beta)])
+    n2 = max(int(math.ceil(r * beta / STEP)), 4)
+    arc2 = [p1 + r * math.sin(b) * t1 + r * (1.0 - math.cos(b)) * m for b in np.linspace(0.0, beta, n2 + 1)[1:]]
+    return np.array(arc1 + arc2)[::-1]
+
+
 def attic_exit(seat: F.RowSeat) -> np.ndarray:
     """Where a liner ends its S-bend across the attic. A liner of a face's first row ends it over its
     seat: at the start of its last arc on the +Y face, which has nothing above it, and at the
     attic's floor on the -Y face, where the +Y face's first servos reach through the spine below.
+    For recessed palmar tier-0 outer seats (J03/J04; NEON-R17-1), the liner runs past J01/J02's
+    palmar bottom at PALMAR_ROW0_OUTER_EXIT_Y before a C1 two-arc 3D entry directly into its seat.
     Every other liner ends it in its lane at the attic's floor."""
     k = _row(seat)
     floor = attic_floor()
     pre = _pre_arc(seat)
     if k == 0:
+        if seat.side < 0 and seat.kind == "outer" and F.servo_y_offset(seat.side, seat.centre[1]) > 0:
+            top = _combined_palmar_exit(seat)[0]
+            return np.array([top[0], top[1], floor])
         return pre if pre[2] >= floor else np.array([pre[0], pre[1], floor])
     x, y = _lane(seat, k - 1)
     return np.array([x, y, floor])
@@ -346,8 +392,8 @@ def forearm_liner(seat: F.RowSeat) -> np.ndarray:
 
     pre = _pre_arc(seat)
     def past(i: int) -> float:
-        """Just under the spools of row i: clear of their flanges."""
-        return rows[i] - P.SPOOL_FLANGE_D / 2 - P.ROUTE_CLEARANCE
+        """Just under the spools of row i: clear of their flanges at x = 0 (spools sit at x = +/-11, r = 9)."""
+        return rows[i] - P.SPOOL_FLANGE_D / 2
 
     for i in range(1, k if seat.kind == "inner" else 0):
         # Past the spools of row i - 1, every inner liner still in its lane steps one slot nearer its seat.
@@ -361,6 +407,11 @@ def forearm_liner(seat: F.RowSeat) -> np.ndarray:
         to(pre)
     elif k:
         to(pre, start_z=below(k - 1))
+    elif seat.side < 0 and seat.kind == "outer" and F.servo_y_offset(seat.side, seat.centre[1]) > 0:
+        entry = _combined_palmar_exit(seat)
+        pts.extend(entry)
+        pts.append(np.array(seat.at(seat.shoulder)))
+        return np.array(pts)
     elif pre[2] < pts[-1][2] - 1e-9:
         pts.append(pre)
     pts.extend(_into_seat(seat))

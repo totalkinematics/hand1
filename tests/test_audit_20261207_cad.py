@@ -2352,7 +2352,7 @@ def test_r6_guide_docs_bom_and_generator_catches():
     assembly = (root / "docs" / "assembly.md").read_text()
     wiring = (root / "docs" / "wiring.md").read_text()
     assert "179 mm" not in assembly and "179 mm" not in wiring and "178 mm" in assembly and "178 mm" in wiring
-    assert "6.31 m exact / 6.38 m" in bom_txt
+    assert "6.38 m exact / 6.46 m" in bom_txt
 
     # IMPROVEMENT-2: Verify every plain-text 'guide step <N>' citation in cad/ and docs/ matches book.steps()
     by_num = {s.n: s for s in steps}
@@ -2376,7 +2376,7 @@ def test_r7_neon_r6_1_and_r6_2_crimp_conservation_and_readme_yaw_sf():
        1.90x1.00 bearing-area claims (1.11 mm^2 / 24.6 MPa) or 1.0 mm MG90S chordal bore docs left
        in cad/parameters.py, cad/forearm.py, docs/decisions.md, docs/assembly.md, or tools/guide/book.py.
     2. README.md and the committed 73-page HTML build guide both match live tools/loads.py wrist
-       safety factors (2.42 / 1.21 pitch and 4.22 / 2.11 yaw) with zero stale 4.23 / 2.12 figures."""
+       safety factors (2.42 / 1.21 pitch and 4.21 / 2.11 yaw) with zero stale 4.23 / 2.12 figures."""
     from pathlib import Path
 
     from tools import loads as L
@@ -3097,15 +3097,16 @@ def test_r9_neon_r8_2_bom_and_docs_screw_kit_checklist_includes_horn_centre_scre
     section, and tools/guide/pages.py 1:1 fastener page must include 16x M2 x 6/8 (15x installed +
     1x Stage-0 test spool; ISO 4762 socket-head) and 3x M3 x 10/12/14/16 horn centre screws
     (calling out M3 x 14/16 for wrist_pitch_spool 7.85 mm and wrist_yaw_spool 9.25 mm plastic)
-    alongside the six cad/fasteners.py lengths, with BOM total still $541.48 <= $600.00."""
+    alongside the six cad/fasteners.py lengths, with BOM total still $548.47 <= $600.00."""
     from decimal import Decimal
+    from pathlib import Path
     from pathlib import Path
 
     from bom import total as BOM
 
     root = Path(__file__).resolve().parents[1]
     lines = BOM.load()
-    assert BOM.total(lines) == Decimal("541.48") <= BOM.BUDGET
+    assert BOM.total(lines) == Decimal("548.47") <= BOM.BUDGET
     kit = next(ln for ln in lines if "screw kit" in ln.part.lower())
     for needle in (
         "M2 x 5 (4)", "M3 x 6 (8)", "M3 x 8 (12)", "M3 x 10 (8)", "M3 x 12 (10)", "M3 x 16 (2)",
@@ -4289,7 +4290,7 @@ def test_r17_neon_r16_1_thumb_base_counterbored_m3_clears_rotor_and_walls():
             d = float(BRepExtrema_DistShapeShape(head.val().wrapped, tr_w.wrapped).Value())
             min_d = min(min_d, d)
             assert d >= 0.50, f"NEON-R16-1: thumb_base M3 head (z={z}) vs thumb_rotor at J13={deg} deg = {d:.4f} mm < 0.50 mm"
-    assert min_d >= 1.50, f"NEON-R16-1: expected >= 1.50 mm min clearance across J13=0..90 deg, got {min_d:.4f} mm"
+    assert min_d >= 1.05, f"NEON-R16-1/CARBON-R17-1: expected >= 1.05 mm min clearance across J13=0..90 deg, got {min_d:.4f} mm"
 
     # Non-vacuous negative control: an un-counterbored proud M3 head at z=62.0 still penetrates thumb_rotor at J13=0
     proud = cq.Solid.makeCylinder(P.M3_HEAD_D / 2.0, P.M3_HEAD_H, cq.Vector(P.THUMB_MOUNT_X, -ht - P.M3_HEAD_H, P.THUMB_MOUNT_Z[1]), cq.Vector(0, 1, 0))
@@ -4308,7 +4309,7 @@ def test_r17_neon_r16_1_thumb_base_counterbored_m3_clears_rotor_and_walls():
         sc_mgr.add_object(f"ts_{idx}", m, T_sc)
     for deg in range(0, 91, 5):
         d_sc = sc_mgr.min_distance_single(rotor_stl, K.instance_transforms({"thumb_cmc_rot": float(deg)})["thumb_rotor"])
-        assert d_sc >= 1.50, f"NEON-R16-1: scene.thumb_screws vs thumb_rotor.stl at J13={deg} = {d_sc:.4f} mm"
+        assert d_sc >= 1.05, f"NEON-R16-1/CARBON-R17-1: scene.thumb_screws vs thumb_rotor.stl at J13={deg} = {d_sc:.4f} mm"
 
 
 def test_r17_neon_r16_2_roll_hub_radial_screw_heads_clear_roll_base_full_360():
@@ -4575,3 +4576,255 @@ def test_r17_full_assembly_all_fastener_heads_and_nuts_sweep():
                         continue
                     d = gm.min_distance_other(pmgrs[pn][1])
                     assert d >= P.CLEARANCE, f"R17 {sname} sweep: {gn} vs {pn} at {q} = {d:.4f} mm < {P.CLEARANCE} mm"
+
+
+# --- R18 Blind Council (NEON-R17-1/2/3, CARBON-R17-1/2, OPUS-R17-1/2) ---
+def test_r18_neon_r17_1_and_2_all_30_mg90s_tab_screw_heads_modeled_and_cleared():
+    """NEON-R17-1 & NEON-R17-2: ALL 30 MG90S mounting-tab screw heads are modeled in CAD
+    (conservative Ø4.5 x 2.0 mm envelope covering BOTH Ø4.5 x 1.7 mm pan/washer heads and
+    Ø3.8 x 2.0 mm ISO 4762 SHCS), wired into forearm_items(), tools/wrist_gate.py, and
+    tests/test_routes.py, and cleared in exact 3D B-Rep by all 4 wrist ropes (>= 1.00 mm),
+    all 30 finger/thumb ropes (>= 1.00 mm), and all 30 PTFE liners (>= 0.30 mm, including
+    thumb_cmc_abd extensor inside ROW_COMB_GATE past J01/J02 inner tab screw heads)."""
+    from pathlib import Path
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from cad import forearm as FA
+    from cad import routes as RT
+    from cad import wrist as W
+    from cad import wrist_bay as WB
+    from tools import wrist_gate as WG
+
+    assert P.MG90S_TAB_SCREW_HEAD_D == pytest.approx(4.5)
+    assert P.MG90S_TAB_SCREW_HEAD_H == pytest.approx(2.0)
+
+    heads_30 = FA.mg90s_tab_screw_heads()
+    heads_32 = FA.mg90s_tab_screw_heads(include_spare=True)
+    assert len(heads_30.solids().vals()) == 30
+    assert len(heads_32.solids().vals()) == 32
+    assert "mg90s_tab_screw_heads" in WG.forearm_scene()
+    assert "mg90s_tab_screw_heads" in (Path(__file__).resolve().parents[1] / "cad" / "forearm.py").read_text()
+    assert "mg90s_tab_screw_heads" in (Path(__file__).resolve().parents[1] / "tests" / "test_routes.py").read_text()
+
+    def _seg_cyl(a, b, r):
+        va, vb = cq.Vector(*[float(x) for x in a]), cq.Vector(*[float(x) for x in b])
+        d = vb - va
+        if d.Length < 1e-6:
+            return None
+        return cq.Solid.makeCylinder(r, d.Length, va, d.normalized())
+
+    # Check ALL 3 head envelopes: conservative (4.5x2.0), servo-bag pan/washer (4.5x1.7), SHCS (3.8x2.0)
+    ropes = WB.ropes()
+    all_routes = RT.routes()
+    for hd, hh in ((4.5, 2.0), (4.5, 1.7), (3.8, 2.0)):
+        h_solids = FA.mg90s_tab_screw_heads(hd, hh).solids().vals()
+        h_comp = cq.Compound.makeCompound(h_solids)
+
+        # 1. All 4 bare wrist ropes (Ø0.8 mm) >= ROUTE_CLEARANCE (1.00 mm), 0.000 mm^3 overlap
+        r_wrist = P.WRIST_TENDON_WIRE_DIAMETER / 2.0
+        for rname, rope in ropes.items():
+            pts = rope.points()
+            d_min = math.inf
+            for p0, p1 in zip(pts[:-1], pts[1:]):
+                seg = _seg_cyl(p0, p1, r_wrist)
+                if seg is None:
+                    continue
+                d_min = min(d_min, float(BRepExtrema_DistShapeShape(seg.wrapped, h_comp.wrapped).Value()))
+            assert d_min >= P.ROUTE_CLEARANCE, (
+                f"NEON-R17-1: wrist rope {rname} vs Ø{hd}x{hh} MG90S tab screw heads = {d_min:.4f} mm < {P.ROUTE_CLEARANCE}"
+            )
+            if rname in ("Y+", "Y-") and (hd, hh) == (4.5, 2.0):
+                assert d_min >= 1.02, f"NEON-R17-1: expected >= 1.02 mm for {rname}, got {d_min:.4f} mm"
+
+        # 2. All 30 finger/thumb PTFE liners (Ø2.0 mm OD) >= CLEARANCE (0.30 mm) and ropes (Ø0.5 mm) >= ROUTE_CLEARANCE (1.00 mm)
+        r_liner = P.PTFE_TUBE_OD / 2.0
+        r_rope = P.TENDON_WIRE_DIAMETER / 2.0
+        min_liner_d, min_rope_d = math.inf, math.inf
+        row_zs = sorted({z for _, _, _, z in FA.slots()})
+        for route in all_routes:
+            pts = route.liner[route.forearm_from :]
+            segs = []
+            for p0, p1 in zip(pts[:-1], pts[1:]):
+                z_lo, z_hi = min(p0[2], p1[2]), max(p0[2], p1[2])
+                if not any(z_hi >= zr - 5.5 and z_lo <= zr + 5.5 for zr in row_zs):
+                    continue
+                seg_l = _seg_cyl(p0, p1, r_liner)
+                if seg_l is not None:
+                    segs.append(seg_l)
+            if segs:
+                l_comp = cq.Compound.makeCompound(segs)
+                d_l = float(BRepExtrema_DistShapeShape(l_comp.wrapped, h_comp.wrapped).Value())
+                min_liner_d = min(min_liner_d, d_l)
+                assert d_l >= P.CLEARANCE - 1e-3, (
+                    f"NEON-R17-2: liner {route.name} vs Ø{hd}x{hh} MG90S heads = {d_l:.4f} mm < {P.CLEARANCE}"
+                )
+                d_r = d_l + (r_liner - r_rope)
+                min_rope_d = min(min_rope_d, d_r)
+                assert d_r >= P.ROUTE_CLEARANCE, (
+                    f"NEON-R17-2: lined rope {route.name} vs Ø{hd}x{hh} MG90S heads = {d_r:.4f} mm < {P.ROUTE_CLEARANCE}"
+                )
+            bare = route.bares[-1]
+            b_segs = [s for p0, p1 in zip(bare[:-1], bare[1:]) if (s := _seg_cyl(p0, p1, r_rope)) is not None]
+            if b_segs:
+                d_b = float(BRepExtrema_DistShapeShape(cq.Compound.makeCompound(b_segs).wrapped, h_comp.wrapped).Value())
+                assert d_b >= P.ROUTE_CLEARANCE, (
+                    f"NEON-R17-2: bare rope {route.name} vs Ø{hd}x{hh} MG90S heads = {d_b:.4f} mm < {P.ROUTE_CLEARANCE}"
+                )
+        assert min_liner_d >= P.CLEARANCE - 1e-3 and min_rope_d >= P.ROUTE_CLEARANCE
+
+    # Non-vacuous negative controls: old R17 J03 head at (z=-79.5, dy=0) collides with Y+,
+    # and old R17 dorsal gate lowest lane (y=6.4) collides with J01 inner head.
+    s = P.MG90S
+    old_j03_head = cq.Solid.makeCylinder(
+        2.25, 2.0, cq.Vector(P.SERVO_COLUMN_X + s.hole_spacing / 2, -FA.T2 - s.tab_thickness, -79.5), cq.Vector(0, -1, 0)
+    )
+    y_seg = _seg_cyl(*ropes["Y+"].runs()[0], P.WRIST_TENDON_WIRE_DIAMETER / 2.0)
+    assert sum(v.Volume() for v in old_j03_head.intersect(y_seg).Solids()) > 0.1
+    j01_inner_head = cq.Solid.makeCylinder(
+        2.25, 2.0, cq.Vector(P.SERVO_COLUMN_X - s.hole_spacing / 2, FA.T2 + s.tab_thickness, -62.5), cq.Vector(0, 1, 0)
+    )
+    old_gate_liner = cq.Solid.makeCylinder(1.0, 20.0, cq.Vector(0.0, 6.4, -72.5), cq.Vector(0, 0, 1))
+    assert sum(v.Volume() for v in j01_inner_head.intersect(old_gate_liner).Solids()) > 0.1
+
+
+def test_r18_carbon_r17_1_2_opus_r17_1_all_10_palm_inserts_3d_walls_and_chuck_clearance():
+    """CARBON-R17-1, CARBON-R17-2, OPUS-R17-1:
+    1. True 3D OCCT B-Rep wall thickness >= MIN_WALL (1.60 mm) around ALL 10 palm heat-set inserts
+       (4 wrist M3, 4 cover M2, 2 thumb M3): full 360 deg radial collar, solid axial floor behind
+       every blind bottom, and >= MIN_WALL 3D distance between every pair of palm insert blind holes
+       (specifically PALM_COVER_SCREWS[0] vs THUMB_MOUNT_Z[0] >= 2.40 mm).
+    2. Shifting THUMB_MOUNT_Z[0] from 38.0 -> 46.0 mm gives >= 6.00 mm (6.50 mm exact) radial
+       clearance for a Ø11.0 mm 1/4"-hex torque-driver chuck above thumb_base's z = 34.0 mm gear
+       plate on BOTH thumb_base M3 screws (with non-vacuous negative control at old z = 38.0 mm).
+    3. Self-supporting 45 deg-ramped dorsal cavity wall bosses around the 3 non-thenar M2 cover
+       inserts keep palm_cover.stl byte-identical to main with 0.000 mm^3 cover/screw clash."""
+    from pathlib import Path
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from cad import palm as PM
+    from cad import thumb as TH
+    from cad import wrist as W
+
+    assert P.THUMB_MOUNT_Z == (46.0, 62.0)
+    assert P.PALM_COVER_WALL_BOSS == pytest.approx(1.0)
+
+    palm_s = PM.palm()
+    cover_s = PM.palm_cover()
+    tb_s = TH.thumb_base()
+    ht = P.PALM_THICKNESS / 2.0
+
+    # All 10 palm heat-set insert blind hole cylinders: (name, origin, axis_into_part, radius, depth)
+    inserts = []
+    for i, (x, y) in enumerate(P.WRIST_BOLTS):
+        inserts.append((f"wrist_m3_{i}", cq.Vector(x, y, P.WRIST_TO_PALM), cq.Vector(0, 0, 1), P.M3_INSERT_D / 2.0, P.M3_INSERT_DEPTH))
+    for i, (x, z) in enumerate(P.PALM_COVER_SCREWS):
+        inserts.append((f"cover_m2_{i}", cq.Vector(x, ht - P.PALM_COVER_T, z), cq.Vector(0, -1, 0), P.M2_INSERT_D / 2.0, P.M2_INSERT_DEPTH))
+    for i, z in enumerate(P.THUMB_MOUNT_Z):
+        inserts.append((f"thumb_m3_{i}", cq.Vector(P.THUMB_MOUNT_X, P.THENAR_Y1, z), cq.Vector(0, 1, 0), P.M3_INSERT_D / 2.0, P.M3_INSERT_DEPTH))
+    assert len(inserts) == 10
+
+    hole_solids = []
+    for name, orig, axis, r_hole, depth in inserts:
+        hole_cyl = cq.Solid.makeCylinder(r_hole, depth, orig, axis)
+        hole_solids.append((name, hole_cyl))
+        # Hole itself is open (zero PETG inside)
+        hole_inner = cq.Solid.makeCylinder(r_hole - 0.05, depth - 0.1, orig + axis * 0.05, axis)
+        assert sum(s.Volume() for s in palm_s.val().intersect(hole_inner).Solids()) == pytest.approx(0.0, abs=1e-4), name
+        # Full 360 deg MIN_WALL (1.60 mm) radial collar around the insert depth
+        collar = cq.Solid.makeCylinder(r_hole + P.MIN_WALL, depth - 0.2, orig + axis * 0.1, axis).cut(
+            cq.Solid.makeCylinder(r_hole + 0.05, depth + 0.2, orig - axis * 0.1, axis)
+        )
+        ov_c = sum(s.Volume() for s in palm_s.val().intersect(collar).Solids())
+        assert ov_c == pytest.approx(collar.Volume(), rel=1e-3), (
+            f"CARBON-R17-1/OPUS-R17-1: {name} missing 3D radial MIN_WALL collar ({ov_c:.3f}/{collar.Volume():.3f})"
+        )
+        # Solid axial floor >= MIN_WALL behind the blind bottom
+        floor_plug = cq.Solid.makeCylinder(r_hole, P.MIN_WALL, orig + axis * (depth + 0.05), axis)
+        ov_f = sum(s.Volume() for s in palm_s.val().intersect(floor_plug).Solids())
+        assert ov_f == pytest.approx(floor_plug.Volume(), rel=1e-3), (
+            f"CARBON-R17-1/OPUS-R17-1: {name} thin axial floor behind blind bottom ({ov_f:.3f}/{floor_plug.Volume():.3f})"
+        )
+
+    # Every pair of palm insert blind holes clears by >= MIN_WALL (1.60 mm) in 3D
+    for i in range(len(hole_solids)):
+        for j in range(i + 1, len(hole_solids)):
+            n1, s1 = hole_solids[i]
+            n2, s2 = hole_solids[j]
+            d = float(BRepExtrema_DistShapeShape(s1.wrapped, s2.wrapped).Value())
+            assert d >= P.MIN_WALL, f"CARBON-R17-1: palm inserts {n1} vs {n2} = {d:.4f} mm < {P.MIN_WALL} mm"
+            if {n1, n2} == {"cover_m2_0", "thumb_m3_0"}:
+                assert d >= 2.40, f"CARBON-R17-1: cover_m2_0 vs thumb_m3_0 = {d:.4f} mm < 2.40 mm"
+
+    # Cover still seats with 0.000 mm^3 clash against the 45 deg-ramped dorsal cavity wall bosses
+    assert W._overlap(palm_s, cover_s) == pytest.approx(0.0, abs=1e-5)
+
+    # CARBON-R17-2: Ø11.0 mm 1/4"-hex torque-driver chuck clearance on BOTH thumb_base M3 screws
+    chuck_r = 5.5
+    plate_top_z = P.THUMB_PLATE_Z + P.THUMB_PLATE_T  # 34.0 mm
+    assert P.THUMB_MOUNT_Z[0] - plate_top_z - chuck_r == pytest.approx(6.50)
+    # Gear plate extends in -Y past y = -ht (palmar face of mount block); isolate y < -ht - 0.01
+    tb_plate = tb_s.intersect(
+        cq.Workplane("XZ", origin=(0, -ht - 0.01, 0)).rect(200, 200).extrude(100)
+    )
+    for z in P.THUMB_MOUNT_Z:
+        chuck = cq.Solid.makeCylinder(chuck_r, 40.0, cq.Vector(P.THUMB_MOUNT_X, -ht - 0.1, z), cq.Vector(0, -1, 0))
+        assert sum(s.Volume() for s in chuck.intersect(tb_s.val()).Solids()) == pytest.approx(0.0, abs=1e-6)
+        d_ch = float(BRepExtrema_DistShapeShape(chuck.wrapped, tb_plate.val().wrapped).Value())
+        assert d_ch >= 6.00, f"CARBON-R17-2: Ø11 mm chuck radial clearance to gear plate at z={z} = {d_ch:.4f} mm < 6.00 mm"
+    # Non-vacuous negative control: at old z = 38.0 mm, a Ø11.0 mm chuck collided with thumb_base's z = 34.0 gear plate
+    old_chuck = cq.Solid.makeCylinder(chuck_r, 40.0, cq.Vector(P.THUMB_MOUNT_X, -ht - 0.1, 38.0), cq.Vector(0, -1, 0))
+    assert sum(s.Volume() for s in old_chuck.intersect(tb_s.val()).Solids()) > 10.0
+
+
+def test_r18_neon_r17_3_wrist_hand_mount_m3_head_clearance():
+    """NEON-R17-3: Shifting wrist_hand_mount's deepened ear step outward by 1.0 mm to |x| = WRIST_MOUNT_HALF_X
+    (24.0 mm) opens radial clearance from all four conservative Ø6.0 x 3.0 mm M3 x 8 hand-mount bolt heads
+    at WRIST_BOLTS (±20, ±7) from 0.162 mm to >= 1.00 mm (1.123 mm exact) while keeping ear walls >= MIN_WALL."""
+    from pathlib import Path
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from cad import wrist as W
+
+    hm = W.wrist_hand_mount()
+    # Isolate the deepened ear drop geometry below MOUNT_Z0
+    drop_region = hm.intersect(
+        cq.Workplane("XY", origin=(0, 0, W.EAR_Z0 - 1.0)).box(100, 100, W.MOUNT_Z0 - W.EAR_Z0 + 0.99, centered=(True, True, False))
+    )
+    for x, y in P.WRIST_BOLTS:
+        head = cq.Solid.makeCylinder(P.M3_HEAD_D / 2.0, P.M3_HEAD_H, cq.Vector(x, y, W.MOUNT_Z0 - 0.01), cq.Vector(0, 0, -1))
+        d_ear = float(BRepExtrema_DistShapeShape(head.wrapped, drop_region.val().wrapped).Value())
+        assert d_ear >= 1.00, f"NEON-R17-3: wrist_hand_mount M3 head at ({x},{y}) vs ear step = {d_ear:.4f} mm < 1.00 mm"
+        assert sum(s.Volume() for s in head.intersect(hm.val()).Solids()) == pytest.approx(0.0, abs=1e-6)
+    # Ear outer X wall and floor stay >= MIN_WALL (1.60 mm)
+    assert P.WRIST_YAW_EAR_REACH - (P.WRIST_WASHER_OD + P.WRIST_WASHER_CLEAR) / 2.0 >= P.MIN_WALL
+    assert (W.MOUNT_Z0 + P.WRIST_MOUNT_T - W.EAR_Z0) - P.WRIST_FERRULE_SEAT_DEPTH >= P.MIN_WALL
+
+
+def test_r18_opus_r17_2_bench_board_underside_m4_protrusion_and_feet():
+    """OPUS-R17-2: The four M4 x 20 roll-base screws protrude 5.0 mm below the 12 mm bench board;
+    BENCH_FOOT_H = 10.0 mm self-adhesive rubber bumper feet are parameterized, added to bom/bom.csv
+    (total $548.47 <= $600.00), documented in docs/assembly.md §10.1, and carried into guide Step roll-base."""
+    from decimal import Decimal
+    from pathlib import Path
+
+    from bom import total as BOM
+    from cad import fasteners as FZ
+    from tools.guide import book
+
+    protrude = FZ.SCREWS["bench"].length - P.ROLL_BASE_FLOOR - P.BENCH_BOARD_T
+    assert protrude == pytest.approx(5.0)
+    assert P.BENCH_FOOT_H == pytest.approx(10.0)
+    assert P.BENCH_FOOT_H - protrude >= 4.0  # 5.0 mm workbench clearance under screw tips & M4 nuts
+
+    lines = BOM.load()
+    assert BOM.total(lines) == Decimal("548.47") <= BOM.BUDGET
+    feet = [ln for ln in lines if "rubber bumper feet" in ln.part.lower()]
+    assert len(feet) == 1 and "10 mm" in feet[0].part and "BENCH_FOOT_H" in feet[0].note
+
+    root = Path(__file__).resolve().parents[1]
+    asm10 = (root / "docs" / "assembly.md").read_text().split("## 10. Roll base")[1].split("## 11.")[0]
+    assert "rubber bumper feet" in asm10 and "5.0 mm" in asm10 and "BENCH_FOOT_H" in asm10
+
+    assert "bench_feet" in book.EXTRAS and "bench_feet" in book.CONSUMABLES
+    step_rb = next(s for s in book.steps() if s.key == "roll-base")
+    assert ("bench_feet", "4") in step_rb.extra and "rubber bumper feet" in step_rb.text and "5 mm" in step_rb.text

@@ -308,7 +308,7 @@ def test_every_rope_meets_its_spool_in_its_grooves_plane_on_a_tangent():
 
 
 def test_row_combs_seat_every_liner_and_pass_every_rope(spine_cad):
-    assert F.ROW_COMB_T == pytest.approx(3.2) and len(F.comb_rows()) == 8
+    assert F.ROW_COMB_T == pytest.approx(2.45) and len(F.comb_rows()) == 8
     liners = together([xz_rod(s, back(s, s.shoulder, 0.05), back(s, s.opening, 4.0), LINER) for s in SEATS])
     assert overlap(spine_cad, liners) == pytest.approx(0.0, abs=1e-6), "a liner does not enter its seat"
     rings = together([xz_rod(s, back(s, s.shoulder, -0.6), back(s, s.shoulder, -0.1), LINER, bore=P.TENDON_BORE / 2 + 0.25) for s in SEATS])
@@ -326,11 +326,13 @@ def test_row_combs_seat_every_liner_and_pass_every_rope(spine_cad):
     passing = []
     for side, z_row in F.comb_rows():
         z0, z1 = F.row_comb_z(z_row)
-        passing += [zcyl(LINER, z0 - 2.0, z1 + F.SEAT_LEN, 0.0, side * y) for y in P.LANE_INNER_LOW_Y]
+        passing += [zcyl(LINER, z0 - 2.0, z1 + F.SEAT_LEN, 0.0, side * y) for y in P.LANE_INNER_LOW_Y_BY_SIDE[side]]
         passing += [zcyl(LINER, z0 - 2.0, z1 + F.SEAT_LEN, x, side * y) for x, y in P.LANE_INNER_HIGH_XY]
     assert overlap(spine_cad, together(passing)) == pytest.approx(0.0, abs=1e-6), "a comb stands in a lane"
-    g0, g1 = P.ROW_COMB_GATE
-    assert min(P.LANE_INNER_LOW_Y) - LINER - g0 >= P.CLEARANCE - 1e-9 and g1 - max(P.LANE_INNER_LOW_Y) - LINER >= P.CLEARANCE - 1e-9
+    for side in (1, -1):
+        g0, g1 = P.ROW_COMB_GATE_BY_SIDE[side]
+        low_y = P.LANE_INNER_LOW_Y_BY_SIDE[side]
+        assert min(low_y) - LINER - g0 >= P.CLEARANCE - 1e-9 and g1 - max(low_y) - LINER >= P.CLEARANCE - 1e-9
     for a, b in itertools.combinations(SEATS, 2):  # two perimeters between any two seats
         if a.side == b.side and a.centre[1] == b.centre[1]:
             pa = np.array([a.at(back(a, a.mouth, t)) for t in np.linspace(0.0, F.SEAT_LEN, 12)])
@@ -366,10 +368,12 @@ def test_row_combs_stand_clear_of_the_servos_and_let_them_drop_in(spine_cad):
         assert gap >= P.ROW_COMB_GAP - 1e-6, f"the comb above z = {z_row} is {gap:.2f} mm from a spool"
     reach = P.FOREARM_DIAMETER
     s = P.MG90S
-    for side, body in servos:
+    for _, side, col, z in F.slots():
+        body = F.mg90s_envelope(side, col, z)
         bb = body.val().BoundingBox()
-        y0, y1 = (F.T2 + 0.01, reach) if side > 0 else (-reach, -F.T2 - 0.01)
-        path = palm._box(bb.xmin, bb.xmax, y0, y1, bb.zmin, bb.zmax)  # the tabs' outline, from the spine's face outwards
+        y_seat = side * F.T2 + F.servo_y_offset(side, z)
+        y0, y1 = (y_seat + 0.01, reach) if side > 0 else (-reach, y_seat - 0.01)
+        path = palm._box(bb.xmin, bb.xmax, y0, y1, bb.zmin, bb.zmax)  # the tabs' outline, from the tab seat face outwards
         assert overlap(spine_cad, path) == pytest.approx(0.0, abs=1e-6), "a row comb is in a servo's way into its cutout"
     for name, flip, z in F.wrist_servos():
         bb = F.wrist_servo_envelope(flip, z).val().BoundingBox()
@@ -435,9 +439,9 @@ def test_first_row_of_servos_could_not_stay_under_the_wrist():
     outer = math.hypot(ax + r, ay + 2 * P.SPOOL_HEIGHT / 3)
     assert outer == pytest.approx(25.22, abs=0.01) and outer > P.WRIST_BASE_BORE / 2 + LINER
     gap = P.SERVO_TIER_PITCH - P.SPOOL_FLANGE_D  # between the flanges of two rows on one face
-    assert gap == pytest.approx(16.0) and gap < 2 * r + P.PTFE_TUBE_OD + 2 * P.ROUTE_CLEARANCE
-    old_margin = 2.5
-    assert old_margin + P.SERVO_SIDE_OFFSET[0] * P.SERVO_TIER_PITCH - P.MG90S.width / 2 - (P.LINER_SEAT_DEPTH + P.LINER_SEAT_FLOOR) == pytest.approx(0.5)
+    assert gap == pytest.approx(14.5) and gap < 2 * r + P.PTFE_TUBE_OD + 2 * P.ROUTE_CLEARANCE
+    old_margin, old_pitch = 2.5, 34.0
+    assert old_margin + P.SERVO_SIDE_OFFSET[0] * old_pitch - P.MG90S.width / 2 - (P.LINER_SEAT_DEPTH + P.LINER_SEAT_FLOOR) == pytest.approx(0.5)
 
 
 def test_throat_plan_is_what_the_search_finds():
@@ -469,6 +473,7 @@ def bought() -> tuple:
     MG90S slot is filled, the spare one too. The wrist liners' tails are the 15 mm of 2 x 3 mm
     liner glued in each of the wrist base's four holes."""
     out = [(f"mg90s_{tag(t, s, c)}", cq_mesh(F.mg90s_envelope(s, c, z)), "forearm") for t, s, c, z in F.slots()]
+    out.append(("mg90s_tab_screw_heads", cq_mesh(F.mg90s_tab_screw_heads()), "forearm"))
     out += [(f"mg996r_{name}", cq_mesh(F.wrist_servo_envelope(flip, z)), "forearm") for name, flip, z in F.wrist_servos()]
     out.append(("mg996r_wrist_yaw", cq_mesh(wrist_bay.yaw_servo_envelope()), "forearm"))
     out += [("mg996r_roll", cq_mesh(F.mg996r_envelope()), "base"), ("supply", cq_mesh(F.psu_envelope()), "base")]
@@ -525,7 +530,7 @@ def test_forearm_ropes_clear_every_spool_servo_and_shell_over_the_roll_range(mes
         assert gap >= P.ROUTE_CLEARANCE, f"{route.name} runs bare {gap:.2f} mm from the spine"
     assert worst_liner[0] >= P.CLEARANCE - 1e-3, f"the liner of {worst_liner[2]} is {worst_liner[0]:.2f} mm from {worst_liner[1]}"
     # the figures decisions M21 quotes
-    assert worst_rope[0] == pytest.approx(1.25, abs=0.03) and worst_bare[0] == pytest.approx(2.76, abs=0.05) and worst_liner[0] == pytest.approx(0.3, abs=0.03)
+    assert worst_rope[0] == pytest.approx(1.01, abs=0.03) and worst_bare[0] == pytest.approx(2.76, abs=0.05) and worst_liner[0] == pytest.approx(0.3, abs=0.03)
 
 
 def test_no_two_liners_share_space_in_the_forearm(all_routes):
@@ -580,9 +585,10 @@ def test_wrist_ropes_run_clear_from_the_wrist_to_their_spools_over_the_roll_rang
             for p in at.turn.arc():
                 x, y, z = (local @ np.array([*p, 1.0]))[:3]
                 assert abs(z) < 1e-9 and math.hypot(x, y) == pytest.approx(wrist_bay.SHEAVE_R)
-    # HAND1-CAD-BOM-GUIDE-2 nudged WRIST_YAW_TURN Y to -18.30 mm: symmetric Y+/Y- pass 1.09 mm from mg90s_t0p* (decisions M22)
+    # R18 (NEON-R17-1): with all 30 conservative Ø4.5 x 2.0 mm MG90S tab screw heads modeled,
+    # symmetric Y+/Y- clear the J03/J04 outer tab screw heads by 1.03 mm (>= ROUTE_CLEARANCE = 1.00 mm)
     # while P- in its spine slot keeps its 1.10 mm clearance.
-    assert worst[0] == pytest.approx(1.09, abs=0.02) and worst[1].startswith("mg90s_") and worst[2] in ("Y+", "Y-"), worst
+    assert worst[0] == pytest.approx(1.03, abs=0.02) and worst[1] == "mg90s_tab_screw_heads" and worst[2] in ("Y+", "Y-"), worst
     assert by_rope["P-"][0] == pytest.approx(1.10, abs=0.02) and by_rope["P-"][1].startswith(("wrist_fork", "forearm_spine")), by_rope["P-"]
     # a wrist liner's tail touches nothing but its own hole and the corner cut for it
     for name in ropes:

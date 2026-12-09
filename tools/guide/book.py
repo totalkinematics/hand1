@@ -165,9 +165,10 @@ EXTRAS = {
     "paint_pen": ("fine paint pen (for spool witness lines)", "not in the BOM"),
     "hookup": ("hookup wire for the logic lines", "BOM"),
     "board": (f"{fmt(P.BENCH_BOARD_T)} mm bench board", "BOM"),
+    "bench_feet": (f"{fmt(P.BENCH_FOOT_H)} mm rubber bumper foot", "BOM"),
 }
 CONSUMABLES = ("resistor", "resistor10k", "stripboard", "headers", "jumpers", "shrink", "tape", "forks", "mains", "usb", "ca", "solder", "labels",
-               "paint_pen", "hookup", "board")  # listed on the tools page with the steps that use them
+               "paint_pen", "hookup", "board", "bench_feet")  # listed on the tools page with the steps that use them
 HEX_THREADS = sorted({s.thread for s in D.SCREWS.values()})  # every screw in the build is a socket-head screw (cad/fasteners.py)
 N_METER = len(D.md_table("wiring.md", "## 4. Meter checks before the first power-up")) - 1
 # Tools: (name, what the docs use it for). None of them is on the BOM.
@@ -1362,10 +1363,10 @@ def _roll_base() -> list[Step]:
     bolted = S.parts(["roll_base"]) + S.hw(S.bench_screws())
     s1 = build("s-roll-servo", bolted, [*each(S.post_inserts(), (0, 0, 18), start=(0, 0, 60)),
                (nhw([(solids.roll_servo(), S.I4)], (0, 0, 84)), (0, 0, 30)), *each(S.roll_servo_screws(), (0, 0, 18), start=(0, 0, 118))],
-               cup, fit=(90.0, 78.0), max_scale=1.0)  # fmt: skip
+               cup, fit=(90.0, 72.0), max_scale=1.0)  # fmt: skip
     base_old = bolted + S.hw(S.post_inserts() + [(solids.roll_servo(), S.I4)] + S.roll_servo_screws())
     drop = (0, 0, 40)
-    s2 = build("s-roll-ring", base_old, [(new(["roll_coil_floor"], drop), drop)], cup, fit=(90.0, 78.0), max_scale=1.0)
+    s2 = build("s-roll-ring", base_old, [(new(["roll_coil_floor"], drop), drop)], cup, fit=(90.0, 72.0), max_scale=1.0)
     wired = base_old + S.parts(["roll_coil_floor"])
     up = (0, 0, 34)
     s3 = build("s-roll-hub", wired, [(new(["roll_hub"], up) + nhw(S.hub_inserts(), up), up)], cup, fit=HALF, max_scale=1.0,
@@ -1378,13 +1379,16 @@ def _roll_base() -> list[Step]:
                V(52, 16), fit=(186.0, 188.0))  # fmt: skip
     n_post, n_hub = len(F.roll_servo_holes()), len(F.boss_angles())
     slack = D.doc_num("wiring.md", r"leave at least (\d+) mm of slack")
+    protrude = D.SCREWS["bench"].length - P.ROLL_BASE_FLOOR - P.BENCH_BOARD_T
     return [
         Step(7, "Bolt the base down", f"Mark the empty roll base's four floor holes (square pattern at r = {fmt(P.BASE_MOUNT_R)} mm, "
              f"clear of the {len(P.ROLL_COIL_LEDGE_ANGLES)} floor-ring ledges) on a {fmt(P.BENCH_BOARD_T)} mm bench board, drill them to clear an M4 screw, "
-             f"and bolt the base down with four {_screw_label('bench')}s and nuts through its floor before the servo, floor ring or clock spring goes in.",
+             f"and bolt the base down with four {_screw_label('bench')}s and nuts through its floor before the servo, floor ring or clock spring goes in. "
+             f"Stick four {fmt(P.BENCH_FOOT_H)} mm rubber bumper feet under the board's corners so the {fmt(protrude)} mm underside M4 nuts and screw tips "
+             f"clear the workbench by {fmt(P.BENCH_FOOT_H - protrude)} mm.",
              "assembly 10.1", printed=["roll_base"],
              hw=[("screw_bench", len(P.BASE_MOUNT_ANGLES)), ("nut_m4", len(P.BASE_MOUNT_ANGLES))],
-             extra=[("board", "1"), ("labels", "")], tools=["drill", "hex", "spanner"], key="roll-base"),
+             extra=[("board", "1"), ("bench_feet", "4"), ("labels", "")], tools=["drill", "hex", "spanner"], key="roll-base"),
         Step(7, "Roll servo, floor ring and clock spring", f"Press an M3 insert into each tab post, stand the MG996R between the posts with its shaft "
              f"on the roll axis and fix it with four {_screw_label('roll_servo')}s. Lay the floor ring on its {len(P.ROLL_COIL_LEDGE_ANGLES)} ledges over "
              "the tab screws. Cut and feed the forearm supply pair, 16 AWG red and black twisted together, in through the base's cable hole, under the ring "

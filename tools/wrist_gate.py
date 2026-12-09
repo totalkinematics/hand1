@@ -103,6 +103,7 @@ def forearm_scene() -> dict[str, trimesh.Trimesh]:
             out[i.name] = m
     for tier, side, col, z in F.slots():
         out[f"mg90s_t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"] = cq_mesh(F.mg90s_envelope(side, col, z))
+    out["mg90s_tab_screw_heads"] = cq_mesh(F.mg90s_tab_screw_heads())
     for name, flip, z in F.wrist_servos():
         out[f"mg996r_{name}"] = cq_mesh(F.wrist_servo_envelope(flip, z))
     for r in routes.routes():
@@ -125,7 +126,9 @@ def field(spine: bool = True) -> CollisionManager:
         if name.startswith(REDRAWN) or (name == "forearm_spine" and not spine):
             continue
         if name == "forearm_spine":
-            keep = (mesh.vertices[mesh.faces][:, :, 2] > LAST_ROW_Z - P.SPOOL_FLANGE_D / 2 - P.WRIST_GATE_STANDOFF).all(axis=1)
+            _, _, pz = F.wrist_servos()[0]
+            cutoff = max(LAST_ROW_Z - P.SPOOL_FLANGE_D / 2 - P.WRIST_GATE_STANDOFF, pz + S.width / 2 + P.WRIST_GATE_STANDOFF)
+            keep = (mesh.vertices[mesh.faces][:, :, 2] > cutoff).all(axis=1)
             mesh = trimesh.Trimesh(mesh.vertices, mesh.faces[keep], process=False)
         mgr.add_object(name, mesh)
     return mgr

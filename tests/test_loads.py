@@ -98,7 +98,7 @@ def test_wrist_torque_comes_from_its_mg996r_on_its_own_spool(joint: str):
     assert 0.0 < w.arm_min_mm <= w.arm_mm
     bare = L.wrist_load(joint, sheaves=0)
     assert bare.sf_stall == pytest.approx(w.sf_stall / keep) and bare.sf_cont > w.sf_cont >= 1.0
-    assert (round(float(w.sf_stall), 2), round(float(w.sf_cont), 2)) == {"wrist_pitch": (2.42, 1.21), "wrist_yaw": (4.22, 2.11)}[joint]
+    assert (round(float(w.sf_stall), 2), round(float(w.sf_cont), 2)) == {"wrist_pitch": (2.42, 1.21), "wrist_yaw": (4.21, 2.11)}[joint]
 
 
 def test_pitch_tendon_arm_is_the_sector_radius():

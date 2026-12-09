@@ -262,8 +262,8 @@ def wrist_hand_mount() -> cq.Workplane:
     # thumb_base; OPUS-R5-3) and 2.10 mm solid floor (>= MIN_WALL), while keeping the central bolt
     # plate at WRIST_MOUNT_T = 4.0 mm and preserving the 0.52 mm base clearance.
     part = part.union(_box(-ear, ear, -ey, ey, MOUNT_Z0, P.WRIST_TO_PALM))
-    part = part.union(_box(-ear, -hx + 1.0, -ey, ey, EAR_Z0, MOUNT_Z0 + 0.5))
-    part = part.union(_box(hx - 1.0, ear, -ey, ey, EAR_Z0, MOUNT_Z0 + 0.5))
+    part = part.union(_box(-ear, -hx, -ey, ey, EAR_Z0, MOUNT_Z0 + 0.5))
+    part = part.union(_box(hx, ear, -ey, ey, EAR_Z0, MOUNT_Z0 + 0.5))
     for s in (1, -1):
         part = part.union(_cheek("y", s, MOUNT_Z0 + 0.5)).cut(_rim_chamfer(s, P.WRIST_YAW_CHEEK_CHAMFER))
     part = part.cut(_zcyl(P.WRIST_TUNNEL_DIAMETER / 2, MOUNT_Z0 - 1, P.WRIST_TO_PALM + 1))

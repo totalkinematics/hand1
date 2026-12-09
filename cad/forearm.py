@@ -85,14 +85,32 @@ def _radial(angle: float, r: float, r0: float, r1: float, z: float) -> cq.Workpl
 
 def slots() -> list[tuple[int, int, int, float]]:
     """(tier, side, column, z) of every MG90S slot. Side +1 hangs on the +Y face,
-    column +1 is on the radial (+X) side, z is the body centre."""
+    column +1 is on the radial (+X) side, z is the body centre. Tier-0 dorsal (J01/J02)
+    stays at SERVO_ROW0_DORSAL_Z; tier-0 palmar (J03/J04) starts at SERVO_ROW0_PALMAR_Z
+    and the remaining rows step uniformly by SERVO_TIER_PITCH / 2 (NEON-R17-1)."""
     out = []
+    half = P.SERVO_TIER_PITCH / 2
     for tier in range(P.SERVO_TIERS):
-        top = Z_TOP - P.SERVO_TOP_MARGIN - tier * P.SERVO_TIER_PITCH
-        for side, frac in zip((1, -1), P.SERVO_SIDE_OFFSET):
+        for side in (1, -1):
+            if tier == 0 and side > 0:
+                z = P.SERVO_ROW0_DORSAL_Z
+            else:
+                idx = 2 * tier + (0 if side > 0 else 1) - 1  # 0 for (0,-1), 1 for (1,+1), ..., 6 for (3,-1)
+                z = round(P.SERVO_ROW0_PALMAR_Z - idx * half, 4)
             for col in (1, -1):
-                out.append((tier, side, col, top - frac * P.SERVO_TIER_PITCH))
+                out.append((tier, side, col, z))
     return out
+
+
+def servo_y_offset(side: int, z: float) -> float:
+    """Additional +Y shift (mm) of an MG90S row relative to the nominal spine face:
+    J03/J04 (tier 0, side -1) recesses +1.06 mm into the -Y spine face so Y+/Y- clear its
+    outer tab screw heads by >= ROUTE_CLEARANCE; J05/J06 (tier 1, side +1) rises +0.72 mm
+    on a +Y tab riser pad so its outer liners clear J03/J04's dorsal body (NEON-R17-1)."""
+    for tier, sd, _, rz in slots():
+        if sd == side and abs(rz - z) < 1e-3:
+            return P.SERVO_ROW_Y_OFFSET.get((tier, sd), 0.0)
+    return 0.0
 
 
 def spool_axis(side: int, col: int, z: float) -> tuple[float, float, float]:
@@ -100,7 +118,7 @@ def spool_axis(side: int, col: int, z: float) -> tuple[float, float, float]:
     inner end, so the two spools on one face clear each other."""
     s = P.MG90S
     x = col * (P.SERVO_COLUMN_X - (s.length / 2 - s.shaft_offset))
-    y = side * (T2 - s.tab_height + s.height + P.HORN_GAP)
+    y = side * (T2 - s.tab_height + s.height + P.HORN_GAP) + servo_y_offset(side, z)
     return (x, y, z)
 
 
@@ -121,14 +139,40 @@ def place_spool(wp: cq.Workplane, side: int, col: int, z: float) -> cq.Workplane
 
 
 def mg90s_envelope(side: int, col: int, z: float) -> cq.Workplane:
-    """Nominal MG90S body plus tabs, hanging on the spine face at y = side * T2."""
+    """Nominal MG90S body plus tabs, hanging on its spine seat (y = side * T2 + servo_y_offset)."""
     s = P.MG90S
     xc = col * P.SERVO_COLUMN_X
-    yb, yt = sorted((side * (T2 - s.tab_height), side * (T2 - s.tab_height + s.height)))
-    ya, yc = sorted((side * T2, side * (T2 + s.tab_thickness)))
+    dy = servo_y_offset(side, z)
+    yb, yt = sorted((side * (T2 - s.tab_height) + dy, side * (T2 - s.tab_height + s.height) + dy))
+    ya, yc = sorted((side * T2 + dy, side * (T2 + s.tab_thickness) + dy))
     zb, zt = z - s.width / 2, z + s.width / 2
     body = _box(xc - s.length / 2, xc + s.length / 2, yb, yt, zb, zt)
     return body.union(_box(xc - s.tab_span / 2, xc + s.tab_span / 2, ya, yc, zb, zt))
+
+
+def mg90s_tab_screw_heads(
+    head_d: float = P.MG90S_TAB_SCREW_HEAD_D,
+    head_h: float = P.MG90S_TAB_SCREW_HEAD_H,
+    *,
+    include_spare: bool = False,
+) -> cq.Workplane:
+    """Conservative cylinders for all 30 active MG90S tab mounting screw heads (32 if include_spare),
+    covering both servo-bag Ø4.5 x 1.7 mm washer/pan heads and BOM kit Ø3.8 x 2.0 mm ISO 4762 M2 SHCS
+    (NEON-R17-1, NEON-R17-2)."""
+    s = P.MG90S
+    r = head_d / 2
+    out = None
+    for (_, side, col, z), joint in zip(slots(), slot_joints()):
+        if joint == "spare" and not include_spare:
+            continue
+        dy = servo_y_offset(side, z)
+        xc = col * P.SERVO_COLUMN_X
+        y_base = side * (T2 + s.tab_thickness) + dy
+        for d in (1, -1):
+            hx = xc + d * s.hole_spacing / 2
+            head = cq.Workplane("XY").add(cq.Solid.makeCylinder(r, head_h, cq.Vector(hx, y_base, z), cq.Vector(0, side, 0)))
+            out = head if out is None else out.union(head)
+    return out
 
 
 def wrist_servos() -> list[tuple[str, int, float]]:
@@ -212,9 +256,9 @@ def row_comb_z(z_row: float) -> tuple[float, float]:
     return z0, z0 + ROW_COMB_T
 
 
-def groove_y(side: int, groove: int) -> float:
+def groove_y(side: int, groove: int, z_row: float = 0.0) -> float:
     """The plane of a servo spool's groove on a face: 0 is the groove nearer the servo."""
-    return spool_axis(side, 1, 0.0)[1] + side * SPOOL_GROOVE_Z[groove]
+    return spool_axis(side, 1, z_row)[1] + side * SPOOL_GROOVE_Z[groove]
 
 
 @dataclass(frozen=True)
@@ -276,7 +320,7 @@ def _row_seat(joint: str, kind: str, side: int, col: int, z_row: float) -> RowSe
     zm = z0 if inner else z_row + P.MG90S.width / 2 + P.ROW_COMB_GAP
     t, d = run(zm)
     back = lambda dist: (x - dist * d[0], zm - dist * d[1])  # noqa: E731
-    return RowSeat(joint, kind, side, col, groove_y(side, 0 if inner else 1), (ax, az), t, d, (x, zm), back(P.LINER_SEAT_FLOOR), back(SEAT_LEN))
+    return RowSeat(joint, kind, side, col, groove_y(side, 0 if inner else 1, z_row), (ax, az), t, d, (x, zm), back(P.LINER_SEAT_FLOOR), back(SEAT_LEN))
 
 
 def row_seats() -> list[RowSeat]:
@@ -310,9 +354,9 @@ def _sleeve(seat: RowSeat) -> cq.Workplane:
     return _xz_prism(_hull(pts), seat.y - SEAT_W, seat.y + SEAT_W)
 
 
-def comb_base_y(side: int) -> float:
+def comb_base_y(side: int, z_row: float = 0.0) -> float:
     """Top of a row comb's wall between its towers: just under the spools."""
-    return spool_axis(side, 1, 0.0)[1] - side * P.ROW_COMB_SPOOL_GAP
+    return spool_axis(side, 1, z_row)[1] - side * P.ROW_COMB_SPOOL_GAP
 
 
 def row_comb(side: int, z_row: float) -> cq.Workplane:
@@ -321,10 +365,10 @@ def row_comb(side: int, z_row: float) -> cq.Workplane:
     inner seats, a tower outside each spool with an outer seat, and a gate on the axis for the
     inner liners of the rows further down."""
     z0, z1 = row_comb_z(z_row)
-    seats = [s for s in row_seats() if s.side == side and s.centre[1] == z_row]
+    seats = [s for s in row_seats() if s.side == side and abs(s.centre[1] - z_row) < 1e-6]
     xs = [p[0] + sg * SEAT_W for s in seats for p in (s.mouth, s.opening) for sg in (1, -1)]
     half = max(abs(x) for x in xs)
-    y_base = comb_base_y(side)
+    y_base = comb_base_y(side, z_row)
 
     def slab(x0: float, x1: float, y_top: float) -> cq.Workplane:
         lo, hi = sorted((side * (T2 - 0.5), y_top))
@@ -342,18 +386,25 @@ def row_comb(side: int, z_row: float) -> cq.Workplane:
                 x0, x1 = sorted(p[0] + sg * SEAT_W for p in (s.mouth, s.opening) for sg in (1, -1))[:: 3]
                 part = part.union(slab(x0, x1, top))
             part = part.union(_sleeve(s))
-    g0, g1 = sorted(side * g for g in P.ROW_COMB_GATE)
+    g0, g1 = sorted(side * g for g in P.ROW_COMB_GATE_BY_SIDE[side])
     gate = P.LINER_LANE_PITCH / 2 + P.ROW_COMB_GATE_FIT
     part = part.cut(_box(-gate, gate, g0, g1, z0 - 1.0, z1 + 1.0))
     # The other face's servos come through the spine just past the comb, towards the wrist. Whatever of an
     # outer seat's sleeve would stand within ROW_COMB_GAP of one is cut away: the seat is open on that side
     # for its last millimetre.
-    s, c, gap = P.MG90S, P.CLEARANCE, P.ROW_COMB_GAP
-    body_z = z_row + P.SERVO_TIER_PITCH / 2 - s.width / 2 - gap
-    y0, y1 = sorted((-side * F_REACH, side * (s.tab_height - T2 + gap)))  # that servo's body ends tab_height - T2 above this face
-    for col in (1, -1):
-        x0, x1 = sorted((col * (P.SERVO_COLUMN_X - s.length / 2 - gap), col * (P.SERVO_COLUMN_X + s.length / 2 + gap)))
-        part = part.cut(_box(x0, x1, y0, y1, body_z, body_z + s.width))
+    s, gap = P.MG90S, P.ROW_COMB_GAP
+    opp_rows = [z for _, sd, _, z in slots() if sd == -side and z > z_row]
+    if opp_rows:
+        opp_z = min(opp_rows)
+        opp_dy = servo_y_offset(-side, opp_z)
+        body_z = opp_z - s.width / 2 - gap
+        # Opposite-face servo body reaches side*(s.tab_height - T2) + opp_dy on this face.
+        y0, y1 = sorted((-side * F_REACH, side * (s.tab_height - T2 + gap) + opp_dy))
+        for col in (1, -1):
+            x0, x1 = sorted((col * (P.SERVO_COLUMN_X - s.length / 2 - gap), col * (P.SERVO_COLUMN_X + s.length / 2 + gap)))
+            cut_box = _box(x0, x1, y0, y1, body_z, body_z + s.width)
+            if _overlap(part, cut_box) > 1e-6:
+                part = part.cut(cut_box)
     for s in seats:
         part = part.cut(_seat_cutter(s))
     return part
@@ -503,11 +554,28 @@ def shell_pieces() -> dict[str, cq.Workplane]:
 def forearm_spine() -> cq.Workplane:
     s, c = P.MG90S, P.CLEARANCE
     part = _box(-R_OUT, R_OUT, -T2, T2, Z_END, Z_TOP).union(_ears(-T2, T2))
+    # Tab recess pockets (J03/J04: -Y face recessed +1.06 mm with matching +Y backing boss behind tabs so
+    # full 4.0 mm PETG thread engagement stays intact) and riser pads (J05/J06: +Y face raised +0.72 mm;
+    # NEON-R17-1). Span across both columns so zero thin sliver forms at x = 0.
+    tab_x_max = P.SERVO_COLUMN_X + s.tab_span / 2 + c
+    max_dy = max((abs(v) for v in P.SERVO_ROW_Y_OFFSET.values()), default=0.0)
+    for (tier, side), dy in P.SERVO_ROW_Y_OFFSET.items():
+        if dy == 0.0:
+            continue
+        rz = next(z for t, sd, _, z in slots() if t == tier and sd == side)
+        zb, zt = rz - s.width / 2 - c, rz + s.width / 2 + c
+        if side < 0 and dy > 0:
+            # Recess -Y tab seat inward by dy and add matching +Y backing boss behind tabs
+            part = part.union(_box(-tab_x_max, tab_x_max, T2 - 0.5, T2 + dy, zb, zt))
+            part = part.cut(_box(-tab_x_max, tab_x_max, -T2 - 0.5, -T2 + dy, zb, zt))
+        elif side > 0 and dy > 0:
+            # Raise +Y tab seat outward by dy on a solid tab riser pad
+            part = part.union(_box(-tab_x_max, tab_x_max, T2 - 0.5, T2 + dy, zb, zt))
     pts = [(col * P.SERVO_COLUMN_X, z) for _, _, col, z in slots()]
-    cut = cq.Workplane("XZ").pushPoints(pts).rect(s.length + 2 * c, s.width + 2 * c).extrude(T2 + 1.0, both=True)
+    cut = cq.Workplane("XZ").pushPoints(pts).rect(s.length + 2 * c, s.width + 2 * c).extrude(T2 + max_dy + 1.0, both=True)
     part = part.cut(cut)
     holes = [(x + d * s.hole_spacing / 2, z) for x, z in pts for d in (1, -1)]
-    pilots = cq.Workplane("XZ").pushPoints(holes).circle(P.SERVO_SCREW_PILOT / 2).extrude(T2 + 1.0, both=True)
+    pilots = cq.Workplane("XZ").pushPoints(holes).circle(P.SERVO_SCREW_PILOT / 2).extrude(T2 + max_dy + 1.0, both=True)
     part = part.cut(pilots).cut(_ear_holes())
     w = P.MG996R  # wrist servo bay: body cutouts and M3 through holes for bolts and nuts
     pts = [(-flip * P.WRIST_SERVO_X, z) for _, flip, z in wrist_servos()]
@@ -1135,6 +1203,7 @@ def forearm_items(parts: dict[str, cq.Workplane] | None = None) -> dict[str, cq.
     items = {k: parts[k] for k in (*shell_pieces_names(), "forearm_spine", "roll_hub")}
     items["wrist_base"] = wrist_base()
     items["hub_screw_heads"] = hub_screw_heads()
+    items["mg90s_tab_screw_heads"] = mg90s_tab_screw_heads()
     items["junction"] = junction_envelope()
     for tier, side, col, z in slots():
         tag = f"t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"
