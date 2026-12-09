@@ -9,7 +9,8 @@ namespace pca {
 const uint8_t REG_MODE1 = 0x00;
 const uint8_t REG_MODE2 = 0x01;
 const uint8_t REG_LED0_ON_L = 0x06;
-const uint8_t REG_ALL_LED_ON_L = 0xFA;
+const uint8_t REG_ALL_LED_ON_H = 0xFB;
+const uint8_t REG_ALL_LED_OFF_H = 0xFD;
 const uint8_t REG_PRESCALE = 0xFE;
 const uint8_t MODE1_RESTART = 0x80;
 const uint8_t MODE1_EXTCLK = 0x40;  // sticky until power cycle: halts the internal oscillator if ever set
@@ -48,23 +49,16 @@ inline uint16_t channel_on_tick(uint8_t channel) {
   return (uint16_t)(((uint32_t)(channel & 0x0F) * CHANNEL_PHASE_STEP) & 0x0FFFU);
 }
 
-// Per NXP PCA9685 datasheet §7.3.3 Remark 1, LEDn_ON and LEDn_OFF must never share the same count
-// with FULL_BIT == 0 (Audit 2026-12-07, CARBON-R1-4): pulse_ticks == 0 returns FULL_BIT (full OFF),
-// and pulse_ticks >= 4096 clamps to 4095 so off != on always holds.
-inline uint16_t channel_off_tick(uint8_t channel, uint16_t pulse_ticks) {
-  if (pulse_ticks == 0) return FULL_BIT;
-  if (pulse_ticks >= 4096) pulse_ticks = 4095;
-  return (uint16_t)(((uint32_t)channel_on_tick(channel) + pulse_ticks) & 0x0FFFU);
-}
-
-// Paired LEDn_ON / LEDn_OFF counts per PCA9685 datasheet §7.3.3 (Audit 2026-12-07, CARBON-R1-4):
+// Paired LEDn_ON / LEDn_OFF counts per NXP PCA9685 datasheet §7.3.3 (Audit 2026-12-07,
+// CARBON-R1-4, OPUS-5): LEDn_ON and LEDn_OFF must never share the same count with FULL_BIT == 0.
 // - pulse_ticks == 0    -> full OFF (on = 0, off = FULL_BIT)
 // - pulse_ticks >= 4096 -> full ON  (on = FULL_BIT, off = 0)
 // - 1..4095             -> phase-staggered PWM with on != off structurally guaranteed
 inline ChannelCounts channel_counts(uint8_t channel, uint16_t pulse_ticks) {
   if (pulse_ticks == 0) return {0, FULL_BIT};
   if (pulse_ticks >= 4096) return {FULL_BIT, 0};
-  return {channel_on_tick(channel), channel_off_tick(channel, pulse_ticks)};
+  const uint16_t on = channel_on_tick(channel);
+  return {on, (uint16_t)(((uint32_t)on + pulse_ticks) & 0x0FFFU)};
 }
 
 // True if MODE1 and PRE_SCALE read back as begin() left them: awake, internal oscillator (EXTCLK clear),

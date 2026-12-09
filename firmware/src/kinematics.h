@@ -25,9 +25,6 @@ float servo_deg(int j, const float q[NUM_JOINTS], float trim_deg);
 // Servo pulse width in microseconds for a servo angle.
 uint16_t pulse_us(float servo_deg);
 
-// Angle of the passive joint coupled to j (DIP from PIP, thumb IP from thumb MCP), else 0.
-float coupled_deg(int j, float joint_deg);
-
 // Move `from` towards `to` by at most `max_step`. Used by the slew limit (decisions E5)
 // and by the open-loop position estimate.
 float approach(float from, float to, float max_step);

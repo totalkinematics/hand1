@@ -74,12 +74,32 @@ def test_wiring_documents_every_command_and_the_timeout():
         assert f"{P.COMMAND_TIMEOUT_MS} ms" in (DOCS / name).read_text(), name
 
 
-def test_hand1_name_in_package_firmware_and_app():
+def test_wiring_documents_reply_tx_queue_and_stall_behavior():
+    """OPUS-R4-5: docs/wiring.md section 5 must match ReplyTx in firmware/src/serial_tx.hpp
+    (bounded reply queue overflow drop, STALL_TIMEOUT_MS stall drop, blank CR/LF framing line)
+    instead of promising unconditionally 'One reply line per command.'."""
+    tx_hdr = (ROOT / "firmware" / "src" / "serial_tx.hpp").read_text()
+    stall_ms = int(re.search(r"STALL_TIMEOUT_MS\s*=\s*(\d+)", tx_hdr).group(1))
+    capacity = int(re.search(r"CAPACITY\s*=\s*(\d+)", tx_hdr).group(1))
+    wiring = (DOCS / "wiring.md").read_text()
+    section = wiring[wiring.index("## 5. Serial protocol") :]
+    assert "One reply line per command." not in section
+    assert f"{stall_ms} ms" in section
+    assert f"{capacity}-byte" in section
+    assert "oldest" in section and "empty line" in section
+    assert "CR/LF" in section and "app/client.py" in section
+
+
+def test_hand1_name_in_package_firmware_and_app(monkeypatch):
     assert 'name = "hand1"' in (ROOT / "pyproject.toml").read_text()
     assert '#define HAND1_NAME "hand1"' in (ROOT / "firmware" / "config.h").read_text()
-    from app.main import TITLE
+    assert P.FIRMWARE_NAME == "hand1"
+    import app.main as main_mod
 
-    assert TITLE == "hand1"
+    titles: list[str] = []
+    monkeypatch.setattr(main_mod, "run_gui", lambda _hc, _link, title, _cam=None: (titles.append(title), 0)[1])
+    assert main_mod.main(["--sim"]) == 0
+    assert titles == ["hand1 - simulated hand"]
 
 
 def _tracked_text_files():
@@ -418,6 +438,8 @@ def test_bench_sweep_always_goes_shortest_centre_longest_and_measures_each_servo
         assert said in step, said
     assert set(P.SERVO_PULSE_TURN.values()) == {1}, "the docs' words are for the reference: counter-clockwise on both models"
     row = next(ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| E9 |"))
+    assert f"while the quarter-range sweep goes {lo}, {mid}, {hi} and back to {mid} µs" in row
+    assert "500, 1500, 2500 µs" not in row
     for said in ("a bench check, not a page", "read on 2026-11-22", "towerpro.com.tw/product/mg90s-3/", "waveshare.com/mg90s-servo.htm", "HTTP 503",
                  "HTTP 403", "it is an assumption", "`Joint.sign` = `Joint.turn` × `SERVO_PULSE_TURN[servo]`", "servo = 90° + sign × (ratio × (joint − mid) + trim)",
                  "a positive trim raises the joint's angle on every joint", "Assembly section 11's item is closed"):
@@ -442,7 +464,7 @@ def test_end_finder_never_waits_with_a_servo_stalled_and_never_jumps():
     us_per_deg = (P.SERVO_PULSE_MAX_US - P.SERVO_PULSE_MIN_US) / P.SERVO_RANGE_DEG
     # a servo whose ends are 72 degrees out, one that reaches J18's limits, and one stopped at the sweep's own end (Neon
     # re-check 2026-12-02, hand1-hardware-3 R3-3: the first step went 0 to 54 degrees, and an n there jumped back unslewed)
-    for stop_at in (45, 72, 99):
+    def _check_arrival_sweep(stop_at: int) -> None:
         hand = sim.SimulatedHand()
         hand.begin(0)
         state = {"t": 0, "last": 1500, "worst": 0.0}  # the sweep left the horn at its centre
@@ -492,6 +514,9 @@ def test_end_finder_never_waits_with_a_servo_stalled_and_never_jumps():
         assert not hand.enabled and len(asked) == 2 * {45: 1, 72: 4, 99: 5}[stop_at]  # up to the first step that did not move
         if stop_at == 99:
             assert {P.SERVO_PULSE_MIN_US, P.SERVO_PULSE_MAX_US} <= seen
+
+    for stop_at in (45, 72, 99):
+        _check_arrival_sweep(stop_at)
 
 
 def test_tendons_are_crimped_with_the_outputs_on_throughout():
@@ -820,21 +845,21 @@ def test_print_plan_says_once_how_the_long_prints_lie():
 
 
 class _RecordingLink:
-    def __init__(self, port):
+    def __init__(self, port=None) -> None:
         self.port = port
         self.closed = False
 
-    def close(self):
+    def close(self) -> None:
         self.closed = True
 
 
 class _RecordingHand:
     """Stands in for app.client.HandClient: keeps every joint a doc's code names in a command."""
 
-    def __init__(self, link=None, *_):
+    def __init__(self, link=None, *_, poses=None, named=None):
         self.link = link if link is not None else _RecordingLink(None)
-        self.poses: list[dict[str, float]] = []
-        self.named: list[str] = []
+        self.poses: list[dict[str, float]] = poses if poses is not None else []
+        self.named: list[str] = named if named is not None else []
 
     def set_pose(self, pose):
         self.poses.append(dict(pose))
@@ -850,8 +875,25 @@ class _RecordingHand:
     def trims(self):
         return {}
 
-    def __getattr__(self, _name):  # enable, stop, heartbeat, save_trims, reset_trims
-        return lambda *a, **k: None
+    def enable(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def heartbeat(self):
+        pass
+
+    def save_trims(self):
+        pass
+
+    def reset_trims(self):
+        pass
+
+    def query(self):
+        from app.client import Status
+
+        return Status(True, "none", 0, {}, {})
 
 
 def _run_doc_python(monkeypatch) -> _RecordingHand:
@@ -864,15 +906,17 @@ def _run_doc_python(monkeypatch) -> _RecordingHand:
 
     clock = [0.0]
     hands: list[_RecordingHand] = []
+    shared_poses: list[dict[str, float]] = []
+    shared_named: list[str] = []
 
     def _make_hand(*args):
-        h = _RecordingHand(*args)
+        h = _RecordingHand(*args, poses=shared_poses, named=shared_named)
         hands.append(h)
         return h
 
     links: list[_RecordingLink] = []
 
-    def _make_link(port, *_args, **_kwargs):
+    def _make_link(port=None, *_args, **_kwargs):
         for prev in links:
             if prev.port == port:
                 assert prev.closed, f"previous SerialLink({port!r}) was not closed before reopening"
@@ -1326,4 +1370,86 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
         assert needle in step_mg.text, f"tools/guide/book.py Step 'MG90S into the spine' missing {needle!r}: {step_mg.text}"
 
 
+def test_wiring_protocol_documents_dtr_session_reset():
+    """OPUS-R13-2 / OPUS-R14-1: docs/wiring.md §5 must document RP2040 DTR handling, TinyUSB buffered TX
+    survival on disconnect, and the host 100 ms flush / V <seq> resync rule."""
+    sec5 = (DOCS / "wiring.md").read_text().split("## 5. Serial protocol", 1)[1]
+    assert "DTR" in sec5 and "partial command line" in sec5 and r"\0\r\n" in sec5
+    assert "TinyUSB" in sec5 and "100 ms" in sec5 and "discard" in sec5 and "V <seq>" in sec5
 
+
+def test_readme_known_gaps_consistent_with_bom_loads_and_shell_length():
+    """CARBON-R18-4: README.md Known Gaps must not contradict README.md, bom/bom.csv, tools/loads.py, or
+    docs/decisions.md with stale pre-H1E-08/pre-E10 figures (19.2 A, $134.24, unqualified 57 mm)."""
+    from decimal import Decimal
+
+    from bom import total as BOM
+    from tools import loads as L
+
+    readme = (ROOT / "README.md").read_text()
+    gaps = readme[readme.index("## Known gaps and unverified items") :]
+    assert "19.2 A" not in readme
+    assert "$134.24" not in readme
+    assert f"behind the {L.all_stalled_a():.1f} A" in gaps
+    est_sum = sum((ln.total for ln in BOM.load() if ln.note.startswith("Estimate")), Decimal("0.00"))
+    assert f"(${est_sum:.2f} together)" in gaps
+    assert "57 mm longer than L2's 190 mm" in gaps and "72 mm" in gaps
+
+
+def test_calibration_save_trims_snippet_closes_and_reopens_port_across_usb_replug():
+    """DEEP-H1FW-M5: docs/calibration.md section 4 must close hc.link and reopen SerialLink after USB
+    replug before calling hc.trims() instead of reading through a dead file descriptor."""
+    cal = (DOCS / "calibration.md").read_text()
+    sec4 = cal[cal.index("## 4. Trim each joint") : cal.index("## 5. Check the range and the scale")]
+    blocks = re.findall(r"```python\n(.*?)```", sec4, re.S)
+    assert len(blocks) >= 2
+    save_block = blocks[1]
+    assert "hc.save_trims()" in save_block
+    assert "hc.link.close()" in save_block
+    assert "HandClient(SerialLink(" in save_block
+    assert "print(hc.trims())" in save_block
+    assert (
+        save_block.index("hc.save_trims()")
+        < save_block.index("hc.link.close()")
+        < save_block.index("HandClient(SerialLink(")
+        < save_block.index("print(hc.trims())")
+    )
+
+
+def test_calibration_save_trims_switches_servo_power_off_before_usb_unplug():
+    """NEON-R19-2: docs/calibration.md section 4 must instruct switching servo power off before
+    unplugging Pico USB, and plugging USB back in before switching servo power back on, matching
+    the RP2040 Table 643 protection-diode rule in docs/wiring.md and docs/safety.md."""
+    cal = (DOCS / "calibration.md").read_text()
+    sec4 = cal[cal.index("## 4. Trim each joint") : cal.index("## 5. Check the range and the scale")]
+    blocks = re.findall(r"```python\n(.*?)```", sec4, re.S)
+    assert len(blocks) >= 2
+    save_block = blocks[1]
+    prose = sec4[: sec4.index(save_block)].lower()
+    assert "switch servo power off before you unplug usb" in prose
+    assert "plug usb back in before you switch servo power on" in prose
+    sb = save_block.lower()
+    for phrase in (
+        "switch servo power off",
+        "unplug usb",
+        "plug usb back in",
+        "switch servo power back on",
+    ):
+        assert phrase in sb, f"missing {phrase!r} in calibration.md §4 save_trims block"
+    assert (
+        save_block.index("hc.link.close()")
+        < sb.index("switch servo power off")
+        < sb.index("unplug usb")
+        < sb.index("plug usb back in")
+        < sb.index("switch servo power back on")
+        < save_block.index("HandClient(SerialLink(")
+    )
+
+
+def test_wiring_documents_v_sync_tag_64_char_cap():
+    """CARBON-R19-2: docs/wiring.md §5 must document the 1–64 character ASCII alphanumeric
+    cap on V <seq> matching firmware/src/controller.h and app/sim.py."""
+    wiring = (DOCS / "wiring.md").read_text()
+    v_rows = [ln for ln in wiring.splitlines() if ln.startswith("| `V` |")]
+    assert len(v_rows) == 1
+    assert "1–64" in v_rows[0] and "ASCII alphanumeric" in v_rows[0], v_rows[0]

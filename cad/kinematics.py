@@ -20,21 +20,41 @@ Angles are in degrees. Positive flexion curls towards -Y (palmar).
 from __future__ import annotations
 
 import math
+import numbers
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 import numpy as np
 
 from cad import parameters as P
+from cad import wrist_bay
 from cad.coupler import linkage
 from cad.fingers import PHALANX_NAMES
-from cad import wrist_bay
 from cad.forearm import servo_spool_clock_deg, servo_spool_parity, shell_pieces_names, slots, spool_axis, wrist_servos, wrist_spool_axis
 from cad.palm import abd_point
 from cad.thumb import HUB_TOP, PINION_PHASE_DEG, pinion_origin, rotor_origin, yoke_dims
 
-JOINT_NAMES = tuple(j.name for j in P.JOINTS)
-HOME = {j.name: j.home for j in P.JOINTS}
+
+def joint_names() -> tuple[str, ...]:
+    """Joint names in live cad.parameters.JOINTS order."""
+    return tuple(j.name for j in P.JOINTS)
+
+
+def home_pose() -> dict[str, float]:
+    """Home pose from live cad.parameters.JOINTS."""
+    return {j.name: j.home for j in P.JOINTS}
+
+
+def __getattr__(name: str) -> object:
+    """Live PEP 562 views of HOME and JOINT_NAMES over cad.parameters.JOINTS (no frozen snapshots)."""
+    if name == "JOINT_NAMES":
+        return joint_names()
+    if name == "HOME":
+        return home_pose()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 MG90S_JOINTS = tuple(j for j in P.JOINTS if j.servo == "MG90S")
 THUMB_NAMES = ("metacarpal", "proximal", "distal")
 
@@ -126,16 +146,41 @@ INSTANCES = _instances()
 
 
 # --- Joint values ------------------------------------------------------------------
+def _preview(v: object, limit: int = 48) -> str:
+    try:
+        text = repr(v)
+    except ValueError:
+        return f"<{type(v).__name__}>"
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def real_degrees(name: str, v: object) -> float:
+    """Convert a single angle/scalar to a finite float, rejecting bools, non-reals, and overflows."""
+    if isinstance(v, (bool, np.bool_)) or not isinstance(v, (numbers.Real, Decimal)):
+        raise ValueError(f"{name} must be a finite number, got {_preview(v)}")
+    try:
+        num = float(v)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite number, got {_preview(v)}") from exc
+    if not math.isfinite(num):
+        raise ValueError(f"{name} must be a finite number, got {_preview(v)}")
+    return num
+
+
 def resolve(q: Mapping[str, float] | None = None, *, strict: bool = True) -> dict[str, float]:
     """Full joint dict: home values overridden by q. With strict, a value outside the
     joint's limits raises ValueError instead of being clamped silently."""
-    out = dict(HOME)
-    if q:
+    joints = P.JOINTS
+    out = {j.name: j.home for j in joints}
+    if q is not None:
+        if not isinstance(q, Mapping):
+            raise ValueError(f"pose must be a mapping, got {type(q).__name__}")
         unknown = set(q) - set(out)
         if unknown:
-            raise ValueError(f"unknown joints: {sorted(unknown)}")
-        out.update({k: float(v) for k, v in q.items()})
-    for j in P.JOINTS:
+            raise ValueError(f"unknown joints: {sorted(_preview(k) for k in unknown)}")
+        for k, v in q.items():
+            out[k] = real_degrees(k, v)
+    for j in joints:
         v = out[j.name]
         if not math.isfinite(v):
             raise ValueError(f"{j.name} is not finite: {v}")

@@ -20,24 +20,22 @@ bool Pca9685::begin(uint16_t freq_hz) {
 }
 
 bool Pca9685::verify() {
-  uint8_t mode1 = 0, prescale = 0;
-  return read8(pca::REG_MODE1, &mode1) && read8(pca::REG_PRESCALE, &prescale) && pca::still_set_up(mode1, prescale, prescale_);
+  uint8_t mode1 = 0, mode2 = 0, prescale = 0;
+  return read8(pca::REG_MODE1, &mode1) && read8(pca::REG_MODE2, &mode2) && read8(pca::REG_PRESCALE, &prescale) &&
+         pca::still_set_up(mode1, prescale, prescale_) && (mode2 & 0x1F) == pca::MODE2_OUTDRV;
 }
 
 bool Pca9685::set_pulse_us(uint8_t channel, uint16_t us) {
   if (channel > 15) return false;
-  const uint16_t ticks = pca::ticks_for(us, prescale_);
-  if (ticks == 0) return full_off(channel);
-  const pca::ChannelCounts c = pca::channel_counts(channel, ticks);
+  const pca::ChannelCounts c = pca::channel_counts(channel, pca::ticks_for(us, prescale_));
   return write_led((uint8_t)(pca::REG_LED0_ON_L + 4 * channel), c.on, c.off);
 }
 
-bool Pca9685::full_off(uint8_t channel) {
-  if (channel > 15) return false;
-  return write_led((uint8_t)(pca::REG_LED0_ON_L + 4 * channel), 0, pca::FULL_BIT);
+bool Pca9685::all_off() {
+  // Single-byte writes to ALL_LED_OFF_H then ALL_LED_ON_H so shutting channels off never depends on MODE1.AI == 1
+  // and PCA9685 §7.3.3 Full-OFF precedence takes effect immediately on the first I2C transaction.
+  return write8(pca::REG_ALL_LED_OFF_H, 0x10) && write8(pca::REG_ALL_LED_ON_H, 0x00);
 }
-
-bool Pca9685::all_off() { return write_led(pca::REG_ALL_LED_ON_L, 0, pca::FULL_BIT); }
 
 bool Pca9685::write8(uint8_t reg, uint8_t value) {
   wire_.beginTransmission(address_);

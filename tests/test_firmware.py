@@ -26,9 +26,9 @@ FQBN = "rp2040:rp2040:rpipico"
 
 
 def config_rows(text: str) -> list[tuple[str, ...]]:
-    """The joint rows of a config.h: code, name, lo, hi, home, ratio, sign, speed, board, channel, coupled, cross, cross_from."""
+    """The joint rows of a config.h: code, name, lo, hi, home, ratio, sign, speed, board, channel, cross, cross_from."""
     return re.findall(
-        r'\{"(J\d\d)", "(\w+)", (-?[\d.]+)f, (-?[\d.]+)f, (-?[\d.]+)f, ([\d.]+)f, ([+-]1), ([\d.]+)f, (\d), (\d+), (\d), (-?[\d.]+)f, (-?\d+)\}',
+        r'\{"(J\d\d)", "(\w+)", (-?[\d.]+)f, (-?[\d.]+)f, (-?[\d.]+)f, ([\d.]+)f, ([+-]1), ([\d.]+)f, (\d), (\d+), (-?[\d.]+)f, (-?\d+)\}',
         text,
     )
 
@@ -50,20 +50,32 @@ def test_config_h_is_generated_from_parameters():
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-@pytest.mark.parametrize("fault", ["shared output", "crosses itself"])
-def test_the_generator_refuses_a_joint_table_that_cannot_be_right(monkeypatch, fault):
-    """Review 2026-12-02, minors: two joints on one PCA9685 output, or a joint whose cross term names itself, stop the
-    generator instead of reaching the firmware."""
+@pytest.mark.parametrize(
+    ("fault", "pattern"),
+    [
+        ("shared output", "already"),
+        ("crosses itself", "names itself"),
+        ("duplicate name", "duplicate joint names"),
+        ("duplicate code", "duplicate joint codes"),
+    ],
+)
+def test_the_generator_refuses_a_joint_table_that_cannot_be_right(monkeypatch, fault, pattern):
+    """Review 2026-12-02, minors; OPUS-R10-1: two joints on one PCA9685 output, a joint whose cross term names itself,
+    or duplicate joint names/codes stop the generator instead of reaching the firmware."""
     import dataclasses
 
     joints = list(P.JOINTS)
     if fault == "shared output":
         joints[16] = dataclasses.replace(joints[16], board=joints[17].board, channel=joints[17].channel)
-    else:
+    elif fault == "crosses itself":
         joints[2] = dataclasses.replace(joints[2], cross_from=joints[2].name)
+    elif fault == "duplicate name":
+        joints[3] = dataclasses.replace(joints[3], name=joints[1].name)
+    else:
+        joints[3] = dataclasses.replace(joints[3], code=joints[1].code)
     monkeypatch.setattr(P, "JOINTS", joints)
     monkeypatch.setattr(P, "JOINT_BY_NAME", {j.name: j for j in joints})
-    with pytest.raises(ValueError, match="already|names itself"):
+    with pytest.raises(ValueError, match=pattern):
         gen_config().render()
 
 
@@ -73,7 +85,7 @@ def test_config_h_joint_table_matches_parameters():
     rows = config_rows(text)
     assert len(rows) == len(P.JOINTS) == 18
     for row, j in zip(rows, P.JOINTS):
-        code, name, lo, hi, home, ratio, sign, speed, board, ch, _, cross, cross_from = row
+        code, name, lo, hi, home, ratio, sign, speed, board, ch, cross, cross_from = row
         assert (code, name) == (j.code, j.name)
         assert (float(lo), float(hi), float(home), float(ratio)) == (j.lo, j.hi, j.home, j.ratio)
         assert float(ratio) > 0 and sign in ("+1", "-1"), f"{j.code}: the ratio is a magnitude and the direction is the sign's (decisions E9)"
@@ -81,6 +93,9 @@ def test_config_h_joint_table_matches_parameters():
         assert float(speed) == P.SERVO_SPEED_DEG_PER_S[j.servo], f"{j.code}: the {j.servo} speed (decisions E8)"
         assert (int(board), int(ch)) == (j.board, j.channel)
         assert float(cross) == j.cross and int(cross_from) == ([k.name for k in P.JOINTS].index(j.cross_from) if j.cross_from else -1), f"{j.code}: the cross term (decisions L5)"
+    from app import sim
+
+    assert [int(row[11]) for row in rows] == [sim._cross_from(P.JOINTS, k) for k in range(len(P.JOINTS))]
     assert f"#define COMMAND_TIMEOUT_MS {P.COMMAND_TIMEOUT_MS}" in text
     assert f"#define RAIL_SENSE_PIN {P.RAIL_SENSE_PIN}" in text, "the servo rail sense (decisions E11)"
     assert f"#define RAIL_DIVIDER {float(P.RAIL_DIVIDER)!r}f" in text and f"#define RAIL_MIN_V {float(P.RAIL_MIN_V)!r}f" in text
@@ -275,6 +290,7 @@ def test_firmware_core_host_unit_tests(tmp_path: Path):
         [
             cxx,
             "-std=c++17",
+            "-ffp-contract=off",
             "-Wall",
             "-Wextra",
             "-Werror",

@@ -59,11 +59,19 @@ def _script(seed: int = 3) -> list[tuple[str, int, str]]:
             out.append(("T", t, ""))
 
     fixed = [
-        "V", "Q", "S J01 5", "E", "S J01 40", "S j02 45.5", "s index_pip_flex 100", "S J19 1",
+        "V", "V 42", "v Ab9z0", "V " + "A" * 64, "V " + "A" * 65, "v " + "09Az" * 16, "v " + "09Az" * 16 + "x",
+        "V -1", "V 1 2", "Q", "S J01 5", "E", "S J01 40", "S j02 45.5", "s index_pip_flex 100", "S J19 1",
         "S J02 abc", "S J02 0x10", "S J02 nan", "S J02 inf", "S J02 1e3", "S J02 +.5", "S J02 5.",
+        "S J01 15.0000001", "S J02 90.000001", "S J01 999999.99", "S J01 -999999.99",
+        "S J01 999999.96875", "S J01 999999.96874999999999",
+        "S J02 -1e-45", "S J02 -1e-46", "S J02 1e-400", "S J01 1e39", "S J01 1e400",
         "X1", "", "   ", "P " + " ".join(["10"] * N), "P," + ",".join(["0"] * (N - 1)) + ",999",
+        "P 15.0000001 " + " ".join(["0"] * (N - 1)), "P 999999.99 " + " ".join(["0"] * (N - 1)),
         "P 1 2 3", "P " + " ".join(["1"] * (N + 2)), "L", "C ?", "C J02 1.5", "C J02 25", "C J02 -20",
-        "C S", "C R", "H", "bogus", "H" * (P.LINE_MAX_LEN + 5), "Q",
+        "C J02 20.0000001", "C J02 -20.0000001", "C J02 20.000001", "C J02 999999.99", "C J02 -999999.99",
+        "C S", "C R", "H", "bogus", "H" * (P.LINE_MAX_LEN + 5),
+        "\x00", "S" * 300 + "\x00", "\x00" + "S" * 300, "S" * P.LINE_MAX_LEN + "\x00",
+        "Q",
     ]
     for cmd in fixed:
         out.append(("C", t, cmd))
@@ -81,7 +89,10 @@ def _script(seed: int = 3) -> list[tuple[str, int, str]]:
             ("B", "0 0"), ("C", "E"), ("C", "Q"), ("B", "0 1"), ("C", "P " + " ".join(["0"] * N)), ("C", "E"),
             ("R", "4.0"), ("C", "E"), ("C", "Q"), ("R", "5.5"), ("C", "P " + " ".join(["10"] * N)), ("C", "E"),
             ("C", "X"), ("C", "E"), ("C", "S J02 30"), ("C", "E"), ("C", "Q"), ("C", "P " + " ".join(["15"] * N)),
-            ("C", "E"), ("T", 2), ("R", "nan"), ("C", "E"), ("R", "5.5"), ("C", "P " + " ".join(["0"] * N)), ("C", "E")]  # fmt: skip
+            ("C", "E"), ("T", 2), ("R", "nan"), ("C", "E"), ("R", "5.5"), ("C", "P " + " ".join(["0"] * N)), ("C", "E"),
+            # OPUS-R20-2: NaN rail while enabled stays on for RAIL_LOW_PERIODS - 1 ticks (Q 1 none), then stops (Q 0 rail)
+            ("R", "nan"), ("T", P.RAIL_LOW_PERIODS - 1), ("C", "Q"), ("C", "Q"), ("R", "5.5"),
+            ("C", "P " + " ".join(["0"] * N)), ("C", "E")]  # fmt: skip
     for kind, arg in rail:
         if kind == "T":
             tick(arg)
@@ -117,21 +128,8 @@ def _script(seed: int = 3) -> list[tuple[str, int, str]]:
 
 
 def _same(a: str, b: str) -> bool:
-    ta, tb = a.split(), b.split()
-    if len(ta) != len(tb):
-        return False
-    if ta[0] == "O" == tb[0]:  # pulses in microseconds: float (firmware) and double (Python) may round a half either way
-        return all(abs(int(x) - int(y)) <= 1 for x, y in zip(ta[1:], tb[1:]))
-    for x, y in zip(ta, tb):
-        if x == y:
-            continue
-        try:
-            fx, fy = float(x), float(y)
-        except ValueError:
-            return False
-        if abs(fx - fy) > 0.011:  # float (firmware) vs double (Python) rounding
-            return False
-    return True
+    """Exact bit-for-bit firmware <-> simulator reply and pulse parity (0 us / 0.00 diff, NEON-R7-1, CARBON-R7-3)."""
+    return a == b
 
 
 def _build_replay(tmp_path: Path, fw: Path = FW) -> Path:
@@ -140,8 +138,9 @@ def _build_replay(tmp_path: Path, fw: Path = FW) -> Path:
         pytest.skip("no host C++ compiler")
     exe = tmp_path / f"replay_{fw.parent.name}"
     build = subprocess.run(
-        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(fw), str(fw / "src" / "controller.cpp"),
-         str(fw / "src" / "kinematics.cpp"), str(ROOT / "tests" / "firmware_replay.cpp"), "-o", str(exe)],
+        [cxx, "-std=c++17", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-I", str(fw),
+         str(fw / "src" / "controller.cpp"), str(fw / "src" / "kinematics.cpp"),
+         str(ROOT / "tests" / "firmware_replay.cpp"), "-o", str(exe)],
         capture_output=True, text=True, timeout=300,
     )  # fmt: skip
     assert build.returncode == 0, build.stderr
@@ -174,7 +173,8 @@ def _simulated(script) -> list[str]:
             sim.boards_reset[int(board)] = state == "2"
         else:
             ok, reply = sim.handle(cmd, t)
-            py.append(f"{int(ok)} {reply}")
+            if reply is not None:
+                py.append(f"{int(ok)} {reply}")
     return py
 
 
@@ -190,7 +190,8 @@ def test_simulated_hand_matches_firmware_core(tmp_path: Path):
     assert any(line.startswith("1 Q 0 timeout") for line in py), "script never exercised the timeout"
     for said in ("1 Q 1 none", "1 Q 0 rail", "0 ERR no servo power: rail 4.20 V, needs 4.50 V", "0 ERR board B not answering",
                  "1 Q 0 board", "0 ERR board A not answering", "0 ERR no servo power: rail 4.00 V, needs 4.50 V",
-                 "0 ERR send P first: after a stop E needs a new pose", "0 ERR no servo power: rail nan V, needs 4.50 V"):
+                 "0 ERR send P first: after a stop E needs a new pose", "0 ERR no servo power: rail nan V, needs 4.50 V",
+                 "0 ERR empty command", "0 ERR bad byte in line", "0 ERR line too long"):
         assert any(line.startswith(said) for line in py), f"script never showed {said!r}"
     pulses = [[int(v) for v in line.split()[1:]] for line in py if line.startswith("O")]
     assert len(pulses) > 300 and all(len(row) == N for row in pulses)
@@ -198,6 +199,249 @@ def test_simulated_hand_matches_firmware_core(tmp_path: Path):
     assert len(live) > 100 and any(not any(row) for row in pulses), "the script must show outputs both live and off"
     for k, j in enumerate(P.JOINTS):  # each joint's pulse was seen on both sides of the centre, so a missing sign cannot hide
         assert min(row[k] for row in live) < 1500 < max(row[k] for row in live), j.code
+
+
+def test_simulated_hand_float32_parsing_and_clamping_matches_firmware(tmp_path: Path):
+    """OPUS-R4-2 & OPUS-R5-1: app/sim.py and host firmware builds must match RP2040 Pico semantics
+    (correctly rounded double via strtod, subnormal-magnitude flush < 1e-30 to 0, then float32
+    narrowing, (-1e6, 1e6) range check, and float32 clamp/trim comparisons)."""
+    zeros_tail = " ".join(["0"] * (N - 1))
+    cases = [
+        # All 7 OPUS-R4-2 reproduced divergences
+        ("S J01 15.0000001", "1 OK S J01 15.00"),
+        ("S J02 90.000001", "1 OK S J02 90.00"),
+        ("S J01 999999.99", "0 ERR bad angle"),
+        ("S J01 -999999.99", "0 ERR bad angle"),
+        ("C J02 20.0000001", "1 OK C J02 20.00"),
+        ("C J02 999999.99", "0 ERR bad trim"),
+        (f"P 15.0000001 {zeros_tail}", "1 OK P clamped=0"),
+        # OPUS-R5-1 RP2040 (float)strtod + subnormal flush cases (all 5 double-rounding traps + subnormals)
+        ("S J01 14.99", "1 OK S J01 14.99"),
+        ("S J01 999999.96875", "0 ERR bad angle"),
+        ("S J01 999999.96874999999999", "0 ERR bad angle"),
+        ("S J01 -999999.96875", "0 ERR bad angle"),
+        ("S J01 -999999.96874999999999", "0 ERR bad angle"),
+        ("S J01 15.000000476837158203125", "1 OK S J01 15.00"),
+        ("S J01 15.0000004768371582031251", "1 OK S J01 15.00"),
+        ("S J02 90.0000038146972656250001", "1 OK S J02 90.00"),
+        ("C J02 20.0000009536743164062501", "1 OK C J02 20.00"),
+        ("S J02 -1e-30", "1 OK S J02 0.00 clamped"),
+        ("S J02 -1e-31", "1 OK S J02 0.00"),
+        ("S J02 -1e-45", "1 OK S J02 0.00"),
+        ("S J02 -1e-46", "1 OK S J02 0.00"),
+        ("S J02 1e-400", "1 OK S J02 0.00"),
+        ("S J02 -1e-400", "1 OK S J02 0.00"),
+        ("S J01 1e39", "0 ERR bad angle"),
+        ("S J01 1e400", "0 ERR bad angle"),
+        ("C J02 -20.0000001", "1 OK C J02 -20.00"),
+        ("C J02 20.000001", "0 ERR trim outside +/-20.00"),
+        ("C J02 -999999.99", "0 ERR bad trim"),
+        (f"P 999999.99 {zeros_tail}", "0 ERR bad angle for J01"),
+    ]
+    script = [("C", 0, cmd) for cmd, _ in cases]
+    fw = _replayed(_build_replay(tmp_path), script)
+    py = _simulated(script)
+    assert len(fw) == len(py) == len(cases)
+    for (cmd, want), f, p in zip(cases, fw, py):
+        assert f == want, f"firmware reply for {cmd!r}: got {f!r}, expected {want!r}"
+        assert p == f, f"sim vs firmware divergence for {cmd!r}: sim={p!r}, fw={f!r}"
+
+    # HandClient.set_joint(name, 999999.99) must raise HandError on SimLink just as firmware returns ERR bad angle.
+    hc = HandClient(SimLink(clock=ManualClock()))
+    with pytest.raises(HandError, match="ERR bad angle"):
+        hc.set_joint("index_mcp_abd", 999999.99)
+
+
+def test_simulated_hand_ascii_only_parsing_matches_firmware(tmp_path: Path):
+    """NEON-R5-2: app/sim.py regexes and command/subcommand uppercasing must be strictly ASCII-only
+    so non-ASCII digits and Unicode case-foldings ('ſ' -> 'S') are rejected identically to firmware C++."""
+    cases = [
+        ("\u017f J01 5", "0 ERR unknown command"),                  # 'ſ' (2-byte UTF-8) != 'S'
+        ("C \u017f", "0 ERR unknown command or wrong arguments"),   # 'C ſ' must NOT trigger C S save
+        ("S J\u0661 5", "0 ERR unknown joint"),                     # Arabic-Indic digit 1
+        ("S J01 \u0665", "0 ERR bad angle"),                        # Arabic-Indic digit 5
+        ("S J\u0660\u0661 5", "0 ERR unknown joint"),               # Arabic-Indic digits 01
+        ("S J01 \u0663", "0 ERR bad angle"),                        # Arabic-Indic digit 3
+        ("C J02 \u0661", "0 ERR bad trim"),                         # Arabic-Indic digit 1 trim
+        ("V \u0661", "0 ERR unknown command or wrong arguments"),   # non-ASCII sync tag
+        ("V \u017f", "0 ERR unknown command or wrong arguments"),   # non-ASCII sync tag
+        ("\u00e9", "0 ERR unknown command"),                        # single non-ASCII char cmd
+        ("S J01\u00a05", "0 ERR unknown command or wrong arguments"),  # NBSP is not a separator
+    ]
+    script = [("C", 0, cmd) for cmd, _ in cases]
+    fw = _replayed(_build_replay(tmp_path), script)
+    py = _simulated(script)
+    assert len(fw) == len(py) == len(cases)
+    for (cmd, want), f, p in zip(cases, fw, py):
+        assert f == want, f"firmware reply for {cmd!r}: got {f!r}, expected {want!r}"
+        assert p == f, f"sim vs firmware divergence for {cmd!r}: sim={p!r}, fw={f!r}"
+    # Confirm 'C ſ' never mutates saved_trims in SimulatedHand
+    sim = SimulatedHand()
+    sim.begin(0)
+    assert sim.handle("C \u017f", 0) == (False, "ERR unknown command or wrong arguments")
+    assert sim.saved_trims is None
+
+
+def test_simulated_hand_float32_slew_and_pulses_match_firmware_exactly(tmp_path: Path):
+    """OPUS-R6-1 & CARBON-R6-1: SimulatedHand tick()/approach()/servo_deg()/pulse_us() must use
+    IEEE-754 float32 arithmetic matching controller.cpp and kinematics.cpp so pulses match 0 us
+    across full-range sweeps with pending trims and boundary static points."""
+    exe = _build_replay(tmp_path)
+
+    # 1. Carbon static 1 us boundary (C J01 5.4 + P 1.95 ...) + Carbon J02 25.2 sweep with pending trim
+    # 2. Opus full +-45 deg J16 (wrist_pitch) sweep in both directions with pending trim
+    # 3. Every single joint swept from lo -> hi -> lo with a pending trim
+    script: list[tuple[str, int, str]] = [("C", 0, "E")]
+    t = 0
+
+    def step(n: int = 1) -> None:
+        nonlocal t
+        for _ in range(n):
+            t += P.CONTROL_PERIOD_MS
+            script.append(("T", t, ""))
+            script.append(("O", 0, ""))
+            if t % 200 == 0:
+                script.append(("C", t, "H"))
+
+    # Case 1: static boundary
+    script += [("C", t, "C J01 5.4"), ("C", t, f"P 1.95 {' '.join(['0'] * (N - 1))}")]
+    step(20)
+    # Case 2: J02 25.2 deg with pending trim
+    script += [("C", t, "C J02 10"), ("C", t, "S J02 25.2")]
+    step(15)
+    # Case 3: J16 +-45 deg both directions with pending trim
+    script += [("C", t, "S J16 -45"), ("C", t, "C J16 12")]
+    step(20)
+    script += [("C", t, "S J16 45"), ("C", t, "C J16 -12")]
+    step(35)
+    script += [("C", t, "S J16 -45"), ("C", t, "C J16 12")]
+    step(35)
+    # Case 4: every joint lo -> hi with pending trim
+    for j in P.JOINTS:
+        script += [("C", t, f"S {j.code} {j.lo}"), ("C", t, f"C {j.code} 8.5")]
+        step(15)
+        script += [("C", t, f"S {j.code} {j.hi}"), ("C", t, f"C {j.code} -8.5")]
+        step(35)
+
+    fw = _replayed(exe, script)
+    py = _simulated(script)
+    assert py == fw, next(
+        (f"first diff at idx {i}: sim={p!r} != fw={f!r}" for i, (p, f) in enumerate(zip(py, fw, strict=True)) if p != f),
+        "length mismatch",
+    )
+
+
+def test_simulated_hand_uint32_wraparound_matches_firmware(tmp_path: Path):
+    """CARBON-R9-2: SimulatedHand must use modular uint32_t timestamp arithmetic matching
+    controller.cpp so the 300 ms command timeout, slew dt_ms, and Q 'since' field work identically
+    across RP2040 millis() wraparound (4294967286 -> 10 -> 500)."""
+    exe = _build_replay(tmp_path)
+    t0 = 4294967286  # 2**32 - 10
+    zeros = " ".join(["0"] * N)
+    script = [
+        ("T", t0, ""),
+        ("C", t0, f"P {zeros}"),
+        ("C", t0, "E"),
+        ("C", t0, "S J02 90"),
+        ("T", 10, ""),
+        ("C", 10, "Q"),
+        ("O", 10, ""),
+        ("T", 500, ""),
+        ("C", 500, "Q"),
+        ("O", 500, ""),
+        # Also verify handle()-side timeout across wraparound before tick() arrives
+        ("T", 0xFFFFFFFC, ""),
+        ("C", 0xFFFFFFFC, f"P {zeros}"),
+        ("C", 0xFFFFFFFC, "E"),
+        ("C", 0xFFFFFFFC, "S J02 45"),
+        ("T", 0, ""),
+        ("C", 0, "Q"),
+        ("C", 305, "H"),
+        ("C", 305, "Q"),
+        ("O", 305, ""),
+    ]
+    fw = _replayed(exe, script)
+    py = _simulated(script)
+    assert py == fw, next(
+        (f"first diff at idx {i}: sim={p!r} != fw={f!r}" for i, (p, f) in enumerate(zip(py, fw, strict=True)) if p != f),
+        "length mismatch",
+    )
+    assert any(line.startswith("1 Q 1 none 20 0.00 7.20 ") for line in py), py
+    assert any(line.startswith("1 Q 0 timeout 510 0.00 7.20 ") for line in py), py
+    assert any(line == "O " + " ".join(["0"] * N) for line in py), py
+
+    # SimLink + HandClient across wraparound: query() must parse non-negative since_ms and observe timeout.
+    clock = ManualClock(t0)
+    link = SimLink(clock=clock)
+    hc = HandClient(link)
+    hc.enable()
+    hc.set_joint("index_mcp_flex", 90.0)
+    clock.advance(20)  # wraps uint32_t to 10
+    st1 = hc.query()
+    assert st1.enabled and st1.reason == "none" and st1.since_ms == 20
+    assert st1.targets["index_mcp_flex"] == pytest.approx(7.2, abs=0.01)
+    clock.advance(490)  # 510 ms since last cmd -> timeout
+    st2 = hc.query()
+    assert not st2.enabled and st2.reason == "timeout" and st2.since_ms == 510 and not link.sim.pulses
+
+
+def test_empty_line_silent_in_replay_sim_and_links_matching_firmware_ino(tmp_path: Path):
+    """OPUS-R5-2: firmware.ino ignores empty lines (LineReader::NONE -> no reply) while replying
+    'ERR empty command' to whitespace-only lines (LineReader::LINE). firmware_replay.cpp,
+    SimulatedHand, SimLink, and SerialLink must agree 100%, and HandClient.request('') raises ValueError."""
+    script = [("C", 0, ""), ("C", 0, "   "), ("C", 0, "V")]
+    want = ["0 ERR empty command", f"1 V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION}"]
+    fw = _replayed(_build_replay(tmp_path), script)
+    py = _simulated(script)
+    assert fw == want, f"firmware_replay mismatch on empty/spaces lines: {fw!r}"
+    assert py == want, f"SimulatedHand mismatch on empty/spaces lines: {py!r}"
+
+    sim = SimulatedHand()
+    sim.begin(0)
+    assert sim.handle("", 0) == (False, None)
+    assert sim.handle("   ", 0) == (False, "ERR empty command")
+
+    sim_link = SimLink(clock=ManualClock())
+    with pytest.raises(LinkError, match="no reply"):
+        sim_link.request("")
+    assert sim_link.request("   ") == "ERR empty command"
+
+    # SerialLink over an exact firmware LineReader behaves identically to SimLink on "" and "   "
+    class ExactBlankPort:
+        def __init__(self) -> None:
+            self.sim = SimulatedHand()
+            self.sim.begin(0)
+            self.rx: list[bytes] = []
+            self.timeout = 0.05
+
+        def reset_input_buffer(self) -> None:
+            self.rx.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            for raw_line in data.splitlines():
+                _, rep = self.sim.handle(raw_line.decode("ascii"), 0)
+                if rep is not None:
+                    self.rx.append((rep + "\r\n").encode("ascii"))
+            return len(data)
+
+        def read_until(self, expected: bytes = b"\n", size: int | None = None) -> bytes:
+            return self.rx.pop(0) if self.rx else b""
+
+    ser_link = _make_serial_link(ExactBlankPort())
+    with pytest.raises(LinkError, match="no reply"):
+        ser_link.request("")
+    assert ser_link.request("   ") == "ERR empty command"
+
+    # HandClient.request("") rejects empty lines up front on both SimLink and SerialLink without counting a drop
+    for link in (sim_link, ser_link):
+        hc = HandClient(link)
+        with pytest.raises(ValueError, match="not a single ASCII command line"):
+            hc.request("")
+        assert hc.drops == 0
+        assert hc.request("   ") == "ERR empty command"
 
 
 def test_firmware_for_servos_that_turn_the_other_way_only_mirrors_their_pulses(tmp_path: Path, monkeypatch):
@@ -237,8 +481,9 @@ def test_firmware_for_servos_that_turn_the_other_way_only_mirrors_their_pulses(t
     cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
     exe = tmp_path / "host_other"
     build = subprocess.run(
-        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(other), str(other / "src" / "controller.cpp"),
-         str(other / "src" / "kinematics.cpp"), str(ROOT / "tests" / "firmware_host_test.cpp"), "-o", str(exe)],
+        [cxx, "-std=c++17", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-I", str(other),
+         str(other / "src" / "controller.cpp"), str(other / "src" / "kinematics.cpp"),
+         str(ROOT / "tests" / "firmware_host_test.cpp"), "-o", str(exe)],
         capture_output=True, text=True, timeout=300,
     )  # fmt: skip
     assert build.returncode == 0, build.stderr
@@ -282,19 +527,30 @@ class _LatePort:
 
     def __init__(self) -> None:
         self.inbox: list[bytes] = []
+        self.pending: list[bytes] = []
         self.late = True
         self.timeout = 0.05
 
     def write(self, data: bytes) -> None:
-        self.reply = b"OK " + data.strip() + b"\r\n"
+        for raw_ln in data.splitlines():
+            if b"\x00" in raw_ln:
+                self.pending.append(b"ERR bad byte in line\r\n")
+            elif raw_ln.startswith(b"V "):
+                seq = raw_ln.split(b" ", 1)[1]
+                self.pending.append(f"V {P.FIRMWARE_NAME} {P.FIRMWARE_VERSION} ".encode("ascii") + seq + b"\r\n")
+            elif raw_ln:
+                self.pending.append(b"OK " + raw_ln.strip() + b"\r\n")
 
-    def readline(self) -> bytes:
+    def read_until(self, expected: bytes = b"\n", size: int | None = None) -> bytes:
         if self.late:  # the timeout passes, then the reply turns up
             self.late = False
-            self.inbox.append(self.reply)
+            self.inbox.extend(self.pending)
+            self.pending.clear()
             return b""
-        self.inbox.append(self.reply)
-        return self.inbox.pop(0)
+        if self.pending:
+            self.inbox.extend(self.pending)
+            self.pending.clear()
+        return self.inbox.pop(0) if self.inbox else b""
 
     def reset_input_buffer(self) -> None:
         self.inbox.clear()
@@ -304,10 +560,20 @@ class _LatePort:
 
 
 def _make_serial_link(port: object) -> SerialLink:
-    link = SerialLink.__new__(SerialLink)
-    link.timeout_s = 0.05
+    import contextlib
+    import unittest.mock as mock
+
+    import serial
+
+    reset_cm = (
+        mock.patch.object(port, "reset_input_buffer", lambda: None)
+        if hasattr(port, "reset_input_buffer")
+        else contextlib.nullcontext()
+    )
+    with mock.patch.object(serial, "Serial", lambda *_a, **_kw: port), mock.patch("time.sleep"), reset_cm:
+        link = SerialLink("/dev/null", timeout_s=0.05)
     link._dirty_tx = False
-    link.ser = port
+    link._sync_seq = 0
     return link
 
 
@@ -321,12 +587,71 @@ def test_a_late_reply_does_not_answer_the_next_command():
 
 def test_a_reply_cut_short_by_the_timeout_is_a_comm_drop():
     class Cut(_LatePort):
-        def readline(self) -> bytes:
+        def read_until(self, expected: bytes = b"\n", size: int | None = None) -> bytes:
             return b"Q 1 no"
 
     link = _make_serial_link(Cut())
     with pytest.raises(LinkError):
         link.request("Q")
+    assert link._dirty_tx is True
+
+
+def test_in_flight_late_err_after_read_timeout_cannot_fake_enable_refusal(monkeypatch):
+    """OPUS-R11-1: a late ERR reply still in flight after a read timeout must arm V-tag resync
+    so it can never answer a subsequent E as an explicit refusal (skipping X in hold_until_enter)."""
+
+    class InFlightFifoPort:
+        """FIFO port where a command's reply arrives only AFTER the next write (past reset_input_buffer)."""
+
+        def __init__(self) -> None:
+            self.sim = SimulatedHand()
+            self.sim.begin(0)
+            self.sim.handle("P " + " ".join(f"{j.home:.2f}" for j in P.JOINTS), 0)
+            self.timeout = 0.05
+            self.writes: list[bytes] = []
+            self.rx_ready: list[bytes] = []
+            self.in_flight: list[bytes] = []
+            self.delay_first = True
+
+        def reset_input_buffer(self) -> None:
+            self.rx_ready.clear()
+
+        def reset_output_buffer(self) -> None:
+            pass
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(data)
+            for raw_ln in data.splitlines():
+                _, rep = self.sim.handle(raw_ln.decode("ascii"), 0)
+                if rep is not None:
+                    self.in_flight.append((rep + "\r\n").encode("ascii"))
+            return len(data)
+
+        def read_until(self, expected: bytes = b"\n", size: int | None = None) -> bytes:
+            if self.delay_first:
+                self.delay_first = False
+                return b""  # read timeout while 'ERR unknown joint\r\n' is still in flight
+            if self.rx_ready:
+                return self.rx_ready.pop(0)
+            if self.in_flight:
+                return self.in_flight.pop(0)
+            return b""
+
+    port = InFlightFifoPort()
+    link = _make_serial_link(port)
+    hc = HandClient(link)
+
+    with pytest.raises(LinkError):
+        hc.request("S J99 1")
+    assert link._dirty_tx is True, "read timeout must arm _dirty_tx for V-tag resync"
+    assert port.in_flight == [b"ERR unknown joint\r\n"]
+
+    monkeypatch.setattr("builtins.input", lambda _prompt: "")
+    hold_until_enter(hc, "measure")
+    assert port.writes[1].startswith(b"\x00\nV 1\n"), f"expected V-tag resync before E, got {port.writes}"
+    assert port.writes[2] == b"E\n"
+    assert port.sim.enabled and port.sim.oe
+    assert port.in_flight == []
 
 
 def test_hold_until_enter_keeps_the_hand_enabled_until_enter(monkeypatch):
@@ -457,7 +782,8 @@ def test_visualizer_frames_fit_the_canvas(view: str):
 
 
 def test_gui_builds_and_drives_the_simulated_hand(tmp_path: Path):
-    tk = pytest.importorskip("tkinter")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -469,37 +795,41 @@ def test_gui_builds_and_drives_the_simulated_hand(tmp_path: Path):
     link = SimLink()
     hc = HandClient(link)
     app = App(root, hc, link, store=PoseStore(tmp_path / "p.json"))
-    app.apply(app.presets["point"])
-    app.enable()  # sends the sliders, then E: the hand goes straight there (H1E-05)
-    assert link.sim.enabled and link.sim.target == link.sim.goal
-    assert "Enable moved the hand at full servo speed to the slider pose" in app.status.get()
-    assert "Estimate, not measured" in str(app.estimate_label.cget("text"))
-    for _ in range(5):
-        root.update()
+    try:
+        app.apply(app.presets["point"])
+        app.enable()  # sends the sliders, then E: the hand goes straight there (H1E-05)
+        assert link.sim.enabled and link.sim.target == link.sim.goal
+        assert "Enable moved the hand at full servo speed to the slider pose" in app.status.get()
+        assert "Estimate, not measured" in str(app.estimate_label.cget("text"))
+        for _ in range(5):
+            root.update()
+            app.tick()
+        assert root.title().startswith("hand1")
+        assert len(app.vars) == N
+        assert app.canvas.find_withtag("hand")
+        assert link.sim.enabled and link.sim.goal[K.JOINT_NAMES.index("middle_mcp_flex")] == 85.0
+        assert hc.drops == 0
+        # CH-1: after a stop the sliders are back at the open pose, so the next Enable opens the hand, never re-grasps
+        app.stop()
+        assert app.pose == K.HOME and "open pose" in app.status.get()
         app.tick()
-    assert root.title().startswith("hand1")
-    assert len(app.vars) == N
-    assert app.canvas.find_withtag("hand")
-    assert link.sim.enabled and link.sim.goal[K.JOINT_NAMES.index("middle_mcp_flex")] == 85.0
-    assert hc.drops == 0
-    # CH-1: after a stop the sliders are back at the open pose, so the next Enable opens the hand, never re-grasps
-    app.stop()
-    assert app.pose == K.HOME and "open pose" in app.status.get()
-    app.tick()
-    app.enable()
-    assert link.sim.enabled and link.sim.goal[K.JOINT_NAMES.index("middle_mcp_flex")] == K.HOME["middle_mcp_flex"]
-    # the same when the hand stops itself: the app sees enabled go false in a status query
-    app.apply(app.presets["fist"])
-    app.was_enabled, app.last_query = True, 0
-    hc.stop()
-    app.tick()
-    assert app.pose == K.HOME and "open pose" in app.status.get()
-    app.close()
+        app.enable()
+        assert link.sim.enabled and link.sim.goal[K.JOINT_NAMES.index("middle_mcp_flex")] == K.HOME["middle_mcp_flex"]
+        # the same when the hand stops itself: the app sees enabled go false in a status query
+        app.apply(app.presets["fist"])
+        app.was_enabled, app.last_query = True, 0
+        hc.stop()
+        app.tick()
+        assert app.pose == K.HOME and "open pose" in app.status.get()
+    finally:
+        app.close()
+        del root
 
 
 # --- Review 2026-12-02, C18: the app's stop paths ----------------------------------------------
 def _gui(tmp_path: Path, link):
-    tk = pytest.importorskip("tkinter")
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -529,7 +859,7 @@ class _RecordingLink(SimLink):
 def test_tracked_pose_waits_for_enable_and_a_stop_drops_it(tmp_path: Path):
     """C18: a webcam frame from before a stop must not put the grasp back on the sliders, or Enable would drive the hand
     into it at full speed. Tracking moves the sliders only while the outputs are on."""
-    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    _root, _hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
     fist = K.clamp(load_presets()["fist"])
     app.teleop_pose = dict(fist)  # a frame arrives before Enable: the sliders stay put
     app.tick()
@@ -548,7 +878,7 @@ def test_tracked_pose_waits_for_enable_and_a_stop_drops_it(tmp_path: Path):
 def test_a_stop_reported_before_the_first_status_query_still_opens_the_sliders(tmp_path: Path):
     """C18: Enable marks the outputs on at once. A rail or timeout stop inside the first 200 ms used to leave the sliders
     on the grasp, so the next Enable went straight back into it."""
-    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    _root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
     app.apply(app.presets["fist"])
     app.enable()
     assert app.was_enabled
@@ -564,7 +894,7 @@ def test_a_stop_that_did_not_get_through_sends_nothing_that_keeps_the_hand_on(tm
     off; before, the next tick sent P (the open pose) and then H every 50 ms and kept a jammed hand powered."""
     clock = ManualClock()
     link = _RecordingLink(clock)
-    root, hc, app = _gui(tmp_path, link)
+    _root, _hc, app = _gui(tmp_path, link)
     app.apply(app.presets["fist"])
     app.enable()
     link.drop.add("X")
@@ -595,7 +925,7 @@ def test_a_stop_retried_through_stays_a_stop_and_enable_waits_for_it(tmp_path: P
     And a P that did not get through is sent again."""
     clock = ManualClock()
     link = _RecordingLink(clock)
-    root, hc, app = _gui(tmp_path, link)
+    _root, _hc, app = _gui(tmp_path, link)
     fist = K.clamp(app.presets["fist"])
     app.enable()
     link.drop.add("X")
@@ -645,7 +975,7 @@ def test_a_lost_enable_counts_as_on_and_a_lost_command_skips_the_query(tmp_path:
     timeout."""
     clock = ManualClock()
     link = _RecordingLink(clock)
-    root, hc, app = _gui(tmp_path, link)
+    _root, _hc, app = _gui(tmp_path, link)
     fist = K.clamp(app.presets["fist"])
     app.apply(fist)
     link.drop.add("E")
@@ -675,7 +1005,14 @@ def test_a_lost_enable_counts_as_on_and_a_lost_command_skips_the_query(tmp_path:
 def test_ctrl_c_out_of_the_window_sends_the_stop(monkeypatch):
     """Neon re-check 2026-12-02, hand1-code-5 F2: only the window's close button sent X; Ctrl-C in the terminal closed
     the port with the outputs on until the hand's timeout."""
-    import tkinter as tk
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+    probe.destroy()
+    del probe
 
     import app.main as M
 
@@ -695,17 +1032,20 @@ def test_ctrl_c_out_of_the_window_sends_the_stop(monkeypatch):
 
 def test_a_failed_tick_is_rescheduled(tmp_path: Path):
     """C18: an error inside one tick must not end the heartbeat, the status queries or the STOP retries."""
-    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
-    root.tk.call("after", "cancel", *root.tk.splitlist(root.tk.call("after", "info")))
+    root, _hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    try:
+        root.tk.call("after", "cancel", *root.tk.splitlist(root.tk.call("after", "info")))
 
-    def boom() -> None:
-        raise RuntimeError("bad frame")
+        def boom() -> None:
+            raise RuntimeError("bad frame")
 
-    app.step = boom
-    with pytest.raises(RuntimeError):
-        app.tick()
-    assert root.tk.splitlist(root.tk.call("after", "info")), "tick did not reschedule itself"
-    app.close()
+        app.step = boom
+        with pytest.raises(RuntimeError):
+            app.tick()
+        assert root.tk.splitlist(root.tk.call("after", "info")), "tick did not reschedule itself"
+    finally:
+        app.close()
+        del root
 
 
 def test_serial_and_parse_errors_are_link_and_hand_errors():
@@ -775,9 +1115,9 @@ def test_serial_waits_fit_inside_the_firmware_timeout(monkeypatch):
             self.waits: list[float] = []
             made.update(kw)
 
-        def readline(self) -> bytes:
+        def read_until(self, expected: bytes = b"\n", size: int | None = None) -> bytes:
             self.waits.append(self.timeout)
-            return super().readline()
+            return super().read_until(expected, size)
 
     monkeypatch.setattr(serial, "Serial", Port)
     monkeypatch.setattr("time.sleep", lambda s: None)
@@ -790,7 +1130,11 @@ def test_serial_waits_fit_inside_the_firmware_timeout(monkeypatch):
     hc.heartbeat()
     hc.save_trims()
     hc.heartbeat()
-    assert link.ser.waits == [made["timeout"], SAVE_TIMEOUT_S, made["timeout"]]
+    # First request runs startup \x00 + V 1 resync (2 bounded reads <= timeout) before H, C S, H (NEON-R15-1 / OPUS-1).
+    assert len(link.ser.waits) == 5
+    assert link.ser.waits[0] == made["timeout"]
+    assert 0.0 < link.ser.waits[1] <= made["timeout"]
+    assert link.ser.waits[2:] == [made["timeout"], SAVE_TIMEOUT_S, made["timeout"]]
 
 
 def test_a_command_with_a_line_end_in_it_is_refused():
@@ -845,7 +1189,7 @@ def test_the_stop_note_goes_once_the_operator_picks_another_pose(tmp_path: Path)
     preset had moved them off it."""
     from app.main import STOP_NOTE
 
-    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    _root, _hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
     app.enable()
     app.stop()
     assert app.note == STOP_NOTE and app.pose == K.HOME
@@ -859,23 +1203,20 @@ def test_the_stop_note_goes_once_the_operator_picks_another_pose(tmp_path: Path)
 
 
 def test_save_pose_keeps_the_pose_from_when_save_was_pressed_and_ignores_a_blank_name(tmp_path: Path):
-    """hand1 minors: a blank name raised out of the Tk callback, and a pose saved while tracking moved the sliders during
-    the name dialog was the pose at OK, not the one on screen when Save was pressed."""
-    from types import SimpleNamespace
-
-    root, hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
+    """hand1 minors: a blank name raised out of the Tk callback, and a pose saved while sliders moved during
+    the name prompt was the pose at OK, not the one on screen when Save was pressed."""
+    _root, _hc, app = _gui(tmp_path, SimLink(clock=ManualClock()))
     fist = K.clamp(app.presets["fist"])
     app.apply(fist)
 
-    def ask(*_args, **_kw):
-        app.pose = dict(K.HOME)  # a tracking frame lands while the dialog is open
-        return "  grip  "
-
-    app.simpledialog = SimpleNamespace(askstring=ask)
     app.save_pose()
+    app.pose = dict(K.HOME)  # pose mutates while the inline save prompt is open
+    app._save_var.set("  grip  ")
+    app.commit_save_pose()
     assert app.store.get("grip") == {k: round(v, 2) for k, v in fist.items()}
-    app.simpledialog = SimpleNamespace(askstring=lambda *_a, **_k: "   ")
-    app.save_pose()  # nothing saved, nothing raised
+    app.save_pose()
+    app._save_var.set("   ")
+    app.commit_save_pose()  # nothing saved, nothing raised
     assert app.store.names() == ["grip"]
     app.close()
 

@@ -170,7 +170,7 @@ After all ten pass, connect one servo on J18 (board B channel 1) and run the app
 
 ## 5. Serial protocol (decisions E2)
 
-USB CDC at 115200 baud. One command per line, ending in `\n` or `\r`. One reply line per command. A line longer than 256 characters is dropped with `ERR line too long`, and one holding a NUL byte with `ERR bad byte in line`. The firmware reads at most one line per pass of its loop, so the control tick and the watchdog keep running however fast the host sends. A joint is `J01`–`J18`, `1`–`18` or its name from the table above (for example `index_mcp_flex`). Angles are plain decimal degrees in joint space.
+USB CDC at 115200 baud. The host must assert DTR: while DTR is low or USB is suspended, the firmware discards received bytes, stops queueing new replies, and clears its own `ReplyTx` buffer and any partial command line. Bytes already handed to the RP2040 TinyUSB CDC TX FIFO (up to ~320 bytes: the 256-byte FIFO plus one 64-byte packet) can still survive a disconnect, so the next session's first line(s) may be a stale reply from the previous session or a `\0\r\n` recovery terminator; after opening the port, wait about 100 ms and discard buffered input, or send `V <seq>` and resynchronise, before issuing the first command (`app/client.py` does both). One command per line, ending in `\n` or `\r`; empty lines are ignored silently with no reply. Normally one reply line per command, queued in a non-blocking 4096-byte reply buffer (`ReplyTx`) so USB backpressure never stalls the control loop or watchdog: if the queue fills, whole oldest reply lines are dropped first; if the host stops reading for 60 ms (no TX byte accepted), all queued replies are dropped; and if a dropped reply was already cut off mid-line, a NUL+CR/LF (`\0\r\n`) recovery terminator is sent once TX space reopens so the partial line is unambiguously poisoned and terminated (arriving either as a NUL-poisoned truncated line rejected by reply validation, or as an empty line if the partial bytes were already flushed). Skip empty recovery lines, treat a missing or truncated reply as lost or invalid, and resynchronise with a `V <seq>` tag before the next command so a late in-flight reply cannot answer it (`app/client.py` does all three). A line longer than 256 characters is dropped with `ERR line too long`, and one holding a NUL byte with `ERR bad byte in line`. The firmware reads at most one line per pass of its loop, so the control tick and the watchdog keep running however fast the host sends. A joint is `J01`–`J18`, `1`–`18` or its name from the table above (for example `index_mcp_flex`). Angles are plain decimal degrees in joint space.
 
 | Command | Meaning | Reply |
 |---|---|---|
@@ -183,7 +183,7 @@ USB CDC at 115200 baud. One command per line, ending in `\n` or `\r`. One reply 
 | `L` | List limits | `L J01 index_mcp_abd -15.00 15.00 0.00; ...` |
 | `C <joint> <trim>` | Set a calibration trim, ±20 servo degrees. A positive trim raises the joint's angle. While the outputs are on, the pulse moves to it at 60 servo degrees per second (`TRIM_SLEW_DEG_PER_S`), once the joint's pose has arrived | `OK C J02 1.50` |
 | `C ?` / `C R` / `C S` | List trims / reset them / save them to flash. `C S` is refused while the outputs are on, because writing flash stops the Pico for tens of milliseconds | `C S` while on: `ERR stop first: C S writes flash` |
-| `V` | Firmware name and version | `V hand1 0.1.0` |
+| `V` | Firmware name and version; optional 1–64 character ASCII alphanumeric sync tag `V <seq>` echoes `<seq>` verbatim for link resynchronisation (read-only) | `V hand1 0.1.0` (or `V hand1 0.1.0 <seq>`) |
 
 Any error starts with `ERR`. The rules the firmware enforces:
 
@@ -192,6 +192,6 @@ Any error starts with `ERR`. The rules the firmware enforces:
 - **Slew (E5):** targets move towards goals at 360°/s at most.
 - **Watchdog (E3):** a hung firmware loop resets the Pico after 1 s, and the outputs come back off.
 - **Rail (E11):** with the servo bus below 4.5 V for three control periods while enabled, the outputs go off, stop reason `rail`. Its return does not re-enable the hand.
-- **Boards (E11):** while enabled, both PCA9685 are read back every control period. A write a board does not acknowledge, or a board that reads back asleep or at the wrong clock (what a dip in its supply leaves), turns the outputs off, stop reason `board`. An `E` sent while enabled reads the boards and the rail back and stops the hand if either fails.
+- **Boards (E11):** while enabled, both PCA9685 are read back every control period (`MODE1`, `MODE2` and `PRE_SCALE`). A write a board does not acknowledge, or a board that reads back asleep, with the wrong output mode or at the wrong clock (what a dip in its supply leaves), turns the outputs off, stop reason `board`. An `E` sent while enabled reads the boards and the rail back and stops the hand if either fails.
 
 Because of the timeout, a hand-typed terminal session only keeps the servos on for 300 ms after each `H`, `S`, `P` or `E`. Use the app, or `app/client.py` from Python, which sends the heartbeat.

@@ -9,6 +9,7 @@
 #include "src/controller.h"
 #include "src/kinematics.h"
 #include "src/pca9685_regs.h"
+#include "src/serial_tx.hpp"
 
 static int failures = 0, checks = 0;
 #define CHECK(cond)                                              \
@@ -95,9 +96,6 @@ static void test_mapping() {
   CHECK(near(sd(12, 0.0f, 0.0f), 90.0f - s13 * 67.5f));    // J13 thumb rotation, 1.5 ratio: 67.5 either side of centre
   CHECK(near(sd(12, 90.0f, 0.0f), 90.0f + s13 * 67.5f));
   CHECK(near(sd(17, 0.0f, 5.0f), 90.0f + s18 * 5.0f));     // calibration trim adds servo degrees, the way the joint rises
-  CHECK(near(coupled_deg(2, 100.0f), 70.0f));       // index PIP 100 -> DIP 70
-  CHECK(near(coupled_deg(14, 80.0f), 70.0f));       // thumb MCP 80 -> IP 70
-  CHECK(coupled_deg(1, 90.0f) == 0.0f);             // MCP flex drives nothing
 }
 
 // Decisions E9: every joint has a sign. A rising joint angle moves the pulse to the sign's side of the centre by
@@ -239,6 +237,22 @@ static void test_protocol_and_safety() {
   c.tick(10);
   CHECK(f.pulses == 0);                                            // disabled: no PWM writes
   CHECK(c.handle("V", 10, r, sizeof r) && std::strcmp(r, "V hand1 " HAND1_VERSION) == 0);
+  // NEON-R5-1 & CARBON-R19-2: V accepts an optional 1..64-char ASCII alphanumeric sync tag and echoes it verbatim (read-only).
+  static_assert(hand1::SYNC_TAG_MAX_LEN == 64, "V <seq> sync tag max length");
+  CHECK(c.handle("V 1", 10, r, sizeof r) && std::strcmp(r, "V hand1 " HAND1_VERSION " 1") == 0);
+  CHECK(c.handle("v Ab9z0", 10, r, sizeof r) && std::strcmp(r, "V hand1 " HAND1_VERSION " Ab9z0") == 0);
+  const std::string tag64 = "Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09Ab09";
+  const std::string want64 = std::string("V hand1 " HAND1_VERSION " ") + tag64;
+  CHECK(tag64.size() == hand1::SYNC_TAG_MAX_LEN);
+  CHECK(c.handle(("V " + tag64).c_str(), 10, r, sizeof r) && std::strcmp(r, want64.c_str()) == 0);
+  CHECK(!c.handle(("V " + tag64 + "Z").c_str(), 10, r, sizeof r) &&
+        std::strcmp(r, "ERR unknown command or wrong arguments") == 0);
+  CHECK(!c.handle(("V " + std::string(200, 'A')).c_str(), 10, r, sizeof r) &&
+        std::strcmp(r, "ERR unknown command or wrong arguments") == 0);
+  CHECK(!c.handle("V -1", 10, r, sizeof r) && std::strcmp(r, "ERR unknown command or wrong arguments") == 0);
+  CHECK(!c.handle("V 1!", 10, r, sizeof r) && std::strcmp(r, "ERR unknown command or wrong arguments") == 0);
+  CHECK(!c.handle("V 1 2", 10, r, sizeof r) && std::strcmp(r, "ERR unknown command or wrong arguments") == 0);
+  CHECK(!c.handle("V \xd9\xa1", 10, r, sizeof r) && std::strcmp(r, "ERR unknown command or wrong arguments") == 0);
   CHECK(c.handle("E", 10, r, sizeof r) && c.enabled() && f.oe);
   CHECK(f.pulses == NUM_JOINTS);                                   // E writes every channel
   CHECK(f.pulses_at_enable == NUM_JOINTS);                         // all of them before OE goes low (review 2026-12-02, C17)
@@ -249,6 +263,15 @@ static void test_protocol_and_safety() {
   CHECK(c.handle("S pinky_mcp_abd -99", 10, r, sizeof r) && c.goal(9) == -20.0f);
   CHECK(!c.handle("S J19 1", 10, r, sizeof r));
   CHECK(!c.handle("S J02 abc", 10, r, sizeof r));
+  // OPUS-R5-1: parse_float uses strtod + subnormal flush (< 1e-30 -> 0) + float32 narrowing (matching RP2040).
+  CHECK(!c.handle("S J01 999999.96874999999999", 10, r, sizeof r) && std::strcmp(r, "ERR bad angle") == 0);
+  CHECK(!c.handle("S J01 -999999.96874999999999", 10, r, sizeof r) && std::strcmp(r, "ERR bad angle") == 0);
+  CHECK(c.handle("S J01 15.0000004768371582031251", 10, r, sizeof r) && std::strcmp(r, "OK S J01 15.00") == 0);
+  CHECK(c.handle("S J02 90.0000038146972656250001", 10, r, sizeof r) && std::strcmp(r, "OK S J02 90.00") == 0);
+  CHECK(c.handle("S J02 -1e-45", 10, r, sizeof r) && std::strcmp(r, "OK S J02 0.00") == 0);
+  CHECK(!c.handle("S J01 1e39", 10, r, sizeof r) && std::strcmp(r, "ERR bad angle") == 0);
+  CHECK(!c.handle("S J01 1e400", 10, r, sizeof r) && std::strcmp(r, "ERR bad angle") == 0);
+  CHECK(c.handle("S J02 0", 10, r, sizeof r));  // restore J02 goal to 0 for P all-or-nothing check below
 
   // P is all-or-nothing.
   std::string bad = "P";
@@ -284,7 +307,9 @@ static void test_protocol_and_safety() {
   CHECK(!c.handle("bogus", hb + 200, r, sizeof r));
   CHECK(c.handle("Q", hb + 100, r, sizeof r) && std::strncmp(r, "Q 1 none 100 ", 13) == 0);
   CHECK(c.handle("Q", hb + 200, r, sizeof r) && std::strncmp(r, "Q 1 none 200 ", 13) == 0);
-  CHECK(c.handle("L", hb + 250, r, sizeof r) && c.handle("V", hb + 260, r, sizeof r) && c.handle("C ?", hb + 270, r, sizeof r));
+  CHECK(c.handle("L", hb + 250, r, sizeof r) && c.handle("V", hb + 260, r, sizeof r) &&
+        c.handle("V 42", hb + 265, r, sizeof r) && std::strcmp(r, "V hand1 " HAND1_VERSION " 42") == 0 &&
+        c.handle("C ?", hb + 270, r, sizeof r));
   CHECK(c.handle("C J05 0", hb + 280, r, sizeof r));
   CHECK(c.handle("C R", hb + 290, r, sizeof r));  // nor does a trim reset (Neon re-check 2026-12-02, hand1-code-2 R2-2)
   while (t < hb + COMMAND_TIMEOUT_MS) c.tick(t += 10);
@@ -417,6 +442,30 @@ static void test_rail_sense() {
   CHECK(!c.handle("E", t, r, sizeof r) && std::strcmp(r, "ERR send P first: after a stop E needs a new pose") == 0);  // the rail stop was a stop
   CHECK(c.handle(pose_cmd(at_mid).c_str(), t, r, sizeof r));
   CHECK(c.handle("E", t, r, sizeof r) && c.enabled() && f.oe);
+
+  // OPUS-R20-2: while enabled, a NaN rail reading counts as low for RAIL_LOW_PERIODS periods and stops with reason rail.
+  f.rail = NAN;  // a NaN dip shorter than RAIL_LOW_PERIODS is ridden out when rail recovers
+  for (int i = 0; i < RAIL_LOW_PERIODS - 1; ++i) {
+    c.tick(t += 10);
+    CHECK(c.enabled() && f.oe);
+  }
+  f.rail = 5.5f;
+  c.tick(t += 10);
+  CHECK(c.enabled() && f.oe);
+  CHECK(c.handle("H", t, r, sizeof r));  // keep command timeout well away from the rail stop
+  f.rail = NAN;
+  for (int i = 0; i < RAIL_LOW_PERIODS - 1; ++i) {
+    c.tick(t += 10);
+    CHECK(c.enabled() && f.oe);
+  }
+  c.tick(t += 10);
+  CHECK(!c.enabled() && std::strcmp(c.stop_reason(), "rail") == 0 && !f.oe);
+  CHECK(c.handle("Q", t, r, sizeof r) && std::strncmp(r, "Q 0 rail ", 9) == 0);
+  f.rail = 5.5f;  // rail returning does not re-enable, and E still waits for P
+  const int pulses_after_nan = f.pulses;
+  c.tick(t += 10);
+  CHECK(!c.enabled() && std::strcmp(c.stop_reason(), "rail") == 0 && !f.oe && f.pulses == pulses_after_nan);
+  CHECK(!c.handle("E", t, r, sizeof r) && std::strcmp(r, "ERR send P first: after a stop E needs a new pose") == 0);
 }
 
 // H1E-12: E is refused while a PCA9685 does not answer, after asking it to set up again, so a board that comes back
@@ -590,9 +639,229 @@ static void test_line_reader() {
   s.pos = 0;
   CHECK(rd.pump(s, 1000) == R::TOO_LONG);
   CHECK(rd.pump(s, 1000) == R::LINE && std::strcmp(rd.line(), "V") == 0);
+  // OPUS-R4-3: dirty-TX flush sends bare "\0\n" and relies on BAD_BYTE even when len_ == 0 (kills M10).
+  s.data = std::string(1, '\0') + "\nH\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 100) == R::BAD_BYTE);
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "H") == 0);
+  // Bare "\0\r\n" emits exactly one BAD_BYTE (the trailing LF is an empty line -> NONE, not a second ERR).
+  s.data = std::string(1, '\0') + "\r\nH\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 100) == R::BAD_BYTE);
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "H") == 0);
+  // Overlong line containing a NUL (in either order) reports TOO_LONG ahead of BAD_BYTE (kills M32).
+  s.data = std::string(LINE_MAX_LEN + 5, 'S') + std::string(1, '\0') + "\nQ\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 1000) == R::TOO_LONG);
+  CHECK(rd.pump(s, 1000) == R::LINE && std::strcmp(rd.line(), "Q") == 0);
+  s.data = std::string(1, '\0') + std::string(LINE_MAX_LEN + 5, 'S') + "\nV\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 1000) == R::TOO_LONG);
+  CHECK(rd.pump(s, 1000) == R::LINE && std::strcmp(rd.line(), "V") == 0);
+  // Exact LINE_MAX_LEN non-NUL bytes plus a NUL is BAD_BYTE (NUL does not increment len_).
+  s.data = std::string(LINE_MAX_LEN, 'S') + std::string(1, '\0') + "\nE\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 1000) == R::BAD_BYTE);
+  CHECK(rd.pump(s, 1000) == R::LINE && std::strcmp(rd.line(), "E") == 0);
+  // End-to-end firmware.ino framing dispatch: bare "\0\n" produces "ERR bad byte in line\r\n" via ReplyTx.
+  struct TxSink {
+    std::string out;
+    int availableForWrite() const { return 512; }
+    size_t write(const uint8_t *buf, size_t n) {
+      out.append(reinterpret_cast<const char *>(buf), n);
+      return n;
+    }
+  };
+  Fake fk;
+  hand1::Controller ctl(fk);
+  ctl.begin(nullptr, 0);
+  hand1::ReplyTx tx;
+  TxSink sink;
+  char reply[REPLY_MAX_LEN];
+  uint32_t now_ms = 10;
+  auto dispatch_stream = [&](const std::string &wire) {
+    s.data = wire;
+    s.pos = 0;
+    sink.out.clear();
+    while (s.available()) {
+      switch (rd.pump(s, LINE_MAX_LEN + 2)) {
+        case R::LINE:
+          hand1::serve_line(ctl, tx, sink, rd.line(), reply, sizeof reply, [&]() { return now_ms; });
+          break;
+        case R::TOO_LONG:
+          tx.send_line("ERR line too long", now_ms);
+          tx.pump(sink, now_ms);
+          break;
+        case R::BAD_BYTE:
+          tx.send_line("ERR bad byte in line", now_ms);
+          tx.pump(sink, now_ms);
+          break;
+        case R::NONE:
+          break;
+      }
+    }
+  };
+  dispatch_stream(std::string(1, '\0') + "\nH\n");
+  CHECK(sink.out == "ERR bad byte in line\r\nOK H\r\n");
+  dispatch_stream(std::string(1, '\0') + "\r\nH\n");
+  CHECK(sink.out == "ERR bad byte in line\r\nOK H\r\n");
+  dispatch_stream(std::string(LINE_MAX_LEN + 5, 'S') + std::string(1, '\0') + "\nH\n");
+  CHECK(sink.out == "ERR line too long\r\nOK H\r\n");
+  // OPUS-R5-2: empty line produces no reply (LineReader::NONE), while spaces-only line yields ERR empty command.
+  dispatch_stream("\n   \nV\n");
+  CHECK(sink.out == "ERR empty command\r\nV hand1 " HAND1_VERSION "\r\n");
   Stream flood;
   flood.endless = true;
   CHECK(rd.pump(flood, LINE_MAX_LEN + 2) == R::NONE && flood.reads == LINE_MAX_LEN + 2);  // the pass ends on its budget
+  // CARBON-R12-2: reset() clears partial line, too_long_, and bad_byte_ state cleanly.
+  rd.reset();
+  s.data = "X\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "X") == 0);
+  // Partial "V " discarded by reset() must never concatenate with the next session's "X\n".
+  CHECK(rd.feed('V') == R::NONE && rd.feed(' ') == R::NONE);
+  rd.reset();
+  s.data = "X\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "X") == 0);
+  // Partial NUL-tainted frame cleared by reset() must not emit BAD_BYTE on next session's "X\n".
+  CHECK(rd.feed('E') == R::NONE && rd.feed('\0') == R::NONE);
+  rd.reset();
+  s.data = "X\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "X") == 0);
+  // discard() resets parser state and drains RX bytes within its budget.
+  CHECK(rd.feed('V') == R::NONE && rd.feed(' ') == R::NONE);
+  Stream stale;
+  stale.data = "leftover bytes";
+  rd.discard(stale, LINE_MAX_LEN + 2);
+  CHECK(stale.pos == stale.data.size());
+  s.data = "X\n";
+  s.pos = 0;
+  CHECK(rd.pump(s, 100) == R::LINE && std::strcmp(rd.line(), "X") == 0);
+  Stream endless_stale;
+  endless_stale.endless = true;
+  rd.discard(endless_stale, LINE_MAX_LEN + 2);
+  CHECK(endless_stale.reads == LINE_MAX_LEN + 2);
+}
+
+// CARBON-R12-2: USB CDC disconnect/reconnect handling via poll_serial_session().
+static void test_usb_cdc_disconnect_reset() {
+  using R = hand1::LineReader;
+  struct MockCdcSerial {
+    bool connected = false;
+    std::string rx;
+    size_t rx_pos = 0;
+    std::string tx;
+    int tx_cap = 512;
+    explicit operator bool() const { return connected; }
+    int available() const { return rx_pos < rx.size() ? (int)(rx.size() - rx_pos) : 0; }
+    int read() { return rx_pos < rx.size() ? (unsigned char)rx[rx_pos++] : -1; }
+    int availableForWrite() const { return connected ? tx_cap : 0; }
+    size_t write(const uint8_t *buf, size_t n) {
+      if (!connected) return 0;
+      const size_t take = (int)n < tx_cap ? n : (size_t)(tx_cap > 0 ? tx_cap : 0);
+      tx.append(reinterpret_cast<const char *>(buf), take);
+      return take;
+    }
+    void push_rx(const std::string &s) {
+      if (rx_pos == rx.size()) {
+        rx.clear();
+        rx_pos = 0;
+      }
+      rx += s;
+    }
+  };
+
+  Fake fk;
+  hand1::Controller ctl(fk);
+  ctl.begin(nullptr, 0);
+  hand1::LineReader rd;
+  hand1::ReplyTx tx;
+  MockCdcSerial port;
+  bool was_connected = false;
+  char reply[REPLY_MAX_LEN];
+  uint32_t now_ms = 10;
+
+  auto run_pass = [&]() {
+    if (!hand1::poll_serial_session(port, rd, tx, was_connected, LINE_MAX_LEN + 2)) return;
+    tx.pump(port, now_ms);
+    switch (rd.pump(port, LINE_MAX_LEN + 2)) {
+      case R::LINE:
+        hand1::serve_line(ctl, tx, port, rd.line(), reply, sizeof reply, [&]() { return now_ms; });
+        break;
+      case R::TOO_LONG:
+        tx.send_line("ERR line too long", now_ms);
+        tx.pump(port, now_ms);
+        break;
+      case R::BAD_BYTE:
+        tx.send_line("ERR bad byte in line", now_ms);
+        tx.pump(port, now_ms);
+        break;
+      case R::NONE:
+        break;
+    }
+  };
+
+  // Session 1 connects, enables outputs, then sends partial "V " (no newline) and crashes/disconnects.
+  port.connected = true;
+  port.push_rx("E\n");
+  run_pass();
+  CHECK(ctl.enabled() && fk.oe && port.tx == "OK E\r\n");
+  port.tx.clear();
+
+  port.push_rx("V ");
+  run_pass();  // "V " is now buffered inside rd
+  port.push_rx("stale");  // unread bytes still in USB RX FIFO as DTR drops
+  port.connected = false;
+  run_pass();
+  CHECK(!was_connected && port.available() == 0);
+
+  // Session 2 connects immediately and sends "X\n": first byte must NOT be lost, and "X" must stop outputs
+  // (never turning into "V X").
+  port.connected = true;
+  port.push_rx("X\n");
+  run_pass();
+  CHECK(was_connected && !ctl.enabled() && !fk.oe);
+  CHECK(std::strcmp(ctl.stop_reason(), "host") == 0);
+  CHECK(port.tx == "OK X\r\n");
+
+  // Session 2 queues a whole unsent reply while TX is stalled, then disconnects: fast reconnect (< 60 ms)
+  // must NOT receive Session 2's stale reply.
+  port.tx.clear();
+  port.tx_cap = 0;  // stalled host TX
+  port.push_rx("V\n");
+  run_pass();
+  CHECK(tx.pending());
+  port.connected = false;
+  now_ms += 10;  // well inside STALL_TIMEOUT_MS (60 ms)
+  run_pass();
+  CHECK(!tx.pending());
+  port.connected = true;
+  port.tx_cap = 512;
+  port.push_rx("H\n");
+  now_ms += 10;
+  run_pass();
+  CHECK(port.tx == "OK H\r\n");
+
+  // Mid-line disconnect: first 10 bytes of "L ..." written to USB TX before disconnect; remaining bytes are
+  // dropped and recovery NUL+CRLF ("\0\r\n") is emitted on reconnect ahead of the new session's reply.
+  port.tx.clear();
+  port.tx_cap = 10;
+  port.push_rx("L\n");
+  run_pass();
+  CHECK(tx.pending() && port.tx.size() == 10);
+  port.connected = false;
+  now_ms += 10;
+  run_pass();
+  CHECK(!tx.pending());
+  port.tx.clear();
+  port.connected = true;
+  port.tx_cap = 512;
+  port.push_rx("H\n");
+  now_ms += 10;
+  run_pass();
+  CHECK(port.tx == std::string("\0\r\nOK H\r\n", 9));
 }
 
 static void test_stored_calibration() {
@@ -651,6 +920,7 @@ int main() {
   test_cross_term();
   test_stored_calibration();
   test_line_reader();
+  test_usb_cdc_disconnect_reset();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

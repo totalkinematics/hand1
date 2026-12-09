@@ -41,8 +41,11 @@ COLORS = {
     "palm": "#9a9a9a",
     "arm": "#6b6b6b",
 }
-# Drawing extent in mm: x0, x1, z0, z1. It covers the forearm end up to the fingertips.
-EXTENT = (-200.0, 200.0, P.FOREARM_END_Z - 20.0, 250.0)
+
+
+def _extent() -> tuple[float, float, float, float]:
+    """Drawing extent in mm: x0, x1, z0, z1. Covers the forearm end up to the fingertips."""
+    return (-200.0, 200.0, P.FOREARM_END_Z - 20.0, 250.0)
 
 
 def segments3d(q: Mapping[str, float] | None = None) -> list[tuple[np.ndarray, np.ndarray, str]]:
@@ -66,7 +69,7 @@ def frame(
 ) -> list[tuple[float, float, float, float, str]]:
     """Canvas segments (x1, y1, x2, y2, chain) for pose q, with y pointing down."""
     R = VIEWS[view]
-    x0, x1, z0, z1 = EXTENT
+    x0, x1, z0, z1 = _extent()
     s = 0.95 * min(width / (x1 - x0), height / (z1 - z0))
     cx, cy, mx, mz = width / 2, height / 2, (x0 + x1) / 2, (z0 + z1) / 2
     out = []

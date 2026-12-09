@@ -31,7 +31,7 @@ hand1 runs from a mains power supply and moves 18 geared servos that draw up to 
 
 | Way to stop | What happens | How fast |
 |---|---|---|
-| STOP button in the app, or `X` | OE goes high, every channel full off. If the app's `X` gets no reply, it sends nothing but `X` until one does, so the firmware's timeout turns the outputs off even if no `X` arrives | One command; 300 ms if the link is down |
+| STOP button in the app, or `X` | OE goes high, every channel full off. The app uses no modal dialogs, so STOP stays clickable even while saving a pose (camera tracking also pauses while naming a pose). If the app's `X` gets no reply, it sends nothing but `X` until one does, so the firmware's timeout turns the outputs off even if no `X` arrives | One command; 300 ms if the link is down |
 | Close the app, or the host crashes, with the USB cable in | No commands arrive, so the firmware times out and turns every output off (decisions E3) | 300 ms |
 | Unplug the USB cable | The Pico and both PCA9685 lose logic power, so the pulses stop; then switch servo power off | Immediate |
 | Firmware hangs | The hardware watchdog resets the Pico. The outputs come back off and stay off until an `E` | 1 s |

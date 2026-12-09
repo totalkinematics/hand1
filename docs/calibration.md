@@ -111,17 +111,13 @@ finally:
     hc.stop()
 ```
 
-A positive trim raises the joint's angle and a negative one lowers it, on every joint, whichever way its servo turns (decisions E9). Trim with every joint at mid-range, as the code does: there no cross term acts (section 5), so a PIP's trim does not depend on its MCP. If the joint measures `e` degrees past its commanded angle, set its trim to `-e` × ratio, with the joint's ratio from the table in section 5. A wrist servo has 10° of travel spare at each end, so keep a wrist trim within ±10°. Forearm roll (J18, ±90° at 1:1) uses all 180° of servo travel and has 0° of spare travel at either end, so any non-zero trim clips one end of its ±90° stroke — seat the roll hub on the centred spline as close to true 0° as possible. Repeat until each joint is within 1° at mid-range. Then save the trims to the Pico's flash and confirm they survive a power cycle:
+A positive trim raises the joint's angle and a negative one lowers it, on every joint, whichever way its servo turns (decisions E9). Trim with every joint at mid-range, as the code does: there no cross term acts (section 5), so a PIP's trim does not depend on its MCP. If the joint measures `e` degrees past its commanded angle, set its trim to `-e` × ratio, with the joint's ratio from the table in section 5. A wrist servo has 10° of travel spare at each end, so keep a wrist trim within ±10°. Forearm roll (J18, ±90° at 1:1) uses all 180° of servo travel and has 0° of spare travel at either end, so any non-zero trim clips one end of its ±90° stroke — seat the roll hub on the centred spline as close to true 0° as possible. Repeat until each joint is within 1° at mid-range. Then save the trims to the Pico's flash and confirm they survive a power cycle — switch servo power off before you unplug USB, and plug USB back in before you switch servo power on (`docs/wiring.md` section 2):
 
 ```python
 hc.stop()           # the firmware refuses to write flash while the outputs are on
 hc.save_trims()
 hc.link.close()     # release the port before unplugging USB so Linux keeps the same /dev/ttyACM* name
-```
-
-Switch servo power off, unplug and reconnect the Pico's USB cable, then open a fresh serial handle and confirm the trims survived:
-
-```python
+# switch servo power off, unplug USB, plug USB back in, switch servo power back on, then reopen the port:
 hc = HandClient(SerialLink(PORT))
 print(hc.trims())
 ```

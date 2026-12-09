@@ -71,13 +71,19 @@ int split(char *s, char **tok, int max_tok) {
 }
 
 bool parse_float(const char *s, float *out) {
-  // Plain decimals only: strtof would also take hex (0x10), "nan" and "inf".
+  // Plain decimals only: strtod would also take hex (0x10), "nan" and "inf".
   for (const char *p = s; *p; ++p) {
     if (!(isdigit((unsigned char)*p) || *p == '+' || *p == '-' || *p == '.' || *p == 'e' || *p == 'E')) return false;
   }
   char *end = nullptr;
-  const float v = strtof(s, &end);
-  if (end == s || *end != '\0' || !(v > -1.0e6f && v < 1.0e6f)) return false;
+  double d = strtod(s, &end);
+  if (end == s || *end != '\0' || !(d > -1.0e7 && d < 1.0e7)) return false;
+  // Match RP2040 semantics identically on host and Pico (OPUS-R5-1): Pico's newlib strtof is
+  // (float)strtod and its ROM double-to-float flushes subnormals, so parse as double, flush tiny
+  // magnitudes (< 1e-30) to 0.0, then narrow to float32.
+  if (d > -1.0e-30 && d < 1.0e-30) d = 0.0;
+  const float v = static_cast<float>(d);
+  if (!(v > -1.0e6f && v < 1.0e6f)) return false;
   *out = v;
   return true;
 }
@@ -98,6 +104,17 @@ int parse_joint(const char *s) {
 }
 
 bool is_word(const char *s, char c) { return toupper((unsigned char)s[0]) == c && s[1] == '\0'; }
+
+bool is_alnum_token(const char *s, size_t max_len) {
+  size_t n = 0;
+  for (const char *p = s; *p; ++p) {
+    if (++n > max_len) return false;
+    const unsigned char c = (unsigned char)*p;
+    const bool ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+    if (!ok) return false;
+  }
+  return n > 0;
+}
 
 }  // namespace
 
@@ -225,8 +242,12 @@ bool Controller::handle(const char *line, uint32_t now_ms, char *reply, size_t c
   if (cmd == 'H' && nt == 1) {
     w.put("OK H");
     ok = true;
-  } else if (cmd == 'V' && nt == 1) {
+  } else if (cmd == 'V' && (nt == 1 || (nt == 2 && is_alnum_token(tok[1], SYNC_TAG_MAX_LEN)))) {
     w.put("V " HAND1_NAME " " HAND1_VERSION);
+    if (nt == 2) {
+      w.ch(' ');
+      w.put(tok[1]);
+    }
     ok = true;
   } else if (cmd == 'E' && nt == 1) {
     // From off, each board is set up from scratch and read back; the outputs are off, so that moves nothing. While on,

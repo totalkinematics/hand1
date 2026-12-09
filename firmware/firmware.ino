@@ -48,11 +48,13 @@ static hand1::LineReader reader;
 static hand1::ReplyTx reply_tx;
 static char reply_buf[REPLY_MAX_LEN];
 static uint32_t last_tick_ms = 0;
+static bool serial_connected = false;
 
 void setup() {
   digitalWrite(OE_PIN, HIGH);  // level first, so the pin never drives low: outputs disabled until an explicit E
   pinMode(OE_PIN, OUTPUT);
   analogReadResolution(12);
+  (void)analogRead(RAIL_SENSE_PIN);  // prime RP2040 ADC mux & pin before first rail_volts() check
   Serial.begin(SERIAL_BAUD);
   Wire.setSDA(I2C_SDA_PIN);
   Wire.setSCL(I2C_SCL_PIN);
@@ -78,18 +80,16 @@ void loop() {
     last_tick_ms = now;
     controller.tick(now);  // timeout check, slew, PWM update before reading buffered commands (hand1-firmware-app-7)
   }
-  reply_tx.pump(Serial, now);  // drain any pending reply bytes without blocking (hand1-firmware-app-1)
+  // Reset LineReader and drop unsent dead-session replies on USB CDC disconnect so partial bytes
+  // from a crashed host cannot prefix the next session's first command (CARBON-R12-2).
+  if (!hand1::poll_serial_session(Serial, reader, reply_tx, serial_connected, SERIAL_BYTES_PER_PASS)) return;
+  reply_tx.pump(Serial, millis());  // fresh timestamp after tick() so a slow I2C tick does not shrink STALL_TIMEOUT_MS
   // At most one line per pass, so a stream of bytes cannot starve the tick above or the watchdog reset (review
   // 2026-12-02, M16).
   switch (reader.pump(Serial, SERIAL_BYTES_PER_PASS)) {
-    case hand1::LineReader::LINE: {
-      const uint32_t cmd_now = millis();
-      controller.handle(reader.line(), cmd_now, reply_buf, sizeof reply_buf);
-      const uint32_t tx_now = millis();  // post-handle timestamp so C S flash erase / I2C timeout never burns TX stall window (NEON-3)
-      reply_tx.send_line(reply_buf, tx_now, tx_now - cmd_now);
-      reply_tx.pump(Serial, tx_now);
+    case hand1::LineReader::LINE:
+      hand1::serve_line(controller, reply_tx, Serial, reader.line(), reply_buf, sizeof reply_buf, millis);
       break;
-    }
     case hand1::LineReader::TOO_LONG: {
       const uint32_t tx_now = millis();
       reply_tx.send_line("ERR line too long", tx_now);
