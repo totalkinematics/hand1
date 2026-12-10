@@ -438,7 +438,10 @@ def test_cover_names_the_source_revision(committed):
 def test_no_page_runs_past_its_footer():
     if not Path(G.CHROME).exists():
         pytest.skip(f"Chrome is not at {G.CHROME}: the page layout cannot be measured")
-    over = [(page, mm) for page, mm, _ in G.measure(G.HTML) if mm > 0]
+    expected_pages = G.count_pages(G.HTML.read_text())
+    rows = G.measure(G.HTML)
+    assert len(rows) == expected_pages > 0, f"measured {len(rows)} pages, expected {expected_pages}"
+    over = [(page, mm) for page, mm, _ in rows if mm > 0]
     assert not over, f"content passes the footer: {over}"
 
 
@@ -1125,7 +1128,7 @@ def test_print_pdf_retries_into_fresh_temp_and_never_accepts_stale_pdf(tmp_path,
 
     def fake_retry_ok(cmd, **_kw):
         out = _pdf_arg(cmd)
-        assert out != pdf_file and out.parent.parent == pdf_file.parent
+        assert out.resolve() != pdf_file.resolve() and out.parent.parent.resolve() == pdf_file.parent.resolve()
         calls.append(out)
         if len(calls) == 1:
             return subprocess.CompletedProcess(cmd, 2, b"", b"transient chrome failure")
@@ -1187,6 +1190,50 @@ def test_print_pdf_retries_into_fresh_temp_and_never_accepts_stale_pdf(tmp_path,
         G.print_pdf(html_file, pdf_file)
     assert len(calls) == 2 and pdf_file.read_bytes() == stale_bytes
     assert sorted(p.name for p in tmp_path.iterdir()) == ["guide.html", "guide.pdf"]
+
+    # (d) NEON-R23-3 / CARBON-R23-1: reject non-%PDF- header even when ending with %%EOF
+    pdf_file.write_bytes(stale_bytes)
+    calls.clear()
+
+    def fake_bad_header_then_ok(cmd, **_kw):
+        out = _pdf_arg(cmd)
+        calls.append(out)
+        out.write_bytes(b"NOT_A_PDF_HEADER%%EOF" if len(calls) == 1 else fresh_bytes)
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_bad_header_then_ok)
+    G.print_pdf(html_file, pdf_file)
+    assert len(calls) == 2 and pdf_file.read_bytes() == fresh_bytes
+
+    pdf_file.write_bytes(stale_bytes)
+    calls.clear()
+
+    def fake_all_bad_header(cmd, **_kw):
+        out = _pdf_arg(cmd)
+        calls.append(out)
+        out.write_bytes(b"NOT_A_PDF_HEADER%%EOF")
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_all_bad_header)
+    with pytest.raises(RuntimeError, match="without producing a valid PDF"):
+        G.print_pdf(html_file, pdf_file)
+    assert len(calls) == 2 and pdf_file.read_bytes() == stale_bytes
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["guide.html", "guide.pdf"]
+
+    # (e) NEON-R23-3 / CARBON-R23-1: relative Path arguments resolve cleanly to file:// URI
+    monkeypatch.chdir(tmp_path)
+    seen_uris: list[str] = []
+
+    def fake_relative_ok(cmd, **_kw):
+        seen_uris.append(cmd[-1])
+        out = _pdf_arg(cmd)
+        out.write_bytes(fresh_bytes)
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_relative_ok)
+    G.print_pdf(Path("guide.html"), Path("sub/rel.pdf"))
+    assert seen_uris == [html_file.resolve().as_uri()]
+    assert (tmp_path / "sub" / "rel.pdf").read_bytes() == fresh_bytes
 
 
 def test_measure_retries_empty_dom_and_nonzero_exit(tmp_path, monkeypatch):
@@ -1259,3 +1306,79 @@ def test_measure_retries_empty_dom_and_nonzero_exit(tmp_path, monkeypatch):
     with pytest.raises(subprocess.CalledProcessError) as exc_info:
         G.measure(html_file)
     assert exc_info.value.returncode == 2 and calls == 2
+
+    # (e) NEON-R23-3 / CARBON-R23-1: empty [] payload never vacuously passes; retries and raises RuntimeError
+    calls = 0
+
+    def fake_empty_list_then_good(cmd, **_kw):
+        nonlocal calls
+        calls += 1
+        return subprocess.CompletedProcess(cmd, 0, '<pre id="measure">[]</pre>' if calls == 1 else good_dom, "")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_empty_list_then_good)
+    assert G.measure(html_file) == [("p1", -2.5, [40.0])]
+    assert calls == 2
+
+    for bad_payload in (
+        "[]",
+        "null",
+        "123",
+        '{"p1": -1.0}',
+        "[1]",
+        '[["p1", -2.5]]',
+        '[[1, -2.5, [40.0]]]',
+        '[["p1", true, [40.0]]]',
+        '[["p1", "bad", [40.0]]]',
+        '[["p1", -2.5, "bad"]]',
+        '[["p1", -2.5, [false]]]',
+    ):
+        calls = 0
+
+        def fake_invalid_payload(cmd, *, _payload=bad_payload, **_kw):
+            nonlocal calls
+            calls += 1
+            return subprocess.CompletedProcess(cmd, 0, f'<pre id="measure">{_payload}</pre>', "")
+
+        monkeypatch.setattr(G.subprocess, "run", fake_invalid_payload)
+        with pytest.raises(RuntimeError, match="DOM dump missing or invalid"):
+            G.measure(html_file)
+        assert calls == 2, f"payload {bad_payload!r} did not retry cleanly"
+
+    # (f) Page-count mismatch (1 measured row for 2-page HTML) and 0-page HTML both retry and fail
+    two_page_html = tmp_path / "two.html"
+    two_page_html.write_text(
+        "<html><head><title>t</title></head><body>"
+        "<div class=page id=p1></div><div class='page cover' id=p2></div></body></html>"
+    )
+    assert G.count_pages(two_page_html.read_text()) == 2
+    calls = 0
+
+    def fake_short_list(cmd, **_kw):
+        nonlocal calls
+        calls += 1
+        return subprocess.CompletedProcess(cmd, 0, good_dom, "")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_short_list)
+    with pytest.raises(RuntimeError, match="DOM dump missing or invalid"):
+        G.measure(two_page_html)
+    assert calls == 2
+
+    zero_page_html = tmp_path / "zero.html"
+    zero_page_html.write_text("<html><head><title>t</title></head><body><div class=pages></div></body></html>")
+    assert G.count_pages(zero_page_html.read_text()) == 0
+    calls = 0
+
+    def fake_zero_list(cmd, **_kw):
+        nonlocal calls
+        calls += 1
+        return subprocess.CompletedProcess(cmd, 0, '<pre id="measure">[]</pre>', "")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_zero_list)
+    with pytest.raises(RuntimeError, match="DOM dump missing or invalid"):
+        G.measure(zero_page_html)
+    assert calls == 2
+
+    # (g) Relative Path works cleanly in measure()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(G.subprocess, "run", lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, good_dom, ""))
+    assert G.measure(Path("guide.html")) == [("p1", -2.5, [40.0])]

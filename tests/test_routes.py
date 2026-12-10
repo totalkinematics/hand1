@@ -551,20 +551,45 @@ def test_forearm_ropes_clear_every_spool_servo_and_shell_over_the_roll_range(mes
     assert worst_bare[0] >= P.ROUTE_CLEARANCE, f"{worst_bare[2]} runs bare {worst_bare[0]:.2f} mm from {worst_bare[1]}"
     # The liners: nothing but their seats and the throat, the spine included.
     everything = Scene(meshes, extras=bought)
+    all_printed = tuple(i.name for i in K.INSTANCES)
+    spine_scene = Scene(meshes, skip=tuple(n for n in all_printed if n != "forearm_spine"))
+    spool_scene = Scene(meshes, skip=tuple(n for n in all_printed if not n.startswith("spool_")))
+    mg90s_scene = Scene(meshes, skip=all_printed + tuple(n for n, _, _ in bought if not n.startswith("mg90s_t")), extras=bought)
+    t0d_scene = Scene(meshes, skip=all_printed + tuple(n for n, _, _ in bought if n not in ("mg90s_t0dr", "mg90s_t0du")), extras=bought)
+    t0p_scene = Scene(meshes, skip=all_printed + tuple(n for n, _, _ in bought if n not in ("mg90s_t0pr", "mg90s_t0pu")), extras=bought)
+    j0304_names = {P.JOINTS[2].name, P.JOINTS[3].name}
+    j0506_names = {P.JOINTS[4].name, P.JOINTS[5].name}
+    worst_liner_gate = (math.inf, "", "")
+    worst_liner_spool = (math.inf, "", "")
+    worst_liner_servo = (math.inf, "", "")
+    worst_j0304_over_j0102 = (math.inf, "", "")
+    worst_j0506_over_j0304 = (math.inf, "", "")
     for route in all_routes:
         lower = forearm_part(route)
         along = arc_length(lower)
         free = lower[(along >= P.WRIST_BASE_T + 0.5) & (along <= along[-1] - P.LINER_SEAT_DEPTH - 1.0)]
-        gap, name = everything.gap(None, tube(free, LINER))
+        tmesh = tube(free, LINER)
+        gap, name = everything.gap(None, tmesh)
         worst_liner = min(worst_liner, (gap, name, route.name), key=lambda w: w[0])
+        gap_g, name_g = spine_scene.gap(None, tmesh)
+        worst_liner_gate = min(worst_liner_gate, (gap_g, name_g, route.name), key=lambda w: w[0])
+        gap_s, name_s = spool_scene.gap(None, tmesh)
+        worst_liner_spool = min(worst_liner_spool, (gap_s, name_s, route.name), key=lambda w: w[0])
+        gap_m, name_m = mg90s_scene.gap(None, tmesh)
+        worst_liner_servo = min(worst_liner_servo, (gap_m, name_m, route.name), key=lambda w: w[0])
+        if route.joint in j0304_names:
+            gap_0, name_0 = t0d_scene.gap(None, tmesh)
+            worst_j0304_over_j0102 = min(worst_j0304_over_j0102, (gap_0, name_0, route.name), key=lambda w: w[0])
+        if route.joint in j0506_names:
+            gap_1, name_1 = t0p_scene.gap(None, tmesh)
+            worst_j0506_over_j0304 = min(worst_j0506_over_j0304, (gap_1, name_1, route.name), key=lambda w: w[0])
         out = route.bares[-1][1:]
         start = out[0] + (out[1] - out[0]) / np.linalg.norm(out[1] - out[0]) * (P.ROUTE_CLEARANCE + ROPE)
-        spine = Scene(meshes, skip=tuple(n for n in everything.names if n != "forearm_spine"))
-        gap, _ = spine.gap(None, tube(np.array([start, out[1]]), ROPE))
+        gap, _ = spine_scene.gap(None, tube(np.array([start, out[1]]), ROPE))
         assert gap >= P.ROUTE_CLEARANCE, f"{route.name} runs bare {gap:.2f} mm from the spine"
     assert worst_liner[0] >= P.CLEARANCE - 1e-3, f"the liner of {worst_liner[2]} is {worst_liner[0]:.2f} mm from {worst_liner[1]}"
-    # OPUS-R22 note (d): Parse docs/decisions.md M21's actual text and assert forearm clearances against live geometry
-    # (64-section tubes: worst rope 1.0513, bare 2.7590, liner 0.3000)
+    # OPUS-R22 note (d) / NEON-R23-1: Parse docs/decisions.md M21's actual text and assert every forearm
+    # clearance figure individually against live geometry (no min() collapsing of per-category figures).
     assert worst_rope[0] == pytest.approx(1.05, abs=0.02) and worst_bare[0] == pytest.approx(2.76, abs=0.05) and worst_liner[0] == pytest.approx(0.30, abs=0.01)
     row_m21 = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| M21 |"))
     m_rope = re.search(r"In the forearm every rope keeps (\d+\.\d+) mm or more", row_m21)
@@ -576,13 +601,27 @@ def test_forearm_ropes_clear_every_spool_servo_and_shell_over_the_roll_range(mes
         f"M21 forearm bare-run clearance {m_bare and m_bare.group(1)} != live {worst_bare[0]:.4f}"
     )
     m_liner = re.search(
-        r"A liner's own surface touches nothing but its seat and the throat: (\d+\.\d+) mm in a gate, (\d+\.\d+) mm over a spool, (\d+\.\d+) mm over a servo of the other face",
+        r"A liner's own surface touches nothing but its seat and the throat: "
+        r"(\d+\.\d+) mm in a gate, (\d+\.\d+) mm over a spool, (\d+\.\d+) mm over a servo of the other face "
+        r"\((\d+\.\d+) mm exact at J03/J04 over J01/J02 with `PALMAR_ROW0_OUTER_EXIT_Y = -20\.4 mm`, "
+        r"(\d+\.\d+) mm at J05/J06 over J03/J04;",
         row_m21,
     )
     assert m_liner, f"docs/decisions.md M21 missing forearm liner clearance figures: {row_m21}"
-    m21_liner_min = min(float(m_liner.group(1)), float(m_liner.group(2)), float(m_liner.group(3)))
-    assert f"{m21_liner_min:.2f}" == f"{worst_liner[0]:.2f}", (
-        f"M21 forearm liner min clearance {m21_liner_min:.2f} != live {worst_liner[0]:.4f}"
+    assert m_liner.group(1) == f"{worst_liner_gate[0]:.2f}", (
+        f"M21 gate liner clearance {m_liner.group(1)} != live {worst_liner_gate[0]:.4f} ({worst_liner_gate[2]} <-> {worst_liner_gate[1]})"
+    )
+    assert m_liner.group(2) == f"{worst_liner_spool[0]:.2f}", (
+        f"M21 spool liner clearance {m_liner.group(2)} != live {worst_liner_spool[0]:.4f} ({worst_liner_spool[2]} <-> {worst_liner_spool[1]})"
+    )
+    assert m_liner.group(3) == f"{worst_liner_servo[0]:.2f}", (
+        f"M21 opposite-servo liner clearance {m_liner.group(3)} != live {worst_liner_servo[0]:.4f} ({worst_liner_servo[2]} <-> {worst_liner_servo[1]})"
+    )
+    assert m_liner.group(4) == f"{worst_j0304_over_j0102[0]:.3f}", (
+        f"M21 J03/J04-over-J01/J02 liner clearance {m_liner.group(4)} != live {worst_j0304_over_j0102[0]:.4f}"
+    )
+    assert m_liner.group(5) == f"{worst_j0506_over_j0304[0]:.3f}", (
+        f"M21 J05/J06-over-J03/J04 liner clearance {m_liner.group(5)} != live {worst_j0506_over_j0304[0]:.4f}"
     )
 
 
@@ -872,3 +911,34 @@ def test_decisions_m21_liner_turning_ptfe_totals_and_attic_cli_doc_match_live_mo
     # 3. tools/attic.py docstring matches real argparse option --seeds (not --seed)
     attic_doc = attic.__doc__ or ""
     assert "[--seeds N]" in attic_doc and "[--seed N]" not in attic_doc, attic_doc.splitlines()[:5]
+
+
+def test_attic_cli_validates_seeds_and_rounds_ranges(monkeypatch, capsys):
+    """CARBON-R23-IMP-1: tools/attic.py rejects --seeds < 1 and --rounds < 0 cleanly at CLI and API levels."""
+    for bad_argv, expected_err in (
+        (["--seeds", "0"], "must be >= 1"),
+        (["--seeds", "-2"], "must be >= 1"),
+        (["--rounds", "-1"], "must be >= 0"),
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            attic.main(bad_argv)
+        assert exc_info.value.code == 2
+        assert expected_err in capsys.readouterr().err
+
+    with pytest.raises(ValueError, match="seeds must be >= 1"):
+        attic.best_plan(1, seeds=0, rounds=10)
+    with pytest.raises(ValueError, match="rounds must be >= 0"):
+        attic.best_plan(1, seeds=1, rounds=-1)
+
+    score0, plan0 = attic.best_plan(1, seeds=1, rounds=0)
+    assert len(plan0) == len(P.THROAT_PLAN[1]) and score0 > -2.0
+
+    seen: list[tuple[int, int, int]] = []
+
+    def fake_best_plan(side: int, seeds: int, rounds: int):
+        seen.append((side, seeds, rounds))
+        return attic.plan_score(side), P.THROAT_PLAN[side]
+
+    monkeypatch.setattr(attic, "best_plan", fake_best_plan)
+    assert attic.main(["--seeds", "1", "--rounds", "0"]) == 0
+    assert seen == [(1, 1, 0), (-1, 1, 0)]

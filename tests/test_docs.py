@@ -796,10 +796,8 @@ def test_guide_check_boxes_are_only_what_hardware_must_settle():
     steps = book.steps()
     boxes = [c.text for s in steps for c in s.checks]
     for gone in ("not in the CAD", "Order changed from the docs", "no tightening torque", "cannot be fitted", "No printed part has",
-                 "Each post has one insert", "not in the CAD. Check it clears", "stop", "Check you can reach every spool",
+                 "Each post has one insert", "not in the CAD. Check it clears", "Check you can reach every spool",
                  "Find its route on the built hand", "From the wrist tunnel on", "no route"):
-        if gone == "stop":
-            continue
         assert not any(gone in b for b in boxes), gone
     assert not any(c.added for s in steps for c in s.checks if "Order changed" in c.added)
     joined = " ".join(boxes) + " ".join(s.table for s in steps)
@@ -1054,31 +1052,67 @@ def _norm_prose(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[ \t]*#[ \t]*", " ", text))
 
 
-def _find_stale_window_counts(text: str, *, n_spools: int = 15) -> list[str]:
-    """NEON-R22-2 / CARBON-R22-2 / OPUS-R22-F2: Flag any phrase attributing `n_spools`
-    (integer, decimal, or spelled-out word) to forearm/shell/servo/spool windows, without
-    blinding on trailing, singular, or possessive 'spool(s)' while still allowing genuine
-    '15 spools' / '15 MG90S' / '15 servos' counts."""
+_HTML_SKIP_BLOCKS_RE = re.compile(r"<(style|script|svg)\b[^>]*>.*?</\1>|<!--.*?-->", re.I | re.S)
+_HTML_BLOCK_TAG_RE = re.compile(
+    r"</?(?:p|div|li|ul|ol|tr|table|thead|tbody|tfoot|h[1-6]|section|article|header|footer|pre|blockquote|hr|dt|dd)\b[^>]*>",
+    re.I,
+)
+_HTML_INLINE_TAG_RE = re.compile(
+    r"</?(?:span|b|strong|i|em|code|a|u|s|sub|sup|small|mark|abbr)\b[^>]*>",
+    re.I,
+)
+_HTML_ANY_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _strip_html_text(html_src: str) -> str:
+    """Strip non-prose blocks (<style>, <script>, <svg>, comments) and HTML markup, unwrapping
+    inline spans (e.g. pages.tidy() nowrap spans) and unescaping HTML entities."""
+    import html as html_lib
+
+    s = _HTML_SKIP_BLOCKS_RE.sub(" ", html_src)
+    s = _HTML_BLOCK_TAG_RE.sub("; ", s)
+    s = _HTML_INLINE_TAG_RE.sub("", s)
+    s = _HTML_ANY_TAG_RE.sub(" ", s)
+    return html_lib.unescape(s)
+
+
+def _find_stale_window_counts(text: str, *, n_spools: int = 15, is_html: bool = False) -> list[str]:
+    """NEON-R22-2 / CARBON-R22-2 / OPUS-R22-F2 / NEON-R23-2 / CARBON-R23-2: Flag any phrase
+    attributing `n_spools` (integer, decimal, or spelled-out word) to forearm/shell/servo/spool
+    windows, without blinding on CSV comma prefixes, HTML spans/semicolons, compound hyphenated
+    prepositions, adjectival 'clear', distributive singular claims, abbreviations, or trailing,
+    singular, or possessive 'spool(s)' while still allowing genuine '15 spools' / '15 MG90S' /
+    '15 servos' counts."""
+    if is_html:
+        text = _strip_html_text(text)
     norm = _norm_prose(text)
     alts = [rf"{n_spools}(?:\.0+)?"]
     if n_spools in _STALE_WINDOW_NUM_WORDS:
         alts.append(_STALE_WINDOW_NUM_WORDS[n_spools])
     num_pat = re.compile(
-        rf"(?<![\w.±+-/:])(?:{'|'.join(alts)})(?![\d./:–])(?!-\d)"
+        rf"(?<![\w.±+/:–-])(?:{'|'.join(alts)})(?![\d./:–])(?!-\d)"
         rf"(?!\s*(?:mm|cm|m|deg|degrees|rad|ms|µs|us|kg|g|awg|hz|khz|mhz)\b|\s*[°%])",
         re.I,
     )
-    tail_pat = re.compile(r"(?P<between>(?:(?!\.(?:\s|$)|[;!?]).){0,70}?)\bwindows?\b", re.I)
+    tail_pat = re.compile(
+        r"(?P<between>(?:(?!(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)(?<!\bfig)(?<!\bapprox)\.(?:\s|$)|[;!?]).){0,90}?)\bwindows?\b",
+        re.I,
+    )
     plural_counted = re.compile(
         r"\b(?:spools|servos|joints|tendons|ropes|liners|slots|channels|actuators|motors|rows|tiers|prints|files|parts|pairs)\b(?!['’])",
         re.I,
     )
     bare_win_mods = re.compile(
-        r"^(?:[\s`\"'()-]|widened|bolted|forearm|dorsal|palmar|shell|access|servo|mg90s|spool|open|cutout|wrist|row|all|the|\d+(?:\.\d+)?\s*[×x]\s*\d+(?:\.\d+)?\s*mm)*$",
+        r"^(?:[\s`\"'()-]|widened|bolted|forearm|dorsal|palmar|shell|access|servo|mg90s|spool|open|cutout|wrist|row|all|the|pass-through|clear|\d+(?:\.\d+)?\s*[×x]\s*\d+(?:\.\d+)?\s*mm)*$",
+        re.I,
+    )
+    distributive_win = re.compile(
+        r"^(?:\s+each)?\s+(?:has|have|gets?)\s+(?:its\s+own\s+|their\s+own\s+|a\s+dedicated\s+|a\s+separate\s+|an?\s+|one\s+|1\s+)"
+        r"(?:[\s`\"'()-]|widened|bolted|forearm|dorsal|palmar|shell|access|servo|mg90s|spool|open|cutout|wrist|row|pass-through|clear|\d+(?:\.\d+)?\s*[×x]\s*\d+(?:\.\d+)?\s*mm)*$",
         re.I,
     )
     mg90s_clause = re.compile(
-        r"\bMG90S\b(?!['’]).*\b(?:sit|sits|are|is|were|clear|clears|must|can|may|need|use|run|lie|stand|hang|live|behind|under|inside|through|via|share)\b(?!-)",
+        r"\bMG90S\b(?!['’]).*(?<!-)\b(?:sit|sits|are|is|were|clears|must|can|may|need|use|run|lie|stand|hang|live|behind|under|inside|through|via|share|clear\s+(?:all|the|every|both|each|\d+))\b(?!-)",
         re.I,
     )
     hits: list[str] = []
@@ -1088,8 +1122,10 @@ def _find_stale_window_counts(text: str, *, n_spools: int = 15) -> list[str]:
             continue
         between = m_tail.group("between")
         m_pl = plural_counted.search(between)
-        if m_pl and not bare_win_mods.fullmatch(between[m_pl.end() :]):
-            continue
+        if m_pl:
+            after_pl = between[m_pl.end() :]
+            if not (bare_win_mods.fullmatch(after_pl) or distributive_win.fullmatch(after_pl)):
+                continue
         if mg90s_clause.search(between):
             continue
         hits.append(norm[m_num.start() : m_tail.end()])
@@ -1129,10 +1165,30 @@ def test_stale_window_count_guard_true_positives_and_negatives():
         "all 15 spools shell windows",
         "15 spools (through 15 shell windows)",
         "# Note: passes 15\n# MG90S spool shell windows.",
+        # NEON-R23-2 / CARBON-R23-2: CSV comma-preceded cells, pass-through, clear, distributive, abbreviations
+        ",53.96,15 forearm shell windows; J01-J15 plus 5 spares",
+        ",53.96,fifteen shell windows; J01-J15 plus 5 spares",
+        "Check all 15 MG90S pass-through shell windows.",
+        "Check all 15 MG90S clear shell windows.",
+        "Each of the 15 MG90S servos has a shell window.",
+        "The 15 spools each have a forearm shell window.",
+        "All 15 MG90S spools each get their own shell window.",
+        "Check all 15 (e.g. dorsal/palmar) shell windows.",
+        "Check all 15 (approx. 43 × 27 mm) shell windows.",
     )
     for phrase in true_positives:
         assert _find_stale_window_counts(phrase, n_spools=n_mg_spools), (
             f"stale-window guard missed true positive: {phrase!r}"
+        )
+
+    html_true_positives = (
+        "<p>Check all 15 widened <span style='white-space:nowrap'>43 &times; 27 mm</span> "
+        "(<span style='white-space:nowrap'>0&ndash;9&deg;</span>) shell windows</p>",
+        "<p>Check all 15 <span style='white-space:nowrap;color:#000'>bolted</span> shell windows</p>",
+    )
+    for html_phrase in html_true_positives:
+        assert _find_stale_window_counts(html_phrase, n_spools=n_mg_spools, is_html=True), (
+            f"stale-window HTML guard missed true positive: {html_phrase!r}"
         )
 
     true_negatives = (
@@ -1142,8 +1198,11 @@ def test_stale_window_count_guard_true_positives_and_negatives():
         "15 MG90S spools (J01-J15) must clear all bolted forearm shell windows",
         "the 15 spools clear all 8 shell windows",
         "fifteen spools clear all 8 shell windows",
+        "15 MG90S clear all 8 shell windows",
+        "15 MG90S clear the shell windows",
         "15 MG90S servos sit behind the 8 shell windows",
         "15 servos are accessed through the shell windows",
+        "15 servos have access through the 8 shell windows",
         "15 MG90S sit behind the 8 shell windows",
         "15 MG90S (J01-J15) behind the 8 shell windows",
         "all 15 MG90S joints share a single-layer pass window",
@@ -1157,6 +1216,16 @@ def test_stale_window_count_guard_true_positives_and_negatives():
     for phrase in true_negatives:
         hits = _find_stale_window_counts(phrase, n_spools=n_mg_spools)
         assert not hits, f"stale-window guard false-positived on {phrase!r}: {hits}"
+
+    html_true_negatives = (
+        "<p>There are 15 servos.</p><p>The 8 shell windows are bolted.</p>",
+        "<p>Check all 8 widened <span style='white-space:nowrap'>43 &times; 27 mm</span> "
+        "shell windows (serving the 15 spools).</p>",
+        "<style>.p15 { width: 15px; } /* 15 shell windows */</style><p>8 shell windows</p>",
+    )
+    for html_phrase in html_true_negatives:
+        hits = _find_stale_window_counts(html_phrase, n_spools=n_mg_spools, is_html=True)
+        assert not hits, f"stale-window HTML guard false-positived on {html_phrase!r}: {hits}"
 
 
 def test_forearm_docs_comments_and_guide_match_live_cad():
@@ -1402,7 +1471,7 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
         assert not stale_hits, (
             f"OPUS-R20-3/OPUS-R21-2/NEON-R22-2/CARBON-R22-2/OPUS-R22-F2: stale {n_mg_spools}-window count in {check_path.relative_to(ROOT)}: {stale_hits}"
         )
-    guide_stale_hits = _find_stale_window_counts(guide_text, n_spools=n_mg_spools)
+    guide_stale_hits = _find_stale_window_counts(guide_text, n_spools=n_mg_spools, is_html=True)
     assert not guide_stale_hits, (
         f"OPUS-R20-3/OPUS-R21-2/NEON-R22-2/CARBON-R22-2/OPUS-R22-F2: stale {n_mg_spools}-window count in guide HTML: {guide_stale_hits}"
     )
@@ -1477,12 +1546,19 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     ), (m_ptfe.groups(), len(live_routes), f"{cut_exact_m:.2f}", f"{cut_guide_m:.2f}", bought_m)
     assert "5.3 m of the 6 m bought" not in decisions_full and "108° to 421°" not in decisions_full
 
-    # Programmatically derive live MG90S cap & crimp+tail clearance to wrist ropes (P+/P-/Y+/Y-)
+    # Programmatically derive live MG90S cap & crimp+tail clearance to wrist ropes (P+/P-/Y+/Y-) and all 30 overhead liners
+    liner_pts = np.vstack([
+        p + (q - p) * np.linspace(0, 1, max(int(np.linalg.norm(q - p) / 0.25), 2))[:, None]
+        for rt in live_routes
+        for p, q in zip(rt.liner[rt.forearm_from : -1], rt.liner[rt.forearm_from + 1 :])
+    ])
     p_pts = np.vstack([
         np.asarray(a, float) + (np.asarray(b, float) - np.asarray(a, float)) * np.linspace(0, 1, max(int(np.linalg.norm(np.asarray(b, float) - np.asarray(a, float)) / 0.25), 2))[:, None]
         for wr in WB.ropes().values()
         for a, b in wr.runs()
     ])
+    min_cap_l = math.inf
+    min_ct_l = math.inf
     min_cap_w = math.inf
     min_ct_w = math.inf
     for jn, (_, side, col, z) in zip(F.slot_joints(), F.slots()):
@@ -1490,6 +1566,9 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
             continue
         ax, ay, az = F.spool_axis(side, col, z)
         y0, y1 = sorted((ay + side * P.SPOOL_HEIGHT, ay + side * P.SERVO_SPOOL_CAP_Z))
+        dr_l = np.maximum(np.hypot(liner_pts[:, 0] - ax, liner_pts[:, 2] - az) - P.SERVO_SPOOL_CAP_R, 0.0)
+        dy_l = np.maximum(np.maximum(y0 - liner_pts[:, 1], liner_pts[:, 1] - y1), 0.0)
+        min_cap_l = min(min_cap_l, float(np.hypot(dr_l, dy_l).min()) - R.LINER_R)
         dr = np.maximum(np.hypot(p_pts[:, 0] - ax, p_pts[:, 2] - az) - P.SERVO_SPOOL_CAP_R, 0.0)
         dy = np.maximum(np.maximum(y0 - p_pts[:, 1], p_pts[:, 1] - y1), 0.0)
         min_cap_w = min(min_cap_w, float(np.hypot(dr, dy).min()) - P.WRIST_TENDON_WIRE_DIAMETER / 2)
@@ -1506,14 +1585,30 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
             for pt in verts:
                 r_xy = math.hypot(float(pt[0]), float(pt[1]))
                 y_w = ay + side * float(pt[2])
+                min_ct_l = min(
+                    min_ct_l,
+                    float(np.hypot(np.abs(np.hypot(liner_pts[:, 0] - ax, liner_pts[:, 2] - az) - r_xy), liner_pts[:, 1] - y_w).min()) - R.LINER_R,
+                )
                 min_ct_w = min(
                     min_ct_w,
                     float(np.hypot(np.abs(np.hypot(p_pts[:, 0] - ax, p_pts[:, 2] - az) - r_xy), p_pts[:, 1] - y_w).min()) - P.WRIST_TENDON_WIRE_DIAMETER / 2,
                 )
+    cap_l_floor = math.floor(min_cap_l * 100.0) / 100.0
+    ct_l_floor = math.floor(min_ct_l * 100.0) / 100.0
     cap_floor = math.floor(min_cap_w * 100.0) / 100.0
     ct_floor = math.floor(min_ct_w * 100.0) / 100.0
+    assert f"`>= +{cap_l_floor:.2f} mm` cap, `>= +{ct_l_floor:.2f} mm` exact 3D crimp+tail" in rows["L4"], (cap_l_floor, ct_l_floor, rows["L4"])
+    assert f">= +{cap_l_floor:.2f} mm cap, >= +{ct_l_floor:.2f} mm" in params_src, (cap_l_floor, ct_l_floor)
+    m_cal_ct_l = re.search(r"overhead PTFE liners by\s+`>=\s*(\d+\.\d+)\s*mm`", cal_text)
+    assert m_cal_ct_l and float(m_cal_ct_l.group(1)) == pytest.approx(ct_l_floor, abs=1e-9), (
+        f"NEON-R23-I1: docs/calibration.md liner crimp+tail clearance {m_cal_ct_l and m_cal_ct_l.group(1)} != live floor {ct_l_floor:.2f}"
+    )
+    m_cal_cap_l = re.search(r"stepped anchor cap itself clears all liners by\s+`>=\s*(\d+\.\d+)\s*mm`", cal_text)
+    assert m_cal_cap_l and float(m_cal_cap_l.group(1)) == pytest.approx(cap_l_floor, abs=1e-9), (
+        f"NEON-R23-I1: docs/calibration.md liner cap clearance {m_cal_cap_l and m_cal_cap_l.group(1)} != live floor {cap_l_floor:.2f}"
+    )
     assert f"`>= +{cap_floor:.2f} mm` cap at J01, `>= +{ct_floor:.2f} mm` crimp+tail" in rows["L4"], (cap_floor, ct_floor, rows["L4"])
-    assert f">= +{cap_floor:.2f} mm cap at J01, >= +{ct_floor:.2f} mm crimp+tail" in (ROOT / "cad" / "parameters.py").read_text()
+    assert f">= +{cap_floor:.2f} mm cap at J01, >= +{ct_floor:.2f} mm crimp+tail" in params_src
     m_cal_wr = re.search(r"wrist ropes by\s+`>=\s*(\d+\.\d+)\s*mm`", cal_text)
     assert m_cal_wr and float(m_cal_wr.group(1)) == pytest.approx(ct_floor, abs=1e-9), (
         f"CARBON-R19-1: docs/calibration.md wrist-rope crimp+tail clearance {m_cal_wr and m_cal_wr.group(1)} != live floor {ct_floor:.2f}"
