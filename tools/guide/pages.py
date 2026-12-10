@@ -44,6 +44,7 @@ CSS = f"""
 * {{ box-sizing: border-box }}
 html, body {{ margin: 0; padding: 0 }}
 body {{ font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 8.6pt; line-height: 1.34; color: {INK};
+  font-variant-ligatures: none; font-feature-settings: "liga" 0, "clig" 0;
   -webkit-print-color-adjust: exact; print-color-adjust: exact }}
 code, pre {{ font-family: Menlo, monospace; font-size: 0.86em }}
 .page {{ width: {PAGE_W}mm; height: {PAGE_H}mm; position: relative; overflow: hidden; break-after: page;
@@ -120,7 +121,7 @@ pre {{ background: #f2f2f0; border-radius: 1mm; padding: 1.4mm 1.8mm; margin: 1.
 .bag .row {{ min-width: 0 }}
 ol.list, ul.list {{ margin: 0; padding-left: 4.4mm }}
 ol.list li, ul.list li {{ margin-bottom: 1.1mm }}
-svg text {{ font-family: "Helvetica Neue", Helvetica, Arial, sans-serif }}
+svg text {{ font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-variant-ligatures: none; font-feature-settings: "liga" 0, "clig" 0 }}
 """
 
 

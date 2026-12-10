@@ -117,3 +117,54 @@ def test_slot_leaves_the_phalanx_its_skin_and_its_tendon_bore(chain: str):
     assert yb - coupler.R_PIN + t_tip / 2 >= P.MIN_WALL - P.NOZZLE  # PETG under the dowel: three perimeters
     assert np.hypot(yb, zb) - coupler.R_PIN - P.PIN_BORE / 2 >= P.MIN_WALL  # and between it and the DIP pin
     assert 8 <= coupler.pin_length(chain) <= 22  # cut from the BOM's 2 x 22 mm dowels
+
+
+def test_coupler_tool_separates_error_from_penalty_and_fails_closed(monkeypatch, capsys):
+    """OPUS-R24-5: tools/coupler.py separates tracking error (deg) from clearance penalty (mm),
+    validates chain names, and exits non-zero when a candidate cannot close, incurs clearance
+    penalty > 0, or exceeds COUPLER_MAX_ERROR_DEG."""
+    import math
+
+    from tools import coupler as coupler_tool
+
+    with pytest.raises(ValueError, match="unknown coupler chain"):
+        coupler_tool.evaluate("not_a_chain", (4.0, 10.0, -3.0, 5.0))
+    with pytest.raises(ValueError, match="unknown coupler chain"):
+        coupler_tool.search("not_a_chain")
+    assert coupler_tool.main(["not_a_chain"]) == 2
+    assert "unknown coupler chain" in capsys.readouterr().err
+
+    # Every committed P.COUPLER entry closes cleanly within COUPLER_MAX_ERROR_DEG
+    for chain in CHAINS:
+        err, pen, closes = coupler_tool.evaluate(chain, P.COUPLER[chain])
+        assert closes and err <= P.COUPLER_MAX_ERROR_DEG and pen < 1e-3, (chain, err, pen, closes)
+
+    # Deliberately impossible parameters that cannot close return (inf, inf, False)
+    err_nc, pen_nc, closes_nc = coupler_tool.evaluate("index", (4.0, -60.0, -0.5, 0.5))
+    assert not closes_nc and math.isinf(err_nc) and math.isinf(pen_nc)
+
+    # Deliberately close-to-axle parameters incur clearance penalty > 0 separate from tracking error
+    err_pen, pen_pen, closes_pen = coupler_tool.evaluate("index", (0.2, 0.0, -0.2, 5.0))
+    assert closes_pen and pen_pen > 0.0 and math.isfinite(err_pen)
+
+    # CLI fails closed (rc=1, INFEASIBLE on stderr) on clearance penalty > 0, non-closing, or excess error
+    monkeypatch.setattr(coupler_tool, "search", lambda ch: (P.COUPLER[ch], 1.5, 0.25))
+    assert coupler_tool.main(["index"]) == 1
+    captured = capsys.readouterr()
+    assert "INFEASIBLE" in captured.err and "clearance penalty 0.2500 mm" in captured.err and captured.out == ""
+
+    monkeypatch.setattr(coupler_tool, "search", lambda ch: (P.COUPLER[ch], math.inf, math.inf))
+    assert coupler_tool.main(["index"]) == 1
+    captured = capsys.readouterr()
+    assert "INFEASIBLE" in captured.err and "cannot close" in captured.err and captured.out == ""
+
+    monkeypatch.setattr(coupler_tool, "search", lambda ch: (P.COUPLER[ch], P.COUPLER_MAX_ERROR_DEG + 0.5, 0.0))
+    assert coupler_tool.main(["index"]) == 1
+    captured = capsys.readouterr()
+    assert "INFEASIBLE" in captured.err and captured.out == ""
+
+    # Feasible candidate reports tracking error and penalty separately and exits 0
+    monkeypatch.setattr(coupler_tool, "search", lambda ch: (P.COUPLER[ch], 1.89, 0.0))
+    assert coupler_tool.main(["index"]) == 0
+    ok_out = capsys.readouterr().out
+    assert "worst error 1.89 deg, penalty 0.0000 mm" in ok_out

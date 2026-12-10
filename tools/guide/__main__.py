@@ -12,6 +12,7 @@ was printed from.
 from __future__ import annotations
 
 import argparse
+import html as html_lib
 import math
 import os
 import re
@@ -27,24 +28,110 @@ OUT = pages.D.ROOT / "docs" / "guide"
 HTML, PDF = OUT / "hand1-build-guide.html", OUT / "hand1-build-guide.pdf"
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
+_PDF_SIMPLE_ESCAPES = {
+    ord("n"): 0x0A,
+    ord("r"): 0x0D,
+    ord("t"): 0x09,
+    ord("b"): 0x08,
+    ord("f"): 0x0C,
+    ord("("): ord("("),
+    ord(")"): ord(")"),
+    ord("\\"): ord("\\"),
+}
+_PDF_TITLE_RE = re.compile(rb"/Title(?=[\x00\t\n\x0c\r (<])[\x00\t\n\x0c\r ]*([(<])")
+_HTML_NON_CONTENT_RE = re.compile(r"<!--.*?-->|<(style|script)\b[^>]*>.*?</\1>", re.I | re.S)
+_HTML_TITLE_RE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.I | re.S)
+_PAGE_DIV_RE = re.compile(
+    r"<div\b[^>]*\bclass=(?:\"[^\"]*\bpage\b[^\"]*\"|'[^']*\bpage\b[^']*'|page(?=[\s>/]))",
+    re.I,
+)
 
-def pdf_title(data: bytes) -> str:
-    """The /Title Chrome wrote into the PDF's information dictionary."""
-    m = re.search(rb"/Title \((.*?)\)", data, re.S)
-    if not m:
-        return ""
-    raw = m.group(1)
+
+def _decode_pdf_text(raw: bytes) -> str:
     if raw.startswith(b"\xfe\xff"):
-        return re.sub(rb"\\(.)", rb"\1", raw)[2:].decode("utf-16-be", "replace")
+        return raw[2:].decode("utf-16-be", "replace")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8", "replace")
     return raw.decode("latin-1")
 
 
-_PAGE_DIV_RE = re.compile(r"<div\b[^>]*\bclass=(?:\"[^\"]*\bpage\b[^\"]*\"|'[^']*\bpage\b[^']*'|page(?=\s|>))")
+def pdf_title(data: bytes) -> str:
+    """The /Title Chrome wrote into the PDF's information dictionary.
+    Handles ISO 32000-1 literal strings (balanced parens, escapes, octal) and hex strings."""
+    m = _PDF_TITLE_RE.search(data)
+    if not m:
+        return ""
+    delim = m.group(1)
+    i = m.end()
+    n = len(data)
+    if delim == b"<":
+        end = data.find(b">", i)
+        if end < 0:
+            return ""
+        hex_bytes = re.sub(rb"[\x00\t\n\x0c\r ]+", b"", data[i:end])
+        if not re.fullmatch(rb"[0-9A-Fa-f]*", hex_bytes):
+            return ""
+        if len(hex_bytes) % 2 == 1:
+            hex_bytes += b"0"
+        return _decode_pdf_text(bytes.fromhex(hex_bytes.decode("ascii")))
+    out = bytearray()
+    depth = 1
+    while i < n:
+        ch = data[i]
+        if ch == ord("\\"):
+            i += 1
+            if i >= n:
+                return ""
+            nxt = data[i]
+            if nxt == ord("\r"):
+                i += 2 if i + 1 < n and data[i + 1] == ord("\n") else 1
+            elif nxt == ord("\n"):
+                i += 1
+            elif ord("0") <= nxt <= ord("7"):
+                oct_digits = bytearray([nxt])
+                i += 1
+                for _ in range(2):
+                    if i < n and ord("0") <= data[i] <= ord("7"):
+                        oct_digits.append(data[i])
+                        i += 1
+                    else:
+                        break
+                out.append(int(oct_digits, 8) & 0xFF)
+            else:
+                out.append(_PDF_SIMPLE_ESCAPES.get(nxt, nxt))
+                i += 1
+        elif ch == ord("("):
+            depth += 1
+            out.append(ch)
+            i += 1
+        elif ch == ord(")"):
+            depth -= 1
+            if depth == 0:
+                return _decode_pdf_text(bytes(out))
+            out.append(ch)
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return ""
+
+
+def html_title(html_text: str) -> str:
+    """Decoded <title> text from a guide HTML document."""
+    cleaned = _HTML_NON_CONTENT_RE.sub("", html_text)
+    m = _HTML_TITLE_RE.search(cleaned)
+    return html_lib.unescape(m.group(1)) if m else ""
 
 
 def count_pages(html_text: str) -> int:
-    """Number of <div class=page> elements in a guide HTML document."""
-    return len(_PAGE_DIV_RE.findall(html_text))
+    """Number of <div class=page> elements in a guide HTML document (ignoring comments/style/script)."""
+    cleaned = _HTML_NON_CONTENT_RE.sub("", html_text)
+    return len(_PAGE_DIV_RE.findall(cleaned))
+
+
+def count_pdf_pages(data: bytes) -> int:
+    """Number of /Type /Page objects in a PDF document."""
+    return len(re.findall(rb"/Type\s*/Page\b", data))
 
 
 def print_pdf(html: Path, pdf: Path) -> None:
@@ -159,7 +246,8 @@ def main(argv: list[str] | None = None) -> int:
         if old.name not in wanted:
             old.unlink()
     HTML.write_text(doc)
-    print(f"{HTML.relative_to(pages.D.ROOT)}: {doc.count('<div class=') and len(re.findall(r'id=p\d+', doc))} pages, "
+    expected_pages = count_pages(doc)
+    print(f"{HTML.relative_to(pages.D.ROOT)}: {expected_pages} pages, "
           f"{len(figs)} pictures ({drawn} rendered), {time.time() - t0:.0f} s")  # fmt: skip
     if args.no_pdf:
         return 0
@@ -167,13 +255,25 @@ def main(argv: list[str] | None = None) -> int:
     if over:
         print("content runs past the footer on: " + ", ".join(f"{p} by {mm} mm" for p, mm in over), file=sys.stderr)
         return 1
-    print_pdf(HTML, PDF)
-    data = PDF.read_bytes()
+    expected_title = html_title(doc)
     want = pages.content_hash(doc)
-    if want not in pdf_title(data):
-        print(f"the PDF's title {pdf_title(data)!r} does not carry the HTML's hash {want}", file=sys.stderr)
+    if not expected_title or not expected_title.endswith(want):
+        print(f"the HTML's title {expected_title!r} does not carry the hash {want}", file=sys.stderr)
         return 1
-    n = len(re.findall(rb"/Type\s*/Page\b", data))
+    PDF.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f".{PDF.name}.", dir=PDF.parent) as stage:
+        staged_pdf = Path(stage) / PDF.name
+        print_pdf(HTML, staged_pdf)
+        data = staged_pdf.read_bytes()
+        actual_title = pdf_title(data)
+        if actual_title != expected_title:
+            print(f"the PDF's title {actual_title!r} does not match the HTML's title {expected_title!r}", file=sys.stderr)
+            return 1
+        n = count_pdf_pages(data)
+        if n != expected_pages:
+            print(f"the PDF has {n} pages, expected {expected_pages} from {HTML.name}", file=sys.stderr)
+            return 1
+        os.replace(staged_pdf, PDF)
     print(f"{PDF.relative_to(pages.D.ROOT)}: {n} pages, {len(data) / 1e6:.1f} MB, hash {want}")
     return 0
 

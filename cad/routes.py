@@ -14,13 +14,19 @@ a quarter turn of LINER_BEND_RADIUS towards the wrist, and down the wrist tunnel
 Across the wrist and down the forearm (decisions M21). Every finger and thumb rope is in one
 liner from its seat in the hand to its seat in the row comb above its spool. The liner is
 held at its two seats only. From the wrist tunnel's exit it crosses the gimbal to its place
-in the throat on the spine's wrist end; that span is a flexible tube, modelled as the cubic
-that leaves the tunnel and enters the throat along their axes, which is the shape a thin
-elastic rod clamped at both ends takes to first order. Below the throat it is built from
-straight runs and arcs of LINER_BEND_RADIUS: an S-bend across the attic to its lane, down
-the lane past the rows before its own, a step to the slot nearest its seat one row early,
-and a last S-bend into the seat. From the seat's mouth the rope runs bare and straight to
-its spool, in the plane of its groove and tangent to it.
+in the throat on the spine's wrist end; that span is a flexible tube, modelled independently
+per liner as the cubic that leaves the tunnel and enters the throat along their axes, which
+is the shape a thin elastic rod clamped at both ends takes to first order. Because no
+liner-to-liner contact or bundle-packing solver is run across the open tunnel or gimbal,
+independent-rod centrelines pass closer than PTFE_TUBE_OD in mid-span (97 pairs at home) and
+at three nominal tunnel-exit spots beside J13 b; the real flexible tubes self-pack and deflect
+around one another inside the Ø16 mm tunnel (46.9% solid fill) and the open gimbal bore, and
+enter distinct >= 2.10 mm throat slots. Below the throat it is built from straight runs and
+arcs of LINER_BEND_RADIUS (verified pairwise >= PTFE_TUBE_OD on each face by exact Ericson
+§5.1.9 distance): an S-bend across the attic to its lane, down the lane past the rows before
+its own, a step to the slot nearest its seat one row early, and a last S-bend into the seat.
+From the seat's mouth the rope runs bare and straight to its spool, in the plane of its
+groove and tangent to it.
 
 Every point is in the base frame at the pose given, and every dimension comes from
 cad/parameters.py.
@@ -192,7 +198,8 @@ TUNNEL_FILL = P.WRIST_TUNNEL_FILL  # a finger liner sits in the tunnel where its
 
 def hermite(p0, t0, p1, t1, n: int) -> np.ndarray:
     """Cubic from p0 to p1 that leaves along unit vector t0 and arrives along t1, with both
-    end tangents as long as the chord: a clamped elastic rod, to first order."""
+    end tangents as long as the chord: one independent clamped elastic rod, to first order
+    (no inter-liner contact repulsion across the gimbal bundle; decisions M21)."""
     p0, p1 = np.asarray(p0, dtype=float), np.asarray(p1, dtype=float)
     m = np.linalg.norm(p1 - p0)
     s = np.linspace(0.0, 1.0, n)[:, None]
@@ -211,7 +218,9 @@ def tunnel_point(joint: str, i: int) -> tuple[float, float]:
     """(x, y) in the hand frame at which tendon i of a joint leaves the wrist tunnel. J13's two are
     where its liners come down (decisions M20). A finger's is its seat in the palm's comb drawn
     in by TUNNEL_FILL, and the thumb's four J14 and J15 liners take the places left on the
-    radial and ulnar sides: nominal places in a bundle that packs itself."""
+    radial and ulnar sides: nominal independent-rod endpoints in a flexible bundle that self-packs
+    inside the Ø16 mm tunnel (46.9% solid fill; not a pairwise-disjoint packing, so J13 b lands
+    0.424 mm from nominal index_mcp_flex extensor)."""
     if joint == "thumb_cmc_rot":
         x, y, _ = thumb_rot_palm_liner(i)[-1]
         return float(x), float(y)
@@ -491,7 +500,10 @@ SPOOL_ROOT_R = P.SERVO_SPOOL_PCD / 2 - P.TENDON_WIRE_DIAMETER / 2
 
 
 def route(joint: str, i: int, q: Mapping[str, float] | None = None, *, strict: bool = True) -> Route:
-    """Tendon i (0 or 1) of an MG90S joint at joint values q: the whole of what is modelled."""
+    """Tendon i (0 or 1) of an MG90S joint at joint values q: the whole of what is modelled.
+    Across the wrist gimbal the liner is an independent clamped cubic from its nominal tunnel
+    exit to its throat slot (no inter-liner contact solver); below the throat all same-face
+    liners are pairwise disjoint >= PTFE_TUBE_OD."""
     T = K.link_transforms(q, strict=strict)
     hand, forearm = T["hand"], T["forearm"]
     seat = F.joint_seats(joint)[i]

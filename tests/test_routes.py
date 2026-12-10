@@ -226,16 +226,28 @@ def test_j13_liners_turn_into_the_wrist_tunnel(meshes):
     assert apart >= P.PTFE_TUBE_OD + P.CLEARANCE, f"the two J13 liners pass {apart:.2f} mm apart, centre to centre"
     # Past its seat a liner touches nothing in the palm, and stays ROUTE_CLEARANCE from everything else.
     home = Scene(meshes, skip=tuple(i.name for i in K.INSTANCES if i.name not in ("palm", "wrist_hand_mount")))
+    palm_only = Scene(meshes, skip=tuple(i.name for i in K.INSTANCES if i.name != "palm"))
+    cover_only = Scene(meshes, skip=tuple(i.name for i in K.INSTANCES if i.name != "palm_cover"))
     rest = Scene(meshes, skip=("palm", "wrist_hand_mount"))
+    worst_palm, worst_cover = math.inf, math.inf
     for q in (None, {J13.name: J13.hi}, {J13.name: J13.hi, J14.name: J14.hi, J15.name: J15.hi}):
         hand = K.link_transforms(q)["hand"]
         for k in range(2):
             liner = routes.apply(hand, routes.thumb_rot_palm_liner(k))
             free = liner[arc_length(liner) >= P.LINER_SEAT_DEPTH + 1.0]
-            gap, name = home.gap(q, tube(free, LINER))
+            tmesh = tube(free, LINER)
+            gap, name = home.gap(q, tmesh)
             assert gap >= P.CLEARANCE, f"J13 liner {k} is {gap:.2f} mm from the {name}"
-            gap, name = rest.gap(q, tube(free, LINER))
+            gap, name = rest.gap(q, tmesh)
             assert gap >= P.ROUTE_CLEARANCE, f"J13 liner {k} is {gap:.2f} mm from {name} at {q}"
+            if q is None:
+                worst_palm = min(worst_palm, palm_only.gap(None, tmesh)[0])
+                worst_cover = min(worst_cover, cover_only.gap(None, tmesh)[0])
+    row_m20 = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| M20 |"))
+    m_m20 = re.search(r"keeps (\d+\.\d+) mm from the palm, at the tunnel's mouth, and (\d+\.\d+) mm from the cover", row_m20)
+    assert m_m20, f"OPUS-R24-1: docs/decisions.md M20 missing J13 palm/cover clearances: {row_m20}"
+    assert m_m20.group(1) == f"{worst_palm:.2f}", f"M20 palm clearance {m_m20.group(1)} != live {worst_palm:.4f}"
+    assert m_m20.group(2) == f"{worst_cover:.1f}", f"M20 cover clearance {m_m20.group(2)} != live {worst_cover:.4f}"
 
 
 def test_wraps_and_bends_meet_the_cable_makers_ratios():
@@ -501,6 +513,35 @@ def tag(tier: int, side: int, col: int) -> str:
     return f"t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"
 
 
+def _mg90s_face_servo_names(names, side: int) -> set[str]:
+    """NEON-R24-2: Strictly match MG90S servo body envelopes on one face ('d' for +1, 'p' for -1),
+    excluding 'mg90s_tab_screws' and opposite-face servos."""
+    if side not in (1, -1):
+        raise ValueError(f"side must be 1 or -1, got {side!r}")
+    pat = re.compile(rf"mg90s_t\d{'d' if side > 0 else 'p'}[ru]")
+    return {n for n in names if pat.fullmatch(n)}
+
+
+def test_opposite_face_mg90s_scene_filter_excludes_tab_screws_and_same_face_servos():
+    """NEON-R24-2: Pin the exact per-face MG90S servo-body member sets so mg90s_tab_screws and
+    same-face servos can never leak into M21's opposite-face servo clearance scene."""
+    bought_names = [f"mg90s_{tag(t, s, c)}" for t, s, c, _ in F.slots()] + [
+        "mg90s_tab_screws",
+        "mg996r_wrist_pitch",
+        "mg996r_wrist_yaw",
+        "mg996r_roll",
+        "supply",
+        "wrist_liner_P+",
+    ]
+    dorsal = _mg90s_face_servo_names(bought_names, 1)
+    palmar = _mg90s_face_servo_names(bought_names, -1)
+    assert dorsal == {f"mg90s_t{t}d{c}" for t in range(4) for c in ("r", "u")}
+    assert palmar == {f"mg90s_t{t}p{c}" for t in range(4) for c in ("r", "u")}
+    assert dorsal.isdisjoint(palmar)
+    assert "mg90s_tab_screws" not in dorsal | palmar
+    assert len(dorsal) == 8 and len(palmar) == 8
+
+
 @pytest.fixture(scope="module")
 def bought() -> tuple:
     """The parts in and under the forearm that are bought, not printed: (name, mesh, link). Every
@@ -554,7 +595,16 @@ def test_forearm_ropes_clear_every_spool_servo_and_shell_over_the_roll_range(mes
     all_printed = tuple(i.name for i in K.INSTANCES)
     spine_scene = Scene(meshes, skip=tuple(n for n in all_printed if n != "forearm_spine"))
     spool_scene = Scene(meshes, skip=tuple(n for n in all_printed if not n.startswith("spool_")))
-    mg90s_scene = Scene(meshes, skip=all_printed + tuple(n for n, _, _ in bought if not n.startswith("mg90s_t")), extras=bought)
+    # NEON-R24-2: Separate strict per-face MG90S servo-body scenes (excludes mg90s_tab_screws & same-face servos)
+    dorsal_servo_names = _mg90s_face_servo_names((n for n, _, _ in bought), 1)
+    palmar_servo_names = _mg90s_face_servo_names((n for n, _, _ in bought), -1)
+    dorsal_servos = Scene(meshes, skip=all_printed + tuple(n for n, _, _ in bought if n not in dorsal_servo_names), extras=bought)
+    palmar_servos = Scene(meshes, skip=all_printed + tuple(n for n, _, _ in bought if n not in palmar_servo_names), extras=bought)
+    assert dorsal_servos.names == [] and palmar_servos.names == []
+    assert {n for n, _ in dorsal_servos.extras} == {f"mg90s_t{t}d{c}" for t in range(4) for c in ("r", "u")}
+    assert {n for n, _ in palmar_servos.extras} == {f"mg90s_t{t}p{c}" for t in range(4) for c in ("r", "u")}
+    assert "mg90s_tab_screws" not in {n for n, _ in dorsal_servos.extras} | {n for n, _ in palmar_servos.extras}
+    joint_side = {jn: side for jn, (_, side, _, _) in zip(F.slot_joints(), F.slots()) if jn != "spare"}
     t0d_scene = Scene(meshes, skip=all_printed + tuple(n for n, _, _ in bought if n not in ("mg90s_t0dr", "mg90s_t0du")), extras=bought)
     t0p_scene = Scene(meshes, skip=all_printed + tuple(n for n, _, _ in bought if n not in ("mg90s_t0pr", "mg90s_t0pu")), extras=bought)
     j0304_names = {P.JOINTS[2].name, P.JOINTS[3].name}
@@ -575,7 +625,8 @@ def test_forearm_ropes_clear_every_spool_servo_and_shell_over_the_roll_range(mes
         worst_liner_gate = min(worst_liner_gate, (gap_g, name_g, route.name), key=lambda w: w[0])
         gap_s, name_s = spool_scene.gap(None, tmesh)
         worst_liner_spool = min(worst_liner_spool, (gap_s, name_s, route.name), key=lambda w: w[0])
-        gap_m, name_m = mg90s_scene.gap(None, tmesh)
+        opp_scene = palmar_servos if joint_side[route.joint] > 0 else dorsal_servos
+        gap_m, name_m = opp_scene.gap(None, tmesh)
         worst_liner_servo = min(worst_liner_servo, (gap_m, name_m, route.name), key=lambda w: w[0])
         if route.joint in j0304_names:
             gap_0, name_0 = t0d_scene.gap(None, tmesh)
@@ -617,6 +668,7 @@ def test_forearm_ropes_clear_every_spool_servo_and_shell_over_the_roll_range(mes
     assert m_liner.group(3) == f"{worst_liner_servo[0]:.2f}", (
         f"M21 opposite-servo liner clearance {m_liner.group(3)} != live {worst_liner_servo[0]:.4f} ({worst_liner_servo[2]} <-> {worst_liner_servo[1]})"
     )
+    assert worst_liner_servo[1] in (palmar_servo_names if joint_side[worst_liner_servo[2].split()[0]] > 0 else dorsal_servo_names)
     assert m_liner.group(4) == f"{worst_j0304_over_j0102[0]:.3f}", (
         f"M21 J03/J04-over-J01/J02 liner clearance {m_liner.group(4)} != live {worst_j0304_over_j0102[0]:.4f}"
     )
@@ -767,24 +819,67 @@ def wrist_grid() -> list[dict[str, float]]:
 
 def test_liners_cross_the_gimbal_clear_and_never_run_out_of_slack(meshes):
     """Over the wrist's pitch and yaw, at 45 poses: every liner's span from the wrist tunnel to the
-    throat keeps ROUTE_CLEARANCE from the ring with its pitch sectors, the wrist base and the hand
-    mount; no bend falls under LINER_BEND_RADIUS; and no liner's path grows past the LINER_SLACK
-    it is cut with. A rope's bare runs do not change at all, which is what the load model assumes."""
+    throat (modelled independently as a clamped elastic rod; OPUS-R24-1) keeps ROUTE_CLEARANCE from
+    the ring with its pitch sectors, the wrist base and the hand mount; no bend falls under
+    LINER_BEND_RADIUS; no liner's path grows past the LINER_SLACK it is cut with; and inflating any
+    cross-section slice narrower than 65% random-packing (145 mm²) still keeps >= ROUTE_CLEARANCE
+    from the gimbal across every slice and pose. A rope's bare runs do not change at all, which is
+    what the load model assumes."""
+    from scipy.spatial import ConvexHull
+
     gimbal = Scene(meshes, skip=tuple(i.name for i in K.INSTANCES if i.name not in ("wrist_ring", "wrist_base", "wrist_hand_mount")))
     home = {r.name: r for r in routes.routes()}
     worst, grow, bend = (math.inf, "", "", {}), (0.0, ""), (math.inf, "")
+    sphere_template = trimesh.creation.icosphere(subdivisions=1, radius=LINER)
+    r_pack_65 = math.sqrt((len(home) * math.pi * LINER**2 / 0.65) / math.pi)
+    slice_min_gap = {k: math.inf for k in range(1, 10)}
+    slice_min_area = {k: math.inf for k in range(1, 10)}
+    slice_min_inflated = {k: math.inf for k in range(1, 10)}
     for q in wrist_grid():
-        for r in routes.routes(q):
+        pose_routes = routes.routes(q)
+        spans: list[tuple[np.ndarray, np.ndarray]] = []
+        for r in pose_routes:
             span = r.liner[r.gimbal_from : r.forearm_from + 1]  # from the wrist tunnel's exit to the top of the throat
-            gap, name = gimbal.gap(q, tube(span[arc_length(span) >= 3.0], LINER))  # once it is out of the hand mount's hole
+            al = arc_length(span)
+            spans.append((span, al))
+            gap, name = gimbal.gap(q, tube(span[al >= 3.0], LINER))  # once it is out of the hand mount's hole
             worst = min(worst, (gap, name, r.name, q), key=lambda w: w[0])
             grow = max(grow, (r.liner_length - home[r.name].liner_length, r.name), key=lambda w: w[0])
             bend = min(bend, (r.bend_radius, r.name), key=lambda w: w[0])
             assert r.bare_length == pytest.approx(home[r.name].bare_length, abs=1e-9), f"{r.name}: a bare run changes with the wrist"
+        # OPUS-R24-1: Bound flexible-bundle packing expansion across slices s = 0.1..0.9 at every pose
+        for k in range(1, 10):
+            frac = k / 10.0
+            pts_k = np.empty((len(spans), 3))
+            for idx_r, (sp, al) in enumerate(spans):
+                target = frac * al[-1]
+                j_seg = min(int(np.searchsorted(al, target)), len(sp) - 1)
+                if j_seg == 0:
+                    pts_k[idx_r] = sp[0]
+                else:
+                    t_seg = (target - al[j_seg - 1]) / max(float(al[j_seg] - al[j_seg - 1]), 1e-12)
+                    pts_k[idx_r] = sp[j_seg - 1] + t_seg * (sp[j_seg] - sp[j_seg - 1])
+            slice_mesh = trimesh.util.concatenate([sphere_template.copy().apply_translation(pt) for pt in pts_k])
+            sgap, _ = gimbal.gap(q, slice_mesh)
+            c = pts_k.mean(axis=0)
+            _, _, vt = np.linalg.svd(pts_k - c)
+            hull = ConvexHull((pts_k - c) @ vt[:2].T)
+            a_grown = float(hull.volume + hull.area * LINER + math.pi * LINER**2)
+            dr_need = max(0.0, r_pack_65 - math.sqrt(a_grown / math.pi))
+            slice_min_gap[k] = min(slice_min_gap[k], sgap)
+            slice_min_area[k] = min(slice_min_area[k], a_grown)
+            slice_min_inflated[k] = min(slice_min_inflated[k], sgap - dr_need)
     assert worst[0] >= P.ROUTE_CLEARANCE, f"the liner of {worst[2]} passes {worst[0]:.2f} mm from {worst[1]} at {worst[3]}"
     assert bend[0] >= P.LINER_BEND_RADIUS - 1e-6, f"{bend[1]} bends at {bend[0]:.2f} mm"
     assert grow[0] <= P.LINER_SLACK, f"{grow[1]} grows {grow[0]:.2f} mm, more than its slack"
     assert worst[0] == pytest.approx(1.28, abs=0.05) and grow[0] == pytest.approx(3.65, abs=0.1)  # the figures decisions M21 quotes
+    for k in range(1, 10):
+        assert slice_min_inflated[k] >= P.ROUTE_CLEARANCE, (
+            f"OPUS-R24-1: slice s={k / 10:.1f} inflated 65%-pack clearance {slice_min_inflated[k]:.2f} mm < {P.ROUTE_CLEARANCE} "
+            f"(raw gap {slice_min_gap[k]:.2f} mm, min grown area {slice_min_area[k]:.1f} mm²)"
+        )
+    assert min(slice_min_inflated[k] for k in range(1, 7)) >= 2.40  # central waist preserves >= 2.49 mm at 65% packing
+    assert min(slice_min_area[k] for k in (8, 9)) >= 180.0  # near the throat, bundle is already fanned past 65%-pack area
     row_m21 = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| M21 |"))
     m_gimbal = re.search(
         r"keeps (\d+\.\d+) mm or more from the ring, the base and the hand mount; "
@@ -799,6 +894,57 @@ def test_liners_cross_the_gimbal_clear_and_never_run_out_of_slack(meshes):
         assert L.lined_tendon_wrist_travel_mm(j.name) == 0.0
     with pytest.raises(ValueError):
         L.lined_tendon_wrist_travel_mm("wrist_yaw")
+
+
+def test_wrist_gimbal_independent_rod_model_and_docs_honesty(all_routes):
+    """OPUS-R24-1: Pin the exact independent-rod wrist tunnel/gimbal overlap metrics, tunnel/throat
+    packing geometry, and honest caveats in docs/decisions.md (M20, M21) and docs/assembly.md §11
+    so neither docs nor tests conceal the lack of a 30-tube gimbal contact solver."""
+    # 1. Tunnel exit nominal points (z = TUNNEL_EXIT_Z)
+    exit_xy = {r.name: r.liner[r.gimbal_from][:2] for r in all_routes}
+    exit_pairs = sorted((float(np.linalg.norm(exit_xy[a] - exit_xy[b])), a, b) for a, b in itertools.combinations(exit_xy, 2))
+    exit_under = [(d, a, b) for d, a, b in exit_pairs if d < P.PTFE_TUBE_OD]
+    assert len(exit_under) == 3, f"expected 3 nominal tunnel-exit overlaps around J13 b, got {exit_under}"
+    worst_exit_d, worst_a, worst_b = exit_under[0]
+    assert {worst_a, worst_b} == {"index_mcp_flex extensor", "thumb_cmc_rot b"}
+    assert worst_exit_d == pytest.approx(0.424, abs=0.001)
+    finger_exit = {n: xy for n, xy in exit_xy.items() if not n.startswith("thumb_")}
+    min_finger_pitch = min(float(np.linalg.norm(finger_exit[a] - finger_exit[b])) for a, b in itertools.combinations(finger_exit, 2))
+    assert min_finger_pitch >= P.PTFE_TUBE_OD
+
+    # 2. Gimbal span independent-rod overlaps at home pose (exact Ericson §5.1.9)
+    spans = {r.name: r.liner[r.gimbal_from : r.forearm_from + 1] for r in all_routes}
+    span_under = sum(
+        1
+        for a, b in itertools.combinations(spans, 2)
+        if routes.polyline_seg_dist(spans[a], spans[b]) < P.PTFE_TUBE_OD
+    )
+    assert span_under == 97, f"expected 97 independent-rod gimbal-span pairs < PTFE_TUBE_OD, got {span_under}"
+
+    # 3. Throat slot pitch >= 2.10 mm > PTFE_TUBE_OD on both faces; Ø16 mm tunnel solid fill = 46.9%
+    min_throat_pitch = min(
+        math.dist(a, b)
+        for side in (1, -1)
+        for a, b in itertools.combinations(F.throat_slots(side), 2)
+    )
+    assert min_throat_pitch >= 2.10 - 1e-9 and min_throat_pitch > P.PTFE_TUBE_OD
+    solid_area = len(all_routes) * math.pi * LINER**2
+    tunnel_area = math.pi * (P.WRIST_TUNNEL_DIAMETER / 2) ** 2
+    fill_pct = 100.0 * solid_area / tunnel_area
+    assert fill_pct == pytest.approx(46.9, abs=0.1)
+
+    # 4. Pin honest caveats & live figures in docs/decisions.md (M20, M21) and docs/assembly.md §11
+    dec_lines = (ROOT / "docs" / "decisions.md").read_text().splitlines()
+    row_m20 = next(ln for ln in dec_lines if ln.startswith("| M20 |"))
+    row_m21 = next(ln for ln in dec_lines if ln.startswith("| M21 |"))
+    assert f"{fill_pct:.1f}% solid fill" in row_m20 and f"{worst_exit_d:.3f} mm" in row_m20, row_m20
+    assert "measured individually against the rigid palm" in row_m20, row_m20
+    assert "independent rod" in row_m21 and "no liner-to-liner contact solver" in row_m21, row_m21
+    assert f"`{span_under}` of 435 modelled pairs pass < 2.0 mm" in row_m21, row_m21
+    assert f"`{len(exit_under)}` at the nominal tunnel exit, worst `{worst_exit_d:.3f} mm`" in row_m21, row_m21
+    assert f"≥ {min_throat_pitch:.2f} mm pitch" in row_m21, row_m21
+    sec11 = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
+    assert f"{span_under} modelled pairs pass < 2.0 mm" in sec11 and f"{fill_pct:.1f}% solid fill" in sec11, sec11
 
 
 def test_printed_parts_fit_the_bed_the_way_they_are_printed():
@@ -908,13 +1054,22 @@ def test_decisions_m21_liner_turning_ptfe_totals_and_attic_cli_doc_match_live_mo
     assert float(m_ptfe.group(4)) == pytest.approx(bought_m, abs=1e-9) and cut_guide_m < bought_m
     assert "5.3 m of the 6 m bought" not in row_m21
 
-    # 3. tools/attic.py docstring matches real argparse option --seeds (not --seed)
+    # 3. OPUS-R24-6: Pin M21's attic_need() figure directly to live routes.attic_need()
+    m_need = re.search(r"`attic_need\(\)` gives (\d+\.\d+)\)", row_m21)
+    assert m_need, f"OPUS-R24-6: docs/decisions.md M21 missing attic_need() figure: {row_m21}"
+    assert m_need.group(1) == f"{routes.attic_need():.2f}", (
+        f"OPUS-R24-6: M21 attic_need() {m_need.group(1)} != live {routes.attic_need():.4f}"
+    )
+
+    # 4. tools/attic.py docstring matches real argparse option --seeds (not --seed)
     attic_doc = attic.__doc__ or ""
     assert "[--seeds N]" in attic_doc and "[--seed N]" not in attic_doc, attic_doc.splitlines()[:5]
 
 
 def test_attic_cli_validates_seeds_and_rounds_ranges(monkeypatch, capsys):
-    """CARBON-R23-IMP-1: tools/attic.py rejects --seeds < 1 and --rounds < 0 cleanly at CLI and API levels."""
+    """CARBON-R23-IMP-1 / OPUS-R24-5 / NEON-R24-I2: tools/attic.py validates side in (1, -1),
+    rejects --seeds < 1 and --rounds < 0, guards outer_plan against infeasible candidates, and
+    fails closed (non-zero exit, INFEASIBLE on stderr) when no feasible >= PTFE_TUBE_OD plan is found."""
     for bad_argv, expected_err in (
         (["--seeds", "0"], "must be >= 1"),
         (["--seeds", "-2"], "must be >= 1"),
@@ -925,13 +1080,42 @@ def test_attic_cli_validates_seeds_and_rounds_ranges(monkeypatch, capsys):
         assert exc_info.value.code == 2
         assert expected_err in capsys.readouterr().err
 
+    for bad_side in (0, 2, -2, True, False):
+        with pytest.raises(ValueError, match="side must be 1 or -1"):
+            attic.best_plan(bad_side, seeds=1, rounds=0)
+        with pytest.raises(ValueError, match="side must be 1 or -1"):
+            attic.plan_score(bad_side)
+        with pytest.raises(ValueError, match="side must be 1 or -1"):
+            attic.Face(bad_side)
+
     with pytest.raises(ValueError, match="seeds must be >= 1"):
         attic.best_plan(1, seeds=0, rounds=10)
     with pytest.raises(ValueError, match="rounds must be >= 0"):
         attic.best_plan(1, seeds=1, rounds=-1)
 
+    # outer_plan raises explicit ValueError (not TypeError) when no outer candidate fits
+    class _EmptyFace:
+        side = 1
+        seats = [s for s in F.row_seats() if s.side == 1 and s.joint != "spare"]
+
+        def run(self, *_a):
+            return None
+
+    with pytest.raises(ValueError, match="no feasible outer attic plan fits"):
+        attic.outer_plan(_EmptyFace())  # type: ignore[arg-type]
+
+    # Real --seeds 1 --rounds 0 yields overlapping (< PTFE_TUBE_OD) liners and main() fails closed with rc=1
     score0, plan0 = attic.best_plan(1, seeds=1, rounds=0)
-    assert len(plan0) == len(P.THROAT_PLAN[1]) and score0 > -2.0
+    assert len(plan0) == len(P.THROAT_PLAN[1]) and score0 < P.PTFE_TUBE_OD
+    assert attic.main(["--seeds", "1", "--rounds", "0"]) == 1
+    captured = capsys.readouterr()
+    assert "INFEASIBLE" in captured.err and "THROAT_PLAN =" not in captured.out
+
+    # Negative -1.0 bend-did-not-fit sentinel also fails closed with rc=1
+    monkeypatch.setattr(attic, "best_plan", lambda side, *_a, **_kw: (-1.0, P.THROAT_PLAN[side]))
+    assert attic.main(["--seeds", "1", "--rounds", "0"]) == 1
+    captured = capsys.readouterr()
+    assert "INFEASIBLE" in captured.err and "bend did not fit" in captured.err and "THROAT_PLAN =" not in captured.out
 
     seen: list[tuple[int, int, int]] = []
 
