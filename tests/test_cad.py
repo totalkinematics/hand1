@@ -256,9 +256,10 @@ def test_finger_thumb_coupler_and_pad_stls_are_byte_identical_to_main(fresh_expo
 # Files under stl/ this branch intentionally redraws relative to main (all other 21 STLs —
 # 5 distal phalanges, 5 couplers, 5 TPU pads, palm_cover, thumb_rotor, roll_hub, roll_coil_floor,
 # and 2 wrist sheaves — stay byte-identical to main; test_every_committed_stl_and_manifest_matches_fresh_export
-# checks ALL 55 STLs + manifest.csv against fresh cad/build_all.py with zero exclusions, and the
-# staleness guard below fails if any REDRAWN entry matches main after merge).
-# Clear to () after merge to main:
+# checks ALL 55 STLs + manifest.csv against fresh cad/build_all.py with zero exclusions; relative
+# to a pre-audit main the staleness guard below fails if any REDRAWN entry already matches main,
+# and once main has merged Audit 2026-12-07 active_redrawn collapses to () so all 55 STLs + manifest
+# are locked to main with zero exclusions).
 # - Audit 2026-12-07 R2–R17: wrist_pitch_spool, wrist_yaw_spool, wrist_ring, wrist_hand_mount,
 #   YZ-mirrored servo_spool_cw / servo_spool_ccw (replacing legacy servo_spool.stl), the 4 forearm
 #   shells, thumb_pinion, the 14 hand-end anchored phalanges and knuckle blocks, the wrist bay

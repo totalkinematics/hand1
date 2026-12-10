@@ -1,6 +1,6 @@
 """Search where each liner passes the throat (decisions M21).
 
-Usage: uv run python tools/attic.py [--seed N] [--rounds N]
+Usage: uv run python tools/attic.py [--seeds N] [--rounds N]
 
 Below the throat the liners fan out across the attic to their lanes, each on an S-bend of
 LINER_BEND_RADIUS (cad/routes.py). Which place in the throat a liner takes, and how far it

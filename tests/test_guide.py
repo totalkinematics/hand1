@@ -1104,3 +1104,158 @@ def test_step_parts_panel_introduces_named_part_families_before_use(steps):
     step7 = next(s for s in steps if s.title == "Bearings into the tongues")
     assert all(f"knuckle_{f}" in step7.printed for f in P.FINGER_NAMES)
     assert any(p == "knuckle_index" for p, _, _ in (step7.show or []))
+
+
+def test_print_pdf_retries_into_fresh_temp_and_never_accepts_stale_pdf(tmp_path, monkeypatch):
+    """NEON-R22-1 / CARBON-R22-1: print_pdf() renders to a fresh temporary output file in pdf.parent,
+    only atomically replaces pdf on rc=0 with non-empty valid PDF bytes, never returns a stale
+    pre-existing PDF on rc=2 without retrying, and cleans up all staging files on failure."""
+    html_file = tmp_path / "guide.html"
+    html_file.write_text("<html><head><title>fresh</title></head><body>ok</body></html>")
+    pdf_file = tmp_path / "guide.pdf"
+    stale_bytes = b"%PDF-1.4\n/Title (stale)\n%%EOF\n"
+    fresh_bytes = b"%PDF-1.4\n/Title (fresh)\n%%EOF\n"
+
+    def _pdf_arg(cmd: list[str]) -> Path:
+        return Path(next(a.split("=", 1)[1] for a in cmd if a.startswith("--print-to-pdf=")))
+
+    # (a) rc=2 with pre-existing stale PDF retries into a fresh temp file and succeeds on attempt 2
+    pdf_file.write_bytes(stale_bytes)
+    calls: list[Path] = []
+
+    def fake_retry_ok(cmd, **_kw):
+        out = _pdf_arg(cmd)
+        assert out != pdf_file and out.parent.parent == pdf_file.parent
+        calls.append(out)
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(cmd, 2, b"", b"transient chrome failure")
+        out.write_bytes(fresh_bytes)
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_retry_ok)
+    G.print_pdf(html_file, pdf_file)
+    assert len(calls) == 2
+    assert pdf_file.read_bytes() == fresh_bytes
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["guide.html", "guide.pdf"]
+
+    # (b) Exhausted rc=2 raises CalledProcessError without overwriting stale PDF and leaves no temp file
+    pdf_file.write_bytes(stale_bytes)
+    calls.clear()
+
+    def fake_all_rc2(cmd, **_kw):
+        out = _pdf_arg(cmd)
+        calls.append(out)
+        if len(calls) == 1:
+            out.write_bytes(b"%PDF-1.4\n/Title (partial_rc2)\n%%EOF\n")
+        return subprocess.CompletedProcess(cmd, 2, b"", b"crashpad exit 2")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_all_rc2)
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        G.print_pdf(html_file, pdf_file)
+    assert exc_info.value.returncode == 2
+    assert len(calls) == 2
+    assert pdf_file.read_bytes() == stale_bytes
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["guide.html", "guide.pdf"]
+
+    # (c) rc=0 with empty/missing temp output retries; exhausted rc=0 empty raises RuntimeError
+    pdf_file.write_bytes(stale_bytes)
+    calls.clear()
+
+    def fake_empty_then_ok(cmd, **_kw):
+        out = _pdf_arg(cmd)
+        calls.append(out)
+        if len(calls) == 1:
+            out.write_bytes(b"")
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        out.write_bytes(fresh_bytes)
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_empty_then_ok)
+    G.print_pdf(html_file, pdf_file)
+    assert len(calls) == 2 and pdf_file.read_bytes() == fresh_bytes
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["guide.html", "guide.pdf"]
+
+    pdf_file.write_bytes(stale_bytes)
+    calls.clear()
+
+    def fake_all_empty(cmd, **_kw):
+        calls.append(_pdf_arg(cmd))
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_all_empty)
+    with pytest.raises(RuntimeError, match="without producing a valid PDF"):
+        G.print_pdf(html_file, pdf_file)
+    assert len(calls) == 2 and pdf_file.read_bytes() == stale_bytes
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["guide.html", "guide.pdf"]
+
+
+def test_measure_retries_empty_dom_and_nonzero_exit(tmp_path, monkeypatch):
+    """NEON-R22-1: measure() retries when Chrome returns an empty/missing <pre id="measure"> DOM
+    or non-zero exit code, and raises RuntimeError (never bare AssertionError) when DOM attempts exhaust."""
+    html_file = tmp_path / "guide.html"
+    html_file.write_text("<html><head><title>t</title></head><body><div class=page id=p1></div></body></html>")
+    good_dom = '<html><body><pre id="measure">[["p1", -2.5, [40.0]]]</pre></body></html>'
+
+    # (a) rc=0 empty DOM on attempt 0 retries and succeeds on attempt 1
+    calls = 0
+
+    def fake_empty_then_good(cmd, **_kw):
+        nonlocal calls
+        calls += 1
+        return subprocess.CompletedProcess(cmd, 0, "" if calls == 1 else good_dom, "")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_empty_then_good)
+    assert G.measure(html_file) == [("p1", -2.5, [40.0])]
+    assert calls == 2
+
+    # (b) Exhausted rc=0 empty DOM raises RuntimeError (not AssertionError)
+    calls = 0
+
+    def fake_all_empty_dom(cmd, **_kw):
+        nonlocal calls
+        calls += 1
+        return subprocess.CompletedProcess(cmd, 0, "<html><body></body></html>", "")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_all_empty_dom)
+    with pytest.raises(RuntimeError, match="DOM dump missing"):
+        G.measure(html_file)
+    assert calls == 2
+
+    # (c) Exhausted rc=0 malformed JSON in <pre id="measure"> retries and raises RuntimeError
+    calls = 0
+
+    def fake_bad_json(cmd, **_kw):
+        nonlocal calls
+        calls += 1
+        return subprocess.CompletedProcess(cmd, 0, '<pre id="measure">{not json</pre>', "")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_bad_json)
+    with pytest.raises(RuntimeError, match="DOM dump missing or invalid"):
+        G.measure(html_file)
+    assert calls == 2
+
+    # (d) rc=2 retries and succeeds on rc=0; exhausted rc=2 raises CalledProcessError
+    calls = 0
+
+    def fake_rc2_then_good(cmd, **_kw):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return subprocess.CompletedProcess(cmd, 2, good_dom, "exit 2")
+        return subprocess.CompletedProcess(cmd, 0, good_dom, "")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_rc2_then_good)
+    assert G.measure(html_file) == [("p1", -2.5, [40.0])]
+    assert calls == 2
+
+    calls = 0
+
+    def fake_all_rc2_dom(cmd, **_kw):
+        nonlocal calls
+        calls += 1
+        return subprocess.CompletedProcess(cmd, 2, good_dom, "exit 2")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_all_rc2_dom)
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        G.measure(html_file)
+    assert exc_info.value.returncode == 2 and calls == 2
