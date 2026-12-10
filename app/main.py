@@ -368,11 +368,13 @@ _DETACHED_TK = _DetachedTk()
 class _DetachedMaster:
     """Inert sentinel stored in ``widget.__dict__['master']`` after Tk widget detachment.
     Holds zero ``TkappObject`` or widget references while exposing an empty read-only
-    ``children`` mapping so an in-progress ``BaseWidget.destroy()`` evaluates
-    ``if self._name in self.master.children:`` cleanly instead of raising ``AttributeError``
-    (CARBON-R43-2, NEON-R43-5)."""
+    ``children`` mapping, ``master = None`` (so ``Misc._root()`` terminates cleanly), and a
+    safe ``report_callback_exception`` (so an exception escaping a detached widget's callback
+    never raises ``AttributeError``, mutates ``sys.last_*``, or poisons ``errorInCmd``)
+    (CARBON-R43-2, NEON-R43-5, NEON-R44-7)."""
 
     __slots__ = ()
+    master: None = None
     children: types.MappingProxyType[str, object] = types.MappingProxyType({})
 
     def __bool__(self) -> bool:
@@ -380,6 +382,25 @@ class _DetachedMaster:
 
     def __repr__(self) -> str:
         return "<detached Tk master>"
+
+    def report_callback_exception(self, exc, val, tb) -> None:
+        stops = getattr(val, "_hand1_stop_ids", frozenset())
+        try:
+            if sys.stderr is not None:
+                try:
+                    print("Exception in Tkinter callback", file=sys.stderr)
+                    traceback.print_exception(exc, val, tb, file=sys.stderr)
+                except (OSError, ValueError):
+                    pass
+        finally:
+            try:
+                _clear_exc_locals(val, stops)
+            finally:
+                try:
+                    if type(tb) is types.TracebackType:
+                        _clear_tb_locals(tb, stops)
+                finally:
+                    exc = val = tb = stops = None
 
 
 _DETACHED_MASTER = _DetachedMaster()
@@ -513,15 +534,18 @@ def _run_post_destroy(
     *,
     trace_target: str | None = None,
     exec_trace: bool = False,
+    trace_args: tuple[object, ...] = (),
 ) -> None:
     """Post-destroy handler running synchronously on the GUI thread AFTER every ``<Destroy>``
     binding on ``root`` (via Tcl ``trace add command ::destroy delete`` on ``.`` roots, plus
     ``trace add execution ::destroy leave`` on non-``.`` roots such as ``tk.Toplevel``, or
     trailing ``<Destroy>`` bindtag fallback when ``::destroy`` is absent). Always fires even
-    when a ``<Destroy>`` handler returns ``'break'`` or raises ``SystemExit``, drains pending
-    Tk exceptions before detaching ``root.tk`` when ``app.close()`` ran during ``<Destroy>``,
-    and deletes its own Tcl traces/command cleanly (CARBON-R41-1, NEON-R41-3, CARBON-R42-1,
-    NEON-R42-5, NEON-R43-5, CARBON-R43-2)."""
+    when a ``<Destroy>`` handler returns ``'break'`` or raises ``SystemExit``, skips nested
+    unrelated/re-entrant ``::destroy`` invocations while ``root`` is still mid-``<Destroy>``,
+    ensures ``App._on_root_destroy()`` runs if a pre-App ``<Destroy>`` skipped it, drains
+    pending Tk exceptions before detaching ``root.tk`` when ``app.close()`` ran during
+    ``<Destroy>``, and deletes its own Tcl traces/command cleanly (CARBON-R41-1, NEON-R41-3,
+    CARBON-R42-1, NEON-R42-5, NEON-R43-5, CARBON-R43-2, NEON-R44-3, NEON-R44-4)."""
     try:
         root: object = None
         app: object = None
@@ -535,11 +559,22 @@ def _run_post_destroy(
             root_tk = root_dict.get("tk") if type(root_dict) is dict else getattr(root, "tk", None)
             if _is_live_tkapp(root_tk):
                 w_path = getattr(root, "_w", ".")
+                if len(trace_args) >= 4 and trace_args[3] == "leave":
+                    try:
+                        cmd_words = root_tk.splitlist(trace_args[0])
+                    except Exception:  # noqa: BLE001
+                        cmd_words = ()
+                    if cmd_words and not any(
+                        p == "." or p == w_path or w_path.startswith(f"{p}.") for p in cmd_words[1:]
+                    ):
+                        return
                 try:
                     if root_tk.getboolean(root_tk.call("winfo", "exists", w_path)):
                         return
                 except Exception:  # noqa: BLE001, S110 - interpreter/window already gone
                     pass
+                if _is_root_destroy_in_progress(root):
+                    return
             root_dict = root_tk = None
         app = app_ref()
         cmd = cmd_box[0] if cmd_box else None
@@ -548,29 +583,33 @@ def _run_post_destroy(
             detach_box[0] = False
         if cmd_box:
             cmd_box[0] = None
-        if app is not None:
-            app._post_destroy_tag = None  # type: ignore[attr-defined]
-            app._post_destroy_cmd = None  # type: ignore[attr-defined]
-            app._post_destroy_trace_target = None  # type: ignore[attr-defined]
-            app._post_destroy_exec_trace = False  # type: ignore[attr-defined]
-        if detach:
-            _delete_post_destroy_binding(root, tag, None)
+        try:
+            if app is not None and not getattr(app, "_root_destroyed", False):
+                _try_ignore(lambda: app._on_root_destroy(event=None))  # type: ignore[union-attr]
+        finally:
             if app is not None:
-                app._owned_root = None  # type: ignore[attr-defined]
-            try:
-                _drain_tk_pending_exc(root)
-            finally:
+                app._post_destroy_tag = None  # type: ignore[attr-defined]
+                app._post_destroy_cmd = None  # type: ignore[attr-defined]
+                app._post_destroy_trace_target = None  # type: ignore[attr-defined]
+                app._post_destroy_exec_trace = False  # type: ignore[attr-defined]
+            if detach:
+                _delete_post_destroy_binding(root, tag, None)
+                if app is not None:
+                    app._owned_root = None  # type: ignore[attr-defined]
                 try:
-                    if cmd:
-                        _delete_post_destroy_binding(
-                            root, None, cmd, trace_target=trace_target, exec_trace=exec_trace
-                        )
+                    _drain_tk_pending_exc(root)
                 finally:
-                    _detach_tk_widgets([root])
-        else:
-            _delete_post_destroy_binding(root, tag, cmd, trace_target=trace_target, exec_trace=exec_trace)
+                    try:
+                        if cmd:
+                            _delete_post_destroy_binding(
+                                root, None, cmd, trace_target=trace_target, exec_trace=exec_trace
+                            )
+                    finally:
+                        _detach_tk_widgets([root])
+            else:
+                _delete_post_destroy_binding(root, tag, cmd, trace_target=trace_target, exec_trace=exec_trace)
     finally:
-        root = app = event = root_dict = root_tk = None
+        root = app = event = root_dict = root_tk = trace_args = None  # type: ignore[assignment]
 
 
 def _teardown_app_root(app: object, root: object, owned: list[object] | tuple[object, ...] = ()) -> None:
@@ -701,14 +740,23 @@ def _merge_restore_map(
 def _reassert_gui_signals(prev_signals: dict[int, object], gui_handler: object) -> None:
     """Re-assert Python / SIG_IGN / active-outer-deferral handlers over macOS Tk 9's C
     Tcl_Exit(1) handlers installed in TkpInit without clobbering an active enclosing
-    ``_DeferSignals`` handler (CARBON-R41-3, OPUS-R41-2, OPUS-R42-1)."""
+    ``_DeferSignals`` handler; continues re-asserting every remaining signal on per-signal
+    failure before re-raising the first exception so no remaining signal stays on Tk 9's
+    C ``Tcl_Exit(1)`` handler (CARBON-R41-3, OPUS-R41-2, OPUS-R42-1, NEON-R44-8)."""
+    first_exc: BaseException | None = None
     for sig_num, prev_handler in prev_signals.items():
-        if prev_handler == signal.SIG_IGN:
-            signal.signal(sig_num, signal.SIG_IGN)
-        elif _is_live_defer_handler(prev_handler):
-            signal.signal(sig_num, prev_handler)  # type: ignore[arg-type]
-        else:
-            signal.signal(sig_num, gui_handler)  # type: ignore[arg-type]
+        target = (
+            signal.SIG_IGN
+            if prev_handler == signal.SIG_IGN
+            else (prev_handler if _is_live_defer_handler(prev_handler) else gui_handler)
+        )
+        try:
+            signal.signal(sig_num, target)  # type: ignore[arg-type]
+        except BaseException as exc:  # noqa: BLE001 - continue re-asserting remaining signals before re-raising
+            if first_exc is None:
+                first_exc = exc
+    if first_exc is not None:
+        raise first_exc
 
 
 def _restore_signal_map(target_map: dict[int, object]) -> tuple[BaseException | None, dict[int, object]]:
@@ -761,18 +809,19 @@ class _DeferSignals:
         self._blocked_box: list[frozenset[int]] = [frozenset()]
 
     def _merge_to_outer(self, handlers: dict[int, object] | None) -> tuple[bool, dict[int, object] | None]:
-        """If nested under an outer deferrer, immediately restore any signals actively saved by
-        *self* (or holding a dead ``_gui_signal_handler`` or clobbered outer ``_record``), and
-        merge remaining caller *handlers* onto the outermost deferrer without clobbering
-        ``outer._saved`` (CARBON-R41-3, NEON-R42-4, NEON-R43-2, NEON-R43-3, CARBON-R43-3)."""
-        if _DEFER_STACK and _DEFER_STACK[0] is not self:
+        """If nested under an outer deferrer on the main thread, immediately restore any signals
+        actively saved by *self* (or holding a clobbered outer ``_record`` or non-deferral
+        handler differing from *handlers*), and forward caller *handlers* onto the active
+        enclosing deferrer owning that signal ONLY while its live ``_record`` is still installed,
+        never clobbering ``outer._saved`` or polluting unowned ``outer._restore`` (CARBON-R41-3,
+        NEON-R42-4, NEON-R43-2, NEON-R43-3, CARBON-R43-3, NEON-R44-1)."""
+        is_main = threading.current_thread() is threading.main_thread()
+        if is_main and _DEFER_STACK and _DEFER_STACK[0] is not self:
             outer = _DEFER_STACK[0]
-            is_main = threading.current_thread() is threading.main_thread()
-            if is_main and self._blocked_box[0]:
+            if self._blocked_box[0]:
                 _unblock_sigset(self._blocked_box)
-            filtered: dict[int, object] = {}
             to_restore: dict[int, object] = {}
-            if is_main and self._saved:
+            if self._saved:
                 for sig_num, saved_h in self._saved.items():
                     target = handlers.get(sig_num) if handlers is not None else None
                     to_restore[sig_num] = target if target is not None else saved_h
@@ -780,17 +829,22 @@ class _DeferSignals:
                 for sig_num, handler in handlers.items():
                     if handler is None or sig_num in self._saved:
                         continue
+                    cur = signal.getsignal(sig_num)
                     owner = getattr(handler, "_hand1_defer_owner", None)
                     if owner is not None and owner is not self and owner in _DEFER_STACK:
-                        if is_main and signal.getsignal(sig_num) is not handler:
+                        if cur is not handler:
                             to_restore[sig_num] = handler
-                    elif is_main and getattr(signal.getsignal(sig_num), "_hand1_gui_sig", False):
+                        continue
+                    cur_owner = getattr(cur, "_hand1_defer_owner", None)
+                    if cur_owner is not None and cur_owner is not self and cur_owner in _DEFER_STACK:
+                        cur_owner._restore = (
+                            {**cur_owner._restore, sig_num: handler}
+                            if cur_owner._restore is not None
+                            else {sig_num: handler}
+                        )
+                    elif cur != handler:
                         to_restore[sig_num] = handler
-                    else:
-                        filtered[sig_num] = handler
-            if filtered:
-                outer._restore = {**outer._restore, **filtered} if outer._restore is not None else filtered
-            if to_restore and is_main:
+            if to_restore:
                 exc, failed = _restore_signal_map(to_restore)
                 if failed:
                     fallback = {
@@ -1534,23 +1588,51 @@ def _cleanup_destroyed_root(
         child = root = root_dict = root_tk = root_cmds = root_children = None
 
 
+def _resolve_rce_root(root: object) -> object:
+    """Resolve the Tcl root (``tk.Tk``) that ``tkinter.Misc._report_exception()`` dispatches
+    ``report_callback_exception`` to, falling back to *root* if detached or non-Tk
+    (NEON-R44-2)."""
+    try:
+        top: object = None
+        root_fn: object = None
+        if root is None:
+            return None
+        root_fn = getattr(root, "_root", None)
+        if callable(root_fn):
+            try:
+                top = root_fn()
+            except Exception:  # noqa: BLE001
+                top = None
+            if top is not None and top is not _DETACHED_MASTER:
+                return top
+        return root
+    finally:
+        root = top = root_fn = None
+
+
 def _make_safe_callback_exception_handler(
-    root_ref: weakref.ReferenceType[object],
+    root_ref: weakref.ReferenceType[object] | None,
     stop_ids: frozenset[int],
     cb_state: dict[str, object],
+    *,
+    holders: dict[object, frozenset[int]] | None = None,
+    prev_rce: object = _MISSING,
 ):
     """Build a ``report_callback_exception`` handler that prints tracebacks directly to
     ``sys.stderr`` without mutating ``sys.last_*``, scrubs ``val``/``tb`` locals while
-    respecting *stop_ids*, records ``KeyboardInterrupt`` in *cb_state*, and holds only a
-    weakref to *root* so it cannot form a closure cycle with ``Tk``."""
+    respecting all active holders' *stop_ids*, records ``KeyboardInterrupt`` in *cb_state*,
+    and holds only a weakref to *root* so it cannot form a closure cycle with ``Tk``
+    (NEON-R44-2, NEON-R44-9)."""
+    rce_holders: dict[object, frozenset[int]] = holders if holders is not None else {}
 
     def _report_callback_exception(exc, val, tb) -> None:
         r: object = None
+        eff_stops: frozenset[int] = stop_ids
         try:
             cb_state["had_exc"] = True
             if isinstance(exc, type) and issubclass(exc, KeyboardInterrupt):
                 cb_state["interrupted"] = True
-                r = root_ref()
+                r = root_ref() if root_ref is not None else None
                 if r is not None:
                     try:
                         r.quit()
@@ -1567,11 +1649,15 @@ def _make_safe_callback_exception_handler(
                     pass
         finally:
             try:
-                _clear_exc_locals(val, stop_ids)
+                if len(rce_holders) > 1:
+                    eff_stops = frozenset().union(*rce_holders.values())
+                elif len(rce_holders) == 1:
+                    eff_stops = next(iter(rce_holders.values()))
+                _clear_exc_locals(val, eff_stops)
             finally:
                 try:
                     if type(tb) is types.TracebackType:
-                        _clear_tb_locals(tb, stop_ids)
+                        _clear_tb_locals(tb, eff_stops)
                 finally:
                     r = None
                     exc = None
@@ -1580,6 +1666,8 @@ def _make_safe_callback_exception_handler(
 
     _report_callback_exception._hand1_safe_rce = True  # type: ignore[attr-defined]
     _report_callback_exception._hand1_cb_state = cb_state  # type: ignore[attr-defined]
+    _report_callback_exception._hand1_rce_holders = rce_holders  # type: ignore[attr-defined]
+    _report_callback_exception._hand1_rce_prev = prev_rce  # type: ignore[attr-defined]
     return _report_callback_exception
 
 
@@ -1588,57 +1676,85 @@ def _install_safe_rce(
     stop_ids: frozenset[int],
     out: dict[str, object] | None = None,
 ) -> tuple[bool, weakref.ReferenceType[object] | None, object, dict[str, object]]:
-    """Install a safe ``report_callback_exception`` handler on *root* unless an enclosing
-    boundary (``run_gui`` or outer ``with App``) already installed one, in which case the
-    enclosing ``cb_state`` dict is shared so inner ``app.close()`` observes interrupts.
-    When *out* is supplied, records ``owns_rce``/``root_ref``/``prev_rce``/``cb_state``
-    BEFORE overwriting ``root.report_callback_exception`` so return-line interrupts can
-    never leave caller ``report_callback_exception`` un-restored."""
+    """Install a safe ``report_callback_exception`` handler on *root*'s real Tcl master
+    (``root._root()`` for ``tk.Toplevel``/child widgets) unless an enclosing boundary
+    (``run_gui``, outer ``with App``, or sibling ``App`` on the same ``tk.Tk`` master)
+    already installed one, in which case the enclosing handler and ``cb_state`` dict are
+    reference-counted via a per-installation token so overlapping LIFO and non-LIFO
+    lifecycles never drop protection prematurely or leak handlers. When *out* is supplied,
+    records ownership/token/ref metadata BEFORE mutating ``rce_root`` so return-line
+    interrupts can never leave caller ``report_callback_exception`` un-restored
+    (NEON-R40-4, NEON-R44-2)."""
     try:
         cb_state: dict[str, object] = {"interrupted": False, "had_exc": False, "destroy_exc": None}
+        rce_root: object = None
         root_dict: object = None
         existing: object = _MISSING
         root_ref: weakref.ReferenceType[object] | None = None
         handler: object = None
+        token: object = None
+        owns_installed = False
         if out is not None:
             out["owns_rce"] = False
             out["root_ref"] = None
             out["prev_rce"] = _MISSING
+            out["rce_token"] = None
             out["cb_state"] = cb_state
-        if root is None:
+        rce_root = _resolve_rce_root(root)
+        if rce_root is None:
             return False, None, _MISSING, cb_state
-        root_dict = getattr(root, "__dict__", None)
+        root_dict = getattr(rce_root, "__dict__", None)
         if type(root_dict) is not dict:
             return False, None, _MISSING, cb_state
         existing = root_dict.get("report_callback_exception", _MISSING)
         if getattr(existing, "_hand1_safe_rce", False):
             shared_state = getattr(existing, "_hand1_cb_state", None)
-            if isinstance(shared_state, dict):
-                if out is not None:
-                    out["cb_state"] = shared_state
-                return False, None, _MISSING, shared_state
-            return False, None, _MISSING, cb_state
+            state_ret = shared_state if isinstance(shared_state, dict) else cb_state
+            holders = getattr(existing, "_hand1_rce_holders", None)
+            if isinstance(holders, dict):
+                try:
+                    root_ref = weakref.ref(rce_root)
+                except TypeError:
+                    root_ref = None
+                if root_ref is not None:
+                    token = object()
+                    if out is not None:
+                        out["root_ref"] = root_ref
+                        out["rce_token"] = token
+                        out["cb_state"] = state_ret
+                    holders[token] = stop_ids
+                    return False, root_ref, _MISSING, state_ret
+            if out is not None:
+                out["cb_state"] = state_ret
+            return False, None, _MISSING, state_ret
         try:
-            root_ref = weakref.ref(root)
+            root_ref = weakref.ref(rce_root)
         except TypeError:
             return False, None, _MISSING, cb_state
-        handler = _make_safe_callback_exception_handler(root_ref, stop_ids, cb_state)
+        token = object()
+        handler = _make_safe_callback_exception_handler(
+            root_ref, stop_ids, cb_state, holders={token: stop_ids}, prev_rce=existing
+        )
         if out is not None:
             out["root_ref"] = root_ref
             out["prev_rce"] = existing
+            out["rce_token"] = token
             out["owns_rce"] = True
-        root.report_callback_exception = handler
+        owns_installed = True
+        rce_root.report_callback_exception = handler
         return True, root_ref, existing, cb_state
     except BaseException:
         if out is None and root_ref is not None:
-            _try_ignore(lambda: _restore_safe_rce(True, root_ref, existing))
+            _try_ignore(lambda: _restore_safe_rce(owns_installed, root_ref, existing, rce_token=token))
         raise
     finally:
         root = None
+        rce_root = None
         root_dict = None
         existing = _MISSING
         root_ref = None
         handler = None
+        token = None
         out = None
 
 
@@ -1646,29 +1762,147 @@ def _restore_safe_rce(
     owns_rce: bool,
     root_ref: weakref.ReferenceType[object] | None,
     prev_rce: object,
-) -> None:
-    """Restore or delete ``report_callback_exception`` on *root_ref()* when *owns_rce* is True."""
-    r: object = None
+    *,
+    rce_token: object = None,
+) -> bool:
+    """Release *rce_token* from a shared safe ``report_callback_exception`` handler on
+    *root_ref()*, restoring or deleting ``report_callback_exception`` once the last
+    holder releases (or immediately when *owns_rce* is True and *rce_token* is None).
+    Returns True when the handler was restored/deleted (NEON-R44-2)."""
     try:
-        if not owns_rce or root_ref is None:
-            return
+        r: object = None
+        r_dict: object = None
+        cur_rce: object = _MISSING
+        holders: object = None
+        restore_val: object = _MISSING
+        if root_ref is None or (not owns_rce and rce_token is None):
+            return False
         r = root_ref()
         if r is None:
-            return
-        if prev_rce is _MISSING:
+            return False
+        r_dict = getattr(r, "__dict__", None)
+        cur_rce = r_dict.get("report_callback_exception", _MISSING) if type(r_dict) is dict else _MISSING
+        if rce_token is not None and getattr(cur_rce, "_hand1_safe_rce", False):
+            holders = getattr(cur_rce, "_hand1_rce_holders", None)
+            if isinstance(holders, dict):
+                if rce_token not in holders:
+                    return False
+                holders.pop(rce_token, None)
+                if holders:
+                    return False
+                restore_val = getattr(cur_rce, "_hand1_rce_prev", prev_rce)
+                cur_rce._hand1_rce_prev = _MISSING  # type: ignore[attr-defined]
+            elif not owns_rce:
+                return False
+            else:
+                restore_val = prev_rce
+        elif owns_rce:
+            restore_val = prev_rce
+        else:
+            return False
+        if restore_val is _MISSING:
             try:
                 delattr(r, "report_callback_exception")
             except AttributeError:
                 pass
         else:
             try:
-                setattr(r, "report_callback_exception", prev_rce)
+                setattr(r, "report_callback_exception", restore_val)
             except AttributeError:
                 pass
+        return True
     finally:
-        r = None
+        r = r_dict = cur_rce = holders = restore_val = None
         root_ref = None
         prev_rce = None
+        rce_token = None
+
+
+class _EnterAbortError(RuntimeError):
+    """Non-``SystemExit`` ``RuntimeError`` raised by ``App.__enter__()`` when a ``SystemExit``
+    is suppressed inside ``tkinter.CallWrapper.__call__`` outside ``mainloop()`` so the caller's
+    ``with app:`` body never runs on a closed ``App`` without poisoning ``_tkinter``'s global
+    ``errorInCmd`` slot (NEON-R44-7)."""
+
+
+def _raise_cw_enter_abort(stop_ids: frozenset[int] | None) -> None:
+    """Arm a one-shot self-removing safe ``report_callback_exception`` on an enclosing
+    ``CallWrapper`` root (when it currently uses stdlib ``Tk.report_callback_exception``) and
+    raise ``_EnterAbortError`` so ``with app:`` never enters its body on a closed ``App``,
+    ``_tkinter``'s ``errorInCmd`` is never poisoned, and ``sys.last_*`` / ``App`` / ``Tk``
+    references are never leaked (NEON-R44-7)."""
+    err = _EnterAbortError("App.__enter__ aborted by SystemExit")
+    eff_stops = stop_ids if stop_ids is not None else frozenset()
+    err._hand1_stop_ids = eff_stops  # type: ignore[attr-defined]
+    frame: object = None
+    cw_self: object = None
+    cw_widget: object = None
+    cw_root: object = None
+    try:
+        tk_mod = sys.modules.get("tkinter")
+        cw_cls = getattr(tk_mod, "CallWrapper", None)
+        cw_fn = getattr(cw_cls, "__call__", None)
+        cw_code = cw_fn.__code__ if hasattr(cw_fn, "__code__") else None
+        if cw_code is not None:
+            frame = sys._getframe(1)
+            while frame is not None:
+                if frame.f_code is cw_code:  # type: ignore[union-attr]
+                    cw_self = frame.f_locals.get("self")  # type: ignore[union-attr]
+                    cw_widget = getattr(cw_self, "widget", None)
+                    root_fn = getattr(cw_widget, "_root", None)
+                    if callable(root_fn):
+                        try:
+                            cw_root = root_fn()
+                        except Exception:  # noqa: BLE001
+                            cw_root = None
+                    if cw_root is not None and cw_root is not _DETACHED_MASTER:
+                        rd = getattr(cw_root, "__dict__", None)
+                        if type(rd) is dict and "report_callback_exception" not in rd:
+                            try:
+                                r_ref = weakref.ref(cw_root)
+                                e_ref = weakref.ref(err)
+                            except TypeError:
+                                r_ref = e_ref = None
+                            if r_ref is not None and e_ref is not None:
+
+                                def _one_shot_rce(
+                                    exc_t, val, tb, _rr=r_ref, _er=e_ref, _stops=eff_stops
+                                ) -> None:
+                                    r_obj: object = None
+                                    target_err: object = None
+                                    try:
+                                        r_obj = _rr()
+                                        if r_obj is not None:
+                                            try:
+                                                delattr(r_obj, "report_callback_exception")
+                                            except AttributeError:
+                                                pass
+                                        target_err = _er()
+                                        if target_err is not None and val is target_err:
+                                            if sys.stderr is not None:
+                                                try:
+                                                    print("Exception in Tkinter callback", file=sys.stderr)
+                                                    traceback.print_exception(exc_t, val, tb, file=sys.stderr)
+                                                except (OSError, ValueError):
+                                                    pass
+                                            return
+                                        if r_obj is not None:
+                                            r_obj.report_callback_exception(exc_t, val, tb)
+                                    finally:
+                                        if target_err is not None and val is target_err:
+                                            try:
+                                                _clear_exc_locals(val, _stops)
+                                            finally:
+                                                if type(tb) is types.TracebackType:
+                                                    _clear_tb_locals(tb, _stops)
+                                        r_obj = target_err = exc_t = val = tb = None
+
+                                cw_root.report_callback_exception = _one_shot_rce
+                    break
+                frame = frame.f_back  # type: ignore[union-attr]
+    finally:
+        frame = cw_self = cw_widget = cw_root = None
+    raise err from None
 
 
 def _import_tk():
@@ -1825,6 +2059,7 @@ class App:
                                 bool(d.get("owns_rce", False)),
                                 d.get("root_ref"),  # type: ignore[arg-type]
                                 d.get("prev_rce", _MISSING),
+                                rce_token=d.get("rce_token"),
                             )
                             d["rce_restored"] = True
                     finally:
@@ -1876,6 +2111,7 @@ class App:
                 st.get("root_ref"),
                 st.get("prev_rce", _MISSING),
                 st["cb_state"],
+                st.get("rce_token"),
             )
             st["entry"] = entry
             self._enter_stack.append(entry)
@@ -1886,20 +2122,25 @@ class App:
                     st.pop("defer", None)
             return self
         except BaseException as exc:
+            abort_cw = False
+            abort_sids: frozenset[int] | None = None
             try:
                 try:
+                    abort_sids = st.get("stop_ids")  # type: ignore[assignment]
                     self._finish_failed_enter(st, exc)
                 except UnboundLocalError:
                     st = {}
                     self._finish_failed_enter(st, exc)
                 if _suppress_cw_sysexit(exc):
-                    return self
+                    abort_cw = True
             except BaseException as exc2:
                 try:
                     d2 = st
                 except UnboundLocalError:
                     d2 = {}
                 sids2 = d2.get("stop_ids")
+                if abort_sids is None:
+                    abort_sids = sids2  # type: ignore[assignment]
                 try:
                     if not d2.get("done"):
                         self._finish_failed_enter(d2, exc)
@@ -1910,10 +2151,13 @@ class App:
                 if suppress2:
                     if not isinstance(exc, SystemExit):
                         raise exc
-                    return self
-                raise
+                    abort_cw = True
+                else:
+                    raise
             finally:
                 self = st = defer = pre_last = stop_refs = entry = None  # type: ignore[assignment]
+            if abort_cw:
+                _raise_cw_enter_abort(abort_sids)
             raise
 
     def _needs_close_finish(self) -> bool:
@@ -1944,7 +2188,7 @@ class App:
                 if inc:
                     self._suppress_cb_ki -= 1
             entry = s.get("entry")
-            if entry is not None and entry[3] and not s["had_exc"] and entry[6]["interrupted"]:  # type: ignore[index]
+            if entry is not None and not s["had_exc"] and entry[6]["interrupted"]:  # type: ignore[index]
                 entry[6]["interrupted"] = False  # type: ignore[index]
                 raise KeyboardInterrupt
         except BaseException as err:
@@ -2001,10 +2245,19 @@ class App:
             if "entry" not in st:
                 st["entry"] = self._enter_stack[-1] if self._enter_stack else None
             entry = st.get("entry")
-            pre_last, stop_ids, stop_refs, owns_rce, root_ref, prev_rce, cb_state = (
+            pre_last, stop_ids, stop_refs, owns_rce, root_ref, prev_rce, cb_state, rce_token = (
                 entry
                 if entry is not None
-                else ({}, st.get("stop_ids"), [], False, None, _MISSING, {"interrupted": False, "had_exc": False, "destroy_exc": None})
+                else (
+                    {},
+                    st.get("stop_ids"),
+                    [],
+                    False,
+                    None,
+                    _MISSING,
+                    {"interrupted": False, "had_exc": False, "destroy_exc": None},
+                    None,
+                )
             )
             if entry is not None:
                 st["stop_ids"] = stop_ids
@@ -2027,8 +2280,9 @@ class App:
                 body_done = True
             finally:
                 if body_done:
+                    released_rce = False
                     try:
-                        _restore_safe_rce(owns_rce, root_ref, prev_rce)
+                        released_rce = _restore_safe_rce(owns_rce, root_ref, prev_rce, rce_token=rce_token)
                     finally:
                         try:
                             if owns_rce:
@@ -2047,15 +2301,15 @@ class App:
                                     _scrub_exc(exc, stop_ids)  # type: ignore[arg-type]
                                 if type(tb) is types.TracebackType:
                                     _clear_tb_locals(tb, stop_ids if stop_ids is not None else frozenset())  # type: ignore[arg-type]
-                                should_gc = (owns_rce or bool(st.get("owns_rce"))) and (
+                                should_gc = (owns_rce or released_rce or bool(st.get("owns_rce"))) and (
                                     cb_state["had_exc"] or cb_state["interrupted"] or st.get("had_exc")
                                 )
-                                if owns_rce:
+                                if released_rce or (owns_rce and (root_ref is None or root_ref() is None)):
                                     cb_state["destroy_exc"] = None
                                 pre_last.clear()
                                 stop_refs.clear()
                                 st.clear()
-                                entry = ce = exc = tb = root_ref = prev_rce = None
+                                entry = ce = exc = tb = root_ref = prev_rce = rce_token = None
                                 if should_gc:
                                     gc.collect()
                             except BaseException:
@@ -2072,7 +2326,7 @@ class App:
             d_cur = None
             raise
         finally:
-            self = defer = d_cur = entry = ce = exc = tb = root_ref = prev_rce = pre_last = stop_refs = cb_state = None  # type: ignore[assignment]
+            self = defer = d_cur = entry = ce = exc = tb = root_ref = prev_rce = rce_token = pre_last = stop_refs = cb_state = None  # type: ignore[assignment]
 
     def _on_root_destroy(self, event=None, *, _again: bool = True) -> None:
         try:
@@ -2120,7 +2374,8 @@ class App:
                 )
             if _again and not did_done and (event is None or getattr(event, "widget", None) is cur_root):
                 _try_ignore(lambda: self._on_root_destroy(event=None, _again=False))
-            rce = getattr(cur_root, "report_callback_exception", None) if cur_root is not None else None
+            rce_root = _resolve_rce_root(cur_root)
+            rce = getattr(rce_root, "report_callback_exception", None) if rce_root is not None else None
             cb_state = getattr(rce, "_hand1_cb_state", None)
             if isinstance(cb_state, dict):
                 if cb_state.get("destroy_exc") is None:
@@ -2128,11 +2383,11 @@ class App:
                 if isinstance(exc, KeyboardInterrupt):
                     cb_state["interrupted"] = True
                 if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                    _quit_tk_root(cur_root)
+                    _quit_tk_root(rce_root)
                 return
             raise
         finally:
-            self = root = cur_root = owned = target_root = event = rce = cb_state = None  # type: ignore[assignment]
+            self = root = cur_root = rce_root = owned = target_root = event = rce = cb_state = None  # type: ignore[assignment]
 
     def _new_tk_var(self, var_cls, root, value):
         """Allocate and register a ``tkinter.Variable`` before calling ``__init__`` so a
@@ -2167,7 +2422,10 @@ class App:
         pre_existing = frozenset(root_children) if isinstance(root_children, dict) else frozenset()
         self._pre_existing_children = pre_existing
         self.root = root
-        self._owned_root = weakref.ref(root)
+        try:
+            self._owned_root = weakref.ref(root)
+        except TypeError:
+            self._owned_root = None
         root_tk = getattr(root, "tk", None)
         w_path = getattr(root, "_w", ".")
         pre_destroy_script: str | None = None
@@ -2189,7 +2447,9 @@ class App:
                 has_destroy_trace = bool(root_tk.call("info", "commands", "::destroy"))
             except Exception:  # noqa: BLE001
                 has_destroy_trace = False
-        if has_destroy_trace or (callable(getattr(root, "bindtags", None)) and callable(getattr(root, "bind_class", None))):
+        if self._owned_root is not None and (
+            has_destroy_trace or (callable(getattr(root, "bindtags", None)) and callable(getattr(root, "bind_class", None)))
+        ):
             app_ref = weakref.ref(self)
             root_ref = self._owned_root
             detach_box = self._detach_after_destroy_box
@@ -2208,7 +2468,9 @@ class App:
             ) -> None:
                 ev = args[0] if len(args) == 1 else None
                 tr_target, tr_exec = _trb[0]
-                _run_post_destroy(ev, _ar, _rr, _tb[0], _db, _cb, trace_target=tr_target, exec_trace=tr_exec)
+                _run_post_destroy(
+                    ev, _ar, _rr, _tb[0], _db, _cb, trace_target=tr_target, exec_trace=tr_exec, trace_args=args
+                )
 
             if _is_live_tkapp(root_tk):
                 try:
@@ -2667,7 +2929,6 @@ class App:
                                             or self._post_destroy_tag
                                             or self._post_destroy_cmd
                                             or self._post_destroy_trace_target
-                                            or self._post_destroy_exec_trace
                                             or self._pre_destroy_state is not None
                                             or self._pre_post_destroy_cmds is not None
                                         ),
@@ -3379,11 +3640,18 @@ class App:
             finally:
                 if body_done or cleanup_exc is not None:
                     owns_rce = bool(st.get("owns_rce", False))
+                    rce_root_ref = st.get("root_ref")
                     pre_last_d = st.get("pre_last")
                     sids = st.get("stop_ids")
                     cb_st = st.get("cb_state")
+                    released_rce = False
                     try:
-                        _restore_safe_rce(owns_rce, st.get("root_ref"), st.get("prev_rce", _MISSING))  # type: ignore[arg-type]
+                        released_rce = _restore_safe_rce(
+                            owns_rce,
+                            rce_root_ref,  # type: ignore[arg-type]
+                            st.get("prev_rce", _MISSING),
+                            rce_token=st.get("rce_token"),
+                        )
                     finally:
                         try:
                             if isinstance(pre_last_d, dict) and pre_last_d:
@@ -3397,11 +3665,14 @@ class App:
                                 if isinstance(close_exc, BaseException):
                                     _scrub_exc(close_exc, sids)  # type: ignore[arg-type]
                                 had_exc = close_exc is not None or cleanup_exc is not None or bool(st.get("had_exc"))
-                                should_gc = (owns_rce or bool(pre_last_d)) and (
+                                should_gc = (owns_rce or released_rce or bool(pre_last_d)) and (
                                     had_exc
                                     or (isinstance(cb_st, dict) and (cb_st.get("had_exc") or cb_st.get("interrupted")))
                                 )
-                                if owns_rce and isinstance(cb_st, dict):
+                                if (
+                                    released_rce
+                                    or (owns_rce and (rce_root_ref is None or rce_root_ref() is None))  # type: ignore[operator]
+                                ) and isinstance(cb_st, dict):
                                     cb_st["destroy_exc"] = None
                                 if isinstance(pre_last_d, dict):
                                     pre_last_d.clear()
@@ -3409,7 +3680,7 @@ class App:
                                 if isinstance(refs, list):
                                     refs.clear()
                                 st.clear()
-                                close_exc = cleanup_exc = owned = pre_last_d = cb_st = refs = steps = None  # type: ignore[assignment]
+                                close_exc = cleanup_exc = owned = pre_last_d = cb_st = refs = steps = rce_root_ref = None  # type: ignore[assignment]
                                 if should_gc:
                                     gc.collect()
                             except BaseException:
@@ -3426,7 +3697,7 @@ class App:
             d_cur = None
             raise
         finally:
-            self = defer = d_cur = close_exc = cleanup_exc = root = owned = pre_last_d = cb_st = refs = steps = None  # type: ignore[assignment]
+            self = defer = d_cur = close_exc = cleanup_exc = root = owned = pre_last_d = cb_st = refs = steps = rce_root_ref = None  # type: ignore[assignment]
 
 
 def _stop_hw_and_close_link(
@@ -3810,7 +4081,16 @@ def _run_gui_body(
                 root_ref_box[0] = weakref.ref(root)
             except TypeError:
                 pass
-            root.report_callback_exception = _make_safe_callback_exception_handler(weakref.ref(root), stop_ids, cb_state)
+            run_gui_rce_token = object()
+            try:
+                root.report_callback_exception = _make_safe_callback_exception_handler(
+                    root_ref_box[0],
+                    stop_ids,
+                    cb_state,
+                    holders={run_gui_rce_token: stop_ids},
+                )
+            except AttributeError:
+                pass
             if session_sig[0] is None:
                 root.title(title)
             if session_sig[0] is None:

@@ -23297,4 +23297,932 @@ finally:
         timeout=240,
     )
     assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+
+
+def test_r45_defer_signals_reassert_and_noweakref_pins() -> None:
+    """NEON-R44-1 (P1a/P1b/P1c), NEON-R44-8 (P8), and NEON-R44-9 (P7):
+    1. _DeferSignals._merge_to_outer() never clobbers outer._saved with SIG_IGN (P1a), never
+       pollutes unowned outer._restore (P1b), immediately restores inner signal changes when
+       nested code sets SIG_IGN (P1c), routes 3-level nested restore overrides to the exact
+       active owner holding _record, and is a no-op off the main thread.
+    2. _reassert_gui_signals() continues re-asserting every remaining signal when one signal
+       fails before re-raising the first exception (P8).
+    3. _run_gui_body() and App._init_ui() guard weakref.ref(root) consistently for slotted
+       non-weakrefable Tk doubles (P7)."""
+    import subprocess
+    import sys
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    script = _tk_subprocess_preamble(pin_sigint=True) + """
+import gc, os, signal, threading, tkinter as tk
+from app import main as app_main
+from app.client import HandClient, ManualClock, SimLink
+from cad import kinematics as K
+
+gc.disable()
+orig_tk = tk.Tk
+for _sname in ("SIGTERM", "SIGHUP"):
+    if hasattr(signal, _sname):
+        signal.signal(getattr(signal, _sname), signal.SIG_DFL)
+
+def live_tk_and_app():
+    return [
+        type(o).__name__
+        for o in gc.get_objects()
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))
+    ]
+
+class _FastQuitTk(orig_tk):
+    def mainloop(self, n=0):
+        self.after(5, self.quit)
+        return super().mainloop(n)
+
+# 1a. NEON-R44-1 P1a: Public API outer-saved SIG_DFL must NOT be clobbered to SIG_IGN
+#     when <Destroy> sets SIGTERM=SIG_IGN and calls run_gui() inside app1.close().
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+tk.Tk = _FastQuitTk
+try:
+    r1 = orig_tk()
+    lk1 = SimLink(clock=ManualClock())
+    app1 = app_main.App(r1, HandClient(lk1), lk1)
+    def _on_r1_destroy(ev):
+        if ev.widget is r1:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            lk_in = SimLink(clock=ManualClock())
+            assert app_main.run_gui(HandClient(lk_in), lk_in, "r45-p1a-inner") == 0
+            assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+    r1.bind("<Destroy>", _on_r1_destroy, add="+")
+    app1.close()
+    assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL, signal.getsignal(signal.SIGTERM)
+    del app1, r1, lk1
+finally:
+    tk.Tk = orig_tk
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+assert app_main._DEFER_STACK == []
+gc.collect()
+assert live_tk_and_app() == []
+
+# 1b. NEON-R44-1 P1b: Unowned outer._restore must NOT be polluted by nested run_gui() when SIGTERM=SIG_IGN
+def _my_handler_p1b(s, f):
+    pass
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+tk.Tk = _FastQuitTk
+try:
+    with app_main._DeferSignals() as outer_p1b:
+        assert signal.SIGTERM not in outer_p1b._saved
+        lk_p1b = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(lk_p1b), lk_p1b, "r45-p1b") == 0
+        assert outer_p1b._restore is None, outer_p1b._restore
+        signal.signal(signal.SIGTERM, _my_handler_p1b)
+        del lk_p1b
+    assert signal.getsignal(signal.SIGTERM) is _my_handler_p1b, signal.getsignal(signal.SIGTERM)
+finally:
+    tk.Tk = orig_tk
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+assert app_main._DEFER_STACK == []
+gc.collect()
+assert live_tk_and_app() == []
+
+# 1c. NEON-R44-1 P1c: Nested run_gui() whose mainloop sets SIGTERM=SIG_IGN must immediately restore custom_h
+def _custom_p1c(s, f):
+    pass
+class _IgnTermTk(orig_tk):
+    def mainloop(self, n=0):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        self.after(5, self.quit)
+        return super().mainloop(n)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+tk.Tk = _IgnTermTk
+try:
+    with app_main._DeferSignals() as outer_p1c:
+        signal.signal(signal.SIGTERM, _custom_p1c)
+        lk_p1c = SimLink(clock=ManualClock())
+        assert app_main.run_gui(HandClient(lk_p1c), lk_p1c, "r45-p1c") == 0
+        assert signal.getsignal(signal.SIGTERM) is _custom_p1c, signal.getsignal(signal.SIGTERM)
+        assert outer_p1c._restore is None, outer_p1c._restore
+        del lk_p1c
+    assert signal.getsignal(signal.SIGTERM) is _custom_p1c, signal.getsignal(signal.SIGTERM)
+finally:
+    tk.Tk = orig_tk
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+assert app_main._DEFER_STACK == []
+gc.collect()
+assert live_tk_and_app() == []
+
+# 1d. 3-level nested restore override targets exact active owner (mid) without polluting outer._restore,
+#     and off-main-thread _DeferSignals never mutates main-thread outer._restore.
+def _custom_3l(s, f):
+    pass
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+try:
+    with app_main._DeferSignals() as outer_3:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        with app_main._DeferSignals() as mid_3:
+            assert signal.SIGTERM in mid_3._saved
+            with app_main._DeferSignals(restore_handlers={signal.SIGTERM: _custom_3l}):
+                pass
+            assert outer_3._restore is None, outer_3._restore
+            assert mid_3._restore == {signal.SIGTERM: _custom_3l}, mid_3._restore
+        assert signal.getsignal(signal.SIGTERM) is _custom_3l, signal.getsignal(signal.SIGTERM)
+        assert outer_3._restore is None, outer_3._restore
+        def _worker_defer():
+            with app_main._DeferSignals(restore_handlers={signal.SIGINT: signal.SIG_IGN, signal.SIGTERM: signal.SIG_IGN}):
+                pass
+        th = threading.Thread(target=_worker_defer)
+        th.start()
+        th.join()
+        assert outer_3._restore is None, outer_3._restore
+    assert signal.getsignal(signal.SIGTERM) is _custom_3l
+finally:
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+assert app_main._DEFER_STACK == []
+
+# 2. NEON-R44-8 P8: _reassert_gui_signals() continues re-asserting remaining signals after a failure
+gui_h = lambda s, f: None
+orig_sig = app_main.signal.signal
+attempted = []
+def _fail_int_only(sig_num, handler):
+    attempted.append((sig_num, handler))
+    if sig_num == signal.SIGINT:
+        raise OSError("sigint_set_failed")
+    return orig_sig(sig_num, handler)
+prev_map = {signal.SIGINT: signal.default_int_handler, signal.SIGTERM: signal.SIG_DFL}
+if hasattr(signal, "SIGHUP"):
+    prev_map[signal.SIGHUP] = signal.SIG_IGN
+app_main.signal.signal = _fail_int_only
+caught_p8 = []
+try:
+    app_main._reassert_gui_signals(prev_map, gui_h)
+except OSError as exc:
+    caught_p8.append(exc)
+finally:
+    app_main.signal.signal = orig_sig
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+assert len(caught_p8) == 1 and "sigint_set_failed" in str(caught_p8[0]), caught_p8
+attempted_sigs = [s for s, _ in attempted]
+assert signal.SIGINT in attempted_sigs and signal.SIGTERM in attempted_sigs, attempted
+if hasattr(signal, "SIGHUP"):
+    assert (signal.SIGHUP, signal.SIG_IGN) in attempted, attempted
+assert (signal.SIGTERM, gui_h) in attempted, attempted
+
+# 3. NEON-R44-9 P7: Slotted non-weakrefable Tk test doubles work cleanly in run_gui()
+for with_rce_slot in (True, False):
+    class _NoWeakrefTkWithSlot:
+        __slots__ = ("report_callback_exception", "destroyed", "titles")
+        def __init__(self):
+            self.destroyed = False
+            self.titles = []
+        def title(self, t):
+            self.titles.append(t)
+        def protocol(self, _name, _fn):
+            pass
+        def mainloop(self):
+            pass
+        def destroy(self):
+            self.destroyed = True
+
+    class _NoWeakrefTkNoSlot:
+        __slots__ = ("destroyed", "titles")
+        def __init__(self):
+            self.destroyed = False
+            self.titles = []
+        def title(self, t):
+            self.titles.append(t)
+        def protocol(self, _name, _fn):
+            pass
+        def mainloop(self):
+            pass
+        def destroy(self):
+            self.destroyed = True
+
+    cls_p7 = _NoWeakrefTkWithSlot if with_rce_slot else _NoWeakrefTkNoSlot
+    created = []
+    class _DummyApp:
+        def __init__(self, r, hc, lk, cam=None):
+            self.root = r
+            self.hc = hc
+            self.link = lk
+            self._hw_stopped = False
+            self._link_closed = False
+            self._root_destroyed = False
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            self.close()
+        def close(self):
+            self.hc.stop()
+            self._hw_stopped = True
+            self.link.close()
+            self._link_closed = True
+            self.root.destroy()
+            self._root_destroyed = True
+
+    orig_app = app_main.App
+    def _make_root(_cls=cls_p7, _c=created):
+        r = _cls()
+        _c.append(r)
+        return r
+    tk.Tk = _make_root
+    app_main.App = _DummyApp
+    lk_p7 = SimLink(clock=ManualClock())
+    hc_p7 = HandClient(lk_p7)
+    hc_p7.set_pose(K.home_pose())
+    hc_p7.enable()
+    try:
+        rc = app_main.run_gui(hc_p7, lk_p7, "r45-p7")
+    finally:
+        tk.Tk = orig_tk
+        app_main.App = orig_app
+    assert rc == 0 and len(created) == 1 and created[0].destroyed is True
+    assert lk_p7.sim.enabled is False
+    if with_rce_slot:
+        cb_st = {"interrupted": False, "had_exc": False, "destroy_exc": None}
+        h_none = app_main._make_safe_callback_exception_handler(None, frozenset(), cb_st)
+        h_none(KeyboardInterrupt, KeyboardInterrupt(), None)
+        assert cb_st["interrupted"] is True
+
+# Also verify App._init_ui() weakref.ref(root) TypeError guard directly on a slotted root double
+class _SlottedInitRoot:
+    __slots__ = ("children", "tk", "_w")
+    def __init__(self):
+        self.children = {}
+        self.tk = None
+        self._w = "."
+    def bind(self, *_a, **_kw):
+        raise RuntimeError("stop_after_owned_root")
+
+lk_si = SimLink(clock=ManualClock())
+app_si = app_main.App.__new__(app_main.App)
+app_si._pre_existing_children = None
+app_si.root = None
+app_si._owned_root = "sentinel"
+try:
+    app_si._init_ui(_SlottedInitRoot(), None, None, None, None, None)
+except RuntimeError as exc:
+    assert "stop_after_owned_root" in str(exc)
+assert app_si._owned_root is None
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=240,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr and "Fatal Python error" not in res.stderr, res.stderr
+
+
+def test_r45_toplevel_rce_post_destroy_cw_enter_m14_m15_and_serial_pins() -> None:
+    """NEON-R44-2 (P2a/P2b/P2c + multi-App LIFO/non-LIFO refcounting), NEON-R44-3 (P3a/P3b + child/re-entrant),
+    NEON-R44-4 (P4a/P4b + raw Tcl Toplevel destroy with active camera + m.update()), NEON-R44-5 (P6),
+    NEON-R44-6 (P9/P9b killing M14 & M15), and NEON-R44-7 (P5):
+    1. Safe report_callback_exception targets root._root() (real tk.Tk master) for tk.Toplevel,
+       propagating callback & <Destroy> KeyboardInterrupt without swallowing, avoiding sys.last_*
+       mutation, and refcounting cleanly across overlapping LIFO and non-LIFO Apps on one master.
+    2. _run_post_destroy() ignores nested sibling/child/re-entrant ::destroy calls while tk.Toplevel
+       is mid-<Destroy>, preserving t.tk, m.children, sibling <Destroy> bindings, and errorInCmd drain.
+    3. Pre-App <Destroy> returning 'break' or raising SystemExit still runs App._on_root_destroy via
+       _run_post_destroy(), stopping/joining _camera_thread, cancelling tick, and detaching all Tk vars.
+    4. App.__enter__() never runs the `with app:` body on a dead App when SystemExit is suppressed inside
+       CallWrapper outside mainloop(), without AttributeError, sys.last_* mutation, or errorInCmd poison.
+    5. Double SystemExit inside CallWrapper outside mainloop() in App.close() (M14) and App.__exit__()
+       (M15) returns cleanly without escaping stale SystemExit or poisoning future mainloops.
+    6. SerialLink.close() retries via _close_ser_best_effort on pre-loop line-1 KeyboardInterrupt (P6)."""
+    import subprocess
+    import sys
+
+    tk = pytest.importorskip("tkinter", exc_type=ImportError)
+    pytest.importorskip("tkinter.ttk", exc_type=ImportError)
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    script = _tk_subprocess_preamble(pin_sigint=True) + """
+import gc, inspect, io, os, signal, sys, threading, time, unittest.mock as mock, numpy as np, serial, tkinter as tk
+from app import main as app_main
+from app.client import HandClient, ManualClock, SerialLink, SimLink
+from cad import kinematics as K
+
+gc.disable()
+orig_tk = tk.Tk
+for _sname in ("SIGTERM", "SIGHUP"):
+    if hasattr(signal, _sname):
+        signal.signal(getattr(signal, _sname), signal.SIG_DFL)
+
+def live_tk_and_app():
+    return [
+        type(o).__name__
+        for o in gc.get_objects()
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))
+    ]
+
+def worker_gc():
+    th = threading.Thread(target=gc.collect)
+    th.start()
+    th.join()
+
+def assert_next_mainloop_clean():
+    r_chk = orig_tk()
+    r_chk.after(5, r_chk.quit)
+    r_chk.mainloop()
+    r_chk.destroy()
+    del r_chk
+
+# 1a. NEON-R44-2 P2a: KeyboardInterrupt inside tk.Toplevel after callback quits mainloop & raises out of with app:
+def _run_p2a():
+    m = orig_tk()
+    t = tk.Toplevel(m)
+    t._self_cycle = t
+    lk = SimLink(clock=ManualClock())
+    app = app_main.App(t, HandClient(lk), lk)
+    caught = []
+    safety = []
+    def _raise_ki():
+        raise KeyboardInterrupt("p2a_ki")
+    def _safety_quit():
+        safety.append(True)
+        m.quit()
+    try:
+        with app:
+            assert getattr(m.report_callback_exception, "_hand1_safe_rce", False)
+            t.after(10, _raise_ki)
+            t.after(1500, _safety_quit)
+            t.mainloop()
+    except KeyboardInterrupt as exc:
+        caught.append(type(exc))
+    assert caught == [KeyboardInterrupt] and safety == [], (caught, safety)
+    assert "report_callback_exception" not in m.__dict__
+    m.destroy()
+_run_p2a()
+worker_gc()
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 1b. NEON-R44-2 P2b: app.close() on tk.Toplevel propagates <Destroy> KeyboardInterrupt & _on_root_destroy destroy_exc
+for mode_2b in ("user_destroy_ki", "ord_destroy_exc"):
+    def _run_p2b(_m=mode_2b):
+        m = orig_tk()
+        t = tk.Toplevel(m)
+        t._self_cycle = t
+        lk = SimLink(clock=ManualClock())
+        app = app_main.App(t, HandClient(lk), lk)
+        observed_safe = []
+        if _m == "user_destroy_ki":
+            def _on_d(ev):
+                if ev.widget is t:
+                    observed_safe.append(bool(getattr(m.report_callback_exception, "_hand1_safe_rce", False)))
+                    raise KeyboardInterrupt("p2b_destroy_ki")
+            t.bind("<Destroy>", _on_d, add="+")
+        else:
+            orig_ct = app._cancel_tick
+            def _boom_ct():
+                orig_ct()
+                if app._root_destroyed:
+                    observed_safe.append(bool(getattr(m.report_callback_exception, "_hand1_safe_rce", False)))
+                    raise RuntimeError("p2b_ord_destroy_err")
+            app._cancel_tick = _boom_ct
+        caught = []
+        try:
+            app.close()
+        except BaseException as exc:
+            caught.append((type(exc), str(exc)))
+        finally:
+            if _m == "ord_destroy_exc":
+                app._cancel_tick = orig_ct
+        if _m == "user_destroy_ki":
+            assert caught == [(KeyboardInterrupt, "")], (_m, caught)
+        else:
+            assert caught == [(RuntimeError, "p2b_ord_destroy_err")], (_m, caught)
+        assert observed_safe == [True], (_m, observed_safe)
+        assert "report_callback_exception" not in m.__dict__
+        m.destroy()
+    _run_p2b()
+    worker_gc()
+    assert live_tk_and_app() == [], (mode_2b, live_tk_and_app())
+
+# 1c. NEON-R44-2 P2c: Regular callback ValueError on tk.Toplevel does NOT mutate sys.last_* and leaks 0 objects
+def _run_p2c():
+    m = orig_tk()
+    t = tk.Toplevel(m)
+    lk = SimLink(clock=ManualClock())
+    app = app_main.App(t, HandClient(lk), lk)
+    sentinel = ValueError("caller_sentinel_p2c")
+    sys.last_exc = sys.last_value = sentinel
+    sys.last_type = ValueError
+    sys.last_traceback = None
+    in_with_last = []
+    def _cb_boom():
+        raise ValueError("regular_cb_exc_on_toplevel")
+    try:
+        with app:
+            tk.Button(t, command=_cb_boom).invoke()
+            in_with_last.append(sys.last_value)
+            assert app._enter_stack[-1][6]["had_exc"] is True
+        assert in_with_last == [sentinel], in_with_last
+        assert sys.last_value is sentinel and sys.last_exc is sentinel
+    finally:
+        for _a in ("last_exc", "last_value", "last_traceback", "last_type"):
+            if hasattr(sys, _a):
+                delattr(sys, _a)
+    m.destroy()
+_run_p2c()
+worker_gc()
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 1d. NEON-R44-2 Multi-App LIFO and NON-LIFO refcounting on shared tk.Tk master + idempotent double restore
+def _run_multi_rce():
+    # LIFO + stop_ids union
+    m = orig_tk()
+    orig_rce = lambda e, v, tb: None
+    m.report_callback_exception = orig_rce
+    t1, t2 = tk.Toplevel(m), tk.Toplevel(m)
+    lk1, lk2 = SimLink(clock=ManualClock()), SimLink(clock=ManualClock())
+    app1 = app_main.App(t1, HandClient(lk1), lk1)
+    app2 = app_main.App(t2, HandClient(lk2), lk2)
+    def _make_err():
+        keep_inner = "preserve_for_app2"
+        raise KeyError("caller_for_app2")
+    caught_m = []
+    try:
+        with app1:
+            assert getattr(m.report_callback_exception, "_hand1_safe_rce", False)
+            try:
+                _make_err()
+            except KeyError as ke:
+                kept_ke = ke
+                with app2:
+                    assert getattr(m.report_callback_exception, "_hand1_safe_rce", False)
+                    def _boom_ctx():
+                        raise ValueError("inner_cb") from kept_ke
+                    tk.Button(t2, command=_boom_ctx).invoke()
+                tb_k = kept_ke.__traceback__
+                while tb_k.tb_next is not None:
+                    tb_k = tb_k.tb_next
+                assert "keep_inner" in tb_k.tb_frame.f_locals
+                del tb_k, kept_ke
+            assert getattr(m.report_callback_exception, "_hand1_safe_rce", False)
+            t1.after(10, lambda: (_ for _ in ()).throw(KeyboardInterrupt("app1_ki")))
+            t1.mainloop()
+    except KeyboardInterrupt as exc:
+        caught_m.append(type(exc))
+    assert caught_m == [KeyboardInterrupt]
+    assert m.report_callback_exception is orig_rce
+
+    # Non-LIFO: app3 enters, app4 enters, app3 exits FIRST -> safe RCE stays active for app4!
+    t3, t4 = tk.Toplevel(m), tk.Toplevel(m)
+    t3._self_cycle = t3
+    t4._self_cycle = t4
+    lk3, lk4 = SimLink(clock=ManualClock()), SimLink(clock=ManualClock())
+    app3 = app_main.App(t3, HandClient(lk3), lk3)
+    app4 = app_main.App(t4, HandClient(lk4), lk4)
+    app3.__enter__()
+    tok3 = app3._enter_stack[-1][7]
+    rref3 = app3._enter_stack[-1][4]
+    app4.__enter__()
+    app3.__exit__(None, None, None)
+    assert getattr(m.report_callback_exception, "_hand1_safe_rce", False)
+    assert app_main._restore_safe_rce(True, rref3, orig_rce, rce_token=tok3) is False
+    assert getattr(m.report_callback_exception, "_hand1_safe_rce", False)
+    sentinel_nl = ValueError("nl_sentinel")
+    sys.last_value = sentinel_nl
+    try:
+        tk.Button(t4, command=lambda: (_ for _ in ()).throw(ValueError("nl_cb"))).invoke()
+        assert sys.last_value is sentinel_nl
+        t4.after(10, lambda: (_ for _ in ()).throw(KeyboardInterrupt("nl_app4_ki")))
+        t4.mainloop()
+        caught_nl = []
+        try:
+            app4.__exit__(None, None, None)
+        except KeyboardInterrupt as exc:
+            caught_nl.append(type(exc))
+        assert caught_nl == [KeyboardInterrupt]
+        assert m.report_callback_exception is orig_rce
+    finally:
+        if hasattr(sys, "last_value"):
+            delattr(sys, "last_value")
+    del m.report_callback_exception
+    m.destroy()
+_run_multi_rce()
+worker_gc()
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 2a. NEON-R44-3 P3a: helper.destroy() BEFORE app.close() inside tk.Toplevel <Destroy> + SystemExit(42)
+def _run_p3a():
+    m = orig_tk()
+    t = tk.Toplevel(m)
+    helper = tk.Label(m, text="helper")
+    lk = SimLink(clock=ManualClock())
+    app = app_main.App(t, HandClient(lk), lk)
+    def _d1(ev):
+        if ev.widget is t:
+            helper.destroy()
+            app.close()
+    def _d2(ev):
+        if ev.widget is t:
+            raise SystemExit(42)
+    t.bind("<Destroy>", _d1, add="+")
+    t.bind("<Destroy>", _d2, add="+")
+    t.destroy()
+    assert not app_main._is_live_tkapp(t.tk), t.tk
+    assert app._owned_root is None, app._owned_root
+    assert m.tk.call("info", "commands", "*_post_destroy") == ""
+    assert m.tk.call("trace", "info", "execution", "::destroy") == ""
+    assert m.tk.call("trace", "info", "command", "::destroy") == ""
+    m.destroy()
+_run_p3a()
+assert_next_mainloop_clean()
+worker_gc()
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 2b. NEON-R44-3 P3b + child destroy + re-entrant destroy inside tk.Toplevel <Destroy>
+for nested_kind in ("sibling_helper", "child_widget", "reentrant_t"):
+    def _run_p3b(_nk=nested_kind):
+        m = orig_tk()
+        t = tk.Toplevel(m)
+        helper = tk.Label(m, text="helper")
+        child = tk.Label(t, text="child")
+        t_name = t._name
+        lk = SimLink(clock=ManualClock())
+        app = app_main.App(t, HandClient(lk), lk)
+        obs = []
+        destroy2_called = []
+        re_once = [0]
+        def _d1(ev):
+            if ev.widget is t:
+                app.close()
+                live_before = app_main._is_live_tkapp(t.tk)
+                if _nk == "sibling_helper":
+                    helper.destroy()
+                elif _nk == "child_widget":
+                    child.destroy()
+                elif re_once[0] == 0:
+                    re_once[0] = 1
+                    m.tk.call("destroy", t._w)
+                obs.append((live_before, app_main._is_live_tkapp(t.tk), t_name in m.children))
+        def _d2(ev):
+            if ev.widget is t:
+                destroy2_called.append(True)
+        t.bind("<Destroy>", _d1, add="+")
+        t.bind("<Destroy>", _d2, add="+")
+        t.destroy()
+        assert obs == [(True, True, True)], (_nk, obs)
+        assert destroy2_called == [True], (_nk, destroy2_called)
+        assert not app_main._is_live_tkapp(t.tk), (_nk, t.tk)
+        assert app._owned_root is None
+        assert m.tk.call("info", "commands", "*_post_destroy") == ""
+        assert m.tk.call("trace", "info", "execution", "::destroy") == ""
+        assert m.tk.call("trace", "info", "command", "::destroy") == ""
+        m.destroy()
+    _run_p3b()
+    assert_next_mainloop_clean()
+    worker_gc()
+    assert live_tk_and_app() == [], (nested_kind, live_tk_and_app())
+
+# 2c. Direct unit pin on _run_post_destroy() trace_args target matching (prefix boundary & ancestor matching)
+class _TraceSpyTk:
+    def __init__(self):
+        self.calls = []
+    def splitlist(self, s):
+        return tuple(s.split())
+    def call(self, *args):
+        self.calls.append(args)
+        if args[:2] == ("winfo", "exists"):
+            return "0"
+        if args and args[0] == "bind":
+            raise tk.TclError("bad window path name")
+        return ""
+    def getboolean(self, v):
+        return v not in ("0", "", False)
+
+class _TraceSpyRoot:
+    def __init__(self, w_path, spy_tk):
+        self._w = w_path
+        self.tk = spy_tk
+
+spy_tk = _TraceSpyTk()
+spy_top = _TraceSpyRoot(".!toplevel", spy_tk)
+spy_cmd_box = ["fake_post_cmd"]
+spy_detach_box = [False]
+# Unrelated sibling and prefix-colliding '.!toplevel2' vs '.!toplevel' must return BEFORE touching winfo exists!
+for non_match in ("destroy .!label", "destroy .!toplevel2", "destroy .!toplevel.!child", "destroy"):
+    app_main._run_post_destroy(
+        None, lambda: None, lambda: spy_top, None, spy_detach_box, spy_cmd_box,
+        trace_target="::destroy", exec_trace=True, trace_args=(non_match, "0", "", "leave"),
+    )
+    assert spy_tk.calls == [] and spy_cmd_box == ["fake_post_cmd"], (non_match, spy_tk.calls, spy_cmd_box)
+spy_top2 = _TraceSpyRoot(".!toplevel2", spy_tk)
+app_main._run_post_destroy(
+    None, lambda: None, lambda: spy_top2, None, spy_detach_box, spy_cmd_box,
+    trace_target="::destroy", exec_trace=True, trace_args=("destroy .!toplevel", "0", "", "leave"),
+)
+assert spy_tk.calls == [] and spy_cmd_box == ["fake_post_cmd"], (spy_tk.calls, spy_cmd_box)
+# Ancestor '.!toplevel' destroying child '.!toplevel.!frame' MUST match and execute post-destroy!
+spy_child = _TraceSpyRoot(".!toplevel.!frame", spy_tk)
+app_main._run_post_destroy(
+    None, lambda: None, lambda: spy_child, None, spy_detach_box, spy_cmd_box,
+    trace_target="::destroy", exec_trace=True, trace_args=("destroy .!toplevel", "0", "", "leave"),
+)
+assert spy_cmd_box == [None] and any(c[:2] == ("winfo", "exists") for c in spy_tk.calls), (spy_cmd_box, spy_tk.calls)
+del spy_tk, spy_top, spy_top2, spy_child
+
+# 3. NEON-R44-4 P4a/P4b: Pre-App <Destroy> returning 'break' or raising SystemExit runs full App teardown
+#    (camera stopped/joined, tick cancelled, all 18 vars detached, m.update() & app.tick() clean)
+orig_cam = app_main.teleop.camera_landmarks
+app_main.teleop.camera_landmarks = lambda camera=0, stop=None: (
+    np.zeros((21, 3), dtype=float) for _ in iter(lambda: stop.wait(0.01) or stop.is_set(), True)
+)
+try:
+    for mode_4 in ("t_destroy_break", "t_destroy_se", "raw_t_break", "raw_t_se", "root_dot_break"):
+        def _run_p4(_m=mode_4):
+            m = orig_tk()
+            target = m if _m == "root_dot_break" else tk.Toplevel(m)
+            if _m.endswith("_break"):
+                target.bind("<Destroy>", lambda ev, _r=target: "break" if ev.widget is _r else None, add="+")
+            else:
+                target.bind("<Destroy>", lambda ev, _r=target: (_ for _ in ()).throw(SystemExit(42)) if ev.widget is _r else None, add="+")
+            lk = SimLink(clock=ManualClock())
+            app = app_main.App(target, HandClient(lk), lk, camera=0)
+            captured_vars = list(app.vars.values()) + [app.view, app.status, app._save_var]
+            assert len(captured_vars) == 21
+            th = app._camera_thread
+            assert th is not None and th.is_alive()
+            buf = io.StringIO()
+            orig_err = sys.stderr
+            sys.stderr = buf
+            try:
+                if _m.startswith("raw_t_"):
+                    m.tk.call("destroy", target._w)
+                    time.sleep(0.08)
+                    m.update()
+                else:
+                    target.destroy()
+                    if target is not m:
+                        time.sleep(0.08)
+                        m.update()
+            finally:
+                sys.stderr = orig_err
+            assert app._root_destroyed is True, (_m, app._root_destroyed)
+            assert app.closing is True, (_m, app.closing)
+            assert app._camera_stop.is_set() is True, _m
+            assert not th.is_alive(), _m
+            assert app._tick_after_id is None, (_m, app._tick_after_id)
+            assert app.root is None, (_m, app.root)
+            assert app.vars == {} and app._owned_vars == [], _m
+            assert all(not app_main._is_live_tkapp(getattr(v, "_tk", None)) for v in captured_vars), _m
+            app.tick()  # must be a clean no-op, never TclError
+            if _m.endswith("_break"):
+                assert buf.getvalue() == "", (_m, buf.getvalue())
+            if target is not m:
+                assert m.tk.call("info", "commands", "*_post_destroy") == ""
+                assert m.tk.call("trace", "info", "execution", "::destroy") == ""
+                assert m.tk.call("trace", "info", "command", "::destroy") == ""
+                if _m.endswith("_se"):
+                    se_caught = []
+                    try:
+                        app.close()
+                    except SystemExit as exc:
+                        se_caught.append(exc.code)
+                    assert se_caught == [42], (_m, se_caught)
+                else:
+                    app.close()
+                m.destroy()
+            else:
+                app.close()
+        _run_p4()
+        assert_next_mainloop_clean()
+        worker_gc()
+        assert live_tk_and_app() == [], (mode_4, live_tk_and_app())
+finally:
+    app_main.teleop.camera_landmarks = orig_cam
+
+# 4. NEON-R44-7 P5: App.__enter__() NEVER enters `with app:` body on dead App when SystemExit is suppressed
+#    inside CallWrapper outside mainloop() (Button.invoke, r.update, Toplevel, double-SystemExit, _DetachedMaster)
+for mode_5 in ("tk_invoke_uncaught", "tk_invoke_caught", "tk_update_uncaught", "top_invoke_on_m", "top_invoke_on_t", "double_se"):
+    def _run_p5(_m=mode_5):
+        m = orig_tk()
+        target = tk.Toplevel(m) if _m.startswith("top_") else m
+        lk = SimLink(clock=ManualClock())
+        hc = HandClient(lk)
+        hc.set_pose(K.home_pose())
+        hc.enable()
+        app = app_main.App(target, hc, lk)
+        orig_isr = app_main._install_safe_rce
+        orig_ffe = app_main.App._finish_failed_enter
+        sent = [0]
+        if _m == "double_se":
+            app_main._install_safe_rce = lambda *a, **kw: (_ for _ in ()).throw(SystemExit(77))
+            def _ffe_se(self, d, exc):
+                orig_ffe(self, d, exc)
+                raise SystemExit(99)
+            app_main.App._finish_failed_enter = _ffe_se
+        else:
+            def _isr_term(*a, **kw):
+                res = orig_isr(*a, **kw)
+                if sent[0] == 0:
+                    sent[0] = 1
+                    os.kill(os.getpid(), signal.SIGTERM)
+                return res
+            app_main._install_safe_rce = _isr_term
+        body_ran = []
+        caught_re = []
+        sentinel_5 = ValueError("p5_sentinel")
+        sys.last_exc = sys.last_value = sentinel_5
+        sys.last_type = ValueError
+        sys.last_traceback = None
+        def _cb():
+            if _m == "tk_invoke_caught":
+                try:
+                    with app:
+                        body_ran.append((app.closing, app.root is None, len(app._enter_stack)))
+                except RuntimeError as e:
+                    caught_re.append(str(e))
+            else:
+                with app:
+                    body_ran.append((app.closing, app.root is None, len(app._enter_stack)))
+        try:
+            if _m == "tk_update_uncaught":
+                m.after(1, _cb)
+                time.sleep(0.02)
+                m.update()
+            elif _m == "top_invoke_on_m":
+                tk.Button(m, command=_cb).invoke()
+            else:
+                tk.Button(target, command=_cb).invoke()
+        finally:
+            app_main._install_safe_rce = orig_isr
+            app_main.App._finish_failed_enter = orig_ffe
+        assert body_ran == [], (_m, body_ran)
+        if _m == "tk_invoke_caught":
+            assert len(caught_re) == 1 and "SystemExit" in str(caught_re[0]), caught_re
+        assert lk.sim.enabled is False and app.closing is True and app.root is None and app._enter_stack == []
+        assert sys.last_value is sentinel_5 and sys.last_exc is sentinel_5, (_m, sys.last_value)
+        assert "report_callback_exception" not in m.__dict__, (_m, m.__dict__)
+        for _a in ("last_exc", "last_value", "last_traceback", "last_type"):
+            if hasattr(sys, _a):
+                delattr(sys, _a)
+        if target is not m:
+            m.destroy()
+    _run_p5()
+    assert_next_mainloop_clean()
+    worker_gc()
+    assert live_tk_and_app() == [], (mode_5, live_tk_and_app())
+
+# 4b. Verify _DETACHED_MASTER._root() terminates cleanly and _one_shot_rce self-removes & delegates on non-abort exc
+def _run_p5_extra():
+    m = orig_tk()
+    t = tk.Toplevel(m)
+    b = tk.Button(t)
+    app_main._detach_tk_widgets([b])
+    assert b.master is app_main._DETACHED_MASTER and b._root() is app_main._DETACHED_MASTER
+    # Caller catches _EnterAbortError inside top_invoke_on_m, then a later regular exception on m
+    # triggers _one_shot_rce self-removal and delegates cleanly to stdlib Tk.report_callback_exception.
+    lk = SimLink(clock=ManualClock())
+    app = app_main.App(t, HandClient(lk), lk)
+    orig_isr = app_main._install_safe_rce
+    sent = [0]
+    def _isr_t(*a, **kw):
+        res = orig_isr(*a, **kw)
+        if sent[0] == 0:
+            sent[0] = 1
+            os.kill(os.getpid(), signal.SIGTERM)
+        return res
+    app_main._install_safe_rce = _isr_t
+    caught_inner = []
+    def _cb_catch():
+        try:
+            with app:
+                pass
+        except RuntimeError as e:
+            caught_inner.append(str(e))
+    try:
+        tk.Button(m, command=_cb_catch).invoke()
+    finally:
+        app_main._install_safe_rce = orig_isr
+    assert len(caught_inner) == 1 and "SystemExit" in caught_inner[0]
+    # Next unrelated callback exception on m removes _one_shot_rce and delegates to stdlib Tk.report_callback_exception
+    tk.Button(m, command=lambda: (_ for _ in ()).throw(ValueError("later_unrelated_err"))).invoke()
+    assert "report_callback_exception" not in m.__dict__
+    assert isinstance(getattr(sys, "last_value", None), ValueError) and "later_unrelated_err" in str(sys.last_value)
+    for _a in ("last_exc", "last_value", "last_traceback", "last_type"):
+        if hasattr(sys, _a):
+            delattr(sys, _a)
+    m.destroy()
+_run_p5_extra()
+gc.collect()
+assert_next_mainloop_clean()
+worker_gc()
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 5. NEON-R44-6 P9 (kills M14) & P9b (kills M15): Double SystemExit inside Button.invoke() in App.close() & App.__exit__()
+def _run_p9_m14():
+    r = orig_tk()
+    lk = SimLink(clock=ManualClock())
+    lk.close = lambda: (_ for _ in ()).throw(SystemExit(77))
+    app = app_main.App(r, HandClient(lk), lk)
+    orig_fc = app_main.App._finish_close
+    def _fc_se(self, st):
+        orig_fc(self, st)
+        raise SystemExit(99)
+    app_main.App._finish_close = _fc_se
+    try:
+        tk.Button(r, command=app.close).invoke()
+    finally:
+        app_main.App._finish_close = orig_fc
+_run_p9_m14()
+assert_next_mainloop_clean()
+worker_gc()
+assert live_tk_and_app() == [], live_tk_and_app()
+
+def _run_p9b_m15():
+    r = orig_tk()
+    lk = SimLink(clock=ManualClock())
+    app = app_main.App(r, HandClient(lk), lk)
+    orig_cls = app.close
+    app.close = lambda: (orig_cls(), (_ for _ in ()).throw(SystemExit(78)))
+    orig_fe = app_main.App._finish_exit
+    def _fe_se(self, st, exc, tb):
+        orig_fe(self, st, exc, tb)
+        raise SystemExit(99)
+    app_main.App._finish_exit = _fe_se
+    def _cb():
+        with app:
+            pass
+    try:
+        tk.Button(r, command=_cb).invoke()
+    finally:
+        app_main.App._finish_exit = orig_fe
+_run_p9b_m15()
+assert_next_mainloop_clean()
+worker_gc()
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# 6. NEON-R44-5 P6: SerialLink.close() pre-loop KeyboardInterrupt still closes OS fd & latches _closed/ser
+class _FakeOSPortP6:
+    def __init__(self):
+        self.timeout = 0.05
+        self.fd_open = True
+        self.close_calls = 0
+    def reset_input_buffer(self):
+        pass
+    def reset_output_buffer(self):
+        pass
+    def close(self):
+        self.close_calls += 1
+        self.fd_open = False
+
+TOOL = sys.monitoring.PROFILER_ID
+sys.monitoring.use_tool_id(TOOL, "r45_p6")
+try:
+    sc_code = SerialLink.close.__code__
+    sc_src, sc_s = inspect.getsourcelines(SerialLink.close)
+    for needle in ("if self._closed:", "ser = self.ser"):
+        target_ln = next(sc_s + i for i, l in enumerate(sc_src) if needle in l)
+        fired = [0]
+        def _on_line_p6(code, ln, _tln=target_ln, _f=fired):
+            if code is sc_code and ln == _tln and _f[0] == 0:
+                _f[0] = 1
+                raise KeyboardInterrupt("ki_p6_preloop")
+        p6 = _FakeOSPortP6()
+        with mock.patch.object(serial, "Serial", lambda *a, **k: p6), mock.patch("time.sleep"):
+            lk6 = SerialLink("/dev/null", timeout_s=0.05)
+        sys.monitoring.register_callback(TOOL, sys.monitoring.events.LINE, _on_line_p6)
+        sys.monitoring.set_local_events(TOOL, sc_code, sys.monitoring.events.LINE)
+        caught_6 = []
+        try:
+            lk6.close()
+        except KeyboardInterrupt as exc:
+            caught_6.append(exc)
+        finally:
+            sys.monitoring.set_local_events(TOOL, sc_code, 0)
+        assert fired == [1] and len(caught_6) == 1, (needle, fired, caught_6)
+        assert p6.close_calls == 1 and p6.fd_open is False and lk6._closed is True and lk6.ser is None, (
+            needle, p6.close_calls, p6.fd_open, lk6._closed, lk6.ser,
+        )
+finally:
+    sys.monitoring.free_tool_id(TOOL)
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=240,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert "Tcl_AsyncDelete" not in res.stderr and "Fatal Python error" not in res.stderr, res.stderr
     assert "Tcl_AsyncDelete" not in res.stderr and "Fatal Python error" not in res.stderr, res.stderr
