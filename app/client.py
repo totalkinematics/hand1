@@ -230,27 +230,45 @@ class SerialLink:
             self._close_ser_best_effort()
             raise
 
-    def _close_ser_best_effort(self) -> None:
-        ser = self.ser
-        if ser is None:
-            self._closed = True
-            return
-        serial_errors = self._serial_errors
-        for attempt in range(2):
+    def _close_ser_best_effort(self, *, _again: bool = True) -> None:
+        try:
+            ser = self.ser
+            if ser is None:
+                self._closed = True
+                return
+            serial_errors = self._serial_errors
+            closed = False
             try:
-                ser.close()
-                self._closed = True
-                self.ser = None
-                return
-            except serial_errors:
-                self._closed = True
-                self.ser = None
-                return
-            except Exception:  # noqa: BLE001
-                return
-            except BaseException:  # noqa: BLE001 - retry ser.close() once on KI/SystemExit
-                if attempt == 1:
-                    return
+                for attempt in range(2):
+                    try:
+                        ser.close()
+                        closed = True
+                        return
+                    except serial_errors:
+                        closed = True
+                        return
+                    except Exception:  # noqa: BLE001
+                        return
+                    except BaseException:  # noqa: BLE001 - retry ser.close() once on KI/SystemExit
+                        if attempt == 1:
+                            return
+            finally:
+                try:
+                    if closed:
+                        self._closed = True
+                        self.ser = None
+                except BaseException:
+                    if closed:
+                        self._closed = True
+                        self.ser = None
+                    raise
+        except BaseException:
+            if _again:
+                try:
+                    self._close_ser_best_effort(_again=False)
+                except BaseException:  # noqa: BLE001, S110 - best-effort cleanup before re-raising
+                    pass
+            raise
 
     def poll(self) -> None:
         pass
@@ -430,30 +448,38 @@ class SerialLink:
         serial_errors = self._serial_errors
         first_exc: BaseException | None = None
         closed = False
-        for attempt in range(2):
-            try:
-                ser.close()
-                closed = True
-                break
-            except serial_errors as exc:
-                closed = True
-                if first_exc is None:
-                    err = LinkError(f"close failed: {exc}")
-                    err.__cause__ = exc
-                    first_exc = err
-                break
-            except Exception as exc:  # noqa: BLE001 - propagate non-serial Exception after leaving ser retryable
-                if first_exc is None:
-                    first_exc = exc
-                break
-            except BaseException as exc:  # noqa: BLE001 - retry ser.close() once on KI/SystemExit before re-raising
-                if first_exc is None:
-                    first_exc = exc
-                if attempt == 1:
+        try:
+            for attempt in range(2):
+                try:
+                    ser.close()
+                    closed = True
                     break
-        if closed:
-            self._closed = True
-            self.ser = None
+                except serial_errors as exc:
+                    closed = True
+                    if first_exc is None:
+                        err = LinkError(f"close failed: {exc}")
+                        err.__cause__ = exc
+                        first_exc = err
+                    break
+                except Exception as exc:  # noqa: BLE001 - propagate non-serial Exception after leaving ser retryable
+                    if first_exc is None:
+                        first_exc = exc
+                    break
+                except BaseException as exc:  # noqa: BLE001 - retry ser.close() once on KI/SystemExit before re-raising
+                    if first_exc is None:
+                        first_exc = exc
+                    if attempt == 1:
+                        break
+        finally:
+            try:
+                if closed:
+                    self._closed = True
+                    self.ser = None
+            except BaseException:
+                if closed:
+                    self._closed = True
+                    self.ser = None
+                raise
         if first_exc is not None:
             raise first_exc
 
