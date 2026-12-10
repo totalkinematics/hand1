@@ -167,6 +167,7 @@ def _text(x: float, y: float, text: str, size: float = 2.5, anchor: str = "start
     edge = f' stroke="#fff" stroke-width="{_fmt(0.9 * PX)}" stroke-linejoin="round" paint-order="stroke"' if halo else ""
     return (
         f'<text x="{_fmt(x)}" y="{_fmt(y)}" font-family="{FONT}" font-size="{_fmt(size * PX)}" font-weight="{weight}" '
+        f'style="font-variant-ligatures:none;font-feature-settings:\'liga\' 0,\'clig\' 0" '
         f'text-anchor="{anchor}" fill="{R.INK}"{edge}>{html.escape(text)}</text>'
     )
 

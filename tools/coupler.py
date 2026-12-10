@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,17 +41,44 @@ def _segment_distance(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
     return float(np.linalg.norm(a + t * ab - p))
 
 
-def search(chain: str, seed: int = 2) -> tuple[tuple[float, float, float, float], float]:
-    """Best (radius, angle, yB, zB) for a chain, and its largest tracking error in degrees."""
+def _validate_chain(chain: str) -> None:
+    if chain not in coupler.CHAINS:
+        raise ValueError(f"unknown coupler chain {chain!r}; expected one of {coupler.CHAINS}")
+
+
+def evaluate(chain: str, params: Sequence[float]) -> tuple[float, float, bool]:
+    """Evaluate (radius, angle, yB, zB) for `chain`: returns (worst_error_deg, penalty_mm, closes).
+    If the 4-bar linkage cannot close somewhere over its range, returns (inf, inf, False)."""
+    _validate_chain(chain)
+    radius, alpha, yb, zb = (float(v) for v in params)
     lengths = P.FINGER_LENGTHS[chain]
     ground = lengths[1]
-    _, t_first = section(chain, lengths[0])
-    _, t_tip = section(chain, lengths[0] + lengths[1])
     now = coupler.linkage(chain)
     angles = np.linspace(0.0, now.hi, 51)
     bar = P.COUPLER_BAR_W / 2
     clear_first = P.BEARING_AXLE_D / 2 + GAP + bar
     clear_second = P.PIVOT_PIN_DIAMETER / 2 + GAP + bar
+    a0 = (radius * math.sin(math.radians(alpha)), radius * math.cos(math.radians(alpha)))
+    k = coupler.Linkage(chain, now.joint, now.hi, now.ratio, ground, a0, (yb, zb), math.hypot(a0[0] - yb, a0[1] - ground - zb))
+    worst, penalty = 0.0, 0.0
+    try:
+        for t in angles:
+            worst = max(worst, abs(k.dip(float(t)) - k.ratio * float(t)))
+            a, b = (np.array(v) for v in k.pivots(float(t)))
+            penalty += max(0.0, clear_first - _segment_distance(np.zeros(2), a, b))
+            penalty += max(0.0, clear_second - _segment_distance(np.array((0.0, ground)), a, b))
+    except ValueError:  # the linkage cannot close somewhere in the range
+        return math.inf, math.inf, False
+    return worst, penalty, True
+
+
+def search(chain: str, seed: int = 2) -> tuple[tuple[float, float, float, float], float, float]:
+    """Best (radius, angle, yB, zB) for a chain, its largest tracking error in degrees,
+    and its clearance penalty in mm (both inf if the linkage cannot close)."""
+    _validate_chain(chain)
+    lengths = P.FINGER_LENGTHS[chain]
+    _, t_first = section(chain, lengths[0])
+    _, t_tip = section(chain, lengths[0] + lengths[1])
     wall = P.MIN_WALL - P.NOZZLE
     z_min = P.TONGUE_R_PIN + P.CLEARANCE + P.PIVOT_PIN_DIAMETER / 2 + 2 * P.NOZZLE
     bounds = [
@@ -61,34 +89,45 @@ def search(chain: str, seed: int = 2) -> tuple[tuple[float, float, float, float]
     ]
 
     def cost(x: np.ndarray) -> float:
-        radius, alpha, yb, zb = x
-        a0 = (radius * math.sin(math.radians(alpha)), radius * math.cos(math.radians(alpha)))
-        k = coupler.Linkage(chain, now.joint, now.hi, now.ratio, ground, a0, (yb, zb), math.hypot(a0[0] - yb, a0[1] - ground - zb))
-        worst, penalty = 0.0, 0.0
-        try:
-            for t in angles:
-                worst = max(worst, abs(k.dip(float(t)) - k.ratio * float(t)))
-                a, b = (np.array(v) for v in k.pivots(float(t)))
-                penalty += max(0.0, clear_first - _segment_distance(np.zeros(2), a, b))
-                penalty += max(0.0, clear_second - _segment_distance(np.array((0.0, ground)), a, b))
-        except ValueError:  # the linkage cannot close somewhere in the range
+        worst, penalty, closes = evaluate(chain, x)
+        if not closes:
             return 1e3
         return worst + 50.0 * penalty
 
     result = differential_evolution(cost, bounds, seed=seed, tol=1e-8, maxiter=600, popsize=40)
-    return tuple(float(v) for v in result.x), float(result.fun)
+    params = tuple(float(v) for v in result.x)
+    worst, penalty, _ = evaluate(chain, params)
+    return params, worst, penalty
 
 
 def main(argv: list[str] | None = None) -> int:
     chains = (argv if argv is not None else sys.argv[1:]) or list(coupler.CHAINS)
+    bad = [c for c in chains if c not in coupler.CHAINS]
+    if bad:
+        print(f"unknown coupler chain(s): {', '.join(bad)}; expected subset of {', '.join(coupler.CHAINS)}", file=sys.stderr)
+        return 2
+    ok = True
     for chain in chains:
-        (radius, alpha, yb, zb), err = search(chain)
+        (radius, alpha, yb, zb), err, penalty = search(chain)
         k = coupler.linkage(chain)
+        if not math.isfinite(err) or not math.isfinite(penalty):
+            print(f"INFEASIBLE coupler for {chain}: linkage cannot close over its range", file=sys.stderr)
+            ok = False
+            continue
+        if penalty > 1e-9 or err > P.COUPLER_MAX_ERROR_DEG:
+            print(
+                f"INFEASIBLE coupler for {chain}: worst error {err:.2f} deg (limit {P.COUPLER_MAX_ERROR_DEG:.2f} deg), "
+                f"clearance penalty {penalty:.4f} mm",
+                file=sys.stderr,
+            )
+            ok = False
+            continue
         print(
-            f"{chain:7s} found A = ({radius:.2f} mm, {alpha:.1f} deg), B = ({yb:.2f}, {zb:.2f}) mm, worst error {err:.2f} deg | "
+            f"{chain:7s} found A = ({radius:.2f} mm, {alpha:.1f} deg), B = ({yb:.2f}, {zb:.2f}) mm, "
+            f"worst error {err:.2f} deg, penalty {penalty:.4f} mm | "
             f"parameters {P.COUPLER[chain]}, link {k.length:.2f} mm, worst error {k.worst_error()[0]:.2f} deg at {k.worst_error()[1]:.0f} deg"
         )
-    return 0
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

@@ -1054,11 +1054,11 @@ def _norm_prose(text: str) -> str:
 
 _HTML_SKIP_BLOCKS_RE = re.compile(r"<(style|script|svg)\b[^>]*>.*?</\1>|<!--.*?-->", re.I | re.S)
 _HTML_BLOCK_TAG_RE = re.compile(
-    r"</?(?:p|div|li|ul|ol|tr|table|thead|tbody|tfoot|h[1-6]|section|article|header|footer|pre|blockquote|hr|dt|dd)\b[^>]*>",
+    r"</?(?:p|div|li|ul|ol|tr|td|th|br|table|thead|tbody|tfoot|h[1-6]|section|article|header|footer|pre|blockquote|hr|dt|dd)\b[^>]*>",
     re.I,
 )
 _HTML_INLINE_TAG_RE = re.compile(
-    r"</?(?:span|b|strong|i|em|code|a|u|s|sub|sup|small|mark|abbr)\b[^>]*>",
+    r"</?(?:span|b|strong|i|em|code|a|u|s|sub|sup|small|mark|abbr|wbr)\b[^>]*>",
     re.I,
 )
 _HTML_ANY_TAG_RE = re.compile(r"<[^>]+>")
@@ -1185,10 +1185,32 @@ def test_stale_window_count_guard_true_positives_and_negatives():
         "<p>Check all 15 widened <span style='white-space:nowrap'>43 &times; 27 mm</span> "
         "(<span style='white-space:nowrap'>0&ndash;9&deg;</span>) shell windows</p>",
         "<p>Check all 15 <span style='white-space:nowrap;color:#000'>bolted</span> shell windows</p>",
+        # NEON-R24-1: raw HTML &lt; prose spans must not be eaten by <[^>]+>, and <wbr> unwraps inline
+        "<p>hold &lt; 45 MPa; check all 15 bolted forearm shell windows</p><p>done</p>",
+        "<p>play (&lt; 2&deg; across all 15 widened 43 &times; 27 mm forearm shell windows)</p><br>",
+        "<pre>while time.monotonic() &lt; end:</pre><p>through all 15 shell windows.</p><div class=meta><b>Tools</b></div>",
+        "<p>Check all 15 bolted shell win<wbr>dows</p>",
+        "<p>Check all 15 forearm_<wbr>shell windows</p>",
     )
     for html_phrase in html_true_positives:
         assert _find_stale_window_counts(html_phrase, n_spools=n_mg_spools, is_html=True), (
             f"stale-window HTML guard missed true positive: {html_phrase!r}"
+        )
+
+    # NEON-R24-1: Verify raw guide HTML preserves Step 68 ("through the shell windows.") past earlier &lt;
+    # entities and catches injected 15-window mutations in Step 68 and after &lt; prose spans.
+    guide_raw = (DOCS / "guide" / "hand1-build-guide.html").read_text()
+    stripped_guide = _strip_html_text(guide_raw)
+    assert "through the shell windows." in stripped_guide, "NEON-R24-1: Step 68 shell-windows prose was stripped"
+    for needle, replacement in (
+        ("through the shell windows.", "through all 15 shell windows."),
+        ("&lt; 45 MPa", "&lt; 45 MPa; check all 15 bolted forearm shell windows"),
+        ("&lt; 2°", "&lt; 2° across all 15 widened 43 × 27 mm forearm shell windows"),
+    ):
+        assert needle in guide_raw, f"guide HTML missing anchor {needle!r}"
+        mutated = guide_raw.replace(needle, replacement, 1)
+        assert _find_stale_window_counts(mutated, n_spools=n_mg_spools, is_html=True), (
+            f"NEON-R24-1: stale-window HTML guard missed mutation on {needle!r}"
         )
 
     true_negatives = (
@@ -1222,6 +1244,11 @@ def test_stale_window_count_guard_true_positives_and_negatives():
         "<p>Check all 8 widened <span style='white-space:nowrap'>43 &times; 27 mm</span> "
         "shell windows (serving the 15 spools).</p>",
         "<style>.p15 { width: 15px; } /* 15 shell windows */</style><p>8 shell windows</p>",
+        # NEON-R24-1: td, th, and br act as clause boundaries so adjacent cells never merge into false positives
+        "<table><tr><td>15 servos</td><td>43 &times; 27 mm shell windows</td></tr></table>",
+        "<table><tr><th>15 servos</th><th>shell windows</th></tr></table>",
+        "<p>15 servos<br>shell windows</p>",
+        "<p>15 servos<br/>43 &times; 27 mm shell windows</p>",
     )
     for html_phrase in html_true_negatives:
         hits = _find_stale_window_counts(html_phrase, n_spools=n_mg_spools, is_html=True)
@@ -1399,6 +1426,8 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     pdf_decoded_text = "".join(pdf_decoded_chunks)
     assert "wrist_pitch_spool" in pdf_decoded_text, "PDF ToUnicode decode failed to read Print Plan text"
     assert "`" not in pdf_decoded_text, f"NEON-R20-2: literal backtick(s) leaked into rendered PDF text ({pdf_decoded_text.count('`')})"
+    pdf_ligatures = [ch for ch in pdf_decoded_text if 0xFB00 <= ord(ch) <= 0xFB06]
+    assert not pdf_ligatures, f"OPUS-R24-8: PDF text layer contains {len(pdf_ligatures)} ligature glyph(s): {sorted(set(pdf_ligatures))}"
 
     # 3. docs/decisions.md M14, M17, M21, L2, L4 and docs/calibration.md pinned to live CAD
     rows = {ln.split("|")[1].strip(): ln for ln in (DOCS / "decisions.md").read_text().splitlines() if ln.startswith("| ")}
@@ -1471,9 +1500,9 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
         assert not stale_hits, (
             f"OPUS-R20-3/OPUS-R21-2/NEON-R22-2/CARBON-R22-2/OPUS-R22-F2: stale {n_mg_spools}-window count in {check_path.relative_to(ROOT)}: {stale_hits}"
         )
-    guide_stale_hits = _find_stale_window_counts(guide_text, n_spools=n_mg_spools, is_html=True)
+    guide_stale_hits = _find_stale_window_counts(guide_raw, n_spools=n_mg_spools, is_html=True)
     assert not guide_stale_hits, (
-        f"OPUS-R20-3/OPUS-R21-2/NEON-R22-2/CARBON-R22-2/OPUS-R22-F2: stale {n_mg_spools}-window count in guide HTML: {guide_stale_hits}"
+        f"OPUS-R20-3/OPUS-R21-2/NEON-R22-2/CARBON-R22-2/OPUS-R22-F2/NEON-R24-1: stale {n_mg_spools}-window count in guide HTML: {guide_stale_hits}"
     )
 
     wy = L.wrist_load("wrist_yaw", sheaves=1)
@@ -1506,9 +1535,17 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
         f"NEON-R19-2/OPUS-R20-2: M21 -Y attic spacing {m_attic.group(2)} != live exact seg-seg floor {attic_floors[-1]:.2f}"
     )
 
+    # OPUS-R24-6: Pin M21's attic_need() figure directly to live routes.attic_need()
+    from cad import routes as R
+
+    m_attic_need = re.search(r"`attic_need\(\)` gives (\d+\.\d+)\)", rows["M21"])
+    assert m_attic_need, f"OPUS-R24-6: docs/decisions.md M21 missing attic_need() figure: {rows['M21']}"
+    assert m_attic_need.group(1) == f"{R.attic_need():.2f}", (
+        f"OPUS-R24-6: M21 attic_need() {m_attic_need.group(1)} != live {R.attic_need():.4f}"
+    )
+
     # OPUS-R22-F1 + note (a): Pin M21 liner bend-angle range and PTFE cut/bought totals to live routes & BOM
     from bom import total as BOM
-    from cad import routes as R
 
     live_routes = R.routes()
 

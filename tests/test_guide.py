@@ -420,17 +420,51 @@ def test_committed_pdf_was_printed_from_the_committed_html(committed):
     pdf = G.PDF.read_bytes()
     title = G.pdf_title(pdf)
     want = pages.content_hash(committed)
-    assert re.search(rf"<title>{pages.TITLE} \w+ {want}</title>", committed), "the HTML's own hash is wrong"
-    assert title.endswith(want), f"the PDF was printed from another HTML: {title!r} against {want}"
-    assert data.source_revision()[0] in title
-    n_pages = len(re.findall(r"<div class='?page", committed))
-    assert len(re.findall(rb"/Type\s*/Page\b", pdf)) == n_pages
+    expected_title = G.html_title(committed)
+    assert expected_title == f"{pages.TITLE} {data.source_revision()[0]} {want}", (
+        f"HTML <title> {expected_title!r} does not match expected revision/hash"
+    )
+    assert title == expected_title, f"the PDF was printed from another HTML: {title!r} != {expected_title!r}"
+    n_pages = G.count_pages(committed)
+    assert n_pages > 0 and G.count_pdf_pages(pdf) == n_pages
     assert len(pdf) < 40e6
 
 
+EXPECTED_GUIDE_SOURCES = (
+    "cad",
+    "stl",
+    "bom",
+    "docs/assembly.md",
+    "docs/wiring.md",
+    "docs/calibration.md",
+    "docs/safety.md",
+    "docs/decisions.md",
+    "docs/spec.md",
+    "firmware",
+    "app",
+    "tools/loads.py",
+    "tools/turns.py",
+    "tools/guide",
+    "README.md",
+)
+
+
 def test_cover_names_the_source_revision(committed):
+    """OPUS-R24-7: Assert cover source revision against an independent expected source list
+    that includes tools/guide/ (and excludes generated docs/guide/)."""
+    assert set(data.SOURCES) == set(EXPECTED_GUIDE_SOURCES), (
+        f"tools/guide/data.SOURCES drifted: {sorted(set(data.SOURCES) ^ set(EXPECTED_GUIDE_SOURCES))}"
+    )
+    assert "tools/guide" in data.SOURCES and "docs/guide" not in data.SOURCES
     sha, date = data.source_revision()
-    head = subprocess.run(["git", "log", "-1", "--format=%h %cs", "--", *data.SOURCES], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    head = subprocess.run(
+        ["git", "log", "-1", "--format=%h %cs", "--", *EXPECTED_GUIDE_SOURCES],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
     assert head.stdout.split() == [sha, date]
     assert f"at <b>{sha}</b>, {date}" in committed
 
@@ -1220,7 +1254,37 @@ def test_print_pdf_retries_into_fresh_temp_and_never_accepts_stale_pdf(tmp_path,
     assert len(calls) == 2 and pdf_file.read_bytes() == stale_bytes
     assert sorted(p.name for p in tmp_path.iterdir()) == ["guide.html", "guide.pdf"]
 
-    # (e) NEON-R23-3 / CARBON-R23-1: relative Path arguments resolve cleanly to file:// URI
+    # (e) OPUS-R24-4 (M3): reject truncated PDF (%PDF- header present, missing %%EOF)
+    pdf_file.write_bytes(stale_bytes)
+    calls.clear()
+    truncated_bytes = b"%PDF-1.4\n/Title (truncated)\n"
+
+    def fake_truncated_then_ok(cmd, **_kw):
+        out = _pdf_arg(cmd)
+        calls.append(out)
+        out.write_bytes(truncated_bytes if len(calls) == 1 else fresh_bytes)
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_truncated_then_ok)
+    G.print_pdf(html_file, pdf_file)
+    assert len(calls) == 2 and pdf_file.read_bytes() == fresh_bytes
+
+    pdf_file.write_bytes(stale_bytes)
+    calls.clear()
+
+    def fake_all_truncated(cmd, **_kw):
+        out = _pdf_arg(cmd)
+        calls.append(out)
+        out.write_bytes(truncated_bytes)
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(G.subprocess, "run", fake_all_truncated)
+    with pytest.raises(RuntimeError, match="without producing a valid PDF"):
+        G.print_pdf(html_file, pdf_file)
+    assert len(calls) == 2 and pdf_file.read_bytes() == stale_bytes
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["guide.html", "guide.pdf"]
+
+    # (f) NEON-R23-3 / CARBON-R23-1: relative Path arguments resolve cleanly to file:// URI
     monkeypatch.chdir(tmp_path)
     seen_uris: list[str] = []
 
@@ -1331,6 +1395,12 @@ def test_measure_retries_empty_dom_and_nonzero_exit(tmp_path, monkeypatch):
         '[["p1", "bad", [40.0]]]',
         '[["p1", -2.5, "bad"]]',
         '[["p1", -2.5, [false]]]',
+        # OPUS-R24-4 (M5): reject non-finite JSON numbers (NaN/Infinity) in overflow or step heights
+        '[["p1", NaN, [40.0]]]',
+        '[["p1", Infinity, [40.0]]]',
+        '[["p1", -Infinity, [40.0]]]',
+        '[["p1", -2.5, [NaN]]]',
+        '[["p1", -2.5, [Infinity]]]',
     ):
         calls = 0
 
@@ -1382,3 +1452,125 @@ def test_measure_retries_empty_dom_and_nonzero_exit(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(G.subprocess, "run", lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, good_dom, ""))
     assert G.measure(Path("guide.html")) == [("p1", -2.5, [40.0])]
+
+
+def test_pdf_title_and_count_pages_parsers():
+    """OPUS-R24-2 & NEON-R24-I1: pdf_title() decodes ISO 32000-1 literal (balanced parens, escapes,
+    octal) and hex strings cleanly, and count_pages() ignores HTML comments, <style>, and <script>."""
+    # Literal strings: escaped parens, nested balanced parens, escaped backslash, line continuation
+    assert G.pdf_title(rb"/Title (hand1 build guide \(draft\) 123)") == "hand1 build guide (draft) 123"
+    assert G.pdf_title(rb"/Title (hand1 (v2) guide)") == "hand1 (v2) guide"
+    assert G.pdf_title(rb"/Title (foo\\)") == "foo\\"
+    assert G.pdf_title(b"/Title (hand1 \\\nbuild guide)") == "hand1 build guide"
+    # Octal escapes: UTF-16BE BOM and Latin-1 accented characters
+    assert G.pdf_title(rb"/Title (\376\377\000h\000i)") == "hi"
+    assert G.pdf_title(rb"/Title (caf\351)") == "café"
+    # Hex strings: Skia UTF-16BE, embedded whitespace, odd nibble right-padded with 0
+    assert G.pdf_title(rb"/Title <FEFF00680069>") == "hi"
+    assert G.pdf_title(rb"/Title<FE FF 0068 0069>") == "hi"
+    assert G.pdf_title(rb"/Title <414>") == "A@"
+    # UTF-8 BOM text string (PDF 2.0)
+    assert G.pdf_title(rb"/Title (\357\273\277hand1 \342\200\224 guide)") == "hand1 — guide"
+    # Missing, prefix-colliding, or malformed titles fail closed to empty string
+    assert G.pdf_title(b"%PDF-1.4\n%%EOF\n") == ""
+    assert G.pdf_title(rb"/TitleOther (wrong)") == ""
+    assert G.pdf_title(rb"/Title (unterminated") == ""
+    assert G.pdf_title(rb"/Title <ZZZZ>") == ""
+
+    # count_pages() ignores comments, style, and script, and matches case-insensitively
+    sample_html = (
+        "<html><head><title>hand1 &amp; test</title>"
+        "<style>/* <div class=page> */</style>"
+        "<script>const x = '<div class=\"page\">';</script></head><body>"
+        "<!-- <div class=page id=p0></div> -->"
+        "<div class=page id=p1></div>"
+        "<DIV CLASS='cover page' id=p2></DIV>"
+        "<div class=pages></div>"
+        "</body></html>"
+    )
+    assert G.count_pages(sample_html) == 2
+    assert G.html_title(sample_html) == "hand1 & test"
+
+
+def test_guide_main_validates_overflow_title_page_count_and_writes_pdf_atomically(tmp_path, monkeypatch, capsys):
+    """OPUS-R24-3 & NEON-R24-I1: main() reuses count_pages(), enforces overflow guard (M9), exact
+    PDF /Title == HTML <title> (M8), and exact PDF page count == count_pages(), and stages the PDF
+    atomically so a failed check never overwrites an existing PDF or leaves temp staging files."""
+    out_dir = tmp_path / "docs" / "guide"
+    img_dir = out_dir / "img"
+    img_dir.mkdir(parents=True)
+    html_path = out_dir / "hand1-build-guide.html"
+    pdf_path = out_dir / "hand1-build-guide.pdf"
+    (img_dir / "obsolete.svg").write_text("<svg/>")
+
+    raw_doc = (
+        f"<!doctype html><html><head><title>{pages.TITLE} abc1234 {pages.HASH_SLOT}</title></head>"
+        "<body><!-- <div class=page> -->"
+        "<div class='page cover' id=p1></div><div class=page id=p2></div></body></html>"
+    )
+    stamped_doc = pages.stamp(raw_doc)
+    want = pages.content_hash(stamped_doc)
+    expected_title = G.html_title(stamped_doc)
+    assert expected_title == f"{pages.TITLE} abc1234 {want}"
+
+    class _FakeFig:
+        def write(self) -> bool:
+            (img_dir / "keep.svg").write_text("<svg/>")
+            return True
+
+    monkeypatch.setattr(G, "OUT", out_dir)
+    monkeypatch.setattr(G, "HTML", html_path)
+    monkeypatch.setattr(G, "PDF", pdf_path)
+    monkeypatch.setattr(G.pages.D, "ROOT", tmp_path)
+    monkeypatch.setattr(G.pages, "build", lambda: (stamped_doc, {"keep": _FakeFig()}))
+
+    # (a) --no-pdf writes HTML and figures, prunes stale SVGs, prints count_pages(), skips PDF
+    assert G.main(["--no-pdf"]) == 0
+    out_text = capsys.readouterr().out
+    assert "2 pages, 1 pictures (1 rendered)" in out_text
+    assert html_path.read_text() == stamped_doc
+    assert sorted(p.name for p in img_dir.iterdir()) == ["keep.svg"]
+    assert not pdf_path.exists()
+
+    # (b) Overflow detected (kills M9): returns 1, prints stderr, never calls print_pdf or touches PDF
+    stale_pdf = b"%PDF-1.4\n/Title (old)\n/Type /Page\n/Type /Page\n%%EOF\n"
+    pdf_path.write_bytes(stale_pdf)
+    called_print = False
+
+    def fail_if_print(*_a, **_kw):
+        nonlocal called_print
+        called_print = True
+
+    monkeypatch.setattr(G, "measure", lambda _p: [("p1", -1.5, []), ("p2", 0.6, [])])
+    monkeypatch.setattr(G, "print_pdf", fail_if_print)
+    assert G.main([]) == 1
+    assert not called_print
+    assert "p2 by 0.6 mm" in capsys.readouterr().err
+    assert pdf_path.read_bytes() == stale_pdf
+
+    # (c) Substring-only / mismatched PDF /Title (kills M8): returns 1, leaves existing PDF untouched
+    monkeypatch.setattr(G, "measure", lambda _p: [("p1", -1.5, []), ("p2", -2.0, [])])
+    for bad_title in (f"garbage abc1234 {want}", f"{pages.TITLE} abc1234 0000000000000000"):
+        bad_pdf = f"%PDF-1.4\n/Title ({bad_title})\n/Type /Page\n/Type /Page\n%%EOF\n".encode("latin-1")
+        monkeypatch.setattr(G, "print_pdf", lambda _h, dst, _b=bad_pdf: dst.write_bytes(_b))
+        assert G.main([]) == 1
+        assert "does not match" in capsys.readouterr().err
+        assert pdf_path.read_bytes() == stale_pdf
+        assert sorted(p.name for p in out_dir.iterdir()) == ["hand1-build-guide.html", "hand1-build-guide.pdf", "img"]
+
+    # (d) PDF page-count mismatch: returns 1, leaves existing PDF untouched, cleans up staging dir
+    wrong_pages_pdf = f"%PDF-1.4\n/Title ({expected_title})\n/Type /Page\n%%EOF\n".encode("latin-1")
+    monkeypatch.setattr(G, "print_pdf", lambda _h, dst: dst.write_bytes(wrong_pages_pdf))
+    assert G.main([]) == 1
+    assert "1 pages, expected 2" in capsys.readouterr().err
+    assert pdf_path.read_bytes() == stale_pdf
+    assert sorted(p.name for p in out_dir.iterdir()) == ["hand1-build-guide.html", "hand1-build-guide.pdf", "img"]
+
+    # (e) Exact title & page count: atomically installs PDF and exits 0 with zero staging leftovers
+    good_pdf = f"%PDF-1.4\n/Title ({expected_title})\n/Type /Page\n/Type /Page\n%%EOF\n".encode("latin-1")
+    monkeypatch.setattr(G, "print_pdf", lambda _h, dst: dst.write_bytes(good_pdf))
+    assert G.main([]) == 0
+    ok_out = capsys.readouterr().out
+    assert "2 pages" in ok_out and f"hash {want}" in ok_out
+    assert pdf_path.read_bytes() == good_pdf
+    assert sorted(p.name for p in out_dir.iterdir()) == ["hand1-build-guide.html", "hand1-build-guide.pdf", "img"]

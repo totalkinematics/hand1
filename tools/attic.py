@@ -48,8 +48,14 @@ def floor_mm(value: float, digits: int = 2) -> float:
     return math.floor(value * scale) / scale
 
 
+def _validate_side(side: int) -> None:
+    if isinstance(side, bool) or side not in (1, -1):
+        raise ValueError(f"side must be 1 or -1, got {side!r}")
+
+
 def plan_score(side: int, plan: Mapping[str, tuple[int, float]] | None = None) -> float:
     """Exact minimum centre-to-centre attic liner gap for `plan` (default: live P.THROAT_PLAN[side])."""
+    _validate_side(side)
     table = P.THROAT_PLAN[side] if plan is None else plan
     seats = [s for s in F.row_seats() if s.side == side and s.joint != "spare"]
     places = F.throat_slots(side)
@@ -76,12 +82,15 @@ def outer_plan(face: "Face") -> dict[int, tuple[int, float]]:
                 score = min(face.pair(a, b) for a, b in itertools.combinations(items, 2))
                 if score > best[0] + 1e-9:
                     best = (score, dict(zip(liners, zip(order, delays))))
+        if best[1] is None:
+            raise ValueError(f"no feasible outer attic plan fits for side={face.side}, col={col}")
         out.update(best[1])
     return out
 
 
 class Face:
     def __init__(self, side: int):
+        _validate_side(side)
         self.side = side
         self.seats = [s for s in F.row_seats() if s.side == side and s.joint != "spare"]
         self.places = F.throat_slots(side)
@@ -129,7 +138,7 @@ class Face:
             trial = dict(plan)
             kind = rng.random()
             a = rng.choice(liners)
-            if kind < 0.45:
+            if kind < 0.45 and len(liners) >= 2:
                 b = rng.choice([x for x in liners if x != a])
                 trial[a], trial[b] = (plan[b][0], plan[a][1]), (plan[a][0], plan[b][1])
             elif kind < 0.7:
@@ -161,6 +170,7 @@ def _int_at_least(minimum: int):
 
 
 def best_plan(side: int, seeds: int, rounds: int, seed0: int = 0) -> tuple[float, dict[str, tuple[int, float]]]:
+    _validate_side(side)
     if seeds < 1:
         raise ValueError(f"seeds must be >= 1, got {seeds}")
     if rounds < 0:
@@ -179,9 +189,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seeds", type=_int_at_least(1), default=12, help="random starts per face (>= 1)")
     ap.add_argument("--rounds", type=_int_at_least(0), default=40000, help="moves tried per start (>= 0)")
     args = ap.parse_args(argv)
+    results = [(side, *best_plan(side, args.seeds, args.rounds)) for side in (1, -1)]
+    infeasible = [(side, score) for side, score, _ in results if score < P.PTFE_TUBE_OD - 1e-6]
+    if infeasible:
+        for side, score in infeasible:
+            detail = (
+                "a liner bend did not fit"
+                if score < 0.0
+                else f"minimum centre-to-centre gap {score:.3f} mm < PTFE_TUBE_OD {P.PTFE_TUBE_OD:.2f} mm"
+            )
+            print(f"INFEASIBLE attic plan for side {side:+d}: {detail}", file=sys.stderr)
+        return 1
     print("THROAT_PLAN = {")
-    for side in (1, -1):
-        score, plan = best_plan(side, args.seeds, args.rounds)
+    for side, score, plan in results:
         print(f"    {side}: {plan},  # liners at least {floor_mm(score):.2f} mm apart, centre to centre")
     print("}")
     return 0

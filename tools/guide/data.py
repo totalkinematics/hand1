@@ -29,7 +29,7 @@ from tools import turns as T
 ROOT = Path(__file__).resolve().parents[2]
 # The guide is generated from these paths. Its cover names the last commit that touched one.
 SOURCES = ("cad", "stl", "bom", "docs/assembly.md", "docs/wiring.md", "docs/calibration.md", "docs/safety.md",
-           "docs/decisions.md", "docs/spec.md", "firmware", "app", "tools/loads.py", "tools/turns.py", "README.md")  # fmt: skip
+           "docs/decisions.md", "docs/spec.md", "firmware", "app", "tools/loads.py", "tools/turns.py", "tools/guide", "README.md")  # fmt: skip
 G = L.G
 
 
