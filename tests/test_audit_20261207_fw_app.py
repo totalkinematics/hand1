@@ -23614,7 +23614,7 @@ def test_r45_toplevel_rce_post_destroy_cw_enter_m14_m15_and_serial_pins() -> Non
         pytest.skip(f"no display for Tk: {exc}")
 
     script = _tk_subprocess_preamble(pin_sigint=True) + """
-import gc, inspect, io, os, signal, sys, threading, time, unittest.mock as mock, numpy as np, serial, tkinter as tk
+import gc, inspect, io, os, signal, sys, threading, time, unittest.mock as mock, weakref, numpy as np, serial, tkinter as tk
 from app import main as app_main
 from app.client import HandClient, ManualClock, SerialLink, SimLink
 from cad import kinematics as K
@@ -23794,10 +23794,16 @@ def _run_multi_rce():
     tok3 = app3._enter_stack[-1][7]
     rref3 = app3._enter_stack[-1][4]
     app4.__enter__()
+    cb_st_34 = app4._enter_stack[-1][6]
     app3.__exit__(None, None, None)
+    w_t3 = weakref.ref(t3)
+    del t3, app3, lk3
+    assert w_t3() is not None, "cyclic t3 should stay uncollected until last holder releases safe RCE"
     assert getattr(m.report_callback_exception, "_hand1_safe_rce", False)
     assert app_main._restore_safe_rce(True, rref3, orig_rce, rce_token=tok3) is False
     assert getattr(m.report_callback_exception, "_hand1_safe_rce", False)
+    cb_st_34["destroy_exc"] = RuntimeError("stale_nl_m17")
+    cb_st_34["destroy_excs"][-1] = RuntimeError("stale_nl_m17_map")
     sentinel_nl = ValueError("nl_sentinel")
     sys.last_value = sentinel_nl
     try:
@@ -23812,10 +23818,15 @@ def _run_multi_rce():
             caught_nl.append(type(exc))
         assert caught_nl == [KeyboardInterrupt]
         assert m.report_callback_exception is orig_rce
+        # Pin M16 & M17 directly BEFORE worker_gc() / m.destroy():
+        assert w_t3() is None, "M16: non-LIFO last-holder app4.__exit__() must collect cyclic t3 on GUI thread"
+        assert cb_st_34["destroy_exc"] is None and cb_st_34["destroy_excs"] == {}, (
+            "M17: non-LIFO last-holder app4.__exit__() must clear shared cb_state destroy_exc(s)", cb_st_34
+        )
     finally:
         if hasattr(sys, "last_value"):
             delattr(sys, "last_value")
-    del m.report_callback_exception
+    del m.report_callback_exception, cb_st_34
     m.destroy()
 _run_multi_rce()
 worker_gc()
@@ -24225,4 +24236,511 @@ finally:
     )
     assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
     assert "Tcl_AsyncDelete" not in res.stderr and "Fatal Python error" not in res.stderr, res.stderr
+
+
+def test_r46_bindtags_stop_ids_one_shot_destroy_exc_and_released_rce_pins() -> None:
+    """Round 46 surgical root-cause regressions & mutation pins:
+    1. NEON-R45-1: _cleanup_destroyed_root() preserves <Destroy> Tcl commands across ALL
+       bindtags (instance, bind_class, bind_all, custom bindtags) across r.destroy(),
+       app.close(), and raw Tcl `destroy .`, with 0 bgerrors, fallback when bindtags fails,
+       and post-destroy cleanup leaving 0 leaked Tk/App objects even on raw `destroy .`.
+    2. NEON-R45-2: _make_safe_callback_exception_handler() respects val._hand1_stop_ids
+       (both mid-enter and line-1 SystemExit aborts) so nested App.__enter__() abort under
+       a shared safe RCE never wipes enclosing caller exception traceback locals.
+    3. NEON-R45-3: _raise_cw_enter_abort() synchronously removes _one_shot_rce on caught
+       RuntimeError, strips stale _one_shot_rce in _install_safe_rce and on subsequent
+       aborts when caller retains the caught error, and never shadows tk.Tk subclass
+       report_callback_exception overrides.
+    4. NEON-R45-4: destroy_exc is isolated per-App so unprotected sibling Apps and
+       simultaneously-entered sibling Apps never cross-contaminate destroy_exc or clobber
+       each other's interrupted flag.
+    5. NEON-R45-5: Non-LIFO released_rce guards (M16, M17, M18, and App._finish_close
+       destroy_exc cleanup) are pinned directly BEFORE worker_gc().
+    """
+    import sys
+
+    tk = pytest.importorskip("tkinter")
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+        del probe
+    except tk.TclError as exc:
+        pytest.skip(f"no display for Tk: {exc}")
+
+    script = _tk_subprocess_preamble(pin_sigint=True) + r"""
+import gc, io, os, signal, sys, threading, weakref, tkinter as tk
+from app import main as app_main
+from app.client import HandClient, ManualClock, SimLink
+
+gc.disable()
+orig_tk = tk.Tk
+for _sname in ("SIGTERM", "SIGHUP"):
+    if hasattr(signal, _sname):
+        signal.signal(getattr(signal, _sname), signal.SIG_DFL)
+
+def worker_gc():
+    err = []
+    def _w():
+        try:
+            gc.collect()
+        except BaseException as exc:
+            err.append(exc)
+    th = threading.Thread(target=_w)
+    th.start()
+    th.join(timeout=10.0)
+    assert not th.is_alive() and not err, err
+
+def live_tk_and_app():
+    return [
+        type(o).__name__
+        for o in gc.get_objects()
+        if issubclass(type(o), (orig_tk, tk.Misc, tk.Variable, tk.Image, app_main.App))
+    ]
+
+def assert_next_mainloop_clean():
+    r = orig_tk()
+    r.after(5, r.quit)
+    r.mainloop()
+    r.destroy()
+
+# ------------------------------------------------------------------------------
+# 1. NEON-R45-1: bind_class("Tk"), bind_all, custom bindtag across all 3 destroy
+#    paths + raw destroy . zero-leak post-destroy cleanup + bindtags-error fallback
+# ------------------------------------------------------------------------------
+for destroy_path in ("r.destroy", "app.close", "raw_destroy"):
+    def _run_r45_1(_dp=destroy_path):
+        r = orig_tk()
+        r.tk.call("set", "::_r46_bg_errs", "")
+        r.tk.call("proc", "bgerror", "msg", "lappend ::_r46_bg_errs $msg")
+        inst_fired, cls_fired, all_fired, cust_fired = [], [], [], []
+        r.bind("<Destroy>", lambda e, _r=r: inst_fired.append(True) if e.widget is _r else None, add="+")
+        r.bind_class("Tk", "<Destroy>", lambda e, _r=r: cls_fired.append(True) if e.widget is _r else None, add="+")
+        r.bind_all("<Destroy>", lambda e, _r=r: all_fired.append(True) if e.widget is _r else None, add="+")
+        r.bind_class("MyCustomTag", "<Destroy>", lambda e, _r=r: cust_fired.append(True) if e.widget is _r else None, add="+")
+        r.bindtags((*r.bindtags(), "MyCustomTag"))
+        lk = SimLink(clock=ManualClock())
+        app = app_main.App(r, HandClient(lk), lk)
+        rtk = r.tk
+        if _dp == "r.destroy":
+            r.destroy()
+        elif _dp == "app.close":
+            app.close()
+        else:
+            r.tk.call("destroy", ".")
+        bg_errs = rtk.splitlist(rtk.call("set", "::_r46_bg_errs"))
+        assert inst_fired == [True], (_dp, inst_fired)
+        assert cls_fired == [True], (_dp, cls_fired)
+        assert all_fired == [True], (_dp, all_fired)
+        assert cust_fired == [True], (_dp, cust_fired)
+        assert bg_errs == (), (_dp, bg_errs)
+    _run_r45_1()
+    worker_gc()
+    assert live_tk_and_app() == [], (destroy_path, live_tk_and_app())
+
+# 1b. Unit pin on _cleanup_destroyed_root() fallback when `bindtags` raises
+class _FakeBindtagsFailTk:
+    def __init__(self):
+        self.deleted = []
+    def call(self, *args):
+        if args[0] == "bindtags":
+            raise tk.TclError("bindtags unavailable")
+        if args == ("bind", ".", "<Destroy>"):
+            return "inst_cmd"
+        if args == ("bind", "Tk", "<Destroy>"):
+            return "cls_cmd"
+        if args == ("bind", "all", "<Destroy>"):
+            return "all_cmd"
+        return ""
+    def splitlist(self, v):
+        return tuple(v)
+    def deletecommand(self, name):
+        self.deleted.append(name)
+
+class _FakeRoot1b:
+    def __init__(self, ftk):
+        self.tk = ftk
+        self._w = "."
+        self._tclCommands = ["tkerror", "exit", "app_destroy", "inst_cmd", "cls_cmd", "all_cmd", "dead_proto"]
+
+ftk = _FakeBindtagsFailTk()
+froot = _FakeRoot1b(ftk)
+app_main._cleanup_destroyed_root(froot, "app_destroy", None)
+assert set(ftk.deleted) == {"app_destroy", "dead_proto"}, ftk.deleted
+assert froot._tclCommands == ["tkerror", "exit", "inst_cmd", "cls_cmd", "all_cmd"], froot._tclCommands
+del ftk, froot
+
+# ------------------------------------------------------------------------------
+# 2. NEON-R45-2: Nested App.__enter__() abort under shared safe RCE respects
+#    val._hand1_stop_ids (both mid-enter and line-1 SystemExit abort)
+# ------------------------------------------------------------------------------
+def _make_caller_ke():
+    secret_local = "MUST_SURVIVE_P1"
+    raise KeyError("caller_after_app1")
+
+for abort_kind in ("mid_enter", "line1_enter"):
+    def _run_r45_2(_ak=abort_kind):
+        m = orig_tk()
+        t1, t2 = tk.Toplevel(m), tk.Toplevel(m)
+        lk1, lk2 = SimLink(clock=ManualClock()), SimLink(clock=ManualClock())
+        app1, app2 = app_main.App(t1, HandClient(lk1), lk1), app_main.App(t2, HandClient(lk2), lk2)
+        orig_isr = app_main._install_safe_rce
+        orig_de = app_main._DeferSignals.__enter__
+        sent = [0]
+        with app1:
+            try:
+                _make_caller_ke()
+            except KeyError as ke:
+                if _ak == "mid_enter":
+                    def _isr_abort(*a, **kw):
+                        res = orig_isr(*a, **kw)
+                        if sent[0] == 0:
+                            sent[0] = 1
+                            os.kill(os.getpid(), signal.SIGTERM)
+                        return res
+                    app_main._install_safe_rce = _isr_abort
+                else:
+                    def _de_abort(self):
+                        if sent[0] == 0:
+                            sent[0] = 1
+                            raise SystemExit(71)
+                        return orig_de(self)
+                    app_main._DeferSignals.__enter__ = _de_abort
+                try:
+                    tk.Button(m, command=lambda: app2.__enter__()).invoke()
+                finally:
+                    app_main._install_safe_rce = orig_isr
+                    app_main._DeferSignals.__enter__ = orig_de
+                tb = ke.__traceback__
+                while tb.tb_next is not None:
+                    tb = tb.tb_next
+                assert tb.tb_frame.f_locals.get("secret_local") == "MUST_SURVIVE_P1", (
+                    _ak, tb.tb_frame.f_locals
+                )
+                del tb
+        assert "report_callback_exception" not in m.__dict__
+        m.destroy()
+    _run_r45_2()
+    assert_next_mainloop_clean()
+    worker_gc()
+    assert live_tk_and_app() == [], (abort_kind, live_tk_and_app())
+
+# ------------------------------------------------------------------------------
+# 3. NEON-R45-3: _one_shot_rce synchronous cleanup on caught RuntimeError,
+#    stale _one_shot_rce stripping in _install_safe_rce and on subsequent abort,
+#    and preserving tk.Tk subclass report_callback_exception overrides
+# ------------------------------------------------------------------------------
+def _run_r45_3():
+    orig_isr = app_main._install_safe_rce
+    sent = [0]
+    def _isr_term(*a, **kw):
+        res = orig_isr(*a, **kw)
+        if sent[0] == 0:
+            sent[0] = 1
+            os.kill(os.getpid(), signal.SIGTERM)
+        return res
+
+    # 3a. Caught & discarded RuntimeError removes _one_shot_rce synchronously
+    m = orig_tk()
+    t1, t2 = tk.Toplevel(m), tk.Toplevel(m)
+    lk1, lk2 = SimLink(clock=ManualClock()), SimLink(clock=ManualClock())
+    app1, app2 = app_main.App(t1, HandClient(lk1), lk1), app_main.App(t2, HandClient(lk2), lk2)
+    sent[0] = 0
+    app_main._install_safe_rce = _isr_term
+    def _cb_discard():
+        try:
+            with app1:
+                pass
+        except RuntimeError:
+            pass
+    try:
+        tk.Button(m, command=_cb_discard).invoke()
+    finally:
+        app_main._install_safe_rce = orig_isr
+    assert "report_callback_exception" not in m.__dict__, m.__dict__
+    with app2:
+        pass
+    assert "report_callback_exception" not in m.__dict__, m.__dict__
+
+    # 3b. Retained RuntimeError object + subsequent with app4 strips stale _one_shot_rce
+    t3, t4 = tk.Toplevel(m), tk.Toplevel(m)
+    lk3, lk4 = SimLink(clock=ManualClock()), SimLink(clock=ManualClock())
+    app3, app4 = app_main.App(t3, HandClient(lk3), lk3), app_main.App(t4, HandClient(lk4), lk4)
+    sent[0] = 0
+    app_main._install_safe_rce = _isr_term
+    retained = []
+    def _cb_retain():
+        try:
+            with app3:
+                pass
+        except RuntimeError as e:
+            retained.append(e)
+    try:
+        tk.Button(m, command=_cb_retain).invoke()
+    finally:
+        app_main._install_safe_rce = orig_isr
+    assert len(retained) == 1
+    assert getattr(m.__dict__.get("report_callback_exception"), "_hand1_one_shot_rce", False)
+    with app4:
+        pass
+    assert "report_callback_exception" not in m.__dict__, m.__dict__
+    retained.clear()
+
+    # 3c. Retained RuntimeError object + subsequent line-1 uncaught abort on already-closed app6 replaces stale _one_shot_rce
+    t5, t6 = tk.Toplevel(m), tk.Toplevel(m)
+    lk5, lk6 = SimLink(clock=ManualClock()), SimLink(clock=ManualClock())
+    app5, app6 = app_main.App(t5, HandClient(lk5), lk5), app_main.App(t6, HandClient(lk6), lk6)
+    app6.close()
+    sent[0] = 0
+    app_main._install_safe_rce = _isr_term
+    retained2 = []
+    def _cb_retain2():
+        try:
+            with app5:
+                pass
+        except RuntimeError as e:
+            retained2.append(e)
+    try:
+        tk.Button(m, command=_cb_retain2).invoke()
+    finally:
+        app_main._install_safe_rce = orig_isr
+    assert len(retained2) == 1
+    assert getattr(m.__dict__.get("report_callback_exception"), "_hand1_one_shot_rce", False)
+    sentinel_3c = ValueError("r46_3c_sentinel")
+    sys.last_value = sys.last_exc = sentinel_3c
+    sys.last_type = ValueError
+    sys.last_traceback = None
+    orig_de3 = app_main._DeferSignals.__enter__
+    fired_3c = [0]
+    def _de_line1_3c(self):
+        if fired_3c[0] == 0:
+            fired_3c[0] = 1
+            raise SystemExit(72)
+        return orig_de3(self)
+    app_main._DeferSignals.__enter__ = _de_line1_3c
+    try:
+        tk.Button(m, command=lambda: app6.__enter__()).invoke()
+    finally:
+        app_main._DeferSignals.__enter__ = orig_de3
+    assert fired_3c == [1]
+    assert sys.last_value is sentinel_3c and sys.last_exc is sentinel_3c, sys.last_value
+    assert "report_callback_exception" not in m.__dict__, m.__dict__
+    for _a in ("last_exc", "last_value", "last_traceback", "last_type"):
+        if hasattr(sys, _a):
+            delattr(sys, _a)
+    retained2.clear()
+    m.destroy()
+
+    # 3d. tk.Tk subclass report_callback_exception override is NEVER shadowed
+    custom_calls = []
+    class _CustomSubTk(orig_tk):
+        def report_callback_exception(self, exc, val, tb):
+            custom_calls.append((exc, str(val)))
+    cm = _CustomSubTk()
+    ct = tk.Toplevel(cm)
+    clk = SimLink(clock=ManualClock())
+    capp = app_main.App(ct, HandClient(clk), clk)
+    sent[0] = 0
+    app_main._install_safe_rce = _isr_term
+    try:
+        tk.Button(cm, command=lambda: capp.__enter__()).invoke()
+    finally:
+        app_main._install_safe_rce = orig_isr
+    assert len(custom_calls) == 1 and custom_calls[0][0] is app_main._EnterAbortError, custom_calls
+    assert "report_callback_exception" not in cm.__dict__, cm.__dict__
+    cm.destroy()
+_run_r45_3()
+assert_next_mainloop_clean()
+worker_gc()
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# ------------------------------------------------------------------------------
+# 4. NEON-R45-4: Per-App destroy_exc isolation (unprotected sibling, root-vs-
+#    Toplevel unprotected, both-entered non-LIFO, interrupted preservation, and
+#    per-App slot cleanup on intermediate exit)
+# ------------------------------------------------------------------------------
+def _run_r45_4():
+    # 4a. Unprotected sibling app2 fails during with app1 -> error reported via RCE (never swallowed), app1 exits cleanly
+    m = orig_tk()
+    t1, t2 = tk.Toplevel(m), tk.Toplevel(m)
+    lk1, lk2 = SimLink(clock=ManualClock()), SimLink(clock=ManualClock())
+    app1, app2 = app_main.App(t1, HandClient(lk1), lk1), app_main.App(t2, HandClient(lk2), lk2)
+    orig_ct2 = app2._cancel_tick
+    app2._cancel_tick = lambda: (orig_ct2(), (_ for _ in ()).throw(RuntimeError("app2_unprotected_boom")))
+    buf_4a = io.StringIO()
+    orig_err = sys.stderr
+    sys.stderr = buf_4a
+    try:
+        with app1:
+            cb_st_4a = app1._enter_stack[-1][6]
+            t2.destroy()
+            assert cb_st_4a["destroy_excs"] == {} and cb_st_4a["destroy_exc"] is None, cb_st_4a
+            assert cb_st_4a["had_exc"] is True, cb_st_4a
+    finally:
+        sys.stderr = orig_err
+        app2._cancel_tick = orig_ct2
+    assert "app2_unprotected_boom" in buf_4a.getvalue(), buf_4a.getvalue()
+    app2.close()
+    assert "report_callback_exception" not in m.__dict__
+    m.destroy()
+
+    # 4b. Unprotected App on master Tk (cur_root is rce_root) while Toplevel app_t holds RCE
+    m = orig_tk()
+    t = tk.Toplevel(m)
+    lkm, lkt = SimLink(clock=ManualClock()), SimLink(clock=ManualClock())
+    app_m, app_t = app_main.App(m, HandClient(lkm), lkm), app_main.App(t, HandClient(lkt), lkt)
+    orig_ctm = app_m._cancel_tick
+    app_m._cancel_tick = lambda: (orig_ctm(), (_ for _ in ()).throw(RuntimeError("root_unprotected_boom")))
+    buf_4b = io.StringIO()
+    orig_err = sys.stderr
+    sys.stderr = buf_4b
+    try:
+        with app_t:
+            cb_st_4b = app_t._enter_stack[-1][6]
+            m.destroy()
+            assert cb_st_4b["destroy_exc"] is None and cb_st_4b["destroy_excs"] == {}, cb_st_4b
+            assert cb_st_4b["had_exc"] is True, cb_st_4b
+    finally:
+        sys.stderr = orig_err
+        app_m._cancel_tick = orig_ctm
+    assert "root_unprotected_boom" in buf_4b.getvalue(), buf_4b.getvalue()
+    app_m.close()
+
+    # 4c. Both app1 & app2 entered: t2.destroy() fails in app2._on_root_destroy,
+    #     non-LIFO app1 exits cleanly without seeing app2's error, and app2 exits raising
+    #     its own stashed destroy_exc without clobbering a pending KeyboardInterrupt flag
+    m = orig_tk()
+    t1, t2 = tk.Toplevel(m), tk.Toplevel(m)
+    lk1, lk2 = SimLink(clock=ManualClock()), SimLink(clock=ManualClock())
+    app1, app2 = app_main.App(t1, HandClient(lk1), lk1), app_main.App(t2, HandClient(lk2), lk2)
+    orig_ct2 = app2._cancel_tick
+    app2._cancel_tick = lambda: (orig_ct2(), (_ for _ in ()).throw(RuntimeError("app2_scoped_boom")))
+    app1.__enter__()
+    app2.__enter__()
+    cb_st_4c = app1._enter_stack[-1][6]
+    try:
+        t2.destroy()
+    finally:
+        app2._cancel_tick = orig_ct2
+    assert id(app2) in cb_st_4c["destroy_excs"] and id(app1) not in cb_st_4c["destroy_excs"]
+    cb_st_4c["interrupted"] = True
+    caught_app2 = []
+    try:
+        app2.__exit__(None, None, None)
+    except RuntimeError as e:
+        caught_app2.append(str(e))
+    assert caught_app2 == ["app2_scoped_boom"], caught_app2
+    assert cb_st_4c["interrupted"] is True, "RuntimeError destroy_exc on app2 must not clear app1 interrupted flag"
+    caught_app1_ki = []
+    try:
+        app1.__exit__(None, None, None)
+    except KeyboardInterrupt:
+        caught_app1_ki.append(True)
+    assert caught_app1_ki == [True], caught_app1_ki
+    assert "report_callback_exception" not in m.__dict__
+    m.destroy()
+
+    # 4d. Intermediate holder exiting when close() fails before popping still pops its own destroy_excs slot in _finish_exit
+    m = orig_tk()
+    t1, t2 = tk.Toplevel(m), tk.Toplevel(m)
+    lk1, lk2 = SimLink(clock=ManualClock()), SimLink(clock=ManualClock())
+    app1, app2 = app_main.App(t1, HandClient(lk1), lk1), app_main.App(t2, HandClient(lk2), lk2)
+    app1.__enter__()
+    app2.__enter__()
+    cb_st_4d = app1._enter_stack[-1][6]
+    cb_st_4d["destroy_excs"][id(app1)] = RuntimeError("unconsumed_app1_exc")
+    cb_st_4d["destroy_excs"][id(app2)] = RuntimeError("pending_app2_exc")
+    orig_cls1 = app1.close
+    app1.close = lambda: (_ for _ in ()).throw(ValueError("close_override"))
+    try:
+        app1.__exit__(None, None, None)
+    except ValueError:
+        pass
+    finally:
+        app1.close = orig_cls1
+    assert id(app1) not in cb_st_4d["destroy_excs"] and id(app2) in cb_st_4d["destroy_excs"], cb_st_4d
+    app1.close()
+    caught_4d = []
+    try:
+        app2.__exit__(None, None, None)
+    except RuntimeError as e:
+        caught_4d.append(str(e))
+    assert caught_4d == ["pending_app2_exc"], caught_4d
+    assert cb_st_4d["destroy_excs"] == {}, cb_st_4d
+
+    # 4e. Intermediate holder App._finish_close() pops its own destroy_excs slot without touching sibling app1
+    t3, t4 = tk.Toplevel(m), tk.Toplevel(m)
+    lk3, lk4 = SimLink(clock=ManualClock()), SimLink(clock=ManualClock())
+    app3, app4 = app_main.App(t3, HandClient(lk3), lk3), app_main.App(t4, HandClient(lk4), lk4)
+    app3.__enter__()
+    cb_st_4e = app3._enter_stack[-1][6]
+    cb_st_4e["destroy_excs"][id(app3)] = RuntimeError("pending_app3_exc")
+    cb_st_4e["destroy_excs"][id(app4)] = RuntimeError("unconsumed_app4_exc")
+    orig_ct4 = app4._cancel_tick
+    app4._cancel_tick = lambda: (orig_ct4(), (_ for _ in ()).throw(ValueError("close_tick_err")))
+    try:
+        app4.close()
+    except ValueError:
+        pass
+    finally:
+        app4._cancel_tick = orig_ct4
+    assert id(app4) not in cb_st_4e["destroy_excs"] and id(app3) in cb_st_4e["destroy_excs"], cb_st_4e
+    caught_4e = []
+    try:
+        app3.__exit__(None, None, None)
+    except RuntimeError as e:
+        caught_4e.append(str(e))
+    assert caught_4e == ["pending_app3_exc"], caught_4e
+    assert cb_st_4e["destroy_excs"] == {}, cb_st_4e
+    m.destroy()
+_run_r45_4()
+worker_gc()
+assert live_tk_and_app() == [], live_tk_and_app()
+
+# ------------------------------------------------------------------------------
+# 5. NEON-R45-5: Non-LIFO App._finish_close() released_rce pins (M18 + destroy_exc)
+#    asserted directly BEFORE worker_gc() / m.destroy()
+# ------------------------------------------------------------------------------
+def _run_r45_5_m18():
+    m = orig_tk()
+    t5, t6 = tk.Toplevel(m), tk.Toplevel(m)
+    t5._self_cycle = t5
+    lk5, lk6 = SimLink(clock=ManualClock()), SimLink(clock=ManualClock())
+    app5, app6 = app_main.App(t5, HandClient(lk5), lk5), app_main.App(t6, HandClient(lk6), lk6)
+    app5.__enter__()
+    cb_st_56 = app5._enter_stack[-1][6]
+    w_t5 = weakref.ref(t5)
+    box5 = [app5, t5, lk5]
+    del app5, t5, lk5
+    pre_obs = []
+    def _release_app5_during_close(ev):
+        if ev.widget is t6 and box5:
+            a5 = box5[0]
+            box5.clear()
+            a5.__exit__(None, None, None)
+            del a5
+            pre_obs.append(w_t5() is not None)
+            cb_st_56["had_exc"] = True
+            cb_st_56["destroy_exc"] = RuntimeError("stale_m18")
+            cb_st_56["destroy_excs"][-2] = RuntimeError("stale_m18_map")
+    t6.bind("<Destroy>", _release_app5_during_close, add="+")
+    app6.close()
+    assert pre_obs == [True], pre_obs
+    assert w_t5() is None, "M18: non-LIFO last-holder app6.close() must collect cyclic t5 on GUI thread"
+    assert cb_st_56["destroy_exc"] is None and cb_st_56["destroy_excs"] == {}, cb_st_56
+    assert "report_callback_exception" not in m.__dict__
+    del t6, app6, lk6, cb_st_56
+    m.destroy()
+_run_r45_5_m18()
+worker_gc()
+assert live_tk_and_app() == [], live_tk_and_app()
+"""
+    res = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=240,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
     assert "Tcl_AsyncDelete" not in res.stderr and "Fatal Python error" not in res.stderr, res.stderr
