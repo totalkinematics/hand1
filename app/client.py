@@ -224,23 +224,33 @@ class SerialLink:
             time.sleep(0.1)
             self.ser.reset_input_buffer()
         except serial_errors as exc:
-            try:
-                self.ser.close()
-            except serial_errors:
-                pass
-            finally:
-                self._closed = True
-                self.ser = None
+            self._close_ser_best_effort()
             raise LinkError(f"{port!r}: {exc}") from exc
         except BaseException:
+            self._close_ser_best_effort()
+            raise
+
+    def _close_ser_best_effort(self) -> None:
+        ser = self.ser
+        if ser is None:
+            self._closed = True
+            return
+        serial_errors = self._serial_errors
+        for attempt in range(2):
             try:
-                self.ser.close()
-            except serial_errors:
-                pass
-            finally:
+                ser.close()
                 self._closed = True
                 self.ser = None
-            raise
+                return
+            except serial_errors:
+                self._closed = True
+                self.ser = None
+                return
+            except Exception:  # noqa: BLE001
+                return
+            except BaseException:  # noqa: BLE001 - retry ser.close() once on KI/SystemExit
+                if attempt == 1:
+                    return
 
     def poll(self) -> None:
         pass
@@ -417,13 +427,35 @@ class SerialLink:
         if ser is None:
             self._closed = True
             return
-        try:
-            ser.close()
-        except self._serial_errors as exc:
-            raise LinkError(f"close failed: {exc}") from exc
-        finally:
+        serial_errors = self._serial_errors
+        first_exc: BaseException | None = None
+        closed = False
+        for attempt in range(2):
+            try:
+                ser.close()
+                closed = True
+                break
+            except serial_errors as exc:
+                closed = True
+                if first_exc is None:
+                    err = LinkError(f"close failed: {exc}")
+                    err.__cause__ = exc
+                    first_exc = err
+                break
+            except Exception as exc:  # noqa: BLE001 - propagate non-serial Exception after leaving ser retryable
+                if first_exc is None:
+                    first_exc = exc
+                break
+            except BaseException as exc:  # noqa: BLE001 - retry ser.close() once on KI/SystemExit before re-raising
+                if first_exc is None:
+                    first_exc = exc
+                if attempt == 1:
+                    break
+        if closed:
             self._closed = True
             self.ser = None
+        if first_exc is not None:
+            raise first_exc
 
 
 @dataclass(frozen=True)
