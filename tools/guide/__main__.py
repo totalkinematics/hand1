@@ -12,6 +12,7 @@ was printed from.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import re
 import subprocess
@@ -38,7 +39,16 @@ def pdf_title(data: bytes) -> str:
     return raw.decode("latin-1")
 
 
+_PAGE_DIV_RE = re.compile(r"<div\b[^>]*\bclass=(?:\"[^\"]*\bpage\b[^\"]*\"|'[^']*\bpage\b[^']*'|page(?=\s|>))")
+
+
+def count_pages(html_text: str) -> int:
+    """Number of <div class=page> elements in a guide HTML document."""
+    return len(_PAGE_DIV_RE.findall(html_text))
+
+
 def print_pdf(html: Path, pdf: Path) -> None:
+    html, pdf = html.resolve(), pdf.resolve()
     pdf.parent.mkdir(parents=True, exist_ok=True)
     last_res: subprocess.CompletedProcess[bytes] | None = None
     for _attempt in range(2):
@@ -56,7 +66,7 @@ def print_pdf(html: Path, pdf: Path) -> None:
             last_res = res
             if res.returncode == 0 and tmp_pdf.is_file():
                 data = tmp_pdf.read_bytes()
-                if data and data.rstrip().endswith(b"%%EOF"):
+                if data.startswith(b"%PDF-") and data.rstrip().endswith(b"%%EOF"):
                     os.replace(tmp_pdf, pdf)
                     return
     assert last_res is not None
@@ -85,12 +95,15 @@ def measure(html: Path) -> list[tuple[str, float, list[float]]]:
     in a temporary directory so docs/guide/ is never dirtied by an interrupted run."""
     import json
 
-    base = f'<base href="{html.parent.resolve().as_uri()}/">'
-    source = html.read_text().replace("<head>", "<head>" + base, 1).replace("</body>", MEASURE + "</body>")
+    html = html.resolve()
+    raw_html = html.read_text()
+    expected_pages = count_pages(raw_html)
+    base = f'<base href="{html.parent.as_uri()}/">'
+    source = raw_html.replace("<head>", "<head>" + base, 1).replace("</body>", MEASURE + "</body>")
     last_res: subprocess.CompletedProcess[str] | None = None
     for _attempt in range(2):
         with tempfile.TemporaryDirectory() as tmp:
-            probe = Path(tmp) / "measure.html"
+            probe = (Path(tmp) / "measure.html").resolve()
             profile = Path(tmp) / "profile"
             probe.write_text(source)
             res = subprocess.run(
@@ -104,8 +117,28 @@ def measure(html: Path) -> list[tuple[str, float, list[float]]]:
         m = re.search(r'<pre id="measure">(.*?)</pre>', dom, re.S)
         if res.returncode == 0 and m is not None:
             try:
-                return [tuple(row) for row in json.loads(m.group(1))]
-            except json.JSONDecodeError:
+                raw = json.loads(m.group(1))
+                if isinstance(raw, list) and raw and len(raw) == expected_pages:
+                    rows: list[tuple[str, float, list[float]]] = []
+                    for row in raw:
+                        if not (isinstance(row, list) and len(row) == 3):
+                            raise ValueError("invalid measure row shape")
+                        page_id, mm, steps = row
+                        if (
+                            not isinstance(page_id, str)
+                            or isinstance(mm, bool)
+                            or not isinstance(mm, (int, float))
+                            or not math.isfinite(mm)
+                            or not isinstance(steps, list)
+                            or any(
+                                isinstance(h, bool) or not isinstance(h, (int, float)) or not math.isfinite(h)
+                                for h in steps
+                            )
+                        ):
+                            raise ValueError("invalid measure row types")
+                        rows.append((page_id, float(mm), [float(h) for h in steps]))
+                    return rows
+            except (json.JSONDecodeError, TypeError, ValueError):
                 pass
     assert last_res is not None
     if last_res.returncode != 0:

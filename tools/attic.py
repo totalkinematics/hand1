@@ -147,7 +147,24 @@ class Face:
         return best, best_plan
 
 
+def _int_at_least(minimum: int):
+    def _parse(raw: str) -> int:
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(f"invalid int value: {raw!r}") from exc
+        if value < minimum:
+            raise argparse.ArgumentTypeError(f"must be >= {minimum}")
+        return value
+
+    return _parse
+
+
 def best_plan(side: int, seeds: int, rounds: int, seed0: int = 0) -> tuple[float, dict[str, tuple[int, float]]]:
+    if seeds < 1:
+        raise ValueError(f"seeds must be >= 1, got {seeds}")
+    if rounds < 0:
+        raise ValueError(f"rounds must be >= 0, got {rounds}")
     face = Face(side)
     top = (-2.0, {})
     for seed in range(seed0, seed0 + seeds):
@@ -159,8 +176,8 @@ def best_plan(side: int, seeds: int, rounds: int, seed0: int = 0) -> tuple[float
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--seeds", type=int, default=12, help="random starts per face")
-    ap.add_argument("--rounds", type=int, default=40000, help="moves tried per start")
+    ap.add_argument("--seeds", type=_int_at_least(1), default=12, help="random starts per face (>= 1)")
+    ap.add_argument("--rounds", type=_int_at_least(0), default=40000, help="moves tried per start (>= 0)")
     args = ap.parse_args(argv)
     print("THROAT_PLAN = {")
     for side in (1, -1):

@@ -453,7 +453,7 @@ SPOOL_SEAT_DEPTH = 2.0  # radial ferrule seat depth in wrist ring sector lug
 #   overlap against spool and installed ISO 4762 Ø4.4 x 2.0 mm M2 head and >= CLEARANCE (0.30 mm) against all
 #   8 widened 43 × 27 mm bolted forearm shell windows (serving the 15 spools), all 4 wrist ropes, all 30 overhead PTFE liners, and all 30 bare finger
 #   ropes across +/-9 deg spline indexing, while seating uncrimped/horizontal/vertical #1 crimps + 0.30 mm
-#   tails with 0.0000 mm^3 interference and clearing all 30 overhead liners (>= +0.58 mm cap, >= +0.77 mm
+#   tails with 0.0000 mm^3 interference and clearing all 30 overhead liners (>= +1.14 mm cap, >= +1.36 mm
 #   exact 3D crimp+tail) and wrist ropes (>= +1.11 mm cap at J01, >= +1.04 mm crimp+tail) across 360 deg rotation.
 #
 # Slim-tip smooth-jaw precision pliers for #1 and #2 tendon crimp tubes (OPUS-R6-2).
