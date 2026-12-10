@@ -1003,6 +1003,118 @@ def test_wiring_power_leads_match_fork_gauges_splice_and_xt60_heat_shrink():
     assert "heat gun" in sec7.lower() and "hot-air station" in sec7.lower(), f"OPUS-R13-2: docs/safety.md §7 missing heat gun: {sec7}"
 
 
+_STALE_WINDOW_NUM_WORDS = {15: "fifteen"}
+
+
+def _norm_prose(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[ \t]*#[ \t]*", " ", text))
+
+
+def _find_stale_window_counts(text: str, *, n_spools: int = 15) -> list[str]:
+    """NEON-R22-2 / CARBON-R22-2 / OPUS-R22-F2: Flag any phrase attributing `n_spools`
+    (integer, decimal, or spelled-out word) to forearm/shell/servo/spool windows, without
+    blinding on trailing, singular, or possessive 'spool(s)' while still allowing genuine
+    '15 spools' / '15 MG90S' / '15 servos' counts."""
+    norm = _norm_prose(text)
+    alts = [rf"{n_spools}(?:\.0+)?"]
+    if n_spools in _STALE_WINDOW_NUM_WORDS:
+        alts.append(_STALE_WINDOW_NUM_WORDS[n_spools])
+    num_pat = re.compile(
+        rf"(?<![\w.±+-/:])(?:{'|'.join(alts)})(?![\d./:–])(?!-\d)"
+        rf"(?!\s*(?:mm|cm|m|deg|degrees|rad|ms|µs|us|kg|g|awg|hz|khz|mhz)\b|\s*[°%])",
+        re.I,
+    )
+    tail_pat = re.compile(r"(?P<between>(?:(?!\.(?:\s|$)|[;!?]).){0,70}?)\bwindows?\b", re.I)
+    plural_counted = re.compile(
+        r"\b(?:spools|servos|joints|tendons|ropes|liners|slots|channels|actuators|motors|rows|tiers|prints|files|parts|pairs)\b(?!['’])",
+        re.I,
+    )
+    bare_win_mods = re.compile(
+        r"^(?:[\s`\"'()-]|widened|bolted|forearm|dorsal|palmar|shell|access|servo|mg90s|spool|open|cutout|wrist|row|all|the|\d+(?:\.\d+)?\s*[×x]\s*\d+(?:\.\d+)?\s*mm)*$",
+        re.I,
+    )
+    mg90s_clause = re.compile(
+        r"\bMG90S\b(?!['’]).*\b(?:sit|sits|are|is|were|clear|clears|must|can|may|need|use|run|lie|stand|hang|live|behind|under|inside|through|via|share)\b(?!-)",
+        re.I,
+    )
+    hits: list[str] = []
+    for m_num in num_pat.finditer(norm):
+        m_tail = tail_pat.match(norm, m_num.end())
+        if not m_tail:
+            continue
+        between = m_tail.group("between")
+        m_pl = plural_counted.search(between)
+        if m_pl and not bare_win_mods.fullmatch(between[m_pl.end() :]):
+            continue
+        if mg90s_clause.search(between):
+            continue
+        hits.append(norm[m_num.start() : m_tail.end()])
+    return hits
+
+
+def test_stale_window_count_guard_true_positives_and_negatives():
+    """NEON-R22-2 / CARBON-R22-2 / OPUS-R22-F2: Direct unit tests pinning stale 15-window
+    true positives (trailing spools, singular spool, possessive spools', servo/MG90S windows,
+    spelled-out 'fifteen', decimal '15.0' and '43.0 × 27.0 mm', wrapped comments) and genuine
+    15-spool / 15-servo / 15-MG90S true negatives."""
+    n_mg_spools = sum(1 for j in P.JOINTS if j.servo == "MG90S")
+    assert n_mg_spools == 15
+
+    true_positives = (
+        "Check all 15 bolted forearm shell windows before closing.",
+        "all 15 widened 43 × 27 mm windows",
+        "all 15 widened 43.0 × 27.0 mm windows",
+        "all 15.0 shell windows",
+        "15.0 widened 43.0 x 27.0 mm windows",
+        "all 15 shell windows for the spools",
+        "15 forearm shell windows (for spools)",
+        "all 15 shell windows (serving the spools)",
+        "15 MG90S spool shell windows",
+        "Check all 15 spool shell windows before closing.",
+        "15 servo-spool 43 × 27 mm windows",
+        "the 15 spools' shell windows are bolted",
+        "the 15 spools\u2019 shell windows are bolted",
+        "Check the 15 forearm servo windows before closing.",
+        "the 15 MG90S windows",
+        "the 15 MG90S forearm shell windows",
+        "15 MG90S (43 × 27 mm) windows",
+        "all fifteen shell windows",
+        "fifteen forearm servo windows",
+        "fifteen 43 × 27 mm windows",
+        "15-window forearm shell",
+        "all 15 spools shell windows",
+        "15 spools (through 15 shell windows)",
+        "# Note: passes 15\n# MG90S spool shell windows.",
+    )
+    for phrase in true_positives:
+        assert _find_stale_window_counts(phrase, n_spools=n_mg_spools), (
+            f"stale-window guard missed true positive: {phrase!r}"
+        )
+
+    true_negatives = (
+        "all 8 widened 43 × 27 mm bolted forearm shell windows (serving the 15 spools)",
+        "all 8 shell windows (serving the 15 spools)",
+        "all 8 widened 43 × 27 mm shell windows (serving the 15 spools), plus 1 dorsal wrist window",
+        "15 MG90S spools (J01-J15) must clear all bolted forearm shell windows",
+        "the 15 spools clear all 8 shell windows",
+        "fifteen spools clear all 8 shell windows",
+        "15 MG90S servos sit behind the 8 shell windows",
+        "15 servos are accessed through the shell windows",
+        "15 MG90S sit behind the 8 shell windows",
+        "15 MG90S (J01-J15) behind the 8 shell windows",
+        "all 15 MG90S joints share a single-layer pass window",
+        "There are 15 spools. The shell windows are bolted.",
+        "15 spools and 15 MG90S servos",
+        "15 mm from the shell window",
+        "±15° trim window",
+        "15 deg pass window",
+        "J15 shell window",
+    )
+    for phrase in true_negatives:
+        hits = _find_stale_window_counts(phrase, n_spools=n_mg_spools)
+        assert not hits, f"stale-window guard false-positived on {phrase!r}: {hits}"
+
+
 def test_forearm_docs_comments_and_guide_match_live_cad():
     """NEON-R18-3/4/5, CARBON-R18-1/2, OPUS-R18-1/2/4, NEON-R19-1/2, CARBON-R19-1, OPUS-R19-1a/1b:
     Programmatically pin docs/assembly.md, docs/calibration.md, docs/decisions.md (M14, M17, M21,
@@ -1203,17 +1315,24 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     )
     assert f"{mg_w} × {mg_h} mm" in asm_text, f"docs/assembly.md missing live {mg_w} × {mg_h} mm shell window"
     for md_path in (*sorted(DOCS.glob("*.md")), ROOT / "README.md"):
-        bad_wins = [m.group(0) for m in re.finditer(rf"{mg_w}\s*[×x]\s*(\d+)\s*mm", md_path.read_text()) if int(m.group(1)) != mg_h]
+        bad_wins = [
+            m.group(0)
+            for m in re.finditer(rf"{mg_w}(?:\.0+)?\s*[×x]\s*(\d+(?:\.\d+)?)\s*mm", md_path.read_text())
+            if float(m.group(1)) != mg_h
+        ]
         assert not bad_wins, f"NEON-R19-1: stale MG90S shell window in {md_path.name}: {bad_wins}"
-    bad_guide_wins = [m.group(0) for m in re.finditer(rf"{mg_w}\s*[×x]\s*(\d+)\s*mm", guide_text) if int(m.group(1)) != mg_h]
+    bad_guide_wins = [
+        m.group(0)
+        for m in re.finditer(rf"{mg_w}(?:\.0+)?\s*[×x]\s*(\d+(?:\.\d+)?)\s*mm", guide_text)
+        if float(m.group(1)) != mg_h
+    ]
     assert not bad_guide_wins, f"NEON-R19-1: stale MG90S shell window in guide HTML: {bad_guide_wins}"
 
-    # OPUS-R20-3 / NEON-R21-1 / CARBON-R21-1 / OPUS-R21-2: Pin exact count of MG90S 43 x 27 mm shell
-    # windows (8, serving 15 spools) from F.shell_windows() across docs, guide, cad/*.py, tools/**/*.py,
-    # and tests (normalizing `#` comment prefixes and wrapped lines), and L4 live sheaved yaw SF (4.21/2.11).
-    def _norm_prose(text: str) -> str:
-        return re.sub(r"\s+", " ", re.sub(r"[ \t]*#[ \t]*", " ", text))
-
+    # OPUS-R20-3 / NEON-R21-1 / CARBON-R21-1 / OPUS-R21-2 / NEON-R22-2 / CARBON-R22-2 / OPUS-R22-F2:
+    # Pin exact count of MG90S 43 x 27 mm shell windows (8, serving 15 spools) from F.shell_windows()
+    # across docs/*.md, README.md, bom/bom.csv, docs/guide/hand1-build-guide.html, cad/*.py,
+    # tools/**/*.py, and every tests/*.py outside test_docs.py (which houses the guard's own unit-test
+    # true-positive corpus), plus L4 live sheaved yaw SF (4.21/2.11).
     n_mg_wins = sum(1 for w in (*d_wins, *p_wins) if round(2 * w[0]) == mg_w and round(w[2] - w[1]) == mg_h)
     n_mg_spools = sum(1 for j in P.JOINTS if j.servo == "MG90S")
     assert n_mg_wins == 8 and n_mg_spools == 15, (n_mg_wins, n_mg_spools)
@@ -1223,21 +1342,26 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     cad_win_phrase = f"all {n_mg_wins} widened {mg_w} × {mg_h} mm bolted forearm shell windows (serving the {n_mg_spools} spools)"
     assert _norm_prose(params_src).count(cad_win_phrase) >= 2, "NEON-R21-1: cad/parameters.py missing live 8-window wording"
     assert _norm_prose(forearm_src).count(cad_win_phrase) >= 2, "NEON-R21-1: cad/forearm.py missing live 8-window wording"
-    stale_win_count_pat = re.compile(
-        rf"\b{n_mg_spools}\b(?![^.]{{0,30}}\bspools?\b)[^.]{{0,65}}(?:shell\s+windows?|{mg_w}\s*[×x]\s*{mg_h}\s*mm[^.]{{0,30}}windows?)",
-        re.I,
-    )
+    self_path = Path(__file__).resolve()
+    other_tests = tuple(p for p in sorted((ROOT / "tests").glob("*.py")) if p.resolve() != self_path)
+    assert ROOT / "tests" / "test_audit_20261207_cad.py" in other_tests and len(other_tests) >= 12
     scan_paths = (
         *sorted(DOCS.glob("*.md")),
         ROOT / "README.md",
-        ROOT / "tests" / "test_audit_20261207_cad.py",
+        ROOT / "bom" / "bom.csv",
         *sorted((ROOT / "cad").glob("*.py")),
         *sorted((ROOT / "tools").rglob("*.py")),
+        *other_tests,
     )
     for check_path in scan_paths:
-        stale_hits = [m.group(0) for m in stale_win_count_pat.finditer(_norm_prose(check_path.read_text()))]
-        assert not stale_hits, f"OPUS-R20-3/OPUS-R21-2: stale {n_mg_spools}-window count in {check_path.relative_to(ROOT)}: {stale_hits}"
-    assert not stale_win_count_pat.search(_norm_prose(guide_text)), "OPUS-R20-3/OPUS-R21-2: stale 15-window count in guide HTML"
+        stale_hits = _find_stale_window_counts(check_path.read_text(), n_spools=n_mg_spools)
+        assert not stale_hits, (
+            f"OPUS-R20-3/OPUS-R21-2/NEON-R22-2/CARBON-R22-2/OPUS-R22-F2: stale {n_mg_spools}-window count in {check_path.relative_to(ROOT)}: {stale_hits}"
+        )
+    guide_stale_hits = _find_stale_window_counts(guide_text, n_spools=n_mg_spools)
+    assert not guide_stale_hits, (
+        f"OPUS-R20-3/OPUS-R21-2/NEON-R22-2/CARBON-R22-2/OPUS-R22-F2: stale {n_mg_spools}-window count in guide HTML: {guide_stale_hits}"
+    )
 
     wy = L.wrist_load("wrist_yaw", sheaves=1)
     yaw_sf_compact = f"{wy.sf_stall:.2f}/{wy.sf_cont:.2f}"
@@ -1268,6 +1392,46 @@ def test_forearm_docs_comments_and_guide_match_live_cad():
     assert float(m_attic.group(2)) == pytest.approx(attic_floors[-1], abs=1e-9), (
         f"NEON-R19-2/OPUS-R20-2: M21 -Y attic spacing {m_attic.group(2)} != live exact seg-seg floor {attic_floors[-1]:.2f}"
     )
+
+    # OPUS-R22-F1 + note (a): Pin M21 liner bend-angle range and PTFE cut/bought totals to live routes & BOM
+    from bom import total as BOM
+    from cad import routes as R
+
+    live_routes = R.routes()
+
+    def _turn_deg(pts: np.ndarray) -> float:
+        d = np.diff(pts, axis=0)
+        d = d[np.linalg.norm(d, axis=1) > 1e-12]
+        u = d / np.linalg.norm(d, axis=1, keepdims=True)
+        return float(np.degrees(np.arccos(np.clip(np.sum(u[:-1] * u[1:], axis=1), -1.0, 1.0))).sum())
+
+    turns = sorted((_turn_deg(r.liner), r) for r in live_routes)
+    lo_turn, hi_turn = turns[0][0], turns[-1][0]
+    hi_code = P.JOINT_BY_NAME[turns[-1][1].joint].code
+    m_turn = re.search(
+        r"A liner turns through (\d+(?:\.\d+)?)° to (\d+(?:\.\d+)?)° in all between its two ends \((J\d+)'s first rope the most\)",
+        rows["M21"],
+    )
+    assert m_turn, f"OPUS-R22-F1: docs/decisions.md M21 missing liner turning range: {rows['M21']}"
+    assert m_turn.group(1) == f"{lo_turn:.1f}" and m_turn.group(2) == f"{hi_turn:.1f}" and m_turn.group(3) == hi_code, (
+        f"OPUS-R22-F1: M21 turning ({m_turn.groups()}) != live ({lo_turn:.1f}, {hi_turn:.1f}, {hi_code})"
+    )
+    cut_exact_m = sum(R.liner_cut(r) for r in live_routes) / 1000.0
+    cut_guide_m = sum(int(-(-R.liner_cut(r) // 5) * 5) for r in live_routes) / 1000.0
+    ptfe_line = next(ln for ln in BOM.load() if "PTFE tube 1 mm ID x 2 mm OD" in ln.part)
+    bought_m = ptfe_line.qty * float(re.search(r"(\d+(?:\.\d+)?)\s*m$", ptfe_line.part).group(1))
+    m_ptfe = re.search(
+        r"The (\d+) liners add up to (\d+\.\d+) m exact \((\d+\.\d+) m rounded up to 5 mm in the build guide\) of the (\d+(?:\.\d+)?) m bought\.",
+        rows["M21"],
+    )
+    assert m_ptfe, f"OPUS-R22 note (a): docs/decisions.md M21 missing PTFE cut/bought totals: {rows['M21']}"
+    assert (
+        int(m_ptfe.group(1)) == len(live_routes)
+        and m_ptfe.group(2) == f"{cut_exact_m:.2f}"
+        and m_ptfe.group(3) == f"{cut_guide_m:.2f}"
+        and float(m_ptfe.group(4)) == pytest.approx(bought_m, abs=1e-9)
+    ), (m_ptfe.groups(), len(live_routes), f"{cut_exact_m:.2f}", f"{cut_guide_m:.2f}", bought_m)
+    assert "5.3 m of the 6 m bought" not in decisions_full and "108° to 421°" not in decisions_full
 
     # Programmatically derive live MG90S cap & crimp+tail clearance to wrist ropes (P+/P-/Y+/Y-)
     p_pts = np.vstack([

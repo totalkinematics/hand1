@@ -563,8 +563,27 @@ def test_forearm_ropes_clear_every_spool_servo_and_shell_over_the_roll_range(mes
         gap, _ = spine.gap(None, tube(np.array([start, out[1]]), ROPE))
         assert gap >= P.ROUTE_CLEARANCE, f"{route.name} runs bare {gap:.2f} mm from the spine"
     assert worst_liner[0] >= P.CLEARANCE - 1e-3, f"the liner of {worst_liner[2]} is {worst_liner[0]:.2f} mm from {worst_liner[1]}"
-    # the figures decisions M21 quotes (64-section tubes: worst rope 1.0513, bare 2.7590, liner 0.3000)
+    # OPUS-R22 note (d): Parse docs/decisions.md M21's actual text and assert forearm clearances against live geometry
+    # (64-section tubes: worst rope 1.0513, bare 2.7590, liner 0.3000)
     assert worst_rope[0] == pytest.approx(1.05, abs=0.02) and worst_bare[0] == pytest.approx(2.76, abs=0.05) and worst_liner[0] == pytest.approx(0.30, abs=0.01)
+    row_m21 = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| M21 |"))
+    m_rope = re.search(r"In the forearm every rope keeps (\d+\.\d+) mm or more", row_m21)
+    assert m_rope and m_rope.group(1) == f"{worst_rope[0]:.2f}", (
+        f"M21 forearm rope clearance {m_rope and m_rope.group(1)} != live {worst_rope[0]:.4f}"
+    )
+    m_bare = re.search(r"its bare run keeps (\d+\.\d+) mm from them", row_m21)
+    assert m_bare and m_bare.group(1) == f"{worst_bare[0]:.2f}", (
+        f"M21 forearm bare-run clearance {m_bare and m_bare.group(1)} != live {worst_bare[0]:.4f}"
+    )
+    m_liner = re.search(
+        r"A liner's own surface touches nothing but its seat and the throat: (\d+\.\d+) mm in a gate, (\d+\.\d+) mm over a spool, (\d+\.\d+) mm over a servo of the other face",
+        row_m21,
+    )
+    assert m_liner, f"docs/decisions.md M21 missing forearm liner clearance figures: {row_m21}"
+    m21_liner_min = min(float(m_liner.group(1)), float(m_liner.group(2)), float(m_liner.group(3)))
+    assert f"{m21_liner_min:.2f}" == f"{worst_liner[0]:.2f}", (
+        f"M21 forearm liner min clearance {m21_liner_min:.2f} != live {worst_liner[0]:.4f}"
+    )
 
 
 def test_no_two_liners_share_space_in_the_forearm(all_routes):
@@ -727,6 +746,16 @@ def test_liners_cross_the_gimbal_clear_and_never_run_out_of_slack(meshes):
     assert bend[0] >= P.LINER_BEND_RADIUS - 1e-6, f"{bend[1]} bends at {bend[0]:.2f} mm"
     assert grow[0] <= P.LINER_SLACK, f"{grow[1]} grows {grow[0]:.2f} mm, more than its slack"
     assert worst[0] == pytest.approx(1.28, abs=0.05) and grow[0] == pytest.approx(3.65, abs=0.1)  # the figures decisions M21 quotes
+    row_m21 = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| M21 |"))
+    m_gimbal = re.search(
+        r"keeps (\d+\.\d+) mm or more from the ring, the base and the hand mount; "
+        r"its path grows by (\d+\.\d+) mm at most, against the (\d+(?:\.\d+)?) mm of slack",
+        row_m21,
+    )
+    assert m_gimbal, f"docs/decisions.md M21 missing gimbal clearance/growth figures: {row_m21}"
+    assert m_gimbal.group(1) == f"{worst[0]:.2f}", f"M21 gimbal clearance {m_gimbal.group(1)} != live {worst[0]:.4f}"
+    assert m_gimbal.group(2) == f"{grow[0]:.2f}", f"M21 gimbal path growth {m_gimbal.group(2)} != live {grow[0]:.4f}"
+    assert float(m_gimbal.group(3)) == pytest.approx(P.LINER_SLACK, abs=1e-9)
     for j in K.MG90S_JOINTS:  # the load model's side of it
         assert L.lined_tendon_wrist_travel_mm(j.name) == 0.0
     with pytest.raises(ValueError):
@@ -789,3 +818,57 @@ def test_the_two_spools_of_a_row_wind_opposite_ways_so_every_joint_has_a_sign():
     opened = (ROOT / "docs" / "assembly.md").read_text().split("## 11. What is still open")[1]
     assert "has no sign for a joint" not in opened and "Which way the servos turn" not in opened
     assert "no trim or ratio corrects a direction" in (ROOT / "docs" / "calibration.md").read_text()
+
+
+def _liner_turning_deg(pts: np.ndarray) -> float:
+    """Total turning angle (degrees) along a liner polyline (sum of angles between consecutive non-zero segments)."""
+    d = np.diff(pts, axis=0)
+    norms = np.linalg.norm(d, axis=1)
+    d = d[norms > 1e-12]
+    u = d / np.linalg.norm(d, axis=1, keepdims=True)
+    return float(np.degrees(np.arccos(np.clip(np.sum(u[:-1] * u[1:], axis=1), -1.0, 1.0))).sum())
+
+
+def test_decisions_m21_liner_turning_ptfe_totals_and_attic_cli_doc_match_live_model(all_routes):
+    """OPUS-R22-F1 + unscored notes (a) & (b): Parse docs/decisions.md M21's actual text and assert
+    its liner bend-angle range, worst route (J13's first rope), PTFE cut totals (exact & 5 mm guide),
+    and BOM bought length directly against live cad/routes.py and bom/bom.csv; also pin tools/attic.py
+    docstring CLI option (--seeds) to its argparse flag."""
+    from bom import total as BOM
+
+    row_m21 = next(ln for ln in (ROOT / "docs" / "decisions.md").read_text().splitlines() if ln.startswith("| M21 |"))
+
+    # 1. Liner total turning angle range and worst route (J13's first rope)
+    turns = sorted((_liner_turning_deg(r.liner), r) for r in all_routes)
+    lo_deg, _lo_route = turns[0]
+    hi_deg, hi_route = turns[-1]
+    hi_code = P.JOINT_BY_NAME[hi_route.joint].code
+    m_turn = re.search(
+        r"A liner turns through (\d+(?:\.\d+)?)° to (\d+(?:\.\d+)?)° in all between its two ends \((J\d+)'s first rope the most\)",
+        row_m21,
+    )
+    assert m_turn, f"OPUS-R22-F1: docs/decisions.md M21 missing liner turning-angle range: {row_m21}"
+    assert m_turn.group(1) == f"{lo_deg:.1f}", f"OPUS-R22-F1: M21 min turning {m_turn.group(1)}° != live {lo_deg:.4f}°"
+    assert m_turn.group(2) == f"{hi_deg:.1f}", f"OPUS-R22-F1: M21 max turning {m_turn.group(2)}° != live {hi_deg:.4f}°"
+    assert m_turn.group(3) == hi_code and hi_route.name == f"{hi_route.joint} a", (m_turn.group(3), hi_code, hi_route.name)
+    assert "108° to 421°" not in row_m21
+
+    # 2. PTFE 1 x 2 mm cut total (exact & 5 mm rounded guide total) and BOM bought length
+    cut_exact_m = sum(routes.liner_cut(r) for r in all_routes) / 1000.0
+    cut_guide_m = sum(int(-(-routes.liner_cut(r) // 5) * 5) for r in all_routes) / 1000.0
+    ptfe_line = next(ln for ln in BOM.load() if "PTFE tube 1 mm ID x 2 mm OD" in ln.part)
+    bought_m = ptfe_line.qty * float(re.search(r"(\d+(?:\.\d+)?)\s*m$", ptfe_line.part).group(1))
+    m_ptfe = re.search(
+        r"The (\d+) liners add up to (\d+\.\d+) m exact \((\d+\.\d+) m rounded up to 5 mm in the build guide\) of the (\d+(?:\.\d+)?) m bought\.",
+        row_m21,
+    )
+    assert m_ptfe, f"OPUS-R22 note (a): docs/decisions.md M21 missing live PTFE cut/bought totals: {row_m21}"
+    assert int(m_ptfe.group(1)) == len(all_routes)
+    assert m_ptfe.group(2) == f"{cut_exact_m:.2f}", f"M21 exact PTFE total {m_ptfe.group(2)} != live {cut_exact_m:.4f}"
+    assert m_ptfe.group(3) == f"{cut_guide_m:.2f}", f"M21 5 mm guide PTFE total {m_ptfe.group(3)} != live {cut_guide_m:.4f}"
+    assert float(m_ptfe.group(4)) == pytest.approx(bought_m, abs=1e-9) and cut_guide_m < bought_m
+    assert "5.3 m of the 6 m bought" not in row_m21
+
+    # 3. tools/attic.py docstring matches real argparse option --seeds (not --seed)
+    attic_doc = attic.__doc__ or ""
+    assert "[--seeds N]" in attic_doc and "[--seed N]" not in attic_doc, attic_doc.splitlines()[:5]
