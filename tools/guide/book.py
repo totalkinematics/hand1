@@ -14,6 +14,7 @@ import trimesh
 from cad import coupler
 from cad import forearm as F
 from cad import kinematics as K
+from cad import leads as LD
 from cad import parameters as P
 from cad import routes as RT
 from cad import wrist as W
@@ -148,6 +149,8 @@ EXTRAS = {
     "resistor": ("1 kΩ resistor", "BOM"),
     "resistor10k": ("10 kΩ resistor", "BOM"),
     "stripboard": ("stripboard", "BOM"),
+    "extension": (f"{fmt(P.LEAD_EXTENSION_LEN)} mm servo extension lead", "BOM"),
+    "ties": ("100 mm cable tie", "BOM"),
     "headers": ("3-pin header, cut from a strip", "BOM"),
     "jumpers": ("female-to-female jumper", "BOM"),
     "shrink": ("heat-shrink", "BOM"),
@@ -167,7 +170,7 @@ EXTRAS = {
     "board": (f"{fmt(P.BENCH_BOARD_T)} mm bench board", "BOM"),
     "bench_feet": (f"{fmt(P.BENCH_FOOT_H)} mm rubber bumper foot", "BOM"),
 }
-CONSUMABLES = ("resistor", "resistor10k", "stripboard", "headers", "jumpers", "shrink", "tape", "forks", "mains", "usb", "ca", "solder", "labels",
+CONSUMABLES = ("resistor", "resistor10k", "stripboard", "extension", "ties", "headers", "jumpers", "shrink", "tape", "forks", "mains", "usb", "ca", "solder", "labels",
                "paint_pen", "hookup", "board", "bench_feet")  # listed on the tools page with the steps that use them
 HEX_THREADS = sorted({s.thread for s in D.SCREWS.values()})  # every screw in the build is a socket-head screw (cad/fasteners.py)
 N_METER = len(D.md_table("wiring.md", "## 4. Meter checks before the first power-up")) - 1
@@ -433,8 +436,9 @@ def _stage0() -> list[Step]:
              f"<tr><td>#2 crimp tube &amp; backing washers</td><td>Tube threads {fmt(P.WRIST_TENDON_WIRE_DIAMETER)} mm rope, is no more than {fmt(slot_t)} mm across, and ≤ 2.2 mm long; "
              f"McMaster 90107A001 No. 0 316 SS washer ID ≤ 1.65 mm, OD ≤ {fmt(P.WRIST_WASHER_OD)} mm, stacked pair ({P.WRIST_WASHER_STACK}×) {fmt(P.WRIST_WASHER_STACK * P.WRIST_WASHER_MIN_EACH_T, 2)}–1.15 mm (or 3× DIN 125A M1.6 / shim fallback)</td>"
              f"<td>Crimp may protrude above the Ø{fmt(P.WRIST_WASHER_OD + P.WRIST_WASHER_CLEAR)} × {fmt(P.WRIST_FERRULE_SEAT_DEPTH)} mm ear counterbore (trim stub flush / flatten tube harder, or replace oversize washers) or washers may cone under load</td></tr>"
-             f"<tr><td>MG90S lead</td><td>At least {D.doc_num('assembly.md', r'shorter than about (\d+) mm')} mm from the plug to the case</td>"
-             "<td>It will not reach the junction board from the top tier: it needs an extension lead, which the BOM does not buy</td></tr>"
+             "<tr><td>MG90S lead</td><td>Its length from the plug to the case, and the end of the case it leaves from: note both</td>"
+             "<td>Wiring 3.4's table gives, for a 175 mm and a 250 mm lead, which leads get a piece of extension lead and which are "
+             "shortened ([[leads]]); for another length or exit, redo its sums with yours</td></tr>"
              f"<tr><td>Heat-set inserts</td><td>About {fmt(m3_od)} mm outside for M3, {fmt(m2_od)} mm for M2</td>"
              f"<td>They will not hold in the {fmt(P.M3_INSERT_D)} mm and {fmt(P.M2_INSERT_D)} mm holes</td></tr>"
              f"<tr><td>Horn centre screws, once per model</td><td>The shaft's thread depth and the bag's screw: a kit screw longer by the part's "
@@ -1038,6 +1042,21 @@ def _forearm() -> list[Step]:
              f"the +X rope in the groove nearer the servo. Leave {rope_spare} mm spare at each spool and do not crimp.",
              "assembly 8.8, decisions M22", fig=rope_d, more=[rope_p], full=True, key="wristropes",
              checks=[Check("Not tried on hardware: leading these ropes with the hand hanging on them. Rest the hand on a block.")]),
+        Step(5, "Servo leads", f"The {len(LD.forearm_codes())} forearm servo leads go in now, while the forearm is open. Each has a route "
+             "drawn in <code>step/hand1.step</code> (<code>cad/leads.json</code>): open it and follow it. First make each lead the length "
+             "its joint needs, from the table in <code>docs/wiring.md</code> section 3.4 at the lead length you measured in stage 0. At "
+             f"175 mm, {_and(list(LD.extensions_needed(175.0)))} get a piece of extension lead spliced in; at 250 mm, "
+             f"{_and(list(LD.extensions_needed(250.0)))}. A lead more than {fmt(P.LEAD_SPARE_MAX)} mm too long, the two MG996R leads "
+             "among them, is shortened the same way rather than folded into the forearm. Make the three joints of a splice 15 mm apart, "
+             "each sleeved in heat-shrink, and beep each wire through from plug to case. Then lay each lead along its route: those of "
+             f"{_and([c for c, p in LD.exits().items() if p[1] < 0])} leave their servos on the -Y side and cross to the +Y face through "
+             "the empty 16th MG90S slot. Tie leads that share a run together about every 40 mm and cut the tails flush; never tie one to "
+             "a liner, round a spool or near a sheave. Leave every plug hanging out of the forearm's hub end for its junction board "
+             "([[forearm-on]]).", "assembly 8.9, wiring 3.4, decisions E12",
+             extra=[("extension", "as wiring 3.4's table gives"), ("ties", "about 20"), ("shrink", "3 sleeves a splice"), ("solder", "")],
+             tools=["cutters", "strippers", "iron", "heatgun", "meter"], key="leads",
+             checks=[Check("Not checked on hardware: the lead's exit on the servos you bought and how the leads lie in the forearm. A lead that "
+                           "will not lie on its route without pulling on its servo or a liner is too short: lengthen it.")]),
         Step(5, "Inserts into the shells", "Each shell is two lengths. Press an M3 insert into each of the two bosses at the wrist end of "
              "each wrist-end length. The hub-end lengths have none: the roll hub's posts hold them.", "assembly 8.9", printed=list(S.SHELLS),
              hw=[("insert_m3", len(F.end_boss_xy()))], tools=["iron"], fig=s7),
@@ -1417,12 +1436,14 @@ def _roll_base() -> list[Step]:
                            f"horn, {fmt(P.MG996R_HORN_T)} mm thick, with screws on a {fmt(P.MG996R_HORN_SCREW_PCD)} mm circle. Dry-fit the horn with its "
                            f"four underside screws on the spline to confirm their heads clear the gear-tower boss in the {fmt(P.HORN_GAP)} mm gap (use "
                            "flat/countersunk heads or countersink the horn if pan heads rub).")]),
-        Step(7, "Forearm onto the hub", "The junction board is on hold ([[junction]]): do this step once it is built to the owner's "
-             "chosen change. Reach into the forearm's open lower end: trim and strip the band's upper lead and the supply pair, solder them to the "
-             f"junction board of [[junction]], plug the {L.N_FOREARM_SERVOS} forearm servo leads onto its headers, signal wire on the signal "
-             "strip, and press the board onto the spine with foam tape. Lower the forearm over the hub's four posts and fix it with "
+        Step(7, "Forearm onto the hub", "Hold the forearm just above the hub and reach into its open lower end. Solder the supply "
+             "pair, its two spliced branches and the band's upper lead to the boards of [[junction]] as <code>docs/wiring.md</code> section 3.4 "
+             "steps 2–5 give it: bared 16 AWG along each power strip (red middle, black inboard), conductors 14–17 to the radial board. "
+             "Read above 1 kΩ from +V to ground on each board, tape both boards to the spine, copper side down, and plug "
+             f"the {L.N_FOREARM_SERVOS} servo leads on, signal wire outboard. Lower the forearm over the hub's four posts and fix it with "
              f"four {_screw_label('hub')}s, one through each shell wall into a post, tightened to {fmt(D.INSERT_TORQUE_NM, 2)} N·m: {_firm()}.",
-             "assembly 10.6, 3, wiring 3.4", hw=[("screw_hub", n_hub)], extra=[("tape", ""), ("solder", "")], tools=["hex", "iron", "cutters", "strippers"],
+             "assembly 10.6, 3, wiring 3.4", hw=[("screw_hub", n_hub)], extra=[("tape", ""), ("solder", "")],
+             tools=["hex", "iron", "cutters", "strippers", "meter"],
              fig=s4, full=True, key="forearm-on"),
     ]  # fmt: skip
 
@@ -1431,10 +1452,9 @@ def _wiring() -> list[Step]:
     flash = code_blocks("README.md", "### 3. Firmware")[0]
     cut = D.doc_num("wiring.md", r"Cut a (\d+) cm length off")
     width = D.doc_num("wiring.md", r"peel two (\d+)-conductor bands")
-    lead = D.doc_num("wiring.md", r"about (\d+) mm of lead at each end")
+    lower = D.doc_num("wiring.md", r"about (\d+) mm of lower lead")
+    upper = D.doc_num("wiring.md", r"about (\d+) mm of upper lead")
     near = D.doc_num("wiring.md", r"within (\d+) mm of the terminal")
-    strips = D.doc_num("wiring.md", r"stripboard (\d+) strips wide")
-    holes = D.doc_num("wiring.md", r"strips wide and (\d+) holes long")
     n_logic = len(D.md_table("wiring.md", "### Pico to both PCA9685 boards")) - 1  # one wire a row of the pin map
     n_fore = L.N_FOREARM_SERVOS
     first = P.RIBBON_LAYER_CONDUCTORS  # one header column per ribbon layer
@@ -1467,25 +1487,24 @@ def _wiring() -> list[Step]:
              checks=[Check(f"Never fit a fuse larger than {fmt(P.SUPPLY_FUSE_A)} A and never bridge the holder. Every ground meets at one point, "
                            "the ground lever connector.")]),
         Step(7, "Ribbon clock spring", f"Cut a {cut} cm length off the ribbon, mark conductor 1's edge, peel two {width}-conductor bands off "
-             f"that edge and stack them face to face. Leave about {lead} mm of lead at each end. On the lower lead, solder half a "
+             f"that edge and stack them face to face. Leave about {lower} mm of lower lead and about {upper} mm of upper lead. On the lower lead, solder half a "
              "female-to-female jumper onto each signal conductor, sleeve each joint in heat-shrink and label it with its joint code: it goes onto "
              "the boards' PWM pins, as the ribbon diagram gives them, when the bench board is wired ([[base-wiring]]). The band is wound in the "
-             "base at [[coil]], goes up through the hub's slot ([[hub]]) and onto the junction board when the forearm goes on ([[forearm-on]]). "
+             "base at [[coil]], goes up through the hub's slot ([[hub]]) and onto the junction boards when the forearm goes on ([[forearm-on]]). "
              "Skip this step on the bench rig of [[rig]].", "wiring 3.2, 3.3",
              hw=[("ribbon", 1)], extra=[("jumpers", f"{(n_fore + 1) // 2} (cut in half)"), ("shrink", ""), ("solder", ""), ("labels", f"for {n_fore} leads")],
              tools=["cutters", "iron", "heatgun", "strippers"], key="ribbon"),
-        Step(7, "Junction board", "On hold: the board as drawn does not fit (a 16 AWG link cannot pass a stripboard hole, and a straight "
-             "header's plug leaves its leads no room to bend under the dorsal shell). Do not build it until the owner has chosen a change; wiring "
-             "3.4 gives the options. The layout below is the intent. "
-             f"Cut a piece of stripboard {strips} strips wide and {holes} holes long, strips along the forearm, and lay it "
-             "out as the stripboard table in <code>docs/wiring.md</code> section 3.4 gives it (strip 1: J01–J09 signals; strips 2 &amp; 6: +V; "
-             "strips 3–5: ground; strip 7: J10–J17 signals). Cut the track between every pair of holes on the two signal strips. Solder "
-             f"{first} 3-pin headers across the first three strips and {n_fore - first} across the last three, a bare core of 16 AWG along each "
-             "power strip, a piece of the same core across the ground strips and a 16 AWG insulated link between the +V strips in the last row. "
-             "Check every gap between a +V and a ground core for a stray strand or solder, then read above 1 kΩ from +V to ground. Skip this "
-             "step on the bench rig of [[rig]]: the band and the supply pair are soldered on when the forearm goes on ([[forearm-on]]).",
-             "wiring 3.4", extra=[("stripboard", "1"), ("headers", str(n_fore)), ("wire16", ""), ("solder", "")],
-             tools=["knife", "iron", "cutters", "strippers", "meter"], key="junction"),
+        Step(7, "Junction boards", "Two stripboards, each 3 strips wide with the strips along the forearm: cut the ulnar one "
+             f"{dict((b, n) for b, _, n in P.JUNCTION_BOARDS)['ulnar']} holes long and the radial one "
+             f"{dict((b, n) for b, _, n in P.JUNCTION_BOARDS)['radial']} holes long, as <code>docs/wiring.md</code> section 3.4 lays them out "
+             "(outboard: signals; middle: +V; inboard: ground; row 1 at the wrist end, the hub-end row left empty for the supply). Cut "
+             f"the track of the signal strips between every pair of holes. Solder {len(LD.board_codes()['ulnar'])} 3-pin headers across the ulnar "
+             f"board in rows 1–{len(LD.board_codes()['ulnar'])} and {len(LD.board_codes()['radial'])} across the radial one, then trim every "
+             "pin to 1 mm above the copper. First measure a servo plug pushed onto a header in a scrap of board, from the copper side to "
+             "the plug's top: over 22 mm, stop. The supply, its branches and the band are soldered on when the forearm goes on "
+             "([[forearm-on]]). Skip this step on the bench rig of [[rig]].",
+             "wiring 3.4, decisions E12", extra=[("stripboard", "1"), ("headers", str(n_fore))],
+             tools=["knife", "iron", "cutters", "calipers"], key="junction"),
         Step(7, "Flash the firmware", "Install the RP2040 core, generate the configuration and compile. Hold BOOTSEL while connecting the "
              "Pico by USB, then copy <code>build/firmware/firmware.ino.uf2</code> to the drive that appears.", "README 3",
              extra=[("usb", "1")], tools=["computer"], code=shell_lines(flash), key="flash"),

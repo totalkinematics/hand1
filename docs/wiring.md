@@ -109,43 +109,71 @@ Each MG996R plugs onto a 3-pin header like any other servo, J16 and J17 on the j
 
 ### 3.2 Ribbon clock spring (decisions E7, E10)
 
-Cut a 50 cm length off the 1 m, 40-conductor ribbon. Mark conductor 1's edge, then peel two 9-conductor bands off that edge and lay one on the other, face to face, conductor 1 over conductor 10. Only signals cross the roll joint on it, a few milliamps each:
+Cut a 60 cm length off the 1 m, 40-conductor ribbon. Mark conductor 1's edge, then peel two 9-conductor bands off that edge and lay one on the other, face to face, conductor 1 over conductor 10. Only signals cross the roll joint on it, a few milliamps each:
 
 | Conductors | Use |
 |---|---|
 | 1–9 | Layer 1: servo signals J01–J09, in joint order |
 | 10–18 | Layer 2: servo signals J10–J17, in joint order, and one spare |
 
-Wind the band 1.25 turns on the floor ring under the roll hub, between the hub's skirt and the base's wall, which is about 290 mm of band, with about 100 mm of lead at each end. The upper lead leaves the coil through the skirt's opening and goes up through the hub's slot. The lower lead leaves through the slot in the base's wall at the coil's height.
+Wind the band 1.25 turns on the floor ring under the roll hub, between the hub's skirt and the base's wall, which is about 290 mm of band, with about 100 mm of lower lead and about 180 mm of upper lead. The upper lead leaves the coil through the skirt's opening and goes up through the hub's slot, where conductors 14–17 peel off to the radial junction board and the other 13 go on to the ulnar one (section 3.4). The lower lead leaves through the slot in the base's wall at the coil's height.
 
 ### 3.3 The lower lead on the bench (decisions E10)
 
 Cut nine female-to-female jumpers in half. Solder one half to each of conductors 1–17, sleeve each joint in heat-shrink, and label it with its joint code. Push J01–J16 onto the PWM pins of board A channels 0–15, and J17 onto the PWM pin of board B channel 0. Cut the spare conductor short. J18's own plug goes onto board B channel 1.
 
-### 3.4 The forearm supply pair and the junction board (decisions E10)
+### 3.4 The forearm supply pair and the junction boards (decisions E10, E12)
 
 The forearm supply pair is 16 AWG, red and black, from the lever connectors into the roll base through its cable hole, under the floor ring, up inside the hub's skirt beside the roll servo and through the hub's two power holes. It hangs from the hub and turns with it: leave at least 45 mm of slack inside the base, set with the forearm at roll 0°. The pair cannot cross the hub: the roll servo's body blocks the -X side, so it runs round the +X side of the hub's spigot and the servo's +X tab post. Measured that way in plan, over J18's ±90° its path from the base's cable hole to the hub's power holes grows by up to 31 mm from roll 0° (at +90°) and shrinks by up to 32 mm (at -90°), so 45 mm covers the pull with 14 mm to spare for the wires' bend, and at -90° about 77 mm of loop lies loose in the base (Neon re-check 2026-12-02, hand1-hardware-2 R2-2: a straight line through the servo had said 7.5 mm). Nothing in the base holds that loop (review 2026-12-02, M17): before the forearm goes on, turn the hub by hand from -90° to +90° and watch that the pair stays clear of the horn and the ribbon band at every angle. If it does not, dress it against the base wall with a cable tie through the cable hole. Twist the red and black wires together, about one turn every 25 mm, from the lever connectors to the hub: up to 19.6 A of forearm servo current goes out on one and back on the other, and twisting shrinks the loop it makes beside the ribbon's signals.
 
-The 17 signals in the ribbon have no ground wire of their own. Their reference is the forearm pair's black wire, so the servos see each pulse lower by that wire's voltage drop: about 0.1 V at the 9.8 A of a held grasp and 0.2 V with everything stalled, from about 10 mΩ of wire and joints, against a 3.3 V pulse. Once the hand is calibrated, take the dorsal shell's wrist-end length off and then its hub-end length (the wrist-end length laps over the other, so it comes off first: `docs/assembly.md` section 12; the junction board is under the hub-end length and its copper side is taped down), hold a grasp from the app and read DC volts from board B's GND pin to the ground pin of J10's header, back-probing its plug's dark wire. Expect under 0.2 V. Above 0.5 V, a joint in the pair or at the lever connector is bad: find it before using the hand. Then refit the shell. A DC meter shows only the steady drop, not the short spikes as the servos switch: passing says the wiring and its joints are sound, not that no pulse is ever upset (Neon re-check 2026-12-02, hand1-hardware-1 F3).
+The 17 signals in the ribbon have no ground wire of their own. Their reference is the forearm pair's black wire, so the servos see each pulse lower by that wire's voltage drop: about 0.1 V at the 9.8 A of a held grasp and 0.2 V with everything stalled, from about 10 mΩ of wire and joints, against a 3.3 V pulse. Once the hand is calibrated, take the dorsal shell's wrist-end length off and then its hub-end length (the wrist-end length laps over the other, so it comes off first: `docs/assembly.md` section 12; the junction boards are under the hub-end length and their copper sides are taped down), hold a grasp from the app and read DC volts from board B's GND pin to the ground pin of J10's header, back-probing its plug's dark wire. Expect under 0.2 V. Above 0.5 V, a joint in the pair or at the lever connector is bad: find it before using the hand. Then refit the shell. A DC meter shows only the steady drop, not the short spikes as the servos switch: passing says the wiring and its joints are sound, not that no pulse is ever upset (Neon re-check 2026-12-02, hand1-hardware-1 F3).
 
-The junction board is a piece of stripboard 7 strips wide and 10 holes long, strips along the forearm. It sits on the spine's +Y face, between 7 and 33 mm above the hub's top, 8 to 26 mm out on the +X side and up to 21.5 mm off the spine's face (`JUNCTION_X`, `JUNCTION_Y` and `JUNCTION_Z` in `cad/parameters.py`), where the CAD keeps it clear of every forearm part at roll -90°, 0° and +90°. That room is the board with everything on it: about 1 mm of foam tape, 2 mm of 16 AWG core and solder, the 1.6 mm board, a header's 2.5 mm base and a servo plug's 14 mm housing, 21.1 mm in all (`JUNCTION_STACK`). Those are typical sizes, not read from a maker: before you cut the board, push a servo plug onto one header soldered in a scrap of stripboard and measure from the copper side to the top of the plug. Over 20 mm leaves no room for the tape and cores: stop and tell the CAD's owner, because at 22.5 mm the board meets the dorsal shell.
+#### The junction boards (decisions E12)
 
-**Open, the owner's call (Neon re-check 2026-12-02, hand1-hardware-1 F2): do not build the junction board as drawn yet.** Two things in it do not fit. A 16 AWG link does not pass a stripboard's 1 mm hole, so the +V link cannot go on the component side as step 2 says. And at the board's outer edge the dorsal shell is 22.3 mm off the spine, which leaves about 1 mm over a straight header's plug, not the 5–6 mm its three leads need to bend over, and the copper side under row 10 carries more than the 2 mm `JUNCTION_STACK` allows. The ways out, each a CAD and layout change: right-angle headers, so the leads leave sideways; the board moved inward, where the shell is 29–33 mm off the spine; or a small two-layer bus board with its +V and ground as copper pours. Until one is chosen, the layout below is the intent, not a build step. Lay it out like this:
+The forearm servos plug onto two pieces of stripboard on the spine's +Y face just above the hub, strips along the forearm (`JUNCTION_BOARDS` in `cad/parameters.py`; `junction_ulnar` and `junction_radial` in `cad/forearm.py` and `step/hand1.step`). The ulnar board is 3 strips wide and 14 holes long, centred 19.5 mm to the -X side of the spine's centre line, and carries J01–J13; it stops below the nuts of the ulnar yaw bracket's screws. The radial board is 3 strips wide and 5 holes long, centred 12.5 mm to the +X side, under the dorsal fork, and carries J14–J17. Each board's hub end is 7 mm above the shells' hub end. Off the spine each is the board with everything on it: about 1 mm of foam tape, 2 mm of 16 AWG core and solder, the 1.6 mm board, a header's 2.5 mm base and a servo plug's 14 mm housing, 21.1 mm in all (`JUNCTION_STACK`), where the CAD keeps it clear of every forearm part at roll -90°, 0° and +90°. Each lead comes straight down onto its plug, so the dorsal shell over the plugs only has to clear the lead's bend: 6.7 mm over the ulnar board's plugs and 10.2 mm over the radial board's. Those stack sizes are typical, not read from a maker: before you cut a board, push a servo plug onto one header soldered in a scrap of stripboard and measure from the copper side to the top of the plug. Over 22 mm leaves less than 5 mm for the lead's bend under the shell: stop and tell the CAD's owner.
 
-| Strips | Use |
-|---|---|
-| 1 | Signals J01–J09, rows 1–9. Cut the track between every pair of holes |
-| 2, 6 | Servo +V |
-| 3, 4, 5 | Servo ground |
-| 7 | Signals J10–J17, rows 1–8. Cut the track between every pair of holes |
+Both boards are laid out the same way, the strips counted from the board's outboard edge (-X on the ulnar board, +X on the radial one), the same order as a servo plug's wires:
 
-1. Solder nine 3-pin headers across strips 1–3 in rows 1–9 (J01–J09, signal on strip 1), and eight across strips 5–7 in rows 1–8 (J10–J17, signal on strip 7).
-2. Solder a bare core of 16 AWG along each of strips 2, 3, 5 and 6, on the copper side: one strip carries up to nine servos' current, which a stripboard track alone cannot. In row 10, solder a short piece of the same bare core across strips 3, 4 and 5, the ground tie, and join strips 2 and 6 with a 16 AWG insulated link on the component side. The ground tie carries the return of all 17 servos, up to 19.6 A with every one stalled, and the link the 10.6 A of J10–J17: a blob of solder or a 22 AWG hookup wire would carry it through a few tenths of a millimetre of copper.
-3. Before you solder the supply pair on, look along both gaps between a +V core and a ground core, strips 2 and 3 and strips 5 and 6, under a magnifier: they are only about 1.25 mm apart. Remove any stray strand or solder bridge. With no servo plugged, read resistance from strip 2 to strip 3: above 1 kΩ.
-4. Solder the ribbon's upper lead to the signal pins on the copper side, each conductor to the pin of its joint, and the supply pair to the cores in row 10: red to strip 2's core, black to the ground tie on strip 4.
-5. Plug each forearm servo onto its header, signal wire on the signal strip, and press the board onto the spine with foam tape.
+| Strip | Ulnar board | Radial board |
+|---|---|---|
+| 1, outboard | Signals J01–J13, rows 1–13. Cut the track between every pair of holes | Signals J14–J17, rows 1–4. Cut the track between every pair of holes |
+| 2, middle | Servo +V | Servo +V |
+| 3, inboard | Servo ground | Servo ground |
 
-The servo leads' path down the forearm is not drawn in the CAD (decisions E10). The top tier of MG90S sits 178 mm above the junction board along the forearm, so measure a lead on arrival (`docs/assembly.md` section 1).
+Row 1 is the wrist end. The hub-end row, 14 on the ulnar board and 5 on the radial one, has no header: the supply wires come in under it. Both power strips run the board's whole length, so neither board needs a link across its strips.
+
+1. Cut both boards, and cut the signal strip's track between every pair of holes. Solder a 3-pin straight header across the three strips in each of rows 1–13 of the ulnar board and rows 1–4 of the radial board, the short pins through the board. On the copper side, trim every pin to 1 mm above the copper with flush cutters: the copper side has only the 2 mm of the stack.
+2. The rest is soldered when the forearm goes on (`docs/assembly.md` section 10.6), through its open lower end, with the boards loose on the wires. Cut each supply wire 90 mm above the hub's top and slide a 20 mm piece of the 1/4 in heat-shrink onto it. Strip 40 mm off each end, so that the bare core, not the insulation, takes the wire's turn up under the board, lay the bared core flat along the ulnar board's power strip on the copper side, from the hub-end row to row 1, red on strip 2 and black on strip 3, and solder it to the strip at every hole. The bared 16 AWG core carries J01–J13's current, which a stripboard track alone cannot.
+3. Splice the radial board's supply on: on each supply wire, 16 mm above the hub's top (about 36 mm before the bared end), strip a 6 mm window out of the insulation. Cut two 40 mm pieces of 16 AWG silicone wire, red and black, strip 6 mm at one end and 15 mm at the other. Lay each short bared end along its window, pointing back towards the hub so the branch leaves the joint alongside the supply wire, solder it, slide the heat-shrink over the joint and shrink it. Lay each branch's long bared end along the radial board's strip 2 (red) or 3 (black) and solder it at every hole. The splices sit about 4 mm off the spine's +X side, between the two boards and the hub (`cad/leads.json`, `splices`).
+4. On both boards, look along the gap between the +V and ground strips under a magnifier and remove any stray strand or solder bridge. With no servo plugged, read resistance from strip 2 to strip 3 on each board: above 1 kΩ.
+5. As the band's upper lead comes out of the hub's slot, peel conductors 14–17 off it: about 32 mm of them go to the radial board's outboard edge, and the other 13 go about 150 mm on to the ulnar board's outboard edge at row 1. Bring each conductor round the board's outboard edge onto the copper side and solder it to the trimmed signal pin of its joint.
+6. Press the boards onto the spine with foam tape in their places above, copper side down, and plug each servo's lead onto its header, signal wire on the outboard strip.
+
+**Lead routes.** Each lead, both supply wires, both branches and the band are drawn: `cad/leads.json`, made by `tools/lead_routes.py` and checked by `tests/test_leads.py`, and they are in `step/hand1.step` as tubes. Each route keeps its cable's half-thickness off every fixed part and its half-width plus 0.3 mm off every spool, sheave and moving rope, so a lead that turns on edge still clears; no free cross-section it passes is more than 35% cable; and it misses the screw heads and nuts on the spine. A lead leaves its servo's case at the end nearest the output shaft, low on the case: the routes start 3 mm above the case's bottom on an MG90S (AZ-Delivery's data sheet) and 4 mm on an MG996R. The leads of J01, J02, J05, J06, J09, J10, J13, J14 and J16 leave their servos on the -Y side and cross to the boards through the 16th MG90S slot (tier 3, -X column, -Y face), which is left empty as their window. Follow the drawn routes (open `step/hand1.step`), tie leads that share a run together with a cable tie about every 40 mm, and cut each tie's tail flush. Never tie a lead to a tendon liner, round a spool or near a sheave.
+
+**Lead lengths.** The table gives each joint's route plus 15 mm for dressing the lead and its plug's housing, rounded up to 5 mm, and what a lead of each length the sellers give needs. Sellers give an MG90S lead as 250 mm (most) or 175 mm (AZ-Delivery); the MG996R's as 300 mm. Measure yours (`docs/assembly.md` section 1) and redo the sum if it is neither. *Extend* means a piece of extension lead spliced in, *shorten* that more than 40 mm would be left over, so a piece is cut out rather than a loop stowed in the forearm. If your servo's lead leaves its case at the other end, add the case's length (22.8 mm for an MG90S, 40.7 mm for an MG996R) to that joint's figure.
+
+| Joint | Needs (mm) | 175 mm lead | 250 mm lead |
+|---|---|---|---|
+| J01 | 275 | extend | extend |
+| J02 | 260 | extend | extend |
+| J03 | 210 | extend | shorten |
+| J04 | 220 | extend | as is |
+| J05 | 240 | extend | as is |
+| J06 | 245 | extend | as is |
+| J07 | 185 | extend | shorten |
+| J08 | 185 | extend | shorten |
+| J09 | 195 | extend | shorten |
+| J10 | 220 | extend | as is |
+| J11 | 160 | as is | shorten |
+| J12 | 165 | as is | shorten |
+| J13 | 225 | extend | as is |
+| J14 | 185 | extend | shorten |
+| J15 | 145 | as is | shorten |
+| J16 | 215 | shorten (300 mm MG996R lead) | shorten (300 mm MG996R lead) |
+| J17 | 50 | shorten (300 mm MG996R lead) | shorten (300 mm MG996R lead) |
+
+To extend a lead, cut the plug off it and cut the male plug off a 300 mm extension lead, then cut the extension so that lead plus extension is the joint's figure plus 30 mm for the joints. To shorten one, cut it 60 mm from its plug and cut the excess off the servo's side. Either way, slide a 12 mm sleeve of the 3/32 in or 1/8 in heat-shrink onto each wire, strip 5 mm, and make the three joints 15 mm apart along the lead, so the splice stays as flat as the lead: twist each pair, solder, slide its sleeve over and shrink it. Keep each wire to its own colour (signal to signal) and check from plug to case with the meter's continuity beep before the lead goes in.
 
 ## 4. Meter checks before the first power-up
 

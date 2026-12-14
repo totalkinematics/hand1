@@ -4,7 +4,7 @@ These are the exact solids of every printed part, for any CAD or CAM tool: Fusio
 
 | File | What it holds |
 |---|---|
-| `hand1.step` | The whole hand and forearm at the home pose. Every printed part is placed by `cad/kinematics.py`. Each moving body is one component (`forearm_body`, `ring_body`, `hand_body`, `index_proximal_body` and so on), so you can add a joint at each one. The servos, the forearm junction board, the ribbon clock spring and the bench supply are nominal boxes, the same ones the clash check uses |
+| `hand1.step` | The whole hand and forearm at the home pose. Every printed part is placed by `cad/kinematics.py`. Each moving body is one component (`forearm_body`, `ring_body`, `hand_body`, `index_proximal_body` and so on), so you can add a joint at each one. The servos, the two forearm junction boards, the ribbon clock spring and the bench supply are nominal boxes, the same ones the clash check uses. The routed servo leads, supply wires and ribbon band are tubes named `cable <name>` (`cad/leads.json`, decisions E12) |
 | `<group>/<part>.step` | One printed part. The folders match `stl/` |
 | `manifest.csv` | Each part file with its print quantity, material, size and volume |
 

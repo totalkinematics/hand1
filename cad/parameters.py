@@ -571,19 +571,40 @@ ROLL_POWER_HOLE_D, ROLL_POWER_HOLES = 4.0, ((22.0, 30.0), (22.0, 41.0))  # the t
 SUPPLY_WIRE_OD = 3.2  # 16 AWG silicone wire over its insulation, nominal (measure yours)
 BASE_BAND_SLOT_ANGLE = -90.0  # the band's lower lead leaves the base through the wall here, at the coil's height
 BASE_CABLE_HOLE_D, BASE_CABLE_HOLE_Z = 10.0, FOREARM_END_Z - 44.0  # supply wires and J18's lead leave through the -Y wall
-# The junction in the forearm (decisions E10): one stripboard against the spine's +Y face over the hub, with a 3-pin
-# header for each of the 17 forearm servos in two columns, its signal strips cut between headers, the band's
-# conductors on the signal strips and the two supply wires on the V+ and GND strips. Box of the board with its
-# headers and the servo plugs on them: x, y (from the spine's face), z (from the hub's top face).
-# The box must hold the board (review 2026-12-02, C22): JUNCTION_HOLES strips across by holes along at STRIPBOARD_PITCH,
-# and JUNCTION_STACK off the spine: foam tape, the 16 AWG cores and solder on the copper side, the board, a header's
-# plastic base and a servo plug's housing. Those five are typical sizes, not read from a maker: measure a header with
-# a plug on a scrap of board (docs/wiring.md section 3.4). The CAD sweep is clear to 21.5 mm deep and 33.5 mm long;
-# at 22.5 mm deep the box enters the dorsal shell.
+# The junction in the forearm (decisions E10, E12): two stripboards on the spine's +Y face, strips along the forearm,
+# 3 strips across: signal (outboard, cut between every hole), servo +V, servo ground. A 3-pin header in each row from
+# the wrist end, and an empty row at the hub end where the supply wires' bared ends start along the +V and ground
+# strips. The ulnar board (-X of the yaw servo) carries J01-J13: it stops below the nuts of the ulnar yaw bracket's
+# screws. The radial board (+X of it, under the dorsal fork) carries J14-J17. JUNCTION_BOARDS: name, the +V strip's
+# x, holes along. JUNCTION_Z0: each board's hub end above the shell's hub end. JUNCTION_STACK off the spine: foam
+# tape, a bared 16 AWG supply wire and solder on the copper side, the board, a header's plastic base and a servo
+# plug's housing; SERVO_PLUG_W is the plug across its three contacts. Those are typical sizes, not read from a maker:
+# measure a header with a plug on a scrap of board (docs/wiring.md section 3.4).
 STRIPBOARD_PITCH = 2.54
-JUNCTION_HOLES = (7, 10)
+JUNCTION_STRIPS = 3
+JUNCTION_BOARDS = (("ulnar", -19.5, 14), ("radial", 12.5, 5))
 JUNCTION_STACK = (1.0, 2.0, 1.6, 2.5, 14.0)
-JUNCTION_X, JUNCTION_Y, JUNCTION_Z = (8.0, 26.0), (0.2, 21.5), (7.0, 33.0)
+JUNCTION_Z0 = 7.0
+SERVO_PLUG_W = 8.0
+# The supply pair runs to the ulnar board; near the radial board each wire has a T-splice (a short 16 AWG branch
+# soldered onto a window stripped in it, under heat-shrink) up to the radial board (cad/leads.py).
+SPLICE_D, SPLICE_LEN = 6.0, 14.0  # the heat-shrunk splice as a cylinder along its wire
+# Servo leads (decisions E12, cad/leads.py): flat three-wire leads, nominal section (measure yours). A lead leaves
+# its servo's case at the end nearest the output shaft, low on the case: LEAD_EXIT_H above the case's bottom face,
+# the route starting LEAD_EXIT_OFF out from the end face. MG90S lead length: sellers give 250 mm (most) and 175 mm
+# (AZ-Delivery's data sheet); a lead whose route plus LEAD_SLACK is longer than yours gets a spliced extension.
+LEAD_W, LEAD_T = 3.8, 1.3
+LEAD_EXIT_OFF = 1.0
+MG90S_LEAD_EXIT_H, MG996R_LEAD_EXIT_H = 3.0, 4.0
+MG90S_LEAD_LENGTHS = (175.0, 250.0)
+MG996R_LEAD_LENGTH = 300.0  # sellers' figure, nominal (measure yours)
+LEAD_SLACK = 15.0
+LEAD_SPARE_MAX = 40.0  # a lead longer than it needs by more than this is shortened by a splice, not folded away
+LEAD_MOVING_GAP = 0.3  # a lead turned on edge still clears every spool, sheave and moving rope by this
+LEAD_FILL_MAX = 0.35  # leads, supply wires and band at most this share of any free cross-section they run in
+LEAD_EXTENSION_LEN = 300.0  # servo extension lead bought for splicing (bom/bom.csv)
+BAND_PACKING = 0.6  # the band's conductors, peeled apart above the hub, fill this much of a round bundle
+FASTENER_ENVELOPE_D, FASTENER_ENVELOPE_Y = 6.6, 8.0  # an M3 head or nut on either face of a spine hole, as a cylinder
 BASE_MOUNT_R, BASE_MOUNT_D, BASE_MOUNT_ANGLES = 36.0, 4.4, (45.0, 135.0, 225.0, 315.0)  # M4 square pattern to the bench, clear of the 0/120/240 deg floor-ring ledges (NEON-R16-3)
 # Bench supply (decisions E6): Mean Well LRS-200-5, L x W x H from LRS-200-SPEC (2025-09-12, case 207,
 # tolerance +/-1 mm), read 2026-11-21. It lies flat on the bench on the cable-hole (-Y) side of the

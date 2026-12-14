@@ -189,22 +189,47 @@ def test_meter_checks_read_resistance_only_with_everything_off():
 
 
 def test_junction_room_holds_the_board_and_its_power_runs_are_16_awg():
-    """Review 2026-12-02, C22: the CAD's junction box is the board with its tape, cores, headers and plugs, not less, so
-    the clash check sees the real board; the junction's ground tie and +V link are 16 AWG, not a solder bridge carrying
-    every forearm servo's return and a 22 AWG hookup link carrying eight servos' current."""
-    (x0, x1), (y0, y1), (z0, z1) = P.JUNCTION_X, P.JUNCTION_Y, P.JUNCTION_Z
-    strips, holes = P.JUNCTION_HOLES
-    assert x1 - x0 >= strips * P.STRIPBOARD_PITCH - 1e-9 and z1 - z0 >= holes * P.STRIPBOARD_PITCH - 1e-9
-    assert y1 - y0 >= sum(P.JUNCTION_STACK) - 1e-9
+    """Review 2026-12-02, C22, and decisions E12: each junction board's box in the CAD is the board with its tape, cores,
+    headers and plugs, so the clash check sees the real board; the supply runs as bared 16 AWG along the power strips,
+    and no board has a link that would have to pass a stripboard hole."""
+    from cad import forearm as F
+
+    for name, _, holes in P.JUNCTION_BOARDS:
+        b = F.junction_envelope(name).val().BoundingBox()
+        assert b.xlen >= max(P.JUNCTION_STRIPS * P.STRIPBOARD_PITCH, P.SERVO_PLUG_W) - 1e-9
+        assert b.zlen >= holes * P.STRIPBOARD_PITCH - 1e-9 and b.ylen >= sum(P.JUNCTION_STACK) - 1e-9
     text = (DOCS / "wiring.md").read_text()
-    assert f"stripboard {strips} strips wide and {holes} holes long" in text
-    assert f"between {z0:g} and {z1:g} mm above the hub's top" in text and f"up to {y1:g} mm off the spine's face" in text
     section = text[text.index("### 3.4 ") : text.index("## 4. ")]
-    assert "with solder" not in section and "16 AWG insulated link" in section
-    assert "Before you solder the supply pair on" in section
+    for name, _, holes in P.JUNCTION_BOARDS:
+        assert f"The {name} board is {P.JUNCTION_STRIPS} strips wide and {holes} holes long" in section
+    assert "with solder" not in section and "insulated link" not in section and "on hold" not in section.lower()
+    assert "lay the bared core flat along the ulnar board's power strip" in section
     hookup = next(ln for ln in (ROOT / "bom" / "bom.csv").read_text().splitlines() if ln.startswith("Hook-up wire"))
     assert "junction" not in hookup
 
+
+def test_wiring_lead_table_matches_the_routes():
+    """Decisions E12: the per-joint lead table in docs/wiring.md section 3.4 is what cad/leads.py computes."""
+    import math
+
+    from cad import leads as LD
+
+    rows = D_table_rows((DOCS / "wiring.md").read_text(), "| Joint | Needs (mm) |")
+    assert [r[0] for r in rows] == list(LD.forearm_codes())
+    for code, needs, at175, at250 in rows:
+        assert int(needs) == 5 * math.ceil(LD.needed_length(code) / 5), code
+        assert at175.split(" (")[0] == LD.lead_fit(code, 175.0), code
+        assert at250.split(" (")[0] == LD.lead_fit(code, 250.0), code
+
+
+def D_table_rows(text: str, header: str) -> list[list[str]]:
+    """The body rows of the markdown table under this header row."""
+    rows = []
+    for ln in text[text.index(header) :].splitlines()[2:]:
+        if not ln.startswith("|"):
+            break
+        rows.append([c.strip() for c in ln.strip("|").split("|")])
+    return rows
 
 def test_rail_sense_tap_starts_behind_its_resistor_and_the_pico_has_its_own_ground():
     """Review 2026-12-02, C19: the long wire to GP26 starts behind the top resistor at the +V lever connector, the bottom
@@ -706,18 +731,17 @@ def test_the_guide_has_no_unfilled_field_and_its_code_pastes_into_python_i():
     assert "{short}" not in guide
 
 def test_the_shopping_list_carries_the_holds_and_the_switch_rating():
-    """Neon re-check 2026-12-02, hand1-hardware-6 R6-1: the junction board's header and stripboard holds and the switch's
-    30 A DC rule were only in the BOM's Note column, which the guide's shopping list does not print, and the step that
-    solders the forearm onto the junction board did not say it is on hold."""
+    """Neon re-check 2026-12-02, hand1-hardware-6 R6-1: the switch's 30 A DC rule was only in the BOM's Note column,
+    which the guide's shopping list does not print. The junction boards' hold is lifted (decisions E12), so neither
+    the headers, the stripboard nor the guide may still carry it."""
     import html as H
 
     guide = H.unescape((DOCS / "guide" / "hand1-build-guide.html").read_text())
     rows = re.findall(r"<tr class=bom>.*?</tr>", guide, re.S)
-    for part, gate in (("Break-away 0.1 in male header", "On hold"), ("Stripboard 2.54 mm", "On hold"),
-                       ("Inline XT60 power switch", "30 A DC")):
-        row = next(r for r in rows if part in r)
-        assert gate in row, part
-    assert "The junction board is on hold" in guide
+    assert "30 A DC" in next(r for r in rows if "Inline XT60 power switch" in r)
+    for part in ("Break-away 0.1 in male header", "Stripboard 2.54 mm"):
+        assert "On hold" not in next(r for r in rows if part in r), part
+    assert "junction board is on hold" not in guide.lower()
 
 def test_fuse_and_switch_claims_match_what_the_supply_does():
     """Review 2026-12-02, M17: the docs said the 25 A fuse blows well before the supply cuts out. Above 40 A the supply's

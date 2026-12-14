@@ -1199,10 +1199,13 @@ def hub_screw_heads() -> cq.Workplane:
     return out
 
 
-def junction_envelope() -> cq.Workplane:
-    """The servo-lead junction in the forearm (decisions E10): stripboard, headers and the plugs on them."""
-    (x0, x1), (y0, y1), (z0, z1) = P.JUNCTION_X, P.JUNCTION_Y, P.JUNCTION_Z
-    return _box(x0, x1, T2 + y0, T2 + y1, Z_END + z0, Z_END + z1)
+def junction_envelope(board: str) -> cq.Workplane:
+    """A servo-lead junction board in the forearm (decisions E10, E12): the stripboard with its foam tape and supply
+    wires under it, the headers and the plugs on them."""
+    x, holes = next((x, n) for name, x, n in P.JUNCTION_BOARDS if name == board)
+    half = max(P.JUNCTION_STRIPS * P.STRIPBOARD_PITCH, P.SERVO_PLUG_W) / 2
+    z0 = Z_END + P.JUNCTION_Z0
+    return _box(x - half, x + half, T2, T2 + sum(P.JUNCTION_STACK), z0, z0 + holes * P.STRIPBOARD_PITCH)
 
 
 def shell_pieces_names() -> tuple[str, ...]:
@@ -1248,7 +1251,8 @@ def forearm_items(parts: dict[str, cq.Workplane] | None = None) -> dict[str, cq.
     items["wrist_base"] = wrist_base()
     items["hub_screw_heads"] = hub_screw_heads()
     items["mg90s_tab_screws"] = mg90s_tab_screws(protruding_only=True)
-    items["junction"] = junction_envelope()
+    for board, *_ in P.JUNCTION_BOARDS:
+        items[f"junction_{board}"] = junction_envelope(board)
     for tier, side, col, z in slots():
         tag = f"t{tier}{'d' if side > 0 else 'p'}{'r' if col > 0 else 'u'}"
         items[f"mg90s_{tag}"] = mg90s_envelope(side, col, z)

@@ -8,8 +8,9 @@ back of the hand.
   step/<group>/<part>.step   each printed part, named, with its print colour
   step/hand1.step            every printed part placed by cad/kinematics.py at the home pose, one
                              component per moving body (forearm, ring, hand, each phalanx...), with the
-                             servos, the forearm junction, the clock spring and the bench supply
-                             as nominal boxes
+                             servos, the forearm junction boards, the clock spring and the bench
+                             supply as nominal boxes, and the routed servo leads, supply wires and
+                             band as tubes (cad/leads.json)
   step/manifest.csv          each part file with its print quantity, volume and size
 
 cad/build_all.py writes all of it with the STLs, so the two never drift apart.
@@ -29,6 +30,7 @@ from OCP.gp import gp_Trsf
 
 from cad import forearm as F
 from cad import kinematics as K
+from cad import leads as LD
 from cad import parameters as P
 from cad import wrist_bay
 
@@ -38,6 +40,10 @@ MG90S_BLUE = cq.Color(0.16, 0.24, 0.55)
 MG996R_BLACK = cq.Color(0.08, 0.08, 0.08)
 BOARD_GREEN = cq.Color(0.10, 0.45, 0.20)
 RIBBON_GREY = cq.Color(0.65, 0.65, 0.70)
+LEAD_BROWN = cq.Color(0.45, 0.28, 0.15)
+SUPPLY_RED = cq.Color(0.75, 0.10, 0.10)
+SUPPLY_BLACK = cq.Color(0.10, 0.10, 0.10)
+CABLE_COLOURS = {"band": RIBBON_GREY, "+V": SUPPLY_RED, "ground": SUPPLY_BLACK, "lead": LEAD_BROWN}
 PSU_SILVER = cq.Color(0.60, 0.62, 0.65)
 _STAMP = re.compile(r"FILE_NAME\('[^']*','[^']*'")
 
@@ -78,8 +84,12 @@ def hardware() -> list[tuple[str, str, cq.Workplane, cq.Color]]:
     out.append(("forearm", f"MG996R {yaw.code} wrist_yaw", wrist_bay.yaw_servo_envelope(), MG996R_BLACK))
     roll = P.JOINT_BY_NAME["forearm_roll"]
     out.append(("base", f"MG996R {roll.code} forearm_roll", F.mg996r_envelope(), MG996R_BLACK))
-    out.append(("forearm", "servo junction board", F.junction_envelope(), BOARD_GREEN))
+    for board, *_ in P.JUNCTION_BOARDS:
+        out.append(("forearm", f"servo junction board {board}", F.junction_envelope(board), BOARD_GREEN))
     out.append(("base", "ribbon clock spring", F.clock_spring_envelope(), RIBBON_GREY))
+    for c in LD.cables().values():  # routed cables (decisions E12): tubes of each cable's half-thickness
+        kind = "band" if c.name in LD.BANDS else c.name.split()[-1] if c.name.split()[-1] in ("+V", "ground") else "lead"
+        out.append(("forearm", f"cable {c.name}", cq.Workplane().add(LD.solid(c)), CABLE_COLOURS[kind]))
     out.append(("base", "bench supply LRS-200-5", F.psu_envelope(), PSU_SILVER))
     return out
 

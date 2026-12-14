@@ -2306,7 +2306,7 @@ def test_r6_guide_docs_bom_and_generator_catches():
     assert any(k == "shrink" for k, _ in step55.extra), f"MAJ-6: Step 55 missing shrink in extra: {step55.extra}"
 
     # MAJ-2: Step 59 Junction board no longer points to nonexistent 'junction table on the wiring page'
-    step59 = by_title["Junction board"]
+    step59 = by_title["Junction boards"]
     assert "junction table on the wiring page" not in step59.text, step59.text
 
     # OPUS-R5-4 + NEON-R5-3 + MAJ-5: Step 69 Set each tendon pair lists cutters & eyes + backlash-spring check
@@ -2351,7 +2351,7 @@ def test_r6_guide_docs_bom_and_generator_catches():
     assert "16.5 times its diameter instead of 27" in l4 and "24.8 and 28.4" in l4
     assembly = (root / "docs" / "assembly.md").read_text()
     wiring = (root / "docs" / "wiring.md").read_text()
-    assert "179 mm" not in assembly and "179 mm" not in wiring and "178 mm" in assembly and "178 mm" in wiring
+    assert "179 mm" not in assembly and "179 mm" not in wiring  # the lead's reach is now decisions E12's routed lengths
     assert "6.40 m exact / 6.47 m" in bom_txt
 
     # IMPROVEMENT-2: Verify every plain-text 'guide step <N>' citation in cad/ and docs/ matches book.steps()
@@ -3102,7 +3102,7 @@ def test_r9_neon_r8_2_bom_and_docs_screw_kit_checklist_includes_horn_centre_scre
     section, and tools/guide/pages.py 1:1 fastener page must include 16x M2 x 6/8 (15x installed +
     1x Stage-0 test spool; ISO 4762 socket-head) and 3x M3 x 10/12/14/16 horn centre screws
     (calling out M3 x 14/16 for wrist_pitch_spool 7.85 mm and wrist_yaw_spool 9.25 mm plastic)
-    alongside the six cad/fasteners.py lengths, with BOM total still $548.47 <= $600.00."""
+    alongside the six cad/fasteners.py lengths, with BOM total still $574.39 <= $600.00."""
     from decimal import Decimal
     from pathlib import Path
     from pathlib import Path
@@ -3111,7 +3111,7 @@ def test_r9_neon_r8_2_bom_and_docs_screw_kit_checklist_includes_horn_centre_scre
 
     root = Path(__file__).resolve().parents[1]
     lines = BOM.load()
-    assert BOM.total(lines) == Decimal("548.47") <= BOM.BUDGET
+    assert BOM.total(lines) == Decimal("574.39") <= BOM.BUDGET
     kit = next(ln for ln in lines if "screw kit" in ln.part.lower())
     for needle in (
         "M2 x 5 (4)", "M3 x 6 (8)", "M3 x 8 (12)", "M3 x 10 (8)", "M3 x 12 (10)", "M3 x 16 (2)",
@@ -4811,7 +4811,7 @@ def test_r18_neon_r17_3_wrist_hand_mount_m3_head_clearance():
 def test_r18_opus_r17_2_bench_board_underside_m4_protrusion_and_feet():
     """OPUS-R17-2: The four M4 x 20 roll-base screws protrude 5.0 mm below the 12 mm bench board;
     BENCH_FOOT_H = 10.0 mm self-adhesive rubber bumper feet are parameterized, added to bom/bom.csv
-    (total $548.47 <= $600.00), documented in docs/assembly.md §10.1, and carried into guide Step roll-base."""
+    (total $574.39 <= $600.00), documented in docs/assembly.md §10.1, and carried into guide Step roll-base."""
     from decimal import Decimal
     from pathlib import Path
 
@@ -4825,7 +4825,7 @@ def test_r18_opus_r17_2_bench_board_underside_m4_protrusion_and_feet():
     assert P.BENCH_FOOT_H - protrude >= 4.0  # 5.0 mm workbench clearance under screw tips & M4 nuts
 
     lines = BOM.load()
-    assert BOM.total(lines) == Decimal("548.47") <= BOM.BUDGET
+    assert BOM.total(lines) == Decimal("574.39") <= BOM.BUDGET
     feet = [ln for ln in lines if "rubber bumper feet" in ln.part.lower()]
     assert len(feet) == 1 and "10 mm" in feet[0].part and "BENCH_FOOT_H" in feet[0].note
 
