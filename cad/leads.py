@@ -485,4 +485,4 @@ def solid(cable: Cable) -> cq.Shape:
         if n > 1e-6:
             parts.append(cq.Solid.makeCylinder(cable.radius, n, cq.Vector(*a), cq.Vector(*(d / n))))
     parts += [cq.Solid.makeSphere(cable.radius, cq.Vector(*p), angleDegrees1=-90, angleDegrees2=90) for p in cable.points[1:-1]]
-    return cq.Compound.makeCompound(parts)
+    return parts[0].fuse(*parts[1:]).clean() if len(parts) > 1 else parts[0]

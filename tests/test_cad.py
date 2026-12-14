@@ -393,11 +393,12 @@ def test_assembled_hand_step_places_every_part(fresh_export):
     text = (STEP_DIR / "hand1.step").read_text()
     products = set(re.findall(r"PRODUCT\('([^']*)'", text))
     assert {"servo_spool_cw", "servo_spool_ccw", "hand1"} <= products, "a shared part lost its own name"
-    hardware = [name for _, name, _, _ in step_export.hardware()]
+    bought = step_export.hardware()
+    hardware = [name for _, name, _, _ in bought]
     missing = {i.name for i in K.INSTANCES} | set(hardware) | {f"{i.link}_body" for i in K.INSTANCES}
     assert not missing - products, f"hand1.step lacks {sorted(missing - products)}: rerun cad/build_all.py"
     shape = cq.importers.importStep(str(STEP_DIR / "hand1.step")).val()
-    assert len(shape.Solids()) == len(K.INSTANCES) + len(hardware)
+    assert len(shape.Solids()) == len(K.INSTANCES) + sum(len(wp.val().Solids()) for _, _, wp, _ in bought)  # a routed cable can be two
     fresh = cq.importers.importStep(str(_step_dir(fresh_export[0]) / "hand1.step")).val()
     a, b = shape.BoundingBox(), fresh.BoundingBox()
     assert (a.xmin, a.xmax, a.ymin, a.ymax, a.zmin, a.zmax) == pytest.approx((b.xmin, b.xmax, b.ymin, b.ymax, b.zmin, b.zmax), abs=0.01)

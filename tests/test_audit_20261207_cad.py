@@ -4993,4 +4993,3 @@ def test_r19_opus_r18_1_mg90s_tab_screw_shanks_length_bounded_and_negative_contr
         d_10_20 = float(BRepExtrema_DistShapeShape(r_comp.wrapped, _tips_compound(2.0, 10.0).wrapped).Value())
         assert d_10_22 < P.ROUTE_CLEARANCE and d_10_22 == pytest.approx(0.439, abs=0.01), (rname, d_10_22)
         assert d_10_20 < P.ROUTE_CLEARANCE and d_10_20 == pytest.approx(0.539, abs=0.01), (rname, d_10_20)
-
