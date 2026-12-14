@@ -142,3 +142,20 @@ def test_every_lead_turns_gently_enough_to_lay_by_hand() -> None:
         if not len(cos):
             continue
         assert cos.min() > np.cos(np.radians(135.0)), (cable.name, np.degrees(np.arccos(cos.min())))
+
+
+def test_the_shell_leaves_each_lead_room_to_bend_over_its_plug() -> None:
+    """Neon re-check 2026-12-02, F2, and decisions E12: a lead bends over its plug under the dorsal shell, which curves
+    down towards a board's outboard edge. From the top of each plug's outboard wire the shell keeps the room the docs
+    give, and docs/wiring.md says how much."""
+    import cadquery as cq
+
+    from cad import forearm as F
+
+    shell = F.forearm_items()["forearm_shell_dorsal_hub"].val()
+    text = (ROOT / "docs" / "wiring.md").read_text()
+    for board, least in (("ulnar", 4.4), ("radial", 7.9)):
+        x, (z0, z1) = LD.strip_x(board, "signal"), LD.board_z(board)
+        d = min(cq.Vertex.makeVertex(x, LD.plug_top(), z).distance(shell) for z in np.linspace(z0, z1, 5))
+        assert d >= least, (board, d)
+        assert f"{d:.1f} mm at the nearest" in text, (board, d)

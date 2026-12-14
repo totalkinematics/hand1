@@ -1501,7 +1501,7 @@ def _wiring() -> list[Step]:
              f"the track of the signal strips between every pair of holes. Solder {len(LD.board_codes()['ulnar'])} 3-pin headers across the ulnar "
              f"board in rows 1–{len(LD.board_codes()['ulnar'])} and {len(LD.board_codes()['radial'])} across the radial one, then trim every "
              "pin to 1 mm above the copper. First measure a servo plug pushed onto a header in a scrap of board, from the copper side to "
-             "the plug's top: over 22 mm, stop. The supply, its branches and the band are soldered on when the forearm goes on "
+             "the plug's top: the CAD takes 18.1 mm, so over 19 mm, stop. The supply, its branches and the band are soldered on when the forearm goes on "
              "([[forearm-on]]). Skip this step on the bench rig of [[rig]].",
              "wiring 3.4, decisions E12", extra=[("stripboard", "1"), ("headers", str(n_fore))],
              tools=["knife", "iron", "cutters", "calipers"], key="junction"),

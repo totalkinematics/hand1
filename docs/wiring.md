@@ -130,7 +130,7 @@ The 17 signals in the ribbon have no ground wire of their own. Their reference i
 
 #### The junction boards (decisions E12)
 
-The forearm servos plug onto two pieces of stripboard on the spine's +Y face just above the hub, strips along the forearm (`JUNCTION_BOARDS` in `cad/parameters.py`; `junction_ulnar` and `junction_radial` in `cad/forearm.py` and `step/hand1.step`). The ulnar board is 3 strips wide and 14 holes long, centred 19.5 mm to the -X side of the spine's centre line, and carries J01–J13; it stops below the nuts of the ulnar yaw bracket's screws. The radial board is 3 strips wide and 5 holes long, centred 12.5 mm to the +X side, under the dorsal fork, and carries J14–J17. Each board's hub end is 7 mm above the shells' hub end. Off the spine each is the board with everything on it: about 1 mm of foam tape, 2 mm of 16 AWG core and solder, the 1.6 mm board, a header's 2.5 mm base and a servo plug's 14 mm housing, 21.1 mm in all (`JUNCTION_STACK`), where the CAD keeps it clear of every forearm part at roll -90°, 0° and +90°. Each lead comes straight down onto its plug, so the dorsal shell over the plugs only has to clear the lead's bend: 6.7 mm over the ulnar board's plugs and 10.2 mm over the radial board's. Those stack sizes are typical, not read from a maker: before you cut a board, push a servo plug onto one header soldered in a scrap of stripboard and measure from the copper side to the top of the plug. Over 22 mm leaves less than 5 mm for the lead's bend under the shell: stop and tell the CAD's owner.
+The forearm servos plug onto two pieces of stripboard on the spine's +Y face just above the hub, strips along the forearm (`JUNCTION_BOARDS` in `cad/parameters.py`; `junction_ulnar` and `junction_radial` in `cad/forearm.py` and `step/hand1.step`). The ulnar board is 3 strips wide and 14 holes long, centred 18.3 mm to the -X side of the spine's centre line, and carries J01–J13; it stops below the nuts of the ulnar yaw bracket's screws. The radial board is 3 strips wide and 5 holes long, centred 12.5 mm to the +X side, under the dorsal fork, and carries J14–J17. Each board's hub end is 7 mm above the shells' hub end. Off the spine each is the board with everything on it: about 1 mm of foam tape, 2 mm of 16 AWG core and solder, the 1.6 mm board, a header's 2.5 mm base and a servo plug's 14 mm housing, 21.1 mm in all (`JUNCTION_STACK`), where the CAD keeps it clear of every forearm part at roll -90°, 0° and +90°. Each lead comes straight down onto its plug and bends over it under the dorsal shell, which curves down towards the board's outboard edge: above the top of a plug's outboard wire the shell is 5.8 mm away straight up and 4.5 mm at the nearest on the ulnar board, and 8.0 mm at the nearest on the radial one (`tests/test_leads.py`). Those stack sizes are typical, not read from a maker: before you cut a board, push a servo plug onto one header soldered in a scrap of stripboard and measure from the copper side to the top of the plug. The CAD takes 18.1 mm. Over 19 mm leaves an ulnar lead's outboard wire less than 3.6 mm to bend in: stop and tell the CAD's owner.
 
 Both boards are laid out the same way, the strips counted from the board's outboard edge (-X on the ulnar board, +X on the radial one), the same order as a servo plug's wires:
 
@@ -163,11 +163,11 @@ Row 1 is the wrist end. The hub-end row, 14 on the ulnar board and 5 on the radi
 | J06 | 245 | extend | as is |
 | J07 | 185 | extend | shorten |
 | J08 | 185 | extend | shorten |
-| J09 | 195 | extend | shorten |
+| J09 | 190 | extend | shorten |
 | J10 | 220 | extend | as is |
-| J11 | 160 | as is | shorten |
-| J12 | 165 | as is | shorten |
-| J13 | 225 | extend | as is |
+| J11 | 165 | as is | shorten |
+| J12 | 170 | as is | shorten |
+| J13 | 220 | extend | as is |
 | J14 | 185 | extend | shorten |
 | J15 | 145 | as is | shorten |
 | J16 | 215 | shorten (300 mm MG996R lead) | shorten (300 mm MG996R lead) |

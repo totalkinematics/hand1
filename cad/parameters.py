@@ -582,7 +582,7 @@ BASE_CABLE_HOLE_D, BASE_CABLE_HOLE_Z = 10.0, FOREARM_END_Z - 44.0  # supply wire
 # measure a header with a plug on a scrap of board (docs/wiring.md section 3.4).
 STRIPBOARD_PITCH = 2.54
 JUNCTION_STRIPS = 3
-JUNCTION_BOARDS = (("ulnar", -19.5, 14), ("radial", 12.5, 5))
+JUNCTION_BOARDS = (("ulnar", -18.3, 14), ("radial", 12.5, 5))
 JUNCTION_STACK = (1.0, 2.0, 1.6, 2.5, 14.0)
 JUNCTION_Z0 = 7.0
 SERVO_PLUG_W = 8.0

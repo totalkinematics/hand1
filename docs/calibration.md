@@ -117,13 +117,12 @@ A positive trim raises the joint's angle and a negative one lowers it, on every 
 hc.stop()           # the firmware refuses to write flash while the outputs are on
 hc.save_trims()
 hc.link.close()     # release the port before unplugging USB so Linux keeps the same /dev/ttyACM* name
-# switch servo power off, unplug and reconnect the Pico's USB cable, then reopen the port:
+# switch servo power off, then replug USB: unplug USB, plug USB back in; switch servo power back on and reopen the port:
 hc = HandClient(SerialLink(PORT))
 print(hc.trims())   # the saved trims, read back after the power cycle
-# switch servo power back on
 ```
 
-`hc.reset_trims()` clears them, and the firmware ignores a saved record that is out of range or fails its checksum. The checksum covers each joint's sign, ratio and cross ratio too, so after a reflash that changed any of them (the bench test's turn, section 5's corrections) the old trims are dropped: redo section 4.
+The outputs stay off after the Pico restarts, so servo power can be on while you read the trims; if you would rather read them first, reopen the port before you switch servo power back on. `hc.reset_trims()` clears them, and the firmware ignores a saved record that is out of range or fails its checksum. The checksum covers each joint's sign, ratio and cross ratio too, so after a reflash that changed any of them (the bench test's turn, section 5's corrections) the old trims are dropped: redo section 4.
 
 ## 5. Check the range and the scale
 
