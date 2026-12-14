@@ -159,3 +159,40 @@ def test_the_shell_leaves_each_lead_room_to_bend_over_its_plug() -> None:
         d = min(cq.Vertex.makeVertex(x, LD.plug_top(), z).distance(shell) for z in np.linspace(z0, z1, 5))
         assert d >= least, (board, d)
         assert f"{d:.1f} mm at the nearest" in text, (board, d)
+
+
+def test_each_cable_solid_in_the_step_keeps_its_whole_length() -> None:
+    """The STEP's tube for each cable holds at least its route's volume: a lossy boolean once left J07 at 0.67 mm3."""
+    for cable in LD.cables().values():
+        shape = LD.solid(cable)
+        assert all(s.isValid() for s in shape.Solids()), cable.name
+        assert shape.Volume() >= 0.95 * np.pi * cable.radius**2 * cable.length(), cable.name
+
+
+def test_wiring_cut_lengths_cover_the_routes() -> None:
+    """The band's upper lead, the supply wire's cut and the splice's place that docs/wiring.md gives cover the routes:
+    a ribbon cut short cannot be lengthened."""
+    import re
+
+    from cad import forearm as F
+
+    text = (ROOT / "docs" / "wiring.md").read_text()
+    num = lambda pat: float(re.search(pat, text).group(1))  # noqa: E731
+    cs = LD.cables()
+    coil = F.clock_spring_envelope().val().BoundingBox()
+    start = LD.band_ends()["band"][0]
+    climb = (start[2] - coil.zmin) + (coil.xmax - P.ROLL_BAND_SLOT_R)  # coil's bottom edge and outer wrap to the slot's top
+    upper = num(r"about (\d+) mm of upper lead")
+    assert upper >= climb + cs["band"].length() + 25.0, (upper, climb)  # round the board's edge, solder and slack
+    assert num(r"climbs about (\d+) mm") >= climb - 1.0 and num(r"then runs about (\d+) mm") >= cs["band"].length()
+    lower = num(r"about (\d+) mm of lower lead")
+    assert num(r"Cut a (\d+) cm length off") * 10 >= lower + upper + 290.0
+    board = dict((b, n) for b, _, n in P.JUNCTION_BOARDS)["ulnar"] * P.STRIPBOARD_PITCH
+    cut = num(r"Cut each supply wire (\d+) mm along it")
+    for name in LD.SUPPLY:
+        assert cut >= cs[name].length() + board + 5.0, name
+        pts = cs[name].points
+        along = np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))
+        pol = "+V" if name.endswith("+V") else "ground"
+        k = int(np.argmin(np.linalg.norm(pts - LD.splices()[pol], axis=1)))
+        assert abs(along[k - 1] - num(r"about (\d+) mm along it from the hub's top, where")) <= 3.0, name

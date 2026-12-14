@@ -13,6 +13,7 @@ with a flat lead turned on edge, and never more than `P.LEAD_FILL_MAX` of a free
 
 from __future__ import annotations
 
+import contextlib
 import json
 from dataclasses import dataclass
 from functools import cache
@@ -477,12 +478,28 @@ def fills(axis: int, value: float) -> list[tuple[float, float, tuple[str, ...]]]
 
 # --- Solids for the assembly --------------------------------------------------------------------
 def solid(cable: Cable) -> cq.Shape:
-    """The cable as a round tube of its fixed-part radius, for the assembled hand's STEP."""
+    """The cable as a round tube of its fixed-part radius, for the assembled hand's STEP: a circle swept along the
+    route with rounded corners, or, where a corner is too tight for a valid sweep, a cylinder for each run and a
+    sphere at each corner, left unfused (a boolean of tangent spheres and cylinders can drop most of the tube)."""
+    pts = [cq.Vector(*map(float, p)) for p in cable.points]
+    d = (pts[1] - pts[0]).normalized()
+    side = d.cross(cq.Vector(0, 0, 1) if abs(d.z) < 0.9 else cq.Vector(1, 0, 0))
+    want = np.pi * cable.radius**2 * cable.length()
+    tube = None
+    with contextlib.suppress(Exception):  # OCCT raises plain errors on a failed sweep; fall back below
+        tube = (
+            cq.Workplane(cq.Plane(origin=pts[0], xDir=side, normal=d))
+            .circle(cable.radius)
+            .sweep(cq.Workplane().add(cq.Wire.makePolygon(pts)), transition="round")
+            .val()
+        )
+    if tube is not None and tube.isValid() and len(tube.Solids()) == 1 and abs(tube.Volume() / want - 1) < 0.05:
+        return tube
     parts = []
     for a, b in zip(cable.points[:-1], cable.points[1:]):
-        d = b - a
-        n = float(np.linalg.norm(d))
+        v = b - a
+        n = float(np.linalg.norm(v))
         if n > 1e-6:
-            parts.append(cq.Solid.makeCylinder(cable.radius, n, cq.Vector(*a), cq.Vector(*(d / n))))
+            parts.append(cq.Solid.makeCylinder(cable.radius, n, cq.Vector(*a), cq.Vector(*(v / n))))
     parts += [cq.Solid.makeSphere(cable.radius, cq.Vector(*p), angleDegrees1=-90, angleDegrees2=90) for p in cable.points[1:-1]]
-    return parts[0].fuse(*parts[1:]).clean() if len(parts) > 1 else parts[0]
+    return cq.Compound.makeCompound(parts)
