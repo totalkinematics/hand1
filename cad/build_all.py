@@ -1,6 +1,8 @@
-"""Export every hand1 printable part to stl/.
+"""Export every hand1 printable part to stl/ and step/.
 
-Usage: uv run python cad/build_all.py [--out DIR]
+Usage: uv run python cad/build_all.py [--out DIR] [--step-out DIR]
+
+STEP files and the assembled hand go to step/ (cad/step_export.py).
 
 Each part is checked before export: it must be a valid single solid and fit the print
 bed (PRINT_BED), square to it or turned on its diagonal. STLs go to <out>/<group>/<part>.stl
@@ -26,7 +28,7 @@ if str(ROOT) not in sys.path:
 
 import cadquery as cq  # noqa: E402
 
-from cad import fingers, forearm, palm, thumb, wrist  # noqa: E402
+from cad import fingers, forearm, palm, step_export, thumb, wrist  # noqa: E402
 from cad import parameters as P  # noqa: E402
 
 GROUPS = (*P.FINGER_NAMES, "thumb", "palm", "wrist", "forearm")
@@ -73,12 +75,12 @@ def fits_bed(dims: tuple[float, float, float]) -> bool:
     return False
 
 
-def export_all(out: Path) -> list[dict[str, str]]:
+def export_all(out: Path, rows: list[tuple[str, str, cq.Workplane, int]] | None = None) -> list[dict[str, str]]:
     out.mkdir(parents=True, exist_ok=True)
     for old in out.rglob("*.stl"):
         old.unlink()
     manifest: list[dict[str, str]] = []
-    for group, name, wp, qty in part_table():
+    for group, name, wp, qty in rows if rows is not None else part_table():
         shape = wp.val()
         n_solids = len(wp.solids().vals())
         if not shape.isValid() or n_solids != 1:
@@ -113,13 +115,16 @@ def export_all(out: Path) -> list[dict[str, str]]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, default=ROOT / "stl", help="output folder (default: stl/)")
+    ap.add_argument("--step-out", type=Path, default=ROOT / "step", help="STEP folder (default: step/)")
     args = ap.parse_args(argv)
     t0 = time.time()
-    manifest = export_all(args.out)
+    rows = part_table()
+    manifest = export_all(args.out, rows)
+    step_export.write_all([(g, n, wp, q, material(n)) for g, n, wp, q in rows], args.step_out)
     for row in manifest:
         print(f"{row['file']:40s} qty={row['qty']:>2s} bbox=({row['bbox_x']}, {row['bbox_y']}, {row['bbox_z']})")
     n_prints = sum(int(r["qty"]) for r in manifest)
-    print(f"{len(manifest)} STL files, {n_prints} prints, {time.time() - t0:.1f} s -> {args.out}")
+    print(f"{len(manifest)} STL and STEP files, {n_prints} prints, {time.time() - t0:.1f} s -> {args.out}, {args.step_out}")
     return 0
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import collections
 import csv
 import os
+import re
 import subprocess
 import sys
 import traceback
@@ -17,6 +18,7 @@ from pathlib import Path
 
 import cadquery as cq
 import numpy as np
+from cadquery.occ_impl.geom import BoundBox
 import pytest
 import trimesh
 
@@ -40,11 +42,16 @@ def extents(rel: str) -> np.ndarray:
     return trimesh.load(STL_DIR / rel, force="mesh").extents
 
 
+def _step_dir(stl_out: Path) -> Path:
+    """Where the fresh export's STEP files go: beside its STLs, so the STL folder holds only STLs."""
+    return stl_out.parent / f"{stl_out.name}_step"
+
+
 @pytest.fixture(scope="module")
 def fresh_export(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, list[dict[str, str]]]:
     out = tmp_path_factory.mktemp("stl")
     subprocess.run(
-        [sys.executable, str(ROOT / "cad" / "build_all.py"), "--out", str(out)],
+        [sys.executable, str(ROOT / "cad" / "build_all.py"), "--out", str(out), "--step-out", str(_step_dir(out))],
         cwd=ROOT,
         check=True,
         timeout=900,
@@ -339,3 +346,64 @@ def test_every_stl_and_the_manifest_are_byte_identical_to_main(fresh_export):
             assert hashlib.sha256((STL_DIR / name).read_bytes()).hexdigest() != hashlib.sha256(_on_main(name)).hexdigest(), (
                 f"stl/{name} now matches main: remove it from REDRAWN"
             )
+
+
+# --- STEP: the exact solids, for CAD and CAM (cad/step_export.py) ---------------------
+STEP_DIR = ROOT / "step"
+
+
+def test_committed_step_parts_match_fresh_export(fresh_export):
+    """step/ holds one STEP per printed part, byte for byte what cad/build_all.py writes now, and a manifest
+    that lists the same parts, quantities and sizes as stl/manifest.csv."""
+    import hashlib
+
+    out, stl_manifest = fresh_export
+    fresh = _step_dir(out)
+    parts = lambda d: sorted(p.relative_to(d).as_posix() for p in d.rglob("*.step") if p.name != "hand1.step")  # noqa: E731
+    assert parts(STEP_DIR) == parts(fresh), "step/ is stale: rerun cad/build_all.py"
+    for name in [*parts(STEP_DIR), "manifest.csv"]:
+        assert hashlib.sha256((STEP_DIR / name).read_bytes()).digest() == hashlib.sha256((fresh / name).read_bytes()).digest(), (
+            f"step/{name} differs from a fresh export: rerun cad/build_all.py"
+        )
+    step_manifest = read_manifest(STEP_DIR / "manifest.csv")
+    assert [r["file"].removesuffix(".step") for r in step_manifest] == [r["file"].removesuffix(".stl") for r in stl_manifest]
+    for a, b in zip(step_manifest, stl_manifest):
+        assert (a["qty"], a["material"], a["volume_mm3"]) == (b["qty"], b["material"], b["volume_mm3"]), a["file"]
+
+
+@pytest.mark.parametrize("row", read_manifest(STEP_DIR / "manifest.csv"), ids=lambda r: r["part"])
+def test_step_part_is_one_valid_solid_matching_its_stl(row):
+    """Each part file opens as one valid solid of the part's volume, and its STL is a tessellation of that same
+    solid: same exact size and volume."""
+    shape = cq.importers.importStep(str(STEP_DIR / row["file"])).val()
+    assert shape.isValid() and len(shape.Solids()) == 1
+    assert shape.Volume() == pytest.approx(float(row["volume_mm3"]), rel=1e-4, abs=1.0)
+    exact = BoundBox._fromTopoDS(shape.wrapped, optimal=True)
+    mesh = trimesh.load(STL_DIR / row["file"].replace(".step", ".stl"), force="mesh")
+    assert (exact.xlen, exact.ylen, exact.zlen) == pytest.approx(tuple(mesh.extents), abs=2 * P.STL_TOLERANCE + 0.01)
+    assert mesh.volume == pytest.approx(shape.Volume(), rel=1e-2)
+
+
+def test_assembled_hand_step_places_every_part(fresh_export):
+    """step/hand1.step holds every printed part and every bought part the CAD places, named, at the home pose
+    that cad/kinematics.py gives: the same overall size as a fresh export and as the posed STL meshes."""
+    from cad import kinematics as K
+    from cad import step_export
+
+    text = (STEP_DIR / "hand1.step").read_text()
+    products = set(re.findall(r"PRODUCT\('([^']*)'", text))
+    assert {"servo_spool_cw", "servo_spool_ccw", "hand1"} <= products, "a shared part lost its own name"
+    hardware = [name for _, name, _, _ in step_export.hardware()]
+    missing = {i.name for i in K.INSTANCES} | set(hardware) | {f"{i.link}_body" for i in K.INSTANCES}
+    assert not missing - products, f"hand1.step lacks {sorted(missing - products)}: rerun cad/build_all.py"
+    shape = cq.importers.importStep(str(STEP_DIR / "hand1.step")).val()
+    assert len(shape.Solids()) == len(K.INSTANCES) + len(hardware)
+    fresh = cq.importers.importStep(str(_step_dir(fresh_export[0]) / "hand1.step")).val()
+    a, b = shape.BoundingBox(), fresh.BoundingBox()
+    assert (a.xmin, a.xmax, a.ymin, a.ymax, a.zmin, a.zmax) == pytest.approx((b.xmin, b.xmax, b.ymin, b.ymax, b.zmin, b.zmax), abs=0.01)
+    T = K.instance_transforms({})
+    meshes = [trimesh.load(STL_DIR / i.stl, force="mesh").apply_transform(T[i.name]) for i in K.INSTANCES]
+    lo = np.min([m.bounds[0] for m in meshes], axis=0)
+    hi = np.max([m.bounds[1] for m in meshes], axis=0)
+    assert np.all(lo >= np.array((a.xmin, a.ymin, a.zmin)) - 0.05) and np.all(hi <= np.array((a.xmax, a.ymax, a.zmax)) + 0.05)
+    assert a.zmax == pytest.approx(hi[2], abs=0.05), "the fingertips are not where the kinematics put them"
